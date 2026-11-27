@@ -475,6 +475,23 @@ fn service_plist_is_valid() {
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("OK"), "{out:?}");
 }
 
+/// Output cut short (`yonder task ls | head -1`) is dropped quietly: no
+/// panic, and the command ends as it would.
+#[test]
+fn output_cut_short_is_quiet() {
+    let l = Ledger::new("output_cut_short_is_quiet");
+    // More than a pipe holds, so a write meets the closed end for sure.
+    let title = "t".repeat(4000);
+    for _ in 0..20 {
+        l.ok(&["task", "add", &title]);
+    }
+    let mut ls = l.cmd(&["task", "ls"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    drop(ls.stdout.take());
+    let out = ls.wait_with_output().unwrap();
+    assert!(out.status.success(), "{:?} {}", out.status, stderr(&out));
+    assert_eq!(stderr(&out), "");
+}
+
 /// launchd runs this very yonder (its real path), as `yonder daemon`.
 #[test]
 fn service_plist_runs_this_yonder_as_the_daemon() {

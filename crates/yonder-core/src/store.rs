@@ -3,7 +3,7 @@
 //! transactions: a state is read and changed under one write lock.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
@@ -20,6 +20,9 @@ const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("schema2.
 /// `sending` (its sender's pid reused by another process) ends `lost`.
 /// Here, not in a file of its own.
 const SCHEMA7: &str = "ALTER TABLE handoffs ADD COLUMN claimed_at TEXT;";
+
+/// The longest an open waits for another writer of the ledger.
+const OPEN_WAIT: Duration = Duration::from_secs(5);
 
 const TASK_COLS: &str = "id, title, state, source, created_at, updated_at";
 pub(crate) const REMINDER_COLS: &str = "id, content, state, next_fire_at, every_spec, snooze_until, check_cmd, check_hash, \
@@ -103,8 +106,8 @@ impl Store {
     pub fn open(dir: &Path) -> Result<Store> {
         crate::home::ensure(dir).map_err(|e| StoreError::Dir(dir.into(), e))?;
         let mut conn = Connection::open(dir.join("ledger.db"))?;
-        conn.busy_timeout(Duration::from_secs(5))?;
-        conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0))?;
+        conn.busy_timeout(OPEN_WAIT)?;
+        wal(&conn)?;
         conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
         migrate(&mut conn)?;
         Ok(Store { conn })
@@ -120,7 +123,7 @@ impl Store {
         }
         let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags)?;
-        conn.busy_timeout(Duration::from_secs(5))?;
+        conn.busy_timeout(OPEN_WAIT)?;
         let store = Store { conn };
         let v = store.version()?;
         if v > MIGRATIONS.len() as i64 {
@@ -386,6 +389,25 @@ impl Store {
     }
 }
 
+/// Puts the ledger in WAL mode (it stays so). A new one turns to WAL under
+/// an exclusive lock, and SQLite does not wait for that lock when another
+/// connection also holds the shared one (both waiting would deadlock): it
+/// says busy at once, busy_timeout or not. Two programs opening a new
+/// ledger at once (`yonder daemon` starting while `yonder ctl status`
+/// looks) hit that; so try again while an open waits, until the other has
+/// turned it.
+fn wal(conn: &Connection) -> Result<()> {
+    let until = Instant::now() + OPEN_WAIT;
+    loop {
+        match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done => return done.map(drop).map_err(Into::into),
+        }
+    }
+}
+
 fn migrate(conn: &mut Connection) -> Result<()> {
     let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
     let latest = MIGRATIONS.len() as i64;
@@ -491,6 +513,29 @@ mod tests {
     fn store(name: &str) -> (Store, PathBuf) {
         let dir = crate::test_dir(name);
         (Store::open(&dir).unwrap(), dir)
+    }
+
+    /// Two programs opening a new ledger at once (yonder daemon starting
+    /// while `yonder ctl status` looks) both get it, made once.
+    #[test]
+    fn a_new_ledger_opened_at_once_opens_for_all() {
+        for round in 0..40 {
+            let dir = crate::test_dir(&format!("store-at-once-{round}"));
+            let start = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let opens: Vec<_> = (0..4)
+                .map(|_| {
+                    let (dir, start) = (dir.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        Store::open(&dir).map(|s| s.version().unwrap()).map_err(|e| format!("{e:?}"))
+                    })
+                })
+                .collect();
+            for open in opens {
+                assert_eq!(open.join().unwrap(), Ok(MIGRATIONS.len() as i64), "round {round}");
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     fn once(content: &str, at: i64) -> NewReminder {

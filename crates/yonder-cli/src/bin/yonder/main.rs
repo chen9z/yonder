@@ -23,6 +23,26 @@ use yonder_model::{BotDef, BotKind, Reminder, Task, TaskState};
 /// AGENTS.md that `yonder bot sync` pushes.
 const MANUAL: &str = include_str!("../../manual.md");
 
+/// `print!` and `println!` that drop what they print once stdout is closed
+/// (`yonder ctl status | head -1`): the command still does all it does and
+/// ends as it would, without std's "failed printing to stdout" panic. Only
+/// a closed pipe is dropped; any other failure to print still panics.
+macro_rules! print {
+    ($($t:tt)*) => { $crate::out(format_args!($($t)*)) };
+}
+macro_rules! println {
+    () => { $crate::out(format_args!("\n")) };
+    ($($t:tt)*) => { $crate::out(format_args!("{}\n", format_args!($($t)*))) };
+}
+
+fn out(text: std::fmt::Arguments) {
+    if let Err(e) = std::io::Write::write_fmt(&mut std::io::stdout(), text)
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("failed printing to stdout: {e}");
+    }
+}
+
 mod daemon_cmd;
 
 /// hc calls from `yonder` are never stopped early, only timed out.
