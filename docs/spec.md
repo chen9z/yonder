@@ -12,11 +12,11 @@ Yonder 是跑在自己电脑上的个人 agent 底座和客户端。agent 本身
 
 | 部件 | 是什么 | 状态 |
 |---|---|---|
-| `yonder` | 命令行：台账（任务、提醒）、`yonderd` 的状态、bot 的定义、同步、生命周期、日志和交接 | 已实现一部分 |
-| `yonderd` | 常驻后台：提醒到点、跑带检查的提醒、把结果投递给主 agent 的终端 | 已实现 |
+| `yonder` | 唯一的二进制。命令行：台账（任务、提醒）、后台进程的状态、bot 的定义、同步、生命周期、日志和交接 | 已实现一部分 |
+| `yonder daemon` | 后台进程（原来单独的二进制 `yonderd`，Y1 并进 `yonder`）：提醒到点、跑带检查的提醒、把结果投递给主 agent 的终端、投交接 | 已实现 |
 | 存储 | SQLite `ledger.db`（WAL） | 已实现 |
 | App | 同一个 NSH app：Android 版和 macOS 版（`Yonder.app`） | 已实现（连电脑、看 agents 和终端） |
-| 自定义 bot | 用户自己定义常驻或一次性的 bot，由 Yonder 起停、同步、交接 | 定义和查看（B1）、同步（B2）、起停和状态（B3a）、暂停恢复重置删除诊断和日志（B3b）、交接（B5）已实现；App 的 bot 页计划（B4） |
+| 自定义 bot | 用户自己定义常驻或一次性的 bot，由 Yonder 起停、同步、交接 | 定义和查看（B1）、同步（B2）、起停和状态（B3a）、暂停恢复重置删除诊断和日志（B3b）、交接（B5）、App 的 bot 页（B4）已实现 |
 
 不做：
 
@@ -52,7 +52,7 @@ Yonder 是跑在自己电脑上的个人 agent 底座和客户端。agent 本身
 |---|---|---|
 | `pending` | `sending` | 找到主 agent 的终端，开始 `hc send` |
 | `sending` | `sent` | `hc send` 成功 |
-| `sending` | `pending` | hc 在打字前就拒绝（错误 kind 在白名单里，见 `yonderd` 一节），或进程没起来 |
+| `sending` | `pending` | hc 在打字前就拒绝（错误 kind 在白名单里，见第 4 节），或进程没起来 |
 | `sending` | `lost` | 其他任何失败、超时、被信号打断；可能已经送到，所以不再重发 |
 | `pending` | `lost` | 单条就超过一批的上限（256 KiB） |
 | `sending`（重启时遗留） | `lost` | 上次发到一半 yonderd 退出了 |
@@ -262,8 +262,9 @@ A handoff for you: read it all, merge what will matter later into MEMORY.md (do 
 | `yonder remind snooze` | 已实现 | `--by <时长>`，从现在算起 |
 | `yonder remind cancel` | 已实现 | → `cancelled` |
 | `yonder remind due` | 已实现 | 列出现在到点的提醒，不改任何东西 |
-| `yonder ctl status` | 已实现 | yonderd 是否在跑、上一轮时间、pending 和 lost 投递数 |
-| `yonder ctl service-plist` | 已实现 | 打印跑 yonderd 的 launchd plist（`KeepAlive`，固定短 PATH，不读 shell 配置）；安装由用户自己做 |
+| `yonder daemon` | 已实现 | 后台进程（原 `yonderd`），见第 4 节；`--once` 跑一轮就退出，`--now <UTC>`（要和 `--once` 一起）把这一轮当成指定时间（测试和验收用） |
+| `yonder ctl status` | 已实现 | 后台进程是否在跑（`daemon: running, pid N` / `daemon: not running`）、上一轮时间、pending 和 lost 投递数 |
+| `yonder ctl service-plist` | 已实现 | 打印跑后台进程的 launchd plist：`ProgramArguments` 是 `[<这个 yonder 的绝对路径>, "daemon"]`（`KeepAlive`，固定短 PATH，不读 shell 配置）；安装由用户自己做 |
 | `yonder bot new` | 已实现 | `--kind persistent` 或 `oneoff`（默认 persistent）、`--harness`；生成 bot 目录、带注释的 `bot.toml`、空的 `template.md` 和 `AGENTS.md`；已存在报 `bot_exists`，名字不合法报 `bad_name` |
 | `yonder bot ls` | 已实现 | 每个 bot 一行：名字、kind、machine、harness、有哪些文件；坏定义也列出来，标 `invalid` 和第一个 error；`--json` |
 | `yonder bot show` | 已实现 | 完整字段、目录、文件路径和问题；`--json` 时字段在顶层，另有 `valid`、`dir`、`files`、`problems`；没有这个 bot 报 `not_found` |
@@ -288,24 +289,22 @@ A handoff for you: read it all, merge what will matter later into MEMORY.md (do 
 | `yonder ui snapshot` | 计划（台账页，暂停） | 给 App 台账页的一次性快照，`--json` |
 | `yonder ui act` | 计划（台账页，暂停） | App 上的延后、完成、取消、关任务，直接改库并留备注 |
 
-`yonderd` 自己的参数（已实现）：`--once` 跑一轮就退出，`--now <UTC>` 把这一轮当成指定时间（测试和验收用）。
-
 排查 bot 的顺序：叫停（`bot stop`）→ 重置（`bot reset`）→ 诊断（`bot diagnostics`），日志看 `yonder log --bot`。
 
-## 4. yonderd
+## 4. 后台进程（`yonder daemon`，原 yonderd）
 
-已实现（`crates/yonder-core/src/{daemon,firing,check_exec,hc}.rs`，`crates/yonder-cli/src/bin/yonderd.rs`）：
+已实现（`crates/yonder-core/src/{daemon,firing,check_exec,hc}.rs`，`crates/yonder-cli/src/bin/yonder/daemon_cmd.rs`）。原来是单独的二进制 `yonderd`，Y1 并成 `yonder` 的子命令：两者读写同一个台账，分开升级会版本对不上（`ledger_too_new`）；行为没变。为了不动已经装好的 home，锁和日志的文件名仍是 `yonderd.lock`、`logs/yonderd.log`、`logs/yonderd.out`；下面说的 yonderd 就是 `yonder daemon`。
 
 - **一轮**：每 `daemon.tick_secs` 秒（默认 15）一轮：把到点的提醒推进一步并写投递，开始到点的检查，把 `pending` 投递合成一条消息发给主 agent。错过多次的周期提醒（比如电脑睡过去）只触发一次，下次时间从现在往后算。
 - **检查**：同时最多 2 个，在轮次旁边跑，不卡住轮次。用 `/bin/sh -c`，独立进程组，只带白名单环境变量（`PATH HOME USER SHELL LANG TZ TMPDIR`），60 秒超时整组杀掉，输出上限 1 MiB；投递里回显的输出最多 1500 字，先脱敏再截断。
 - **找主 agent**：`hc ls --json --label <lead.label>` 里第一个活着的终端（`lead.label` 默认 `yonder.role=lead`），用 `hc send` 写进去。一条消息最多 256 KiB 的信封，用空行隔开。每次调用 hc 都有时限（`ls` 15 秒，`send` 120 秒）。
 - **hc 的错误怎么算**：hc 退出非 0 时从 stderr 读它的错误 JSON。kind 在 `REFUSED_BEFORE_TYPING`（`not_found`、`machine_unknown`、`invalid_params`、`status_mismatch`）里的算没发出去，留着下轮再发；其他 kind、没有 kind、没有 JSON、被信号杀掉，都算可能送到了，记 `lost`。
 - **本机通知**：`notify.local`（默认开）时到点也用 macOS 通知提示一下。
-- **单实例**：状态目录里的 `yonderd.lock`（flock，内容是 pid）；第二个实例报 `already_running` 退出 1。`--once` 也拿这把锁。`yonder ctl status` 查 yonderd 在不在时会短暂拿这把锁的共享锁（微秒级），所以 yonderd 拿锁失败时在 250 毫秒内（`LOCK_PATIENCE`）每 5 毫秒再试一次才算被占（B3b；之前恰好撞上一次查看的 yonderd 会直接报 `already_running`，见 9.1）。
+- **单实例**：状态目录里的 `yonderd.lock`（flock，内容是 pid）；第二个实例报 `already_running: yonder daemon pid N uses <home>` 退出 1。`--once` 也拿这把锁。`yonder ctl status` 查 yonderd 在不在时会短暂拿这把锁的共享锁（微秒级），所以 yonderd 拿锁失败时在 250 毫秒内（`LOCK_PATIENCE`）每 5 毫秒再试一次才算被占（B3b；之前恰好撞上一次查看的 yonderd 会直接报 `already_running`，见 9.1）。
 - **停止**：SIGTERM / SIGINT 后不再开始新的触发、检查和发送，2 秒内退出，退出码 0；发到一半的投递下次启动时记 `lost`。
 - **日志**：状态目录下 `logs/yonderd.log`。
 - **交接**（B5）：每一轮在给主 agent 投递之后，对有 `waiting` 交接的 bot 各查一次，空闲就投，见 2.8；发它的进程已经不在了的 `sending` 交接记 `lost`。
-- **服务**：launchd label `dev.yonder.daemon`（`service.label` 可改），plist 由 `yonder ctl service-plist` 打印。
+- **服务**：launchd label `dev.yonder.daemon`（`service.label` 可改），plist 由 `yonder ctl service-plist` 打印，跑的是 `[<yonder 的绝对路径>, "daemon"]`（`current_exe` 解开符号链接后的路径），自己的输出写 `logs/yonderd.out`。
 
 计划：
 
@@ -318,20 +317,20 @@ A handoff for you: read it all, merge what will matter later into MEMORY.md (do 
 
 所有东西在一个 home 下：默认 `~/.yonder`，`YONDER_HOME` 覆盖（`crates/yonder-core/src/home.rs`）。没有旧位置，也不读旧的环境变量。
 
-- home 必须是绝对路径：`YONDER_HOME` 是相对路径（或 `HOME` 是相对路径）时，`yonder` 和 `yonderd` 都报 `bad_home` 并退出非 0，不在当前目录下建任何东西。所以 `ctl service-plist` 写进去的 home 一定是绝对路径，launchd 起的 yonderd 和 yonder 用的是同一个。
+- home 必须是绝对路径：`YONDER_HOME` 是相对路径（或 `HOME` 是相对路径）时，`yonder` 的各个子命令（包括 `yonder daemon`）都报 `bad_home` 并退出非 0，不在当前目录下建任何东西。所以 `ctl service-plist` 写进去的 home 一定是绝对路径，launchd 起的 yonderd 和 yonder 用的是同一个。
 - 不存在的 home 由第一个用到它的命令建（台账或 `bot new` 都一样），权限 0700，连同建出来的上级目录；已经存在的 home 不改权限。
 
 | 内容 | 位置 |
 |---|---|
 | 配置 | `<home>/config.toml`，没有就全用默认值；示例见 `crates/yonder-core/config.example.toml` |
 | 台账 | `<home>/ledger.db` |
-| yonderd 的锁和日志 | `<home>/yonderd.lock`、`<home>/logs/yonderd.log` |
+| 后台进程的锁和日志 | `<home>/yonderd.lock`、`<home>/logs/yonderd.log`、launchd 收的输出 `<home>/logs/yonderd.out`（Y1 并进 `yonder daemon` 后文件名没改） |
 | bot 日志 | `<home>/logs/bots.log`（B3b，见 2.7） |
 | 删掉的 bot | `<home>/bots/.trash/<名字>-<UTC>/`（`bot rm`，B3b） |
 | bot 定义 | `<home>/bots/<名字>/` |
 | hc | 配置的 `hc.bin`，没有就从 PATH 找；`YONDER_HC` 优先 |
 
-`yonder ctl service-plist` 生成的 plist 把 `HOME`，以及设了的 `YONDER_HOME`、`YONDER_HC` 原样带给 yonderd，所以 yonderd 和打印它的 `yonder` 用同一个 home。
+`yonder ctl service-plist` 生成的 plist 把 `HOME`，以及设了的 `YONDER_HOME`、`YONDER_HC` 原样带给 `yonder daemon`，所以后台进程和打印 plist 的 `yonder` 用同一个 home。
 
 ```text
 ~/.yonder/
@@ -358,7 +357,7 @@ crates/
   herdc-*           # 手机 app 用的连接、终端、引擎、测试工具
   yonder-model      # 共享类型和信封，只依赖 serde、serde_json
   yonder-core       # 存储、配置、提醒、检查、投递、hc 调用
-  yonder-cli        # 两个二进制：yonder、yonderd
+  yonder-cli        # 一个二进制 yonder（src/bin/yonder/），后台进程是它的 yonder daemon
 app/                # NSH app（独立 workspace），Android 和 macOS
 docs/spec.md        # 本文
 docs/DESIGN.md      # 手机 app 的界面和交互
@@ -425,6 +424,7 @@ scripts/check.sh    # clippy 和全部测试
 | B3b | `bot pause/resume/reset/rm/diagnostics`、`yonder log`、`bots.log`、暂停标记（迁移第 5 步） | 已完成（监视和自动拉起没做，未排期） |
 | B5 | `yonder handoff`、`handoff ls`、`handoff prompt`、yonderd 投交接（迁移第 6 步） | 已完成 |
 | B4 | App 里的 bot 页（列表、状态、启动、叫停、暂停、恢复）；交接卡在 `sending` 超过 10 分钟记 `lost`（迁移第 7 步） | 已完成 |
+| Y1 | `yonderd` 并进 `yonder`，成为 `yonder daemon`；plist 跑 `[yonder, daemon]`；`ctl status` 写 `daemon:`；锁和日志文件名不变 | 已完成 |
 
 之后暂停：台账页、桌面管理页、IM。
 
@@ -467,6 +467,7 @@ scripts/check.sh    # clippy 和全部测试
 - 登录 shell 包装的参数原样到达：`app/src/bots.rs` 的 `yonder_runs_in_the_login_shell_with_its_arguments_whole`；失败时取 yonder 的行不取 shell 的：`a_failure_says_yonder_s_first_line_not_the_shell_s`。
 - bot 页（headless，隔离 core + 测试 SSH 电脑，登录 shell 的 `.profile` 把假 `yonder` 放上 PATH，假 yonder 记下收到的 argv）：各状态和坏定义的显示、详情里的地址和会话、坏定义没有按钮：`bots_are_listed_with_their_state`；四个动作各跑对的 argv、之后重读列表、没有别的调用：`bots_start_stop_pause_resume_run_yonder`；失败时只显示 stderr 里 yonder 的第一行：`bots_say_what_yonder_said_when_it_fails`；PATH 上没有 yonder 时的提示、不露 127 和 not found：`bots_say_when_yonder_is_not_there`；中文界面、列表和详情里没有 reset / rm（及重置、删除、移除）、没有任何对话框：`bots_have_no_reset_or_rm`。
 - 没有 yonder 时 `/bin/sh -lic` 的实际表现（本机手工跑）：stderr 先打 `sh: no job control in this shell`，再打 `yonder-app: exec: yonder: not found`，退出 127。
+- `yonder daemon`（Y1）：原 yonderd 的测试全部改成起 `yonder daemon`，断言没放松（`ctl status` 的 `yonderd:` 改成 `daemon:`，`already_running` 还要带 `yonder daemon pid`）；plist 的 `ProgramArguments` 正好是这个 yonder 的真实路径加 `daemon`：`service_plist_runs_this_yonder_as_the_daemon`，`service::tests::plists_run_the_daemon_with_a_short_path`。
 - Android 没坏：D1 验收第 6 条（`app/apk.sh --debug` 退出 0）和 `app/tests/app.rs` 的 headless 测试。
 
 ### 9.2 待验证
@@ -478,7 +479,8 @@ scripts/check.sh    # clippy 和全部测试
 - hc 的 `blocked`、`finished` 等错误是不是一定发生在打字之前：没有依据，现在按可能送到处理（记 `lost`）；主 agent 卡在权限对话框时那批提醒会丢。
 - launchd 实际安装和崩溃后拉起：只验证了 plist 合法，没装过。
 - Linux CI：`rusqlite` 要系统的 `libsqlite3`，CI 是否需要补 `libsqlite3-dev` 没跑过。
-- release 体积预算（两个二进制合计小于 15 MiB）：没跑过 release 构建，没量。
+- release 体积预算（原来是 yonder、yonderd 两个二进制合计小于 15 MiB；Y1 后只有 `yonder` 一个）：没跑过 release 构建，没量。
+- Y1 后的 plist（`[yonder, daemon]`）没装进 launchd 跑过：只验证了 `plutil -lint` 和 `ProgramArguments`；已装的二进制、旧 plist 和 launchd 服务没碰，切换由 owner 做。
 - 桌面菜单（⌘, ⌘W ⌘Q）和 Agents 右键菜单：没有实际点过，headless 测试里 NSH 的菜单 API 什么都不做。
 - 真实钥匙串条目 `dev.yonder.app.vault` 的创建和桌面版真连一台电脑：没做（要输真实的 SSH 密码）。
 - 打包后的路径残留：NSH 的 `asset!()` 把每个资源的源文件绝对路径写进二进制，`--remap-path-prefix` 管不到。`app/macos.sh` 现在把二进制里的家目录等长改写后重新签名，这个做法是临时的，待换成正经修法；Android 的 `libnsh.so` 里也有同样的残留，`app/apk.sh` 还没处理。

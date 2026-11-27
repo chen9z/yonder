@@ -1,4 +1,4 @@
-//! The `yonder` and `yonderd` binaries against a ledger in a temporary
+//! The `yonder` binary (and `yonder daemon`) against a ledger in a temporary
 //! Yonder home, with their own config (no notifications) and the fake
 //! hc in tests/fake-hc.sh, which logs what it is sent to `hc.log` and
 //! keeps other machines' files under `hc/`.
@@ -28,8 +28,9 @@ impl Ledger {
         self.program(env!("CARGO_BIN_EXE_yonder"), args)
     }
 
-    fn yonderd(&self, args: &[&str]) -> Command {
-        self.program(env!("CARGO_BIN_EXE_yonderd"), args)
+    /// `yonder daemon <args>`.
+    fn daemon(&self, args: &[&str]) -> Command {
+        self.cmd(&[&["daemon"], args].concat())
     }
 
     fn program(&self, bin: &str, args: &[&str]) -> Command {
@@ -46,14 +47,14 @@ impl Ledger {
         cmd
     }
 
-    /// One yonderd round at `now`, which must succeed.
+    /// One daemon round at `now`, which must succeed.
     fn round(&self, now: i64, lead: &str) {
         self.round_with(now, lead, "");
     }
 
     /// One round with the fake hc's send failing with `send_error`, if not empty.
     fn round_with(&self, now: i64, lead: &str, send_error: &str) {
-        let mut cmd = self.yonderd(&["--once", "--now", &when::format_utc(now)]);
+        let mut cmd = self.daemon(&["--once", "--now", &when::format_utc(now)]);
         cmd.env("FAKE_HC_LEAD", lead).env("FAKE_HC_SEND_ERROR", send_error);
         let out = cmd.output().unwrap();
         assert!(out.status.success(), "{}", stderr(&out));
@@ -291,7 +292,7 @@ fn yonderd_keeps_what_it_cannot_deliver() {
     l.round(now + 120, "");
     assert_eq!(l.sent(), "");
     let status = l.ok(&["ctl", "status"]);
-    assert!(status.contains("yonderd: not running") && status.contains("pending deliveries: 1"), "{status}");
+    assert!(status.contains("daemon: not running") && status.contains("pending deliveries: 1"), "{status}");
     l.round(now + 135, "t9");
     l.round(now + 150, "t9");
     assert_eq!(l.sent().matches("id=R-0001").count(), 1);
@@ -303,18 +304,18 @@ fn yonderd_keeps_what_it_cannot_deliver() {
 #[test]
 fn yonderd_runs_alone_and_stops_on_sigterm() {
     let l = Ledger::with_config("yonderd_runs_alone_and_stops_on_sigterm", "[daemon]\ntick_secs = 1\n");
-    let mut first = l.yonderd(&[]).stderr(Stdio::piped()).spawn().unwrap();
+    let mut first = l.daemon(&[]).stderr(Stdio::piped()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !l.ok(&["ctl", "status"]).contains("yonderd: running, pid ") {
-        assert!(Instant::now() < deadline, "yonderd never started");
+    while !l.ok(&["ctl", "status"]).contains("daemon: running, pid ") {
+        assert!(Instant::now() < deadline, "the daemon never started");
         std::thread::sleep(Duration::from_millis(50));
     }
     let status = l.ok(&["ctl", "status"]);
     assert!(status.contains(&format!("pid {}", first.id())), "{status}");
-    let second = l.yonderd(&[]).output().unwrap();
+    let second = l.daemon(&[]).output().unwrap();
     assert!(!second.status.success());
-    assert!(stderr(&second).starts_with("already_running: "), "{}", stderr(&second));
-    assert!(stderr(&l.yonderd(&["--once"]).output().unwrap()).starts_with("already_running: "));
+    assert!(stderr(&second).starts_with("already_running: yonder daemon pid "), "{}", stderr(&second));
+    assert!(stderr(&l.daemon(&["--once"]).output().unwrap()).starts_with("already_running: "));
 
     // SAFETY: signals the child this test started.
     unsafe { libc::kill(first.id() as libc::pid_t, libc::SIGTERM) };
@@ -329,7 +330,7 @@ fn yonderd_runs_alone_and_stops_on_sigterm() {
     assert_eq!(status.code(), Some(0));
     let log = std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap();
     assert!(log.contains("started, pid ") && log.ends_with("stopped\n"), "{log}");
-    assert!(l.ok(&["ctl", "status"]).contains("yonderd: not running"));
+    assert!(l.ok(&["ctl", "status"]).contains("daemon: not running"));
 }
 
 #[test]
@@ -348,7 +349,7 @@ fn yonderd_stops_in_time_with_a_check_running() {
     };
     store.add_reminder(&new, when::now()).unwrap();
     drop(store);
-    let mut daemon = l.yonderd(&[]).spawn().unwrap();
+    let mut daemon = l.daemon(&[]).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while l.json(&["remind", "ls", "--json"])[0]["next_fire_at"] == when::format_utc(new.next_fire_at) {
         assert!(Instant::now() < deadline, "the check never started");
@@ -381,7 +382,7 @@ fn yonderd_once_stops_in_time_with_a_check_running() {
     l.ok(&["remind", "set", "slow", "--every", "1m", "--check", &cmd]);
     std::fs::write(&flag, "").unwrap();
     let before = l.json(&["remind", "ls", "--json"])[0]["next_fire_at"].clone();
-    let mut once = l.yonderd(&["--once", "--now", &when::format_utc(now + 120)]).stderr(Stdio::null()).spawn().unwrap();
+    let mut once = l.daemon(&["--once", "--now", &when::format_utc(now + 120)]).stderr(Stdio::null()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     // The round has fired it (moved it on) and is waiting for its check.
     while l.json(&["remind", "ls", "--json"])[0]["next_fire_at"] == before {
@@ -399,7 +400,7 @@ fn yonderd_once_stops_in_time_with_a_check_running() {
         }
         if stopped.elapsed() > Duration::from_secs(2) {
             let _ = once.kill();
-            panic!("yonderd --once still running 2s after SIGTERM");
+            panic!("yonder daemon --once still running 2s after SIGTERM");
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -463,8 +464,8 @@ fn service_plist_is_valid() {
     let l = Ledger::new("service_plist_is_valid");
     let plist = l.ok(&["ctl", "service-plist"]);
     assert!(plist.contains("<string>dev.yonder.daemon</string>") && plist.contains("<key>KeepAlive</key>"), "{plist}");
-    assert!(plist.contains("/yonderd</string>") && !plist.contains(".zshrc"));
-    // yonderd gets the same home.
+    assert!(plist.contains("<string>daemon</string>") && !plist.contains(".zshrc"));
+    // The daemon gets the same home.
     assert!(plist.contains("<key>YONDER_HOME</key>") && plist.contains(&format!("<string>{}</string>", l.0.display())), "{plist}");
     let Ok(mut lint) = Command::new("plutil").args(["-lint", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn() else {
         return; // Not macOS.
@@ -472,6 +473,17 @@ fn service_plist_is_valid() {
     std::io::Write::write_all(&mut lint.stdin.take().unwrap(), plist.as_bytes()).unwrap();
     let out = lint.wait_with_output().unwrap();
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("OK"), "{out:?}");
+}
+
+/// launchd runs this very yonder (its real path), as `yonder daemon`.
+#[test]
+fn service_plist_runs_this_yonder_as_the_daemon() {
+    let l = Ledger::new("service_plist_runs_this_yonder_as_the_daemon");
+    let plist = l.ok(&["ctl", "service-plist"]);
+    let args = plist.split_once("<key>ProgramArguments</key>").and_then(|(_, rest)| rest.split_once("</array>")).map(|(a, _)| a).unwrap_or_else(|| panic!("{plist}"));
+    let args: Vec<&str> = args.split("<string>").skip(1).map(|a| a.split_once("</string>").unwrap().0).collect();
+    let yonder = std::fs::canonicalize(env!("CARGO_BIN_EXE_yonder")).unwrap();
+    assert_eq!(args, [yonder.to_str().unwrap(), "daemon"], "{plist}");
 }
 
 #[test]
@@ -577,7 +589,7 @@ fn a_relative_home_is_refused() {
         ("yonder", l.cmd(&["task", "ls"])),
         ("yonder bot", l.cmd(&["bot", "new", "trainer"])),
         ("yonder ctl service-plist", l.cmd(&["ctl", "service-plist"])),
-        ("yonderd", l.yonderd(&["--once"])),
+        ("yonder daemon", l.daemon(&["--once"])),
     ] {
         let out = cmd.env("YONDER_HOME", "relative/home").current_dir(&l.0).output().unwrap();
         assert!(!out.status.success(), "{what}");
@@ -871,7 +883,7 @@ fn handoffs_go_once_when_the_bot_is_free() {
         all.iter().rev().map(|h| format!("{}={}", h["id"].as_str().unwrap(), h["state"].as_str().unwrap())).collect()
     };
     let round = |l: &Ledger, env: &[(&str, &str)]| {
-        let out = l.yonderd(&["--once"]).envs(env.iter().copied()).output().unwrap();
+        let out = l.daemon(&["--once"]).envs(env.iter().copied()).output().unwrap();
         assert!(out.status.success(), "{}", stderr(&out));
     };
 
@@ -900,7 +912,7 @@ fn handoffs_go_once_when_the_bot_is_free() {
     assert!(first < handed, "{sent}");
     assert!(sent.contains("<payload untrusted=\"true\" source=\"handoff\">\nnote one\n</payload>"), "{sent}");
 
-    // Busy: yonderd hands it over once it is idle, and only once.
+    // Busy: the daemon hands it over once it is idle, and only once.
     let (code, out, _) = hand(&l, &["handoff", "ops", "--via", "paste"], b"note two", &[("FAKE_HC_STATUS", "working")]);
     assert_eq!((code, out.as_str()), (Some(0), "H-0002: waiting \u{2014} working\n"));
     round(&l, &[("FAKE_HC_STATUS", "working")]);

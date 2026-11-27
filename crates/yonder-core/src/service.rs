@@ -1,9 +1,9 @@
-//! The launchd plist that keeps yonderd running: started at login, started
+//! The launchd plist that keeps `yonder daemon` running: started at login, started
 //! again if it dies, with an explicit short PATH and no shell profile.
 
 use std::path::{Path, PathBuf};
 
-/// The PATH yonderd gets: where hc is, then the system's.
+/// The PATH the daemon gets: where hc is, then the system's.
 const SYSTEM_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// `SYSTEM_PATH`, after the directory of `program` if it has one.
@@ -23,10 +23,11 @@ pub fn find_program(program: &Path) -> Option<PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(program)).find(|p| p.is_file())
 }
 
-/// The plist of `label`, running `program` with exactly `env`; its own
-/// output goes to `log`.
-pub fn plist(label: &str, program: &Path, env: &[(String, String)], log: &Path) -> String {
+/// The plist of `label`, running `program` with `args` and exactly `env`;
+/// its own output goes to `log`.
+pub fn plist(label: &str, program: &Path, args: &[&str], env: &[(String, String)], log: &Path) -> String {
     let string = |s: &str| format!("<string>{}</string>", xml(s));
+    let argv: Vec<String> = std::iter::once(string(&program.display().to_string())).chain(args.iter().map(|a| string(a))).collect();
     let env: String = env.iter().map(|(k, v)| format!("\t\t<key>{}</key>\n\t\t{}\n", xml(k), string(v))).collect();
     let log = string(&log.display().to_string());
     format!(
@@ -38,7 +39,7 @@ pub fn plist(label: &str, program: &Path, env: &[(String, String)], log: &Path) 
 	{label}
 	<key>ProgramArguments</key>
 	<array>
-		{program}
+		{argv}
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
@@ -59,7 +60,7 @@ pub fn plist(label: &str, program: &Path, env: &[(String, String)], log: &Path) 
 </plist>
 "#,
         label = string(label),
-        program = string(&program.display().to_string()),
+        argv = argv.join("\n\t\t"),
     )
 }
 
@@ -72,15 +73,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plists_run_yonderd_with_a_short_path() {
+    fn plists_run_the_daemon_with_a_short_path() {
         let env = [("PATH".into(), path_with(Some(Path::new("/tmp/example/bin/hc")))), ("HOME".into(), "/tmp/example".into())];
-        let p = plist("dev.yonder.daemon", Path::new("/tmp/example/bin/yonderd"), &env, Path::new("/tmp/example/s/logs/yonderd.out"));
+        let p = plist("dev.yonder.daemon", Path::new("/tmp/example/bin/yonder"), &["daemon"], &env, Path::new("/tmp/example/s/logs/yonderd.out"));
         assert!(p.contains("<key>Label</key>\n\t<string>dev.yonder.daemon</string>"), "{p}");
-        assert!(p.contains("<string>/tmp/example/bin/yonderd</string>"));
+        assert!(p.contains("<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/tmp/example/bin/yonder</string>\n\t\t<string>daemon</string>\n\t</array>"), "{p}");
         assert!(p.contains("<string>/tmp/example/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>"));
         assert!(p.contains("<key>KeepAlive</key>\n\t<true/>") && p.contains("<key>RunAtLoad</key>\n\t<true/>"));
         assert!(!p.contains("zsh") && !p.contains(".zshrc") && !p.contains("-lic"), "no login shell");
-        let odd = plist("a&b", Path::new("/x/<y>"), &[], Path::new("/l"));
+        let odd = plist("a&b", Path::new("/x/<y>"), &[], &[], Path::new("/l"));
         assert!(odd.contains("<string>a&amp;b</string>") && odd.contains("<string>/x/&lt;y&gt;</string>"));
     }
 

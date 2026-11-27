@@ -1,6 +1,6 @@
 //! `yonder`: a task list and reminders, kept in the ledger in Yonder's
 //! home `$YONDER_HOME` (default `~/.yonder`), the bots defined there, and
-//! a look at yonderd, which fires the reminders. On failure it
+//! `yonder daemon`, which fires the reminders. On failure it
 //! exits non-zero with one line on stderr: a stable code, what went wrong
 //! and what to do next, such as `check_failed: exit:3; ...`.
 
@@ -21,7 +21,9 @@ use yonder_model::{BotDef, BotKind, Reminder, Task, TaskState};
 
 /// What agents are told about Yonder: `yonder manual`, and the end of the
 /// AGENTS.md that `yonder bot sync` pushes.
-const MANUAL: &str = include_str!("../manual.md");
+const MANUAL: &str = include_str!("../../manual.md");
+
+mod daemon_cmd;
 
 /// hc calls from `yonder` are never stopped early, only timed out.
 static NEVER: AtomicBool = AtomicBool::new(false);
@@ -45,9 +47,22 @@ enum Cmd {
     /// Reminders: once, repeating, or watching a command's output.
     #[command(subcommand)]
     Remind(RemindCmd),
-    /// yonderd, which fires the reminders.
+    /// The daemon's state, and a launchd plist that runs it.
     #[command(subcommand)]
     Ctl(CtlCmd),
+    /// Run in the background: fire reminders, run checks, hand over handoffs.
+    ///
+    /// One per Yonder home; SIGTERM or SIGINT stop it within two seconds.
+    /// Logs to logs/yonderd.log in Yonder's home; launchd runs it (see ctl
+    /// service-plist).
+    Daemon {
+        /// One round, then exit.
+        #[arg(long)]
+        once: bool,
+        /// The round's time instead of now: YYYY-MM-DDTHH:MM:SSZ.
+        #[arg(long, value_name = "UTC", requires = "once")]
+        now: Option<String>,
+    },
     /// Bots, as defined in bots/ in Yonder's home.
     #[command(subcommand)]
     Bot(BotCmd),
@@ -56,7 +71,7 @@ enum Cmd {
     /// Hand a bot what a conversation elsewhere knows (read from stdin),
     /// for it to merge into its MEMORY.md; delivered once, when it is free.
     Handoff(HandoffArgs),
-    /// The end of yonderd's log and the bots' log (logs/ in Yonder's home).
+    /// The end of the daemon's log and the bots' log (logs/ in Yonder's home).
     Log {
         /// Only lines naming this bot, and the end of its live terminal.
         #[arg(long)]
@@ -211,12 +226,12 @@ enum EnvCmd {
 
 #[derive(Subcommand)]
 enum CtlCmd {
-    /// Whether yonderd runs, its last round, and what waits to be delivered.
+    /// Whether the daemon runs, its last round, and what waits to be delivered.
     Status {
         #[arg(long)]
         json: bool,
     },
-    /// Print a launchd plist that runs yonderd; installing it is up to you.
+    /// Print a launchd plist that runs `yonder daemon`; installing it is up to you.
     ServicePlist,
 }
 
@@ -383,6 +398,7 @@ fn one_line(text: &str) -> String {
 fn run(cmd: Cmd) -> Result<(), Fail> {
     let cmd = match cmd {
         Cmd::Ctl(CtlCmd::ServicePlist) => return service_plist(),
+        Cmd::Daemon { once, now } => return daemon_cmd::run(once, now),
         Cmd::Bot(cmd) => return bot_cmd(cmd),
         Cmd::Log { bot, lines } => return show_log(bot, lines),
         Cmd::Handoff(args) => return handoff_cmd(args),
@@ -413,7 +429,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Task(TaskCmd::Cancel { id }) => print_task(&store.close_task(&id, TaskState::Cancelled, now)?),
         Cmd::Remind(RemindCmd::Set(args)) => set_reminder(&mut store, args, now)?,
         Cmd::Ctl(CtlCmd::Status { json }) => status(&store, json)?,
-        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Bot(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Handoff(_) => unreachable!("handled before the ledger opens"),
+        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Handoff(_) => unreachable!("handled before the ledger opens"),
         Cmd::Remind(RemindCmd::Ls { all, json }) => {
             let reminders = store.reminders(all)?;
             if json {
@@ -534,8 +550,8 @@ fn status(store: &Store, json: bool) -> Result<(), Fail> {
         return Ok(());
     }
     match pid {
-        Some(pid) => println!("yonderd: running, pid {pid}"),
-        None => println!("yonderd: not running"),
+        Some(pid) => println!("daemon: running, pid {pid}"),
+        None => println!("daemon: not running"),
     }
     match &last {
         Some(t) => println!("last round: {} local ({t})", local(t)),
@@ -549,11 +565,11 @@ fn status(store: &Store, json: bool) -> Result<(), Fail> {
 fn service_plist() -> Result<(), Fail> {
     let config = Config::load_default().map_err(|e| Fail { code: "config", msg: e.to_string(), hint: "fix the config file" })?;
     let dir = store::home_dir()?;
-    let exe = std::env::current_exe().and_then(|p| p.canonicalize());
-    let program = exe.map(|p| p.with_file_name("yonderd")).map_err(|e| Fail {
+    // This very yonder, as `yonder daemon`.
+    let program = std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| Fail {
         code: "no_program",
         msg: format!("where yonder runs from: {e}"),
-        hint: "run yonder from where yonderd sits beside it",
+        hint: "run yonder from a file that is still there",
     })?;
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     let hc = Hc::bin(&config.hc.bin, &home);
@@ -565,7 +581,7 @@ fn service_plist() -> Result<(), Fail> {
         }
     }
     let log = dir.join("logs/yonderd.out");
-    print!("{}", service::plist(&config.service.label, &program, &env, &log));
+    print!("{}", service::plist(&config.service.label, &program, &["daemon"], &env, &log));
     Ok(())
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "yonder-cli"
-description = "The yonder command (a task list and reminders in Yonder's ledger) and yonderd, which fires the reminders"
+description = "The yonder command: a task list and reminders in Yonder's ledger, its bots, and yonder daemon, which fires the reminders"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
@@ -8,11 +8,7 @@ version.workspace = true
 
 [[bin]]
 name = "yonder"
-path = "src/bin/yonder.rs"
-
-[[bin]]
-name = "yonderd"
-path = "src/bin/yonderd.rs"
+path = "src/bin/yonder/main.rs"
 
 [dependencies]
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }

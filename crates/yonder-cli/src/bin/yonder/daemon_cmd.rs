@@ -1,19 +1,18 @@
-//! `yonderd`: fires reminders when they are due. Every `daemon.tick_secs`
-//! it sends what is due to the lead agent's terminal (`hc send`) and shows
-//! a notification here; it runs reminder checks and tells what changed.
+//! `yonder daemon` (once a binary of its own, yonderd): fires reminders
+//! when they are due. Every `daemon.tick_secs` it sends what is due to the
+//! lead agent's terminal (`hc send`) and shows a notification here; it runs reminder checks and tells what changed.
 //! One per Yonder home; SIGTERM or SIGINT stop it within two seconds.
-//! Logs to `logs/yonderd.log` in Yonder's home.
+//! Logs to `logs/yonderd.log` in Yonder's home (the names of its files
+//! are yonderd's still, so a home it ran in keeps working).
 
 use std::cell::RefCell;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
-use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use clap::Parser;
 use yonder_core::config::Config;
 use yonder_core::daemon::{Daemon, InstanceLock, LocalNotifier, running_pid};
 use yonder_core::handoff;
@@ -26,43 +25,19 @@ const MAX_LOG: u64 = 10 << 20;
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
-#[derive(Parser)]
-#[command(name = "yonderd", version, about = "Fires Yonder's reminders when they are due")]
-struct Cli {
-    /// One round, then exit.
-    #[arg(long)]
-    once: bool,
-    /// The round's time instead of now: YYYY-MM-DDTHH:MM:SSZ.
-    #[arg(long, value_name = "UTC", requires = "once")]
-    now: Option<String>,
+/// `yonder daemon [--once [--now <UTC>]]`.
+pub fn run(once: bool, now: Option<String>) -> Result<(), super::Fail> {
+    rounds(Cli { once, now }).map_err(|(code, msg, hint)| super::Fail { code, msg, hint })
 }
 
-fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
-        Ok(cli) => cli,
-        Err(e) if !e.use_stderr() => {
-            let _ = e.print();
-            return ExitCode::SUCCESS;
-        }
-        Err(e) => {
-            let text = e.render().to_string();
-            let line = text.lines().next().unwrap_or("").trim_start_matches("error: ").to_string();
-            eprintln!("usage: {line}; see yonderd --help");
-            return ExitCode::from(2);
-        }
-    };
-    match run(cli) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err((code, msg, hint)) => {
-            eprintln!("{code}: {msg}; {hint}");
-            ExitCode::FAILURE
-        }
-    }
+struct Cli {
+    once: bool,
+    now: Option<String>,
 }
 
 type Fail = (&'static str, String, &'static str);
 
-fn run(cli: Cli) -> Result<(), Fail> {
+fn rounds(cli: Cli) -> Result<(), Fail> {
     let now = match &cli.now {
         None => None,
         Some(s) => Some(when::parse_utc(s).ok_or(("bad_time", format!("{s:?} is not a UTC time"), "use YYYY-MM-DDTHH:MM:SSZ"))?),
@@ -77,7 +52,7 @@ fn run(cli: Cli) -> Result<(), Fail> {
     let io_err = |what: &str, e: std::io::Error| ("home", format!("{what}: {e}"), "check the permissions of Yonder's home");
     let Some(_lock) = InstanceLock::acquire(&dir).map_err(|e| io_err("the lock", e))? else {
         let pid = running_pid(&dir).ok().flatten().map_or("another".into(), |p| format!("pid {p}"));
-        return Err(("already_running", format!("yonderd {pid} uses {}", dir.display()), "stop it first, or use another YONDER_HOME"));
+        return Err(("already_running", format!("yonder daemon {pid} uses {}", dir.display()), "stop it first, or use another YONDER_HOME"));
     };
     let log = Rc::new(RefCell::new(Log::open(dir.join("logs"), cli.once).map_err(|e| io_err("the log", e))?));
     for sig in [libc::SIGTERM, libc::SIGINT] {
