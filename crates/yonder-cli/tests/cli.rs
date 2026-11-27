@@ -44,6 +44,11 @@ impl Ledger {
             // developer's own, with whatever its startup files do.
             .env("SHELL", "/bin/sh")
             .env("FAKE_HC_LEAD", "t9");
+        // The fake hc's switches only as a test sets them, not as the shell
+        // running the tests left them.
+        for switch in ["FAKE_HC_SEND_ERROR", "FAKE_HC_FILE_ERROR", "FAKE_HC_STATUS", "FAKE_HC_SCREEN", "FAKE_HC_RUN_EXEC", "FAKE_HC_EXEC_CODE", "FAKE_HC_EXEC_REMOTE"] {
+            cmd.env_remove(switch);
+        }
         cmd
     }
 
