@@ -663,6 +663,7 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
                     ("args", format!("{:?}", d.args)),
                     ("memory_id", d.memory_id.clone().unwrap_or_else(none)),
                     ("env", format!("{:?}", d.env)),
+                    ("labels", if b.labels.is_empty() { none() } else { b.labels.join(", ") }),
                 ] {
                     println!("  {key:<12} {value}");
                 }
@@ -708,7 +709,7 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
             let def = valid(&b)?;
             let template = template_of(&b)?;
             let store = Store::open(&home)?;
-            let with = StartWith { task: task.as_deref(), cwd: cwd.as_deref(), ..start_with(&home)? };
+            let with = StartWith { task: task.as_deref(), cwd: cwd.as_deref(), ..start_with(&home, &b)? };
             let started = botrun::start(&store, &hc_bots()?, def, &template, &with).map_err(bot_fail)?;
             print_started(&name, &started);
         }
@@ -733,7 +734,7 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
             let def = valid(&b)?;
             let template = template_of(&b)?;
             let store = Store::open(&home)?;
-            let started = botrun::resume(&store, &hc_bots()?, def, &template, &start_with(&home)?).map_err(bot_fail)?;
+            let started = botrun::resume(&store, &hc_bots()?, def, &template, &start_with(&home, &b)?).map_err(bot_fail)?;
             print_started(&name, &started);
         }
         BotCmd::Reset { name, yes } => {
@@ -749,7 +750,7 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
             let template = template_of(&b)?;
             let memory = botrun::memory_of(&b.dir).map_err(bot_fail)?;
             let store = Store::open(&home)?;
-            let (ended, started) = botrun::reset(&store, &hc_bots()?, def, &template, memory.as_deref(), &start_with(&home)?).map_err(bot_fail)?;
+            let (ended, started) = botrun::reset(&store, &hc_bots()?, def, &template, memory.as_deref(), &start_with(&home, &b)?).map_err(bot_fail)?;
             if !ended.is_empty() {
                 println!("{name}: ended {} (kept for hc read)", ended.join(", "));
             }
@@ -819,8 +820,8 @@ fn template_of(b: &Bot) -> Result<String, Fail> {
     Ok(text.unwrap_or_default())
 }
 
-/// What starting a bot needs from here: no task, no `--cwd`.
-fn start_with(home: &std::path::Path) -> Result<StartWith<'static>, Fail> {
+/// What starting bot `b` needs from here: its labels; no task, no `--cwd`.
+fn start_with(home: &std::path::Path, b: &Bot) -> Result<StartWith<'static>, Fail> {
     let config = config()?;
     Ok(StartWith {
         task: None,
@@ -836,6 +837,7 @@ fn start_with(home: &std::path::Path) -> Result<StartWith<'static>, Fail> {
         here: std::env::current_dir().unwrap_or_default(),
         timeout: std::time::Duration::from_secs(config.bot.start_timeout_secs),
         poll: std::time::Duration::from_secs(1),
+        labels: b.labels.clone(),
     })
 }
 
@@ -1411,6 +1413,9 @@ fn bot_json(b: &Bot) -> serde_json::Value {
     };
     let files: serde_json::Map<_, _> = b.files.iter().map(|(f, p)| ((*f).to_owned(), p.display().to_string().into())).collect();
     let problems: Vec<_> = b.problems.iter().map(|p| serde_json::json!({ "level": p.level.as_str(), "message": p.message })).collect();
+    if b.def.is_some() {
+        v["labels"] = b.labels.clone().into();
+    }
     v["valid"] = b.def.is_some().into();
     v["dir"] = b.dir.display().to_string().into();
     v["files"] = files.into();

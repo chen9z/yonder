@@ -89,11 +89,13 @@ model       = ""                  # 可空
 args        = []                  # 可空
 memory_id   = "trainer"           # 可空，见「记忆」一节
 env         = ["EXAMPLE_API_KEY"] # 可空，只写变量名
+labels      = ["herdr.space=sp1", "where=homelab / ops"]  # 可空，终端的额外标签（B6）
 ```
 
 - `env` 的名字限 `^[A-Z_][A-Z0-9_]*$`，拒绝系统变量和 Yonder 自己的：`PATH HOME SHELL USER LOGNAME PWD TMPDIR TERM LANG TZ`，以及 `YONDER_`、`LC_`、`DYLD_`、`LD_` 开头的。同名写两次是警告。值只存在钥匙串里，起 bot 时注入（见 2.7）；不进 `bot.toml`、不进提示词、不进日志。
+- `labels`（B6）：字符串数组，每项 `key=value`，在第一个 `=` 处分开（value 里可以再有 `=`）。`bot start` / `resume` / `reset` 起终端时先 `--label yonder.bot=<名字>`，再按这里的顺序每项一个 `--label <key=value>`，本机和远端一样（见 2.7 第 4 步）；没写时 hc 参数和以前逐字相同。规则，违反的都是 error：没有 `=`、key 或 value 为空；key 不符合 `^[a-z0-9][a-z0-9._-]{0,63}$`；key 以 `yonder.` 开头（Yonder 自己用）；value 有控制字符（换行、制表也算）或超过 256 字节（空格和 `/` 可以）；同一个 key 写两次；超过 16 项；不是字符串数组。error 都以 `labels` 开头，写出出错的那一项（按转义显示，换行写成 `\n`），如 `labels "a=line\nbreak": the value has a control character`；超过 16 项写 `labels has 17 items, more than 16`。`bot show` 多一行 `labels`（`k=v, k=v`，没有时 `-`），`--json` 的 `labels` 是字符串数组（定义 invalid 时没有这个字段）。标签存在 `yonder-core` 的 `bot::Bot::labels`，不在 `yonder-model` 的 `BotDef` 里（B6 不改 `yonder-model`），所以 `bot ls --json` 也带 `labels`，`BotDef` 的序列化不变。
 - 未知字段：`bot check` 报警告，不失败（以后加字段时旧版本还能读）。
-- 校验（`crates/yonder-core/src/bot.rs`）：error 是 toml 语法错（带行号）、没有 `bot.toml`、必填字段缺了或为空、字段类型不对、名字格式不对、`name` 和目录名不一致、`kind` 不是 `persistent` / `oneoff`、persistent 没有 `cwd`、`env` 名字不合法；有 error 的定义算 `invalid`，不能用。warning 是未知字段、`env` 重复、`description` 还是 `bot new` 写的占位（`TODO: ` 开头）。
+- 校验（`crates/yonder-core/src/bot.rs`）：error 是 toml 语法错（带行号）、没有 `bot.toml`、必填字段缺了或为空、字段类型不对、名字格式不对、`name` 和目录名不一致、`kind` 不是 `persistent` / `oneoff`、persistent 没有 `cwd`、`env` 名字不合法、`labels` 不合法；有 error 的定义算 `invalid`，不能用。warning 是未知字段、`env` 重复、`description` 还是 `bot new` 写的占位（`TODO: ` 开头）。
 - 读定义永远不会整体失败：一个坏定义只让它自己 `invalid`，不挡别的。`bots/` 下不是目录的、`.` 开头的都不算 bot。
 - bot 目录和 `bot.toml` 不能是符号链接：是的话（或 `bot.toml` 不是普通文件）这个 bot 标 `invalid` 并写明原因，不读链接指向的东西，`bot ls` 照样列出它、不挡别的。`bots/` 本身是符号链接时 `bot ls/show/check/new` 都报 `symlink`。`bot new` 的三个文件都是排他创建，那里已经有东西（文件或链接）就报错，不覆盖。
 - `cwd` 必须是绝对路径或以 `~/` 开头，否则是 error（`~` 本身、`~user/...`、`work/x` 都不行）。
@@ -139,7 +141,7 @@ starting、ready --bot pause / bot reset 杀掉终端--> gone（reason：paused�
 1. 定义要合法。暂停着的报 `bot_paused`（`<名字> is paused; yonder bot resume <名字> starts it`），退出 1，什么 hc 调用都不做（B3b）。oneoff 必须给 `--cwd` 和 `--task`，persistent 不接受 `--cwd`（用 `bot.toml` 的 `cwd`），否则 `bad_input`。远端 bot 有 `env` 就报 `env_remote_unsupported`，不起。
 2. 启动检查（同 `bot check --live`）有 error 就报 `start_check`，不起。
 3. 先按 hc 的实际情况推进旧记录；`hc ls --json --label yonder.bot=<名字>` 有活着的终端，或记录还是 `starting` / `ready`，报 `already_running`，不起。hc 的 `--name` 在活着的终端里唯一，两个 start 同时跑时第二个的 `hc run` 会失败。
-4. `hc run --bg --json --name <名字> --label yonder.bot=<名字> --outlive-parent --keep [--on <machine>] --cwd <cwd> -- <argv>`，记 `starting`。cwd：本机是绝对路径（`~/` 按 `$HOME` 展开，oneoff 的相对 `--cwd` 从当前目录算）；远端去掉 `~/` 传相对路径（hc 带 `--on` 时从那台机器的家目录算起，实测过；hc 不展开 `~`，目录不存在时 `hc run` 直接报 `spawn_failed`），绝对路径原样传，其他相对写法报 `bad_input`。
+4. `hc run --bg --json --name <名字> --label yonder.bot=<名字> [--label <bot.toml 的 labels 各一个>] --outlive-parent --keep [--on <machine>] --cwd <cwd> -- <argv>`，记 `starting`。cwd：本机是绝对路径（`~/` 按 `$HOME` 展开，oneoff 的相对 `--cwd` 从当前目录算）；远端去掉 `~/` 传相对路径（hc 带 `--on` 时从那台机器的家目录算起，实测过；hc 不展开 `~`，目录不存在时 `hc run` 直接报 `spawn_failed`），绝对路径原样传，其他相对写法报 `bad_input`。
 5. argv：
    - harness 一律经目标机器的登录 shell 起（B3a.1）：`/bin/sh -c 'exec "${SHELL:-/bin/sh}" -lic '\''exec "$@"'\'' yonder-bot "$@"' yonder-bot <harness> <会话参数> <model 参数> <args>`（`botrun::LOGIN_EXEC` / `login_exec`，两条路径共用）。原因：hc 终端和 `hc exec` 的环境来自 hc core，PATH 只有系统目录，找不到 nvm、`~/.local/bin` 这类用户装的 harness（B3a 时真实冒烟起 `pi` 报 `env: pi: No such file or directory`，退出 127）；登录交互 shell 会读用户的 profile 和 rc。`$SHELL` 是终端那边的（远端就是远端的），没有就 `/bin/sh`；`-l -i` 都带。脚本对所有 bot 都一样，harness 和每个参数都是独立的 argv，不拼进脚本。`$SHELL` 是 fish 这类不接受 `-c '...' 名字 参数` 写法的 shell 时不能用。登录 shell 的 rc 里有什么（启动 tmux、打印东西、改环境）都会跟着发生。
    - `env` 为空：`env [NMEM_AGENT_ID=<memory_id>] <上面的包装> <harness> …`，本机远端一样。
@@ -267,7 +269,7 @@ A handoff for you: read it all, merge what will matter later into MEMORY.md (do 
 | `yonder ctl service-plist` | 已实现 | 打印跑后台进程的 launchd plist：`ProgramArguments` 是 `[<这个 yonder 的绝对路径>, "daemon"]`（`KeepAlive`，固定短 PATH，不读 shell 配置）；安装由用户自己做 |
 | `yonder bot new` | 已实现 | `--kind persistent` 或 `oneoff`（默认 persistent）、`--harness`；生成 bot 目录、带注释的 `bot.toml`、空的 `template.md` 和 `AGENTS.md`；已存在报 `bot_exists`，名字不合法报 `bad_name` |
 | `yonder bot ls` | 已实现 | 每个 bot 一行：名字、kind、machine、harness、有哪些文件；坏定义也列出来，标 `invalid` 和第一个 error；`--json` |
-| `yonder bot show` | 已实现 | 完整字段、目录、文件路径和问题；`--json` 时字段在顶层，另有 `valid`、`dir`、`files`、`problems`；没有这个 bot 报 `not_found` |
+| `yonder bot show` | 已实现 | 完整字段（含 `labels`，B6）、目录、文件路径和问题；`--json` 时字段在顶层，另有 `labels`（定义合法时）、`valid`、`dir`、`files`、`problems`；没有这个 bot 报 `not_found` |
 | `yonder bot check` | 已实现 | 校验一个或全部定义，逐条一行 `error: <名字>: …` / `warning: <名字>: …`；有 error 退出 1。`--live`（B3a）再查机器连得上、cwd 在、harness 找得到，见 2.7 |
 | `yonder bot sync` | 已实现 | `[<名字>...] [--force] [--dry-run]`：把 `AGENTS.md`（末尾拼上 `yonder manual`）推到 bot 工作目录，被别人改过的不覆盖（`drifted`，`--force` 照写）；把 `MEMORY.md` 拉回 bot 定义目录。每个 bot 一行，有 drifted / failed / 不合法时 `sync_incomplete` 退出 1。规则见 2.6 |
 | `yonder manual` | 已实现 | 给 agent 看的 Yonder 用法（英文）：信封和 untrusted payload、`task` 和 `remind` 的例子、记忆和台账怎么分。唯一来源是 `crates/yonder-cli/src/manual.md`（编进二进制），`bot sync` 拼进 `AGENTS.md` 用的就是它 |
@@ -425,6 +427,7 @@ scripts/check.sh    # clippy 和全部测试
 | B5 | `yonder handoff`、`handoff ls`、`handoff prompt`、yonderd 投交接（迁移第 6 步） | 已完成 |
 | B4 | App 里的 bot 页（列表、状态、启动、叫停、暂停、恢复）；交接卡在 `sending` 超过 10 分钟记 `lost`（迁移第 7 步） | 已完成 |
 | Y1 | `yonderd` 并进 `yonder`，成为 `yonder daemon`；plist 跑 `[yonder, daemon]`；`ctl status` 写 `daemon:`；锁和日志文件名不变 | 已完成 |
+| B6 | `bot.toml` 的 `labels`：起终端时一并打上（本机和远端），`bot show` 显示，`bot new` 给注释示例 | 已完成（B6 done） |
 
 之后暂停：台账页、桌面管理页、IM。
 
@@ -470,6 +473,7 @@ scripts/check.sh    # clippy 和全部测试
 - `yonder daemon`（Y1）：原 yonderd 的测试全部改成起 `yonder daemon`，断言没放松（`ctl status` 的 `yonderd:` 改成 `daemon:`，`already_running` 还要带 `yonder daemon pid`）；plist 的 `ProgramArguments` 正好是这个 yonder 的真实路径加 `daemon`：`service_plist_runs_this_yonder_as_the_daemon`，`service::tests::plists_run_the_daemon_with_a_short_path`。
 - 新台账被两个进程同时打开（Y1 打回时查到）：`yonderd_runs_alone_and_stops_on_sigterm` 在 Y1 的 `d88e537` 上单独跑 10 次失败 9 次（`ctl status` 报 `database is locked`，或者后台进程自己在 `Store::open` 报同样的错、退出 1，测试就等成 `the daemon never started`），在 base `8ee1a87` 上 10 次 0 次。原因不在后台进程，在 `Store::open`：新建的库是回滚日志模式，`PRAGMA journal_mode = WAL` 要拿排他锁，两个连接都拿着共享锁时 SQLite 为了避免死锁直接返回 BUSY，不走 `busy_timeout`。base 上也有这个竞争，只是 yonderd 和 yonder 是两个二进制、启动快慢不一样，很少撞上；合成一个二进制后两边几乎同时起，就经常撞。修法：只对这一步，BUSY 时每 5 毫秒再试，最多到打开的等待时限（`OPEN_WAIT` 5 秒，和 `busy_timeout` 同一个值，没加大）；WAL 一旦被谁设上就是持久的，后面的连接不再要排他锁。`store::tests::a_new_ledger_opened_at_once_opens_for_all`（4 个线程同时打开同一个新台账，40 轮；修之前第 0 轮就失败，失败的步骤经临时打点确认是 WAL 那一步）；修之后 `yonderd_runs_alone_and_stops_on_sigterm` 单独连跑 20 次 0 失败，手工脚本（新 home 里起 `yonder daemon`、同时死循环 `ctl status`）20 轮 0 失败、后台进程没有一次起不来。
 - 输出被截断：`output_cut_short_is_quiet`（输出超过管道容量、读端先关）；不改时它报 `failed printing to stdout: Broken pipe`。
+- bot 的 `labels`（B6）：顺序保留、value 里的 `=` 和空格 `/`、16 项和 64 字符 key 和 256 字节 value 的上限可以：`bot::tests::labels_are_kept_in_order`；没有 `=`、空 key、空 value、大写和 `.` 开头和带空格的 key、`yonder.` 开头、value 有换行和制表、重复 key、17 项、不是数组、数组里有非字符串、257 字节、65 字符 key 都是 error：`bot::tests::wrong_labels_are_errors`；`bot start`、`resume`、`reset` 的 run 参数依次带 `yonder.bot=` 和各个标签、`bot show` 和 `--json`、去掉后 `-` 和空数组：`bots_carry_their_labels_to_their_terminals`；`check` 的 error 原文、`start` 报 `bot_invalid` 不调 `hc run`：`wrong_labels_keep_a_bot_from_starting`；远端 bot 也带：`bots_elsewhere_carry_their_labels_too`。都用假 hc。
 - Android 没坏：D1 验收第 6 条（`app/apk.sh --debug` 退出 0）和 `app/tests/app.rs` 的 headless 测试。
 
 ### 9.2 待验证

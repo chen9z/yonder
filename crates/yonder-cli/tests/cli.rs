@@ -1001,6 +1001,85 @@ fn the_app_reads_what_bot_ls_and_status_print() {
     assert_eq!((trainer.state.as_str(), trainer.machine.as_str()), ("paused", "gpu-box"));
 }
 
+/// A bot's own labels go on its terminal after `yonder.bot=<name>`, in
+/// bot.toml's order, whenever yonder starts one: start, resume, reset.
+#[test]
+fn bots_carry_their_labels_to_their_terminals() {
+    let l = Ledger::new("bots_carry_their_labels_to_their_terminals");
+    let work = l.0.join("ops-work");
+    std::fs::create_dir(&work).unwrap();
+    let ops = format!(
+        "name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\nargs = [\"-c\", \"sleep 1\"]\nlabels = [\"herdr.space=sp1\", \"where=homelab / ops\"]\n",
+        work.display()
+    );
+    bot(&l, "ops", &ops, None);
+    let run = format!(
+        ">>> run --bg --json --name ops --label yonder.bot=ops --label herdr.space=sp1 --label where=homelab / ops --outlive-parent --keep --cwd {} -- env /bin/sh -c {} yonder-bot /bin/sh -c sleep 1",
+        work.display(),
+        yonder_core::botrun::LOGIN_EXEC
+    );
+    let (code, out, err) = with_env(&l, &["bot", "start", "ops"], &[]);
+    assert_eq!((code, out.as_str()), (Some(0), "ops: ready at t70\n"), "{err}");
+    assert_eq!(runs(&l), std::slice::from_ref(&run));
+    let show = l.ok(&["bot", "show", "ops"]);
+    assert!(show.contains("\n  labels       herdr.space=sp1, where=homelab / ops\n"), "{show}");
+    let json: serde_json::Value = serde_json::from_str(&l.ok(&["bot", "show", "ops", "--json"])).unwrap();
+    assert_eq!(json["labels"], serde_json::json!(["herdr.space=sp1", "where=homelab / ops"]));
+
+    l.ok(&["bot", "pause", "ops"]);
+    l.ok(&["bot", "resume", "ops"]);
+    l.ok(&["bot", "reset", "ops", "--yes"]);
+    let all = runs(&l);
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert!(all.iter().all(|r| *r == run), "{all:?}");
+
+    // None: as before, Yonder's own only.
+    std::fs::write(l.0.join("bots/ops/bot.toml"), ops.replace("labels = [\"herdr.space=sp1\", \"where=homelab / ops\"]\n", "")).unwrap();
+    assert!(l.ok(&["bot", "show", "ops"]).contains("\n  labels       -\n"));
+    let json: serde_json::Value = serde_json::from_str(&l.ok(&["bot", "show", "ops", "--json"])).unwrap();
+    assert_eq!(json["labels"], serde_json::json!([]));
+}
+
+/// A wrong label makes the bot invalid: check says which, start runs nothing.
+#[test]
+fn wrong_labels_keep_a_bot_from_starting() {
+    let l = Ledger::new("wrong_labels_keep_a_bot_from_starting");
+    let work = l.0.join("ops-work");
+    std::fs::create_dir(&work).unwrap();
+    let ops = format!("name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\n", work.display());
+    for (labels, said) in [
+        ("[\"herdr.space\"]", "error: ops: labels \"herdr.space\" has no =: write key=value\n"),
+        ("[\"yonder.bot=evil\"]", "error: ops: labels \"yonder.bot=evil\": keys starting yonder. are Yonder's own\n"),
+        ("[\"a=line\\nbreak\"]", "error: ops: labels \"a=line\\nbreak\": the value has a control character\n"),
+    ] {
+        bot(&l, "ops", &format!("{ops}labels = {labels}\n"), None);
+        let (code, out, _) = with_env(&l, &["bot", "check", "ops"], &[]);
+        assert_eq!((code, out.as_str()), (Some(1), said), "{labels}");
+        let (code, _, err) = with_env(&l, &["bot", "start", "ops"], &[]);
+        assert_eq!(code, Some(1), "{labels}");
+        assert!(err.starts_with("bot_invalid: "), "{labels}: {err}");
+        let json: serde_json::Value = serde_json::from_str(&l.ok(&["bot", "show", "ops", "--json"])).unwrap();
+        assert_eq!((json["valid"].as_bool(), json.get("labels")), (Some(false), None));
+    }
+    assert!(runs(&l).is_empty(), "{:?}", runs(&l));
+}
+
+/// A bot on another machine carries its labels there too.
+#[test]
+fn bots_elsewhere_carry_their_labels_too() {
+    let l = Ledger::new("bots_elsewhere_carry_their_labels_too");
+    let trainer = "name = \"trainer\"\ndescription = \"x\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\nlabels = [\"herdr.space=gpu\", \"where=gpu-box / trainer\"]\n";
+    bot(&l, "trainer", trainer, None);
+    assert_eq!(with_env(&l, &["bot", "start", "trainer"], &[]).1, "trainer: ready at gpu-box/t70\n");
+    assert_eq!(
+        runs(&l),
+        [format!(
+            ">>> run --bg --json --name trainer --label yonder.bot=trainer --label herdr.space=gpu --label where=gpu-box / trainer --outlive-parent --keep --on gpu-box --cwd bots/trainer -- env /bin/sh -c {} yonder-bot codex",
+            yonder_core::botrun::LOGIN_EXEC
+        )]
+    );
+}
+
 #[test]
 fn bots_elsewhere_resume_their_session() {
     let l = Ledger::new("bots_elsewhere_resume_their_session");

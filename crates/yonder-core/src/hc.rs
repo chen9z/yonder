@@ -327,11 +327,16 @@ impl HcBots {
         said(args[0], &self.bin, run, MAX_REPLY)
     }
 
-    /// Starts `argv` in a new terminal named `name`, carrying `label`, on
-    /// `machine` (None: here), in `cwd`; kept when its parent ends, and
-    /// its program replaced by a shell if lost. Its address.
-    pub fn run(&self, name: &str, label: &str, machine: Option<&str>, cwd: &str, argv: &[String]) -> Result<String, HcFail> {
-        let mut args = vec!["run", "--bg", "--json", "--name", name, "--label", label, "--outlive-parent", "--keep"];
+    /// Starts `argv` in a new terminal named `name`, carrying `labels` (in
+    /// order, a `--label` each), on `machine` (None: here), in `cwd`; kept
+    /// when its parent ends, and its program replaced by a shell if lost.
+    /// Its address.
+    pub fn run(&self, name: &str, labels: &[String], machine: Option<&str>, cwd: &str, argv: &[String]) -> Result<String, HcFail> {
+        let mut args = vec!["run", "--bg", "--json", "--name", name];
+        for label in labels {
+            args.extend(["--label", label.as_str()]);
+        }
+        args.extend(["--outlive-parent", "--keep"]);
         if let Some(machine) = machine {
             args.extend(["--on", machine]);
         }

@@ -14,7 +14,11 @@ use yonder_model::{BotDef, BotKind};
 pub const FILES: &[&str] = &["bot.toml", "template.md", "AGENTS.md", "MEMORY.md"];
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
-const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env"];
+const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels"];
+
+/// The most `labels` a bot may have, and the longest value of one.
+pub const MAX_LABELS: usize = 16;
+pub const MAX_LABEL_VALUE: usize = 256;
 
 /// Variables a bot's `env` may not name: the system's, and Yonder's own.
 const RESERVED_ENV: &[&str] = &["PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "TERM", "LANG", "TZ"];
@@ -53,6 +57,9 @@ pub struct Bot {
     pub dir: PathBuf,
     /// None when an error keeps it from being one.
     pub def: Option<BotDef>,
+    /// Its terminal's labels besides Yonder's own (`labels`, each
+    /// `key=value`, in bot.toml's order); none while any of them is wrong.
+    pub labels: Vec<String>,
     pub problems: Vec<Problem>,
     pub files: Vec<(&'static str, PathBuf)>,
 }
@@ -122,7 +129,7 @@ fn is_link(path: &Path) -> bool {
 /// not read: the bot is invalid.
 pub fn load(dir: &Path) -> Bot {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut bot = Bot { name, dir: dir.into(), def: None, problems: Vec::new(), files: Vec::new() };
+    let mut bot = Bot { name, dir: dir.into(), def: None, labels: Vec::new(), problems: Vec::new(), files: Vec::new() };
     if is_link(dir) {
         bot.problems.push(error("the bot's directory is a symbolic link; it is not read".into()));
         return bot;
@@ -136,7 +143,7 @@ pub fn load(dir: &Path) -> Bot {
         Ok(m) if m.file_type().is_symlink() => bot.problems.push(error("bot.toml is a symbolic link; it is not read".into())),
         Ok(m) if !m.file_type().is_file() => bot.problems.push(error("bot.toml is not a regular file; it is not read".into())),
         Ok(_) => match std::fs::read_to_string(&path) {
-            Ok(text) => (bot.def, bot.problems) = parse(&bot.name, &text),
+            Ok(text) => (bot.def, bot.labels, bot.problems) = read(&bot.name, &text),
             Err(e) => bot.problems.push(error(format!("reading bot.toml: {e}"))),
         },
     }
@@ -244,7 +251,9 @@ fn template(name: &str, kind: BotKind, harness: Option<&str>) -> String {
          # Its Nowledge identity (NMEM_AGENT_ID).\n\
          # memory_id = \"{name}\"\n\
          # Names only; the values are kept in the keychain.\n\
-         # env = [\"EXAMPLE_API_KEY\"]\n"
+         # env = [\"EXAMPLE_API_KEY\"]\n\
+         # More labels on its terminal, key=value (yonder.bot=<name> is always there).\n\
+         # labels = [\"herdr.space=...\"]\n"
     )
 }
 
@@ -271,9 +280,41 @@ fn warning(message: String) -> Problem {
     Problem { level: Level::Warning, message }
 }
 
+/// What is wrong with the label `item` (`key=value`) of `labels`, if anything.
+pub fn label_problem(item: &str) -> Option<String> {
+    let Some((key, value)) = item.split_once('=') else {
+        return Some(format!("labels {item:?} has no =: write key=value"));
+    };
+    let mut chars = key.chars();
+    let well_formed = chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && key.len() <= 64
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
+    if key.is_empty() {
+        Some(format!("labels {item:?} has no key before ="))
+    } else if !well_formed {
+        Some(format!("labels {item:?}: the key {key:?} is not ^[a-z0-9][a-z0-9._-]{{0,63}}$"))
+    } else if key.starts_with("yonder.") {
+        Some(format!("labels {item:?}: keys starting yonder. are Yonder's own"))
+    } else if value.is_empty() {
+        Some(format!("labels {item:?} has no value after ="))
+    } else if value.chars().any(char::is_control) {
+        Some(format!("labels {item:?}: the value has a control character"))
+    } else if value.len() > MAX_LABEL_VALUE {
+        Some(format!("labels {item:?}: the value is {} bytes, more than {MAX_LABEL_VALUE}", value.len()))
+    } else {
+        None
+    }
+}
+
 /// The definition in `text`, the `bot.toml` of the directory `dir_name`,
 /// if no error keeps it from being one; and every problem with it.
 pub fn parse(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Problem>) {
+    let (def, _, problems) = read(dir_name, text);
+    (def, problems)
+}
+
+/// `parse`, and the bot's `labels` (none while any of them is wrong).
+pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Problem>) {
     let mut problems = Vec::new();
     let table: toml::Table = match toml::from_str(text) {
         Ok(table) => table,
@@ -281,7 +322,7 @@ pub fn parse(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Problem>) {
             let line = e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1);
             let at = line.map_or(String::new(), |l| format!(" line {l}"));
             let said = e.message().lines().next().unwrap_or("not TOML").trim();
-            return (None, vec![error(format!("bot.toml{at}: {said}"))]);
+            return (None, Vec::new(), vec![error(format!("bot.toml{at}: {said}"))]);
         }
     };
     let mut string = |key: &str, required: bool| -> Option<String> {
@@ -324,6 +365,7 @@ pub fn parse(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Problem>) {
     };
     let args = strings("args");
     let env = strings("env");
+    let mut labels = strings("labels");
 
     if !valid_name(dir_name) {
         problems.push(error(format!("the directory {dir_name:?} is not a bot name: ^[a-z][a-z0-9-]{{0,31}}$")));
@@ -358,6 +400,21 @@ pub fn parse(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Problem>) {
             problems.push(warning(format!("env {var} is named twice")));
         }
     }
+    let before = problems.len();
+    if labels.len() > MAX_LABELS {
+        problems.push(error(format!("labels has {} items, more than {MAX_LABELS}", labels.len())));
+    }
+    for (i, item) in labels.iter().enumerate() {
+        let key = item.split_once('=').map(|(k, _)| k);
+        if let Some(p) = label_problem(item) {
+            problems.push(error(p));
+        } else if labels[..i].iter().any(|l| l.split_once('=').map(|(k, _)| k) == key) {
+            problems.push(error(format!("labels {item:?}: the key {} is there twice", key.unwrap_or_default())));
+        }
+    }
+    if problems.len() > before {
+        labels.clear();
+    }
     for key in table.keys().filter(|k| !KNOWN.contains(&k.as_str())) {
         problems.push(warning(format!("unknown field {key}, left alone")));
     }
@@ -377,7 +434,7 @@ pub fn parse(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Problem>) {
         }),
         _ => None,
     };
-    (def, problems)
+    (def, labels, problems)
 }
 
 #[cfg(test)]
@@ -440,6 +497,54 @@ mod tests {
         assert_eq!((def.is_some(), problems.len()), (true, 0));
         let (_, problems) = parse("ops", "name = 3\ndescription = \"\"\nkind = \"oneoff\"\nharness = \"pi\"\nargs = \"-x\"\n");
         assert_eq!(errors(&problems), ["name must be a string", "description is required, and empty", "args must be a list of strings"]);
+    }
+
+    #[test]
+    fn labels_are_kept_in_order() {
+        let text = format!("{TRAINER}labels = [\"herdr.space=sp1\", \"where=homelab / ops\", \"a.b_c-9=x=y\"]\n");
+        let (def, labels, problems) = read("trainer", &text);
+        assert_eq!((def.is_some(), problems), (true, vec![]));
+        assert_eq!(labels, ["herdr.space=sp1", "where=homelab / ops", "a.b_c-9=x=y"]);
+        let (def, labels, problems) = read("trainer", TRAINER);
+        assert_eq!((def.is_some(), labels.len(), problems.len()), (true, 0, 0));
+        // 16, a 64-character key and a 256-byte value are allowed.
+        let most: Vec<String> = (0..MAX_LABELS).map(|i| format!("\"k{i}=v\"")).collect();
+        let long = format!("\"{}={}\"", "k".repeat(64), "v".repeat(MAX_LABEL_VALUE));
+        for list in [most.join(", "), long] {
+            let (def, labels, problems) = read("trainer", &format!("{TRAINER}labels = [{list}]\n"));
+            assert!(def.is_some() && !labels.is_empty(), "{problems:?}");
+        }
+    }
+
+    #[test]
+    fn wrong_labels_are_errors() {
+        let many: Vec<String> = (0..=MAX_LABELS).map(|i| format!("\"k{i}=v\"")).collect();
+        let cases = [
+            ("[\"herdr.space\"]", "labels \"herdr.space\" has no ="),
+            ("[\"=x\"]", "labels \"=x\" has no key"),
+            ("[\"herdr.space=\"]", "labels \"herdr.space=\" has no value"),
+            ("[\"Herdr.space=x\"]", "labels \"Herdr.space=x\": the key \"Herdr.space\" is not"),
+            ("[\".x=1\"]", "the key \".x\" is not"),
+            ("[\"a b=1\"]", "the key \"a b\" is not"),
+            ("[\"yonder.bot=evil\"]", "labels \"yonder.bot=evil\": keys starting yonder. are Yonder's own"),
+            ("[\"a=line\\nbreak\"]", "labels \"a=line\\nbreak\": the value has a control character"),
+            ("[\"a=tab\\there\"]", "labels \"a=tab\\there\": the value has a control character"),
+            ("[\"a=1\", \"a=2\"]", "labels \"a=2\": the key a is there twice"),
+            (&format!("[{}]", many.join(", ")), "labels has 17 items, more than 16"),
+            ("\"herdr.space=sp1\"", "labels must be a list of strings"),
+            ("[\"a=1\", 2]", "labels must be a list of strings"),
+        ];
+        for (list, said) in cases {
+            let (def, labels, problems) = read("trainer", &format!("{TRAINER}labels = {list}\n"));
+            assert!(def.is_none() && labels.is_empty(), "{list}");
+            assert!(errors(&problems).iter().any(|e| e.contains(said)), "{list}: {said}: {problems:?}");
+        }
+        let long = format!("[\"k={}\"]", "v".repeat(MAX_LABEL_VALUE + 1));
+        let (def, _, problems) = read("trainer", &format!("{TRAINER}labels = {long}\n"));
+        assert!(def.is_none());
+        assert!(errors(&problems)[0].ends_with("the value is 257 bytes, more than 256"), "{problems:?}");
+        let key = format!("[\"{}=v\"]", "k".repeat(65));
+        assert!(read("trainer", &format!("{TRAINER}labels = {key}\n")).0.is_none());
     }
 
     #[test]

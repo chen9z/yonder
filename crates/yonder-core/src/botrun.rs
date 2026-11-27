@@ -359,6 +359,8 @@ pub struct StartWith<'a> {
     pub timeout: Duration,
     /// Between looks at a starting terminal.
     pub poll: Duration,
+    /// The bot's own labels (`bot::Bot::labels`), after `yonder.bot=<name>`.
+    pub labels: Vec<String>,
 }
 
 /// A bot that started: where, warnings to show, and what became of the
@@ -409,7 +411,8 @@ pub fn start(store: &Store, hc: &HcBots, def: &BotDef, template: &str, with: &St
     let (_, warnings) = harness_argv(def, session.as_deref());
     let argv = terminal_argv(def, session.as_deref(), &with.yonder, &with.home, with.service.as_deref());
     let machine = (def.machine != "local").then_some(def.machine.as_str());
-    let address = hc.run(name, &label(name), machine, cwd.as_deref().unwrap_or("."), &argv)?;
+    let labels: Vec<String> = std::iter::once(label(name)).chain(with.labels.iter().cloned()).collect();
+    let address = hc.run(name, &labels, machine, cwd.as_deref().unwrap_or("."), &argv)?;
     if !store.begin_run(name, &address, session.as_deref(), when::now())? {
         return Err(fail("already_running", format!("{name} was started by someone else just now; this one is at {address}")));
     }
