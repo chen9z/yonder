@@ -1365,3 +1365,61 @@ fn bots_have_no_reset_or_rm() {
     }
     assert!(b.ran().iter().all(|l| l.ends_with("--json")), "{:?}", b.ran());
 }
+
+/// The desktop app on a Mac (in Chinese, chosen: the system's language
+/// is that of the Mac running the test, see `i18n`'s own test):
+/// straight into "This Mac", no SSH form; no hc yet is said in Chinese;
+/// hc there (a fake that runs the test core's own `connect`, an isolated
+/// session), it connects; its `hc connect` killed, a new one connects;
+/// other computers are added from Settings.
+#[test]
+fn a_mac_opens_on_itself_without_ssh_and_reconnects() {
+    use nsh_core::platform::{Locale, Os};
+    use std::os::unix::fs::PermissionsExt;
+    let session = Session::new();
+    let dir = session.root.join("fake");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = |name: &str, body: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    // A login shell that knows no hc, and none in the places yet.
+    let shell = script("shell", "exit 1\n");
+    herdc_app::look_for_hc_in_tests(shell, vec![dir.join("hc")]);
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.environment.os = Os::MacOs;
+    config.environment.locale = Locale::parse("zh-Hans-CN").unwrap();
+    let storage = MemoryStorage::new(vec![("prefs".to_owned(), r#"{"language":"Chinese"}"#.to_owned())]);
+    config.storage = Some(storage.clone());
+    let mut app = Headless::start(config).unwrap();
+    let says = |s: &nsh_testing::Screen, words: &str| s.texts().concat().contains(words);
+    app.wait_until("no hc, said in Chinese", SLOW, |s| says(s, "这台 Mac 上没有找到 hc")).unwrap();
+    assert_eq!(app.screen().count("id:password"), Ok(0), "no SSH form");
+
+    let pids = dir.join("pids");
+    let started = || std::fs::read_to_string(&pids).unwrap_or_default().lines().filter_map(|l| l.parse::<i32>().ok()).collect::<Vec<_>>();
+    script("hc", &format!("echo $$ >> '{}'\nexec env {} '{}' \"$@\"\n", pids.display(), session.env_line(), session.bin.display()));
+    app.wait_until("This Mac connected", SLOW, |s| started().len() == 1 && !says(s, "没有找到 hc") && !says(s, "正在连接")).unwrap();
+    app.press("label:空间").unwrap();
+    app.wait_for_within("text:还没有空间", SLOW).unwrap();
+
+    // Its hc connect killed: the line goes, and a new one is started.
+    let first = started()[0];
+    let alive = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
+    assert!(alive(first));
+    unsafe { libc::kill(first, libc::SIGTERM) };
+    app.wait_until("a new hc connect, connected", Duration::from_secs(15), |s| started().len() == 2 && !says(s, "正在重连") && !says(s, "正在连接")).unwrap();
+    assert!(alive(started()[1]));
+
+    // Settings: no connection to edit; another computer is added over SSH.
+    app.press("label:设置").unwrap();
+    app.wait_for_within("label:添加电脑", SLOW).unwrap();
+    assert_eq!(app.screen().count("label:编辑连接"), Ok(0));
+    app.press("label:添加电脑").unwrap();
+    app.wait_for_within("id:password", SLOW).unwrap();
+    // No SSH key was made or kept for this Mac.
+    let keys: Vec<String> = storage.entries().into_keys().collect();
+    assert!(keys.iter().all(|k| !k.starts_with("phone.")), "{keys:?}");
+}

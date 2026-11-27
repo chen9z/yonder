@@ -397,7 +397,18 @@ scripts/check.sh    # clippy 和全部测试
 - Android 不加 Java（打包出来的 APK 不能带自定义 Java）。
 - 桌面交互（已实现）：菜单栏「设置 ⌘,」（连着电脑时可用）、「关闭 ⌘W」、「退出 ⌘Q」，编辑和窗口菜单；Agents 行右键弹出「置顶 / 停止」，停止仍要确认。
 - 桌面没做：行尾悬停图标、⌘K、⌘1..9、⌘+ / ⌘−、关窗后留在 Dock。NSH 0.4 的 macOS 后端没有托盘、系统通知、登录自启、防睡眠，默认 runner 也不暴露关窗不退出。
-- 桌面连电脑和手机一样走 SSH 到 herdr-core，不做本机免 SSH 直连。
+- 桌面版连本机不走 SSH，见下面的「D2a」；别的电脑仍和手机一样走 SSH。
+
+**D2a：桌面版本机直连**（已实现，`crates/herdc-ssh/src/local.rs`、`app/src/link.rs`）：
+
+- 「这台 Mac」是桌面版内置的电脑（`Computer::local`，id `this-mac`，名字跟着界面语言）。连它是在本机起 `hc connect` 子进程，把它的 stdout / stdin 交给和 SSH 同一个 `Client::handshake`（`herdc_ssh::local::connect`）；参数只经 argv 传，不拼 shell 字符串。不读写 SSH 私钥、host key、密码，不碰钥匙串：设置页在这台 Mac 上不显示也不生成「这台电脑的密钥」，诊断里写 `key: not used`。
+- 找 `hc`：先问登录 shell `$SHELL -lic 'command -v hc'`（`$SHELL` 不是绝对路径时用 `/bin/zsh`，再不行 `/bin/sh`；从 Finder 启动时 PATH 很短；10 秒超时；取输出里最后一行能执行的绝对路径，rc 文件先打印的别的字不算），找不到再依次试 `~/.local/bin/hc`、`/opt/homebrew/bin/hc`、`/usr/local/bin/hc`。找到后记住，下次重连直接用（文件不能执行了就重新找）。都没有：链接条显示「这台 Mac 上没有找到 hc。请先安装 Herdr（让 hc 在 PATH 里，或放在 ~/.local/bin）；装好后 Yonder 会自动连上。」（`herdc_ssh::HC_MISSING` → `Lost::NoHc`，不算网络问题），不显示 SSH 表单，之后按引擎的退避继续找。
+- 第一次打开（storage 里没有保存过任何电脑、也没有上次打开的电脑）直接进「这台 Mac」的工作区；之后照旧重开上次那台。电脑列表（「断开这台电脑」后回到的页面）里「这台 Mac」总在第一个，长按没有编辑、重命名、忘记。SSH 连接页只在「设置 → 添加电脑」（`Route::AddComputer`，桌面版才有）里出现，加好后 app 切到那台电脑；这台 Mac 的设置里没有「编辑连接」。
+- 重连：和 SSH 一样用引擎的 `line`（0.5 秒起翻倍到 10 秒，订阅成功后回到 0.5 秒），每次断线重起一个 `hc connect`。手机那套「网络回来就立刻重拨」的探测对这台 Mac 不开。子进程：`kill_on_drop`；连接没了（客户端丢掉）时它的 stdin 关闭，`hc connect` 读到 EOF 自己退出（hc 0.1.22 实测），2 秒还没走就杀掉；app 退出时管道随进程关掉，子进程同样读到 EOF 退出。stderr 读掉（留前 64 KiB 解释握手失败）。
+- 是不是桌面版按运行时的平台判断（`crate::desktop()`：不是 Android 构建且 `os()` 是 macOS），所以 headless 测试默认（按 iOS）仍走手机的 SSH 流程；Android 不变。
+- 语言（`i18n::chinese`）：设置是「跟随系统」时，桌面版看 CoreFoundation 的首选语言第一项（`CFLocaleCopyPreferredLanguages`，进程里读一次），是 `zh` 开头就中文；手机仍看 `locale()`。原因（实测）：`nsh package` 打的包 Info.plist 只有 `CFBundleDevelopmentRegion` `en`、没有 `CFBundleLocalizations`，包里的 `NSLocale.currentLocale` 因此是 `en_CN`（同一个程序不放在包里是 `zh_CN`；加上 `CFBundleLocalizations` `["en","zh-Hans"]` 变成 `zh_CN`），NSH 的 macOS 后端拿它当 `locale()`，就是 `en-CN`。首选语言不受包的本地化影响，包里读出来仍是 `zh-Hans-CN`。改了系统语言要重开 app。
+- 文案：桌面版上「这台手机」的说法都换成这台电脑（密钥卡片「这台电脑的密钥」、「终端按窗口尺寸排版」、密码「加密保存在这台电脑上」），Android 用原来的。
+- 恢复到「第一次打开」：退出 app，删掉 `~/Library/Application Support/dev.yonder.app/`（NSH 的 storage，`storage.json` 里是保存的电脑 `computers`、上次打开的 `open`、设置 `prefs`、各电脑上次的画面 `seen.*`）。SSH 电脑的密码和这台电脑的 SSH 私钥是用钥匙串 `dev.yonder.app.vault` 的密钥加密后存在同一个 `storage.json` 里的，删了文件就没了；钥匙串条目本身可以留着（只是加密用的密钥）。
 
 **bot 页**（已实现，B4，`app/src/bots.rs`；样子见 `docs/DESIGN.md` 的「Bots 页」）：
 
@@ -440,6 +451,7 @@ scripts/check.sh    # clippy 和全部测试
 | Y1 | `yonderd` 并进 `yonder`，成为 `yonder daemon`；plist 跑 `[yonder, daemon]`；`ctl status` 写 `daemon:`；锁和日志文件名不变 | 已完成 |
 | B6 | `bot.toml` 的 `labels`：起终端时一并打上（本机和远端），`bot show` 显示，`bot new` 给注释示例 | 已完成（B6 done） |
 | B7 | 常驻 codex / pi / claude bot 自动认会话 id（start / resume / reset 之后、status、pause / stop 之前），认不准不记，`bots.log` 记 `captured` / `ambiguous` | 已完成（B7 已完成） |
+| D2a | 桌面版本机直连：「这台 Mac」起 `hc connect` 不走 SSH，第一次打开直接进它的工作区，SSH 页挪到「设置 → 添加电脑」；macOS 上「跟随系统」按首选语言判中文；桌面文案不说手机 | 已完成 |
 
 之后暂停：台账页、桌面管理页、IM。
 
@@ -487,6 +499,7 @@ scripts/check.sh    # clippy 和全部测试
 - 输出被截断：`output_cut_short_is_quiet`（输出超过管道容量、读端先关）；不改时它报 `failed printing to stdout: Broken pipe`。
 - bot 的 `labels`（B6）：顺序保留、value 里的 `=` 和空格 `/`、16 项和 64 字符 key 和 256 字节 value 的上限可以：`bot::tests::labels_are_kept_in_order`；没有 `=`、空 key、空 value、大写和 `.` 开头和带空格的 key、`yonder.` 开头、value 有换行和制表、重复 key、17 项、不是数组、数组里有非字符串、257 字节、65 字符 key 都是 error：`bot::tests::wrong_labels_are_errors`；`bot start`、`resume`、`reset` 的 run 参数依次带 `yonder.bot=` 和各个标签、`bot show` 和 `--json`、去掉后 `-` 和空数组：`bots_carry_their_labels_to_their_terminals`；`check` 的 error 原文、`start` 报 `bot_invalid` 不调 `hc run`：`wrong_labels_keep_a_bot_from_starting`；远端 bot 也带：`bots_elsewhere_carry_their_labels_too`。都用假 hc。
 - 认会话（B7）：三种文件头的解析（codex 第 1 行带几 KB 的 `base_instructions`、没有 `payload.id` 用 `session_id`，pi，claude 的 cwd 在第 4 行、中间有非 JSON 行）：`session_find::tests::the_three_headers_are_read`；坏 JSON、类型不对、缺字段、时间不是 RFC3339、claude 前 10 行有两个 `sessionId`：`wrong_headers_are_none`；RFC3339（小数秒、`±HH:MM`）、id 合法性（`bad;id`、`-a`、`../a`、129 字符、非 ASCII 都不行）、pi 目录名：`times_and_ids`；cwd 不等（子目录、父目录、末尾 `/`、大小写）、早 3 秒不算早 2 秒算、两个候选、同一 id 两个文件、别的 bot 已占用：`only_one_that_counts_is_taken`；harness 按文件名认、pi 带 `--session-dir` 不认：`harnesses_are_known_by_their_file_name`；远端脚本在真 `/bin/sh` 上跑（临时 HOME）、输出解析、cwd 不在退出 10：`the_script_finds_the_newest_heads_there`、`what_the_script_there_prints_is_read`。CLI（临时 `HOME`、假 hc）：本机 codex 的文件在 start 中途出现、start 结束时已认到并记 `captured`，resume 带 `codex resume <id>`；pi 起完才出现、一次 `status --json` 认到；claude 起完才出现、`pause` 时认到；启动前一小时的旧文件和子目录的文件不认；本机 bot 不调认会话的 `hc exec`：`bots_here_find_their_sessions`。远端 codex 经 `FAKE_HC_EXEC_REMOTE` 在 `status` 时认到、之后的 `status` / `status --json` 不再调 `hc exec`；`FAKE_HC_EXEC_CODE=7` 时 `status --json` 退出 0、合法；两个候选时 `status` 不记、`pause` 记 `ambiguous:2`；手动设的会话不被覆盖：`bots_elsewhere_find_their_sessions_and_none_is_written_over`。假 hc 的 `file read` 支持 `--offset` / `--limit`，`exec --on` 支持 `FAKE_HC_EXEC_REMOTE=1`（手工核对过切片和 `first`/`last`）。CLI 测试起的每个进程先清掉假 hc 的开关（`FAKE_HC_EXEC_CODE`、`FAKE_HC_EXEC_REMOTE` 等），只用测试自己设的：B7 验收脚本第 7 条 `FAKE_HC_EXEC_CODE=7 Y …` 里 `Y` 是 shell 函数，macOS 的 `/bin/sh`（POSIX 模式的 bash）在函数调用后保留这个赋值，第 8 条的 `cargo test` 就继承了它，远端 bot 的 `start` 检查全失败（不清时 4 个测试失败，其中 3 个是 B6 已有的）。
+- 桌面版本机直连（D2a）：`herdc-ssh` 的 `local::tests`，全用假 `hc` 脚本：登录 shell 先打印别的字、再打印 hc 的路径时找得到，`hc connect` 握手成功，客户端丢掉后子进程退出：`hc_found_by_the_login_shell_says_hello_and_ends_with_the_line`；登录 shell 找不到时按顺序试几个位置（不存在的、不能执行的跳过），都没有是 None，shell 本身不存在也一样：`hc_not_in_the_shell_is_looked_for_in_the_usual_places_or_is_not_there`；`hc connect` 被杀后连接变成断开、再起是新的子进程，不是 core 时报它 stderr 的话，程序不存在报 `Start`：`an_hc_that_ends_loses_the_line_and_one_that_is_no_core_is_said`。headless（os 设成 macOS，界面中文）：storage 为空时直接进这台 Mac、没有密码框，找不到 hc 时显示中文提示；hc 出现后（假 hc 脚本 exec 测试用的隔离 core 的 `connect`）连上、`还没有空间`；杀掉那个 `hc connect` 后 15 秒内起了新的、连上；设置里没有「编辑连接」，「添加电脑」进 SSH 页；storage 里没有 `phone.*`（没生成 SSH 密钥）：`app/tests/app.rs` 的 `a_mac_opens_on_itself_without_ssh_and_reconnects`。语言判定：`i18n::tests::the_system_s_language_is_its_first_preferred_on_a_mac`（en-CN 加首选 zh-Hans-CN 是中文，手机看 locale，本机 CoreFoundation 读得到首选语言）。`hc connect` 读到 stdin 的 EOF 就退出：本机 hc 0.1.22 在临时 session 里手工试过（FIFO 开着时子进程在，关掉 2 秒内没了）。包里 `NSLocale.currentLocale` 是 `en_CN`：同样 Info.plist 的 Swift 小程序实测（见 D2a 的「语言」）。
 - Android 没坏：D1 验收第 6 条（`app/apk.sh --debug` 退出 0）和 `app/tests/app.rs` 的 headless 测试。
 
 ### 9.2 待验证
@@ -503,6 +516,7 @@ scripts/check.sh    # clippy 和全部测试
 - 桌面菜单（⌘, ⌘W ⌘Q）和 Agents 右键菜单：没有实际点过，headless 测试里 NSH 的菜单 API 什么都不做。
 - 真实钥匙串条目 `dev.yonder.app.vault` 的创建和桌面版真连一台电脑：没做（要输真实的 SSH 密码）。
 - 打包后的路径残留：NSH 的 `asset!()` 把每个资源的源文件绝对路径写进二进制，`--remap-path-prefix` 管不到。`app/macos.sh` 现在把二进制里的家目录等长改写后重新签名，这个做法是临时的，待换成正经修法；Android 的 `libnsh.so` 里也有同样的残留，`app/apk.sh` 还没处理。
+- D2a 的真实桌面版：真实 `/Applications/Yonder.app` 从 Finder 打开、`ps` 看到子进程 `hc connect`、没有 22 端口连接、杀子进程后重连、退出后没有残留的 `hc connect`、界面是中文：由 owner 按 D2a 验收 B 手测；builder 没装 app、没截图（headless 不能截图）。真实 app 里 `hc connect` 是 app 退出时读到 EOF 退出，还是被 launchd 收掉，没看过。登录 shell 的 rc 在没有终端时会怎样（等输入、启动 tmux）：只有 10 秒超时兜底，超时就试固定位置。语言判定的首选语言只读一次，改系统语言后要重开 app。
 - bot 页的画面：NSH 0.4 headless 不能截图；`--target macos` 试过，停在 Loading bots… 没出图，原因未查；bot 页的界面由 owner 手测。
 - bot 页对真实 `yonder` 和真实电脑：只用假 yonder 测过；动作的超时（启动、恢复 240 秒，叫停、暂停 120 秒）是按 `bot start` 默认等 90 秒就绪定的，没在真实 bot 上量过。
 - 真实 harness 的就绪：只对 `pi` 实测过（见 9.1 的 B3a.1 冒烟），codex、claude 没起过。就绪靠 hc 的 `status.state` 是 idle 或 done；不报 status 的 harness（如 sh）永远等不到就绪，只能超时。已知对话框的文字（`Hooks need review`、`open in another app`）照任务给的写，没在真实 harness 上见过。

@@ -28,6 +28,9 @@ pub enum Route {
     Peek(String),
     /// Another machine for the computer to reach.
     AddMachine,
+    /// Another computer for the app to reach over SSH (the desktop app's
+    /// way to the connection form).
+    AddComputer,
     /// A terminal's text, to select from.
     Text(Arc<String>),
     /// One step the main agent took (a tool it used), whole.

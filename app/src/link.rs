@@ -2,6 +2,10 @@
 //! LAN or Tailscale, then herdr-core's own pipe. The password is kept on the
 //! phone, sealed; a computer that has the phone's key (put there by hand,
 //! Settings shows it) is signed in to with that.
+//!
+//! On a Mac the app runs on the computer itself: "This Mac" is reached
+//! without SSH, through `hc connect` started here (`herdc_ssh::local`);
+//! no key, host key or password is read or kept for it.
 
 use herdc_engine::{Connector, Engine, Options, View};
 use herdc_ssh::{Credential, Pipe, Remote, Session, Target};
@@ -45,7 +49,13 @@ pub struct Computer {
     /// An `HC_SESSION` other than the default (tests).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The computer the app runs on (a Mac's own): no SSH, `hc connect`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
+
+/// The id of [`Computer::this_mac`].
+pub const THIS_MAC: &str = "this-mac";
 
 fn sealed<S: serde::Serializer>(words: &Option<String>, to: S) -> Result<S::Ok, S::Error> {
     words.as_deref().map(vault::seal).transpose().map_err(serde::ser::Error::custom)?.serialize(to)
@@ -58,8 +68,22 @@ fn opened<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D
 }
 
 impl Computer {
-    /// `user@host:port`, and `/session` for a session other than the default.
+    /// The Mac the app runs on.
+    pub fn this_mac() -> Computer {
+        Computer { name: t!("This Mac").into(), host: String::new(), port: 0, user: String::new(), fingerprint: None, password: None, windows: false, session: None, local: true }
+    }
+
+    /// Where it is, as said while it is reached: its host, or "This Mac".
+    pub fn place(&self) -> String {
+        if self.local { t!("This Mac").into() } else { self.host.clone() }
+    }
+
+    /// `user@host:port`, and `/session` for a session other than the
+    /// default; [`THIS_MAC`] for the Mac the app runs on.
     pub fn id(&self) -> String {
+        if self.local {
+            return THIS_MAC.into();
+        }
         let session = self.session.as_ref().map(|s| format!("/{s}")).unwrap_or_default();
         format!("{}@{}:{}{session}", self.user, self.host, self.port)
     }
@@ -88,10 +112,24 @@ pub(crate) fn host_label(host: &str) -> Option<&str> {
     (!host.is_empty() && bare.parse::<std::net::IpAddr>().is_err() && target.parse::<std::net::SocketAddr>().is_err()).then_some(host)
 }
 
+/// The computers listed to open: on a Mac, "This Mac" first, kept or not.
+pub fn listed() -> Vec<Computer> {
+    let mut all = computers();
+    if crate::desktop() && !all.iter().any(|c| c.local) {
+        all.insert(0, Computer::this_mac());
+    }
+    all
+}
+
 pub fn computers() -> Vec<Computer> {
     let mut all: Vec<Computer> = Storage::get_item(COMPUTERS).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
     // Old versions used the literal address (optionally with a session suffix).
     for computer in &mut all {
+        // In the app's language now.
+        if computer.local {
+            computer.name = t!("This Mac").into();
+            continue;
+        }
         let automatic = computer.session.as_ref().map_or_else(|| computer.host.clone(), |s| format!("{} · {s}", computer.host));
         if computer.name == automatic && host_label(&computer.host).is_none() {
             let cached = seen(&computer.id()).and_then(|s| s.view.machines.into_iter().find(|m| m.name.is_none())?.host);
@@ -320,6 +358,51 @@ pub fn connector(computer: Computer, key: String, first: Option<Session>, passwo
     })
 }
 
+/// Dials this Mac's own core: `hc connect` started here, found where the
+/// login shell (`$SHELL -lic`) finds it, else in the usual places
+/// (`herdc_ssh::local`). Found once, it is used while it is there.
+/// Called again after each loss, with the engine's backoff.
+#[cfg(not(target_os = "android"))]
+pub fn local_connector() -> Connector {
+    let found = Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
+    Arc::new(move || {
+        let found = found.clone();
+        Box::pin(async move {
+            use herdc_ssh::local;
+            let known = found.lock().unwrap().clone().filter(|hc| local::runnable(hc));
+            let hc = match known {
+                Some(hc) => hc,
+                None => {
+                    let (shell, places) = where_hc_is_looked_for();
+                    let hc = local::find_hc(&shell, &places).await.ok_or_else(|| herdc_ssh::HC_MISSING.to_owned())?;
+                    *found.lock().unwrap() = Some(hc.clone());
+                    hc
+                }
+            };
+            match tokio::time::timeout(CORE_WITHIN, local::connect(&hc)).await {
+                Ok(core) => core.map_err(|e| e.to_string()),
+                Err(_) => Err("herdr-core didn't answer in time".to_owned()),
+            }
+        })
+    })
+}
+
+/// The login shell asked where hc is, and the places looked in after it.
+#[cfg(not(target_os = "android"))]
+fn where_hc_is_looked_for() -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+    #[cfg(feature = "test-vault")]
+    if let Some(kept) = LOOK_FOR_HC.lock().unwrap().clone() {
+        return kept;
+    }
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let shell = herdc_ssh::local::login_shell(std::env::var_os("SHELL").as_deref());
+    (shell, herdc_ssh::local::usual_places(home.as_deref()))
+}
+
+/// The headless tests' shell and places for hc (never the person's).
+#[cfg(feature = "test-vault")]
+pub static LOOK_FOR_HC: std::sync::Mutex<Option<(std::path::PathBuf, Vec<std::path::PathBuf>)>> = std::sync::Mutex::new(None);
+
 /// Whether `computer`'s SSH port takes a connection now.
 pub async fn reachable(computer: &Computer) -> bool {
     let dial = tokio::net::TcpStream::connect((computer.host.as_str(), computer.port));
@@ -340,9 +423,15 @@ pub fn display(palette: &herdc_term::Palette, cell: (f32, f32)) -> Value {
 /// `size`: the grid new terminals start at until a pane says its own.
 pub fn open(computer: &Computer, first: Option<Session>, display: Value, size: (u16, u16), password: Password) -> Result<Engine, String> {
     let _entered = runtime().enter();
-    let (key, _) = phone_key()?;
     let store = view_file(&computer.id());
-    Ok(Engine::start(connector(computer.clone(), key, first, password), Options { store, size: Some(size), display }))
+    let options = Options { store, size: Some(size), display };
+    // This Mac: no SSH, so no key is read or made.
+    #[cfg(not(target_os = "android"))]
+    if computer.local {
+        return Ok(Engine::start(local_connector(), options));
+    }
+    let (key, _) = phone_key()?;
+    Ok(Engine::start(connector(computer.clone(), key, first, password), options))
 }
 
 #[cfg(test)]
@@ -358,7 +447,7 @@ mod tests {
     #[test]
     fn a_computer_whose_key_was_never_trusted_is_not_dialed() {
         // Port 9 of a documentation address: it would hang, were it dialed.
-        let pc = super::Computer { name: "pc".into(), host: "192.0.2.1".into(), port: 9, user: "me".into(), fingerprint: None, password: None, windows: false, session: None };
+        let pc = super::Computer { name: "pc".into(), host: "192.0.2.1".into(), port: 9, user: "me".into(), fingerprint: None, password: None, windows: false, session: None, local: false };
         let got = super::runtime().block_on(super::login(&pc, ""));
         assert_eq!(got.err().as_deref(), Some(super::NOT_TRUSTED));
     }
@@ -367,7 +456,7 @@ mod tests {
     fn a_computer_s_choices_go_with_it_or_go() {
         let dir = std::env::temp_dir().join(format!("yonder-views-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let pc = super::Computer { name: "pc".into(), host: "10.0.0.2".into(), port: 22, user: "me".into(), fingerprint: Some("SHA256:a".into()), password: None, windows: false, session: None };
+        let pc = super::Computer { name: "pc".into(), host: "10.0.0.2".into(), port: 22, user: "me".into(), fingerprint: Some("SHA256:a".into()), password: None, windows: false, session: None, local: false };
         let file = |c: &super::Computer| dir.join(super::view_name(&c.id()));
         let kept = |c: &super::Computer| std::fs::write(file(c), "{}").unwrap();
         // Reached at another address, the same computer: its choices move.
@@ -400,6 +489,8 @@ mod tests {
         let login = Lost::of("the computer refused the login (it accepts: publickey)");
         assert!(!login.network());
         assert_eq!(login.said("pc"), "The computer refused the login (it accepts: publickey)");
+        assert_eq!(Lost::of(herdc_ssh::HC_MISSING), Lost::NoHc);
+        assert!(!Lost::NoHc.network());
     }
 }
 
@@ -440,6 +531,8 @@ pub enum Lost {
     Unreachable,
     Dropped,
     WrongPassword,
+    /// This Mac has no hc to start.
+    NoHc,
     /// Not the network: the login, the key, Herdr itself.
     Other(String),
 }
@@ -460,6 +553,7 @@ impl Lost {
             };
         }
         if error == herdc_ssh::Error::WrongPassword.to_string() { return Lost::WrongPassword; }
+        if error == herdc_ssh::HC_MISSING { return Lost::NoHc; }
         if error == "lost the connection to the core" || error.contains("no reply from the core") {
             return Lost::Dropped;
         }
@@ -469,7 +563,7 @@ impl Lost {
     /// Whether it is the network (then the computer is looked for until it
     /// answers again).
     pub fn network(&self) -> bool {
-        !matches!(self, Lost::Other(_) | Lost::WrongPassword)
+        !matches!(self, Lost::Other(_) | Lost::WrongPassword | Lost::NoHc)
     }
 
     /// As the person reads it, when nothing tries again (adding a computer).
@@ -494,6 +588,7 @@ impl Lost {
             Lost::Unreachable => t!("Can't reach {}. Trying again…", host),
             Lost::Dropped => t!("Connection lost. Reconnecting…").to_owned(),
             Lost::WrongPassword => t!("{} didn't take the password kept for it.", host),
+            Lost::NoHc => t!("hc isn't on this Mac. Install Herdr (hc on your PATH or in ~/.local/bin); Yonder connects once it's there.").to_owned(),
             Lost::Other(error) => {
                 let mut chars = error.chars();
                 chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()

@@ -193,6 +193,10 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         // would wait up to 10 s).
         let (lost, again, computer) = (live.view, engine.clone(), live.computer.clone());
         spawn(async move {
+            // This Mac has no network between: the engine's own backoff.
+            if computer.local {
+                return;
+            }
             loop {
                 off(tokio::time::sleep(std::time::Duration::from_secs(1))).await;
                 let network = lost.with_untracked(|v| matches!(&v.link, herdc_engine::Link::Lost { error } if link::Lost::of(error).network()));

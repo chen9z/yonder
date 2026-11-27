@@ -381,7 +381,7 @@ fn tab_said(live: Live) -> impl IntoElement {
 /// again from here.
 pub fn link_banner(live: Live) -> impl IntoElement {
     let world = live.view;
-    let host = live.computer.host.clone();
+    let host = live.computer.place();
     let refused = computed(move || world.with(|v| matches!(&v.link, Link::Lost { error } if crate::link::Lost::of(error) == crate::link::Lost::WrongPassword)));
     let said = computed(move || {
         world.with(|v| match &v.link {

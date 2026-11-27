@@ -17,14 +17,23 @@ use nsh_core::prelude::*;
 pub fn settings_page(live: Live) -> nsh_core::element::Screen {
     let prefs = use_context::<Prefs>().expect("prefs");
     let world = live.view;
-    let public = link::phone_key().map(|(_, public)| public).unwrap_or_else(|error| t!("Cannot load the phone's key: {}", error));
+    let (local, desktop) = (live.computer.local, crate::desktop());
+    // This Mac is reached without SSH: its key is neither read nor made then.
+    let public = if local {
+        String::new()
+    } else if desktop {
+        link::phone_key().map(|(_, public)| public).unwrap_or_else(|error| t!("Cannot load this computer's key: {}", error))
+    } else {
+        link::phone_key().map(|(_, public)| public).unwrap_or_else(|error| t!("Cannot load the phone's key: {}", error))
+    };
+    let place = live.computer.place();
     let about = live.clone();
     let lead_live = live.clone();
     let core = computed(move || {
         world.with(|v| match &v.link {
             Link::Connected { version, .. } => format!("herdr-core {version}"),
             Link::Connecting => t!("Connecting…").into(),
-            Link::Lost { error } => link::Lost::of(error).said(&live.computer.host),
+            Link::Lost { error } => link::Lost::of(error).said(&place),
         })
     });
     // The line's state, as a dot by the computer's name.
@@ -40,14 +49,22 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                 .pt(px(4.0))
                 .pb(move || px(safe_area().bottom.0 + 24.0))
                 .child(ui::card_heading(t!("COMPUTER")))
-                .child(ui::card(vec![
-                    setting("monitor", move || live.computer.name.clone(), move || core.get())
-                        .child(view().w(px(8.0)).h(px(8.0)).mr(px(4.0)).rounded(px(4.0)).bg(move || theme::now(state.get()))),
-                    action("plug", t!("Edit connection"), Act::Go, || nav::push(Route::EditConnection)),
-                    action("server", t!("Add a machine…"), Act::Go, || nav::push(Route::AddMachine)),
-                    // The bots Yonder runs on this computer (its own yonder).
-                    action("bot", t!("Bots"), Act::Go, || nav::push(Route::Bots)),
-                ]))
+                .child(ui::card(
+                    [
+                        Some(setting("monitor", move || live.computer.name.clone(), move || core.get())
+                            .child(view().w(px(8.0)).h(px(8.0)).mr(px(4.0)).rounded(px(4.0)).bg(move || theme::now(state.get())))),
+                        // This Mac has no SSH connection to edit.
+                        (!local).then(|| action("plug", t!("Edit connection"), Act::Go, || nav::push(Route::EditConnection))),
+                        Some(action("server", t!("Add a machine…"), Act::Go, || nav::push(Route::AddMachine))),
+                        // The bots Yonder runs on this computer (its own yonder).
+                        Some(action("bot", t!("Bots"), Act::Go, || nav::push(Route::Bots))),
+                        // On a Mac, other computers are added here, over SSH.
+                        desktop.then(|| action("monitor", t!("Add a computer"), Act::Go, || nav::push(Route::AddComputer))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                ))
                 .child(ui::card_heading(t!("TERMINAL")))
                 .child(ui::card(vec![
                     setting("type", || t!("Font size").into(), move || t!("{} pt", prefs.font.get())).child(
@@ -61,10 +78,18 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                             .child(view().w(px(1.0)).h(px(16.0)).bg(theme::BORDER))
                             .child(step("plus", t!("Larger text"), move || prefs.font.update(|f| *f = (*f + 1.0).min(crate::terminal::FONT.1)))),
                     ),
-                    setting("smartphone", || t!("Fit terminals to the phone").into(), String::new).child(ui::toggle(prefs.fit, t!("Fit terminals to the phone"))),
+                    if desktop {
+                        setting("smartphone", || t!("Fit terminals to the window").into(), String::new).child(ui::toggle(prefs.fit, t!("Fit terminals to the window")))
+                    } else {
+                        setting("smartphone", || t!("Fit terminals to the phone").into(), String::new).child(ui::toggle(prefs.fit, t!("Fit terminals to the phone")))
+                    },
                     leads(setting("keyboard", || t!("Key bar").into(), move || t!("{} keys", prefs.keys.with(Vec::len))), || nav::push(Route::KeyBar)),
                 ]))
-                .child(ui::card_footer(t!("Fitted, the terminal you look at takes the phone's rows and columns; else it keeps the desktop's size, drawn smaller.")))
+                .child(ui::card_footer(if desktop {
+                    t!("Fitted, the terminal you look at takes the window's rows and columns; else it keeps its size elsewhere, drawn smaller.")
+                } else {
+                    t!("Fitted, the terminal you look at takes the phone's rows and columns; else it keeps the desktop's size, drawn smaller.")
+                }))
                 .child(ui::card_heading(t!("GENERAL")))
                 .child(ui::card(vec![
                     // The agent the person talks to, on a tab of its own.
@@ -169,12 +194,22 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                         },
                     ),
                 ]))
-                .child(ui::card_heading(t!("THIS PHONE'S KEY")))
-                .child(ui::card(vec![action_saying("copy", t!("Copy the public key"), short_key(&public), Act::Do, move || {
-                    set_clipboard(public.clone());
-                    copied.say(herdc_engine::Note::info(t!("Copied"), t!("Add it to ~/.ssh/authorized_keys on the computer.")));
-                })]))
-                .child(ui::card_footer(t!("On a computer, in ~/.ssh/authorized_keys, it logs the phone in without the password.")))
+                // The key SSH logs in with: not this Mac's own line's.
+                .children((!local).then(|| {
+                    let short = short_key(&public);
+                    [
+                        ui::card_heading(if desktop { t!("THIS COMPUTER'S KEY") } else { t!("THIS PHONE'S KEY") }),
+                        ui::card(vec![action_saying("copy", t!("Copy the public key"), short, Act::Do, move || {
+                            set_clipboard(public.clone());
+                            copied.say(herdc_engine::Note::info(t!("Copied"), t!("Add it to ~/.ssh/authorized_keys on the computer.")));
+                        })]),
+                        ui::card_footer(if desktop {
+                            t!("On another computer, in ~/.ssh/authorized_keys, it logs this one in without the password.")
+                        } else {
+                            t!("On a computer, in ~/.ssh/authorized_keys, it logs the phone in without the password.")
+                        }),
+                    ]
+                }).into_iter().flatten())
                 .child(ui::card_heading(t!("ABOUT")))
                 .child(ui::card(vec![
                     setting("info", || "Yonder".into(), version),
@@ -254,10 +289,10 @@ fn diagnostics(live: &Live, prefs: Prefs) -> String {
     let c = &live.computer;
     let mut out = vec![
         format!("Yonder {}", version()),
-        format!("Android {major}.{minor} · {:.0}×{:.0} pt · {}", size.width.0, size.height.0, locale().as_str()),
+        format!("{} {major}.{minor} · {:.0}×{:.0} pt · {}", if crate::desktop() { "macOS" } else { "Android" }, size.width.0, size.height.0, locale().as_str()),
         format!("font {} pt · fit {} · language {:?}", prefs.font.get_untracked(), prefs.fit.get_untracked(), prefs.language.get_untracked()),
-        format!("key: {}", link::key_kept()),
-        format!("computer: {}@{}:{}{}", c.user, c.host, c.port, c.session.as_ref().map(|s| format!(" · session {s}")).unwrap_or_default()),
+        if c.local { "key: not used (this Mac, hc connect)".to_owned() } else { format!("key: {}", link::key_kept()) },
+        if c.local { "computer: this Mac".to_owned() } else { format!("computer: {}@{}:{}{}", c.user, c.host, c.port, c.session.as_ref().map(|s| format!(" · session {s}")).unwrap_or_default()) },
     ];
     live.view.with_untracked(|v| {
         out.push(format!("link: {}", serde_json::to_string(&v.link).unwrap_or_default()));

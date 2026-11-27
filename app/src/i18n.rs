@@ -20,11 +20,69 @@ pub fn chosen() -> Signal<Language> {
 }
 
 /// Whether the app speaks Chinese now. Read in a reactive scope, it
-/// follows the setting and the phone's language.
+/// follows the setting and the system's language.
 pub fn chinese() -> bool {
     match chosen().get() {
-        Language::System => locale().as_str().starts_with("zh"),
+        Language::System => speaks_chinese(locale().as_str(), crate::desktop().then(first_language).flatten().as_deref()),
         language => language == Language::Chinese,
+    }
+}
+
+/// The system's language is Chinese: on a Mac its first preferred
+/// language (`preferred`), else the locale. On a Mac the locale is not
+/// the language: an app bundle that has only English (`nsh package`
+/// writes `CFBundleDevelopmentRegion` `en` and no localizations) gets
+/// `NSLocale.currentLocale` `en_CN` with Chinese preferred, and NSH's
+/// `locale()` is that (`en-CN`).
+fn speaks_chinese(locale: &str, preferred: Option<&str>) -> bool {
+    preferred.unwrap_or(locale).starts_with("zh")
+}
+
+/// The first of the person's preferred languages (`zh-Hans-CN`), as the
+/// system settings order them: CoreFoundation's, read once.
+#[cfg(target_os = "macos")]
+fn first_language() -> Option<String> {
+    static FIRST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    FIRST.get_or_init(mac::first_language).clone()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn first_language() -> Option<String> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{c_char, c_void, CStr};
+
+    type CFTypeRef = *const c_void;
+    const UTF8: u32 = 0x0800_0100;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFLocaleCopyPreferredLanguages() -> CFTypeRef;
+        fn CFArrayGetCount(array: CFTypeRef) -> isize;
+        fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;
+        fn CFStringGetCString(string: CFTypeRef, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
+        fn CFRelease(object: CFTypeRef);
+    }
+
+    pub fn first_language() -> Option<String> {
+        // SAFETY: the array is ours (Copy) and released once; its first
+        // value is a CFString it holds while we read it into our buffer.
+        unsafe {
+            let languages = CFLocaleCopyPreferredLanguages();
+            if languages.is_null() {
+                return None;
+            }
+            let mut buffer = [0 as c_char; 64];
+            let first = (CFArrayGetCount(languages) > 0)
+                .then(|| CFArrayGetValueAtIndex(languages, 0))
+                .filter(|s| !s.is_null() && CFStringGetCString(*s, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) != 0)
+                .map(|_| CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned());
+            CFRelease(languages);
+            first
+        }
     }
 }
 
@@ -117,6 +175,17 @@ fn zh(en: &str) -> Option<&'static str> {
         // The computers, and adding one.
         "COMPUTERS" => "电脑",
         "Add a computer" => "添加电脑",
+        // The desktop app's own computer, reached without SSH.
+        "This Mac" => "这台 Mac",
+        "hc isn't on this Mac. Install Herdr (hc on your PATH or in ~/.local/bin); Yonder connects once it's there." => {
+            "这台 Mac 上没有找到 hc。请先安装 Herdr（让 hc 在 PATH 里，或放在 ~/.local/bin）；装好后 Yonder 会自动连上。"
+        }
+        "Kept on this computer, sealed: nothing is left on the other one." => "加密保存在这台电脑上，对方电脑上不留任何东西。",
+        "Cannot load this computer's key: {}" => "读不到这台电脑的密钥：{}",
+        "Fit terminals to the window" => "终端按窗口尺寸排版",
+        "Fitted, the terminal you look at takes the window's rows and columns; else it keeps its size elsewhere, drawn smaller." => "打开时，正在看的终端按窗口的行列排版；关掉则保持它原来的尺寸，缩小显示。",
+        "THIS COMPUTER'S KEY" => "这台电脑的密钥",
+        "On another computer, in ~/.ssh/authorized_keys, it logs this one in without the password." => "放进别的电脑的 ~/.ssh/authorized_keys，这台电脑就不用密码登录它。",
         "Machine" => "机器",
         "Display name" => "显示名称",
         "Edit connection" => "编辑连接",
@@ -592,6 +661,18 @@ fn zh(en: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_s_language_is_its_first_preferred_on_a_mac() {
+        // A Mac in Chinese: the bundle's locale says en-CN.
+        assert!(speaks_chinese("en-CN", Some("zh-Hans-CN")));
+        assert!(!speaks_chinese("zh-CN", Some("en-US")));
+        // A phone: its locale.
+        assert!(speaks_chinese("zh-Hans-CN", None));
+        assert!(!speaks_chinese("en-US", None));
+        #[cfg(target_os = "macos")]
+        assert!(first_language().is_some_and(|l| !l.is_empty()));
+    }
 
     #[test]
     fn templates_fill_in_order() {

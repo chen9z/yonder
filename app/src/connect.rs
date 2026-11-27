@@ -4,6 +4,8 @@
 //! phone, sealed: nothing is left on the computer.
 //! Each computer lists the spaces it showed last, with how they were then:
 //! a tap on one opens the computer there.
+//! On a Mac, "This Mac" is listed first and needs no adding: it is reached
+//! without SSH (`link::local_connector`); the form here is for others.
 
 use crate::link::{self, Computer, Lost};
 use crate::pick::{self, Item};
@@ -16,7 +18,7 @@ use nsh_base::input;
 use nsh_core::prelude::*;
 
 pub fn computers_page() -> impl IntoElement {
-    let known = signal(link::computers());
+    let known = signal(link::listed());
     // Untracked: read where the app's root draws this page, it would make
     // the page again (its signals gone) each time the computers change.
     let adding = signal(known.with_untracked(Vec::is_empty));
@@ -45,7 +47,7 @@ pub fn computers_page() -> impl IntoElement {
                 if let Some(was) = &was {
                     link::replace(&was.id(), &computer)?;
                     prefs.saved_again(was, &computer);
-                    known.set(link::computers());
+                    known.set(link::listed());
                     adding.set(false);
                 } else {
                     live::open(computer, Some(session));
@@ -114,7 +116,7 @@ fn computer_list(known: Signal<Vec<Computer>>, edit: impl Fn(Computer) + Copy + 
         {
             computer.name = name.trim().to_owned();
             match link::update(&computer) {
-                Ok(()) => known.set(link::computers()),
+                Ok(()) => known.set(link::listed()),
                 Err(e) => link::storage_error(e),
             }
         }
@@ -154,6 +156,10 @@ fn computer_row(c: ReadSignal<Computer>, status: Option<&'static str>, then: imp
         .label(move || c.with(|c| c.name.clone()))
         .on_long_press(move || {
             let computer = c.get_untracked();
+            // This Mac has no connection to edit, and is always listed.
+            if computer.local {
+                return;
+            }
             spawn(async move {
                 let items = vec![
                     Item::glyph("edit", t!("Edit connection"), "plug"),
@@ -176,7 +182,7 @@ fn computer_row(c: ReadSignal<Computer>, status: Option<&'static str>, then: imp
                     if link::forget(&computer.id()) {
                         prefs.carry(&computer.id(), None);
                     }
-                    known.set(link::computers());
+                    known.set(link::listed());
                 }
             });
         })
@@ -219,6 +225,14 @@ pub fn edit_current_page(live: live::Live) -> nsh_core::element::Screen {
     }))
 }
 
+/// Another computer for the desktop app, over SSH (Settings → Add a
+/// computer): the same form as a phone's; once it works, the app is on it.
+pub fn add_computer_page() -> nsh_core::element::Screen {
+    ui::page(t!("Add a computer")).child(connection_form(None, true, crate::nav::back, move |computer, session| {
+        live::switch_connection(computer, Some(session), None)
+    }))
+}
+
 fn connection_form(
     original: Option<Computer>,
     can_cancel: bool,
@@ -254,6 +268,7 @@ fn connection_form(
             password: None,
             windows: original.as_ref().is_some_and(|c| c.windows),
             session,
+            local: false,
         };
         let secret = password.get_untracked();
         if computer.host.is_empty() || computer.user.is_empty() {
@@ -427,10 +442,13 @@ fn password_field(password: Signal<String>, is_edit: bool) -> impl IntoElement {
                 ),
         )
         .child(
-            text(if is_edit {
-                format!("{} {}", t!("Leave blank to keep the current login."), t!("Kept on this phone, sealed: nothing is left on the computer."))
-            } else {
-                t!("Kept on this phone, sealed: nothing is left on the computer.").to_owned()
+            text({
+                let kept = if crate::desktop() {
+                    t!("Kept on this computer, sealed: nothing is left on the other one.")
+                } else {
+                    t!("Kept on this phone, sealed: nothing is left on the computer.")
+                };
+                if is_edit { format!("{} {kept}", t!("Leave blank to keep the current login.")) } else { kept.to_owned() }
             })
             .text_size(theme::CAPTION)
             .text_color(theme::DIM),

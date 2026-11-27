@@ -37,6 +37,13 @@ mod vault;
 pub fn opened_for_tests(kept: &str) -> Option<String> {
     vault::open(kept)
 }
+/// Where the headless tests' "This Mac" looks for hc: `shell` asked
+/// first, then `places` (a fake hc; never the person's own).
+#[cfg(feature = "test-vault")]
+#[doc(hidden)]
+pub fn look_for_hc_in_tests(shell: std::path::PathBuf, places: Vec<std::path::PathBuf>) {
+    *link::LOOK_FOR_HC.lock().unwrap() = Some((shell, places));
+}
 mod workspace;
 mod worktrees;
 
@@ -57,6 +64,14 @@ pub(crate) fn app_folder(under: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(format!("/data/user/{user}/{package}/{under}")))
 }
 
+/// Whether the app is the Mac's own (the desktop app), not a phone's: it
+/// then reaches this Mac's core without SSH ([`link::local_connector`]).
+/// Decided by the platform the app runs on, so the headless tests (a
+/// phone by default) keep the phone's way unless they say macOS.
+pub(crate) fn desktop() -> bool {
+    cfg!(not(target_os = "android")) && try_os() == Some(nsh_core::platform::Os::MacOs)
+}
+
 /// Off a phone (the tests), none.
 #[cfg(not(target_os = "android"))]
 pub(crate) fn app_folder(_under: &str) -> Option<std::path::PathBuf> {
@@ -72,15 +87,18 @@ fn native(registry: &mut Registry) {
 }
 
 /// The app: the computers until one is open, then its workspace with the
-/// pages pushed over it. It opens again on the computer it was on.
+/// pages pushed over it. It opens again on the computer it was on; on a
+/// Mac with no computer kept yet, on this Mac.
 #[component]
 pub fn App() -> impl IntoElement {
     prefs::Prefs::provide();
     let current = live::current();
-    if current.with_untracked(|c| c.0.is_none())
-        && let Some(computer) = link::reopen()
-    {
-        live::open(computer, None);
+    if current.with_untracked(|c| c.0.is_none()) {
+        if let Some(computer) = link::reopen() {
+            live::open(computer, None);
+        } else if desktop() && link::computers().is_empty() {
+            live::open(link::Computer::this_mac(), None);
+        }
     }
     // What's on screen counts as seen only while the app is in front, and
     // back in front, the line is checked. Out of sight, terminals stream
@@ -175,6 +193,7 @@ fn page(live: Live, route: Route) -> Screen {
         Route::Peek(address) => agents::peek_page(live, address),
         Route::Search => search::search_page(live),
         Route::AddMachine => machines::add_machine_page(live),
+        Route::AddComputer => connect::add_computer_page(),
         Route::Text(text) => terminal::text_page(live, text),
         Route::Step(call) => chat::step_page(live, call),
         Route::Bots => bots::bots_page(live),
