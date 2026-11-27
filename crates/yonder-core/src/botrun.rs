@@ -430,6 +430,7 @@ pub fn start(store: &Store, hc: &HcBots, def: &BotDef, template: &str, with: &St
         warnings.push(format!("its waiting handoffs were not looked at: {e}"));
         Vec::new()
     });
+    crate::session_find::capture(store, hc, def, &with.home, with.user_home.as_deref(), crate::session_find::When::Start);
     Ok(Started { address, warnings, handoffs })
 }
 

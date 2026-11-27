@@ -407,6 +407,15 @@ impl HcBots {
         self.call(&["send", address, text], None, SEND_TIMEOUT).map(drop)
     }
 
+    /// What `argv` printed run with `hc exec --on <machine>`, its stderr
+    /// dropped; failing unless it exited 0.
+    pub fn exec_on(&self, machine: &str, argv: &[String]) -> Result<Vec<u8>, HcFail> {
+        let mut command = Command::new(&self.bin);
+        command.args(["exec", "--on", machine, "--"]).args(argv).stderr(std::process::Stdio::null());
+        let run = capture_input(command, None, EXEC_TIMEOUT, MAX_REPLY, self.stop, false);
+        said("exec", &self.bin, run, MAX_REPLY)
+    }
+
     /// Runs a startup check, `argv`, with `hc exec` (`--on` `machine`, or
     /// here): exit 10 means its cwd is not there, 11 its harness is not
     /// found; hc's own error, that it was not reached.

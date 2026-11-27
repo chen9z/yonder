@@ -14,6 +14,7 @@ use yonder_core::botrun::{self, BotFail, StartWith};
 use yonder_core::hc::{Hc, HcBots};
 use yonder_core::keychain::{self, Keychain, KeychainError};
 use yonder_core::redact::excerpt;
+use yonder_core::session_find;
 use yonder_core::when::{self, Rule};
 use yonder_core::bot::{self, Bot, BotError, Level};
 use yonder_core::{NewReminder, Store, StoreError, check_exec, daemon, handoff, home, service, store, sync};
@@ -183,7 +184,8 @@ enum BotCmd {
         #[arg(long)]
         json: bool,
     },
-    /// The session a bot resumes when started: show it, set it, or --clear it.
+    /// The session a bot resumes when started (a persistent codex, pi or
+    /// claude bot's is found by itself): show it, set it, or --clear it.
     Session {
         name: String,
         #[arg(conflicts_with = "clear")]
@@ -715,15 +717,19 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
         }
         BotCmd::Status { name, json } => bot_status(&home, &bots, name, json)?,
         BotCmd::Stop { name } => {
-            bot::find(&bots, &name)?;
+            let b = bot::find(&bots, &name)?;
             let store = Store::open(&home)?;
-            let (address, outcome) = botrun::stop(&home, &store, &hc_bots()?, &name, config()?.bot.start_timeout_secs).map_err(bot_fail)?;
+            let hc = hc_bots()?;
+            capture_session(&home, &store, &hc, &b, session_find::When::Ending);
+            let (address, outcome) = botrun::stop(&home, &store, &hc, &name, config()?.bot.start_timeout_secs).map_err(bot_fail)?;
             println!("{name}: interrupted at {address} (hc says: {outcome})");
         }
         BotCmd::Pause { name } => {
-            bot::find(&bots, &name)?;
+            let b = bot::find(&bots, &name)?;
             let store = Store::open(&home)?;
-            match botrun::pause(&home, &store, &hc_bots()?, &name).map_err(bot_fail)? {
+            let hc = hc_bots()?;
+            capture_session(&home, &store, &hc, &b, session_find::When::Ending);
+            match botrun::pause(&home, &store, &hc, &name).map_err(bot_fail)? {
                 botrun::Paused::Already => println!("{name}: already paused"),
                 botrun::Paused::Now(ended) if ended.is_empty() => println!("{name}: paused (it was not running); its session stays"),
                 botrun::Paused::Now(ended) => println!("{name}: paused; ended {} (kept for hc read); its session stays", ended.join(", ")),
@@ -1008,6 +1014,14 @@ fn bot_fail(e: BotFail) -> Fail {
 }
 
 /// The definition of a valid bot.
+/// Looks for `b`'s session in its harness's files, if it may be found
+/// (`session_find::capture`); nothing found or failing changes nothing.
+fn capture_session(home: &std::path::Path, store: &Store, hc: &HcBots, b: &Bot, at: session_find::When) {
+    if let Some(def) = &b.def {
+        session_find::capture(store, hc, def, home, std::env::var_os("HOME").as_deref(), at);
+    }
+}
+
 fn valid(b: &Bot) -> Result<&BotDef, Fail> {
     b.def.as_ref().ok_or_else(|| Fail {
         code: "bot_invalid",
@@ -1036,6 +1050,9 @@ fn bot_status(home: &std::path::Path, bots: &std::path::Path, name: Option<Strin
     let mut items = Vec::new();
     for b in &all {
         let seen = botrun::observe(&store, &hc, &b.name, timeout, when::now()).map_err(bot_fail)?;
+        if seen.unknown.is_none() {
+            capture_session(home, &store, &hc, b, session_find::When::Status);
+        }
         let session = store.session(&b.name)?;
         let paused = store.paused(&b.name)?;
         let recorded = seen.run.as_ref().map(|r| r.state.as_str());

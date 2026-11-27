@@ -19,6 +19,7 @@ pub mod home;
 pub mod keychain;
 pub mod redact;
 pub mod service;
+pub mod session_find;
 pub mod store;
 pub mod sync;
 pub mod when;

@@ -118,9 +118,9 @@ labels      = ["herdr.space=sp1", "where=homelab / ops"]  # 可空，终端的�
 - 别的机器：只经 `crates/yonder-core/src/hc.rs` 的 `HcFiles`：`hc file read --json --on <machine> <路径>` 取 JSON 的 `text`，`hc file write --on <machine> <路径>` 内容走 stdin，每次调用限时 30 秒。`cwd` 的 `~/` 去掉，传相对路径（hc 带 `--on` 时从那台机器的家目录算起）；绝对路径原样传；以 `-` 开头的相对路径前面加 `./`。hc 报 `not_found` 算文件不存在，别的错误记 `failed`，原因只带 hc 的 `kind` 和 `message`（不带 `hint`，hint 里有机器列表）。`hc file write` 会建缺的目录，所以远端的 `cwd` 不存在时照样推得上去，这一点和本机不同。
 - `hc file read` 一次最多给 8 MB，超过的部分截掉却仍退出 0（`last` 小于 `lines`）；Yonder 把这种情况当 `failed`，不拉回半个文件。不是 UTF-8 的文件 hc 报 `not_text`，记 `failed`。
 
-### 2.7 bot 运行（已实现，B3a、B3b）
+### 2.7 bot 运行（已实现，B3a、B3b、B7）
 
-代码在 `crates/yonder-core/src/botrun.rs`（流程）、`store.rs`（台账）、`hc.rs` 的 `HcBots`（hc 调用）、`keychain.rs`（钥匙串）。Yonder 自己经 hc 起 bot，不生成、不读 hc 模板。
+代码在 `crates/yonder-core/src/botrun.rs`（流程）、`session_find.rs`（认会话，B7）、`store.rs`（台账）、`hc.rs` 的 `HcBots`（hc 调用）、`keychain.rs`（钥匙串）。Yonder 自己经 hc 起 bot，不生成、不读 hc 模板。
 
 **运行记录**：台账 `bot_runs` 表（迁移第 4 步），每个 bot 一行当前记录：`bot`、`address`（`t7`，远端 `machine/t7`）、`state`、`session`（这次起的时候续的会话）、`started_at`、`updated_at`、`reason`。会话 id 另存 `bot_sessions` 表，run 结束不丢。
 
@@ -153,7 +153,7 @@ starting、ready --bot pause / bot reset 杀掉终端--> gone（reason：paused�
    - 屏幕文字（或 `hc get` 的 `screen` 字段）里有已知对话框文字 → 立即 `failed`，报 `needs_attention: <命中的文字>; attach with hc attach <地址>`，不按任何键。列表在 `botrun::DIALOGS`：`Hooks need review`、`open in another app`。`status.state` 是 `blocked`（hc 的权限、提问、登录）也一样处理。对话框优先于 idle。
    - `status.state` 是 `idle` 或 `done` → `ready`。
    - 超时 → `failed`，报 `start_timeout`。
-7. 就绪后发第一条（`hc send`）：`template.md` 去掉开头 `---` … `---` frontmatter 后的正文，有 `--task` 时接一个空行再接任务；都为空就不发。发失败报 `send_failed`，记录仍是 `ready`。
+7. 就绪后发第一条（`hc send`）：`template.md` 去掉开头 `---` … `---` frontmatter 后的正文，有 `--task` 时接一个空行再接任务；都为空就不发。发失败报 `send_failed`，记录仍是 `ready`。发完第一条和排队的交接后，按下面的「认会话」看一次（B7）。
 8. 成功输出一行 `<名字>: ready at <地址>`，退出 0。
 
 **env 注入**：`yonder bot env set <名字> <变量>` 从 stdin 读值（去掉末尾一个换行；stdin 是终端时提示在 stderr、不回显），写进登录钥匙串：service 默认 `dev.yonder.bots`（`YONDER_KEYCHAIN_SERVICE` 可改，测试和验收用 `dev.yonder.bots.test`），account `<名字>/<变量>`，已存在就覆盖（`-U`）。
@@ -164,7 +164,18 @@ starting、ready --bot pause / bot reset 杀掉终端--> gone（reason：paused�
 - 只写不读：没有打印值的命令。
 - `yonder bot exec <名字>`（内部，`--help` 里标明）：读定义，按 `env` 逐个从钥匙串取值（`find-generic-password -w`，值在 stdout，不在 argv），缺一个就报 `env_missing: <变量>` 退出 1、不起 harness；加上 `NMEM_AGENT_ID=<memory_id>`（有的话），persistent 切到 `cwd`（oneoff 留在 hc 给的目录），然后经同一个登录 shell 包装 `exec` harness（argv = 包装 + harness + 会话参数 + model 参数 + args，会话从台账只读取）。env 值和 `NMEM_AGENT_ID` 在包装之前就设进环境。值不打印、不写日志。
 
-**`yonder bot status [<名字>] [--json]`**：每个 bot 一行：名字、state（没有记录是 `stopped`）、地址、会话、上次原因；顺手按 hc 的实际情况推进记录。hc 调不通时这一行显示 `unknown` 和台账里记的状态，不改台账。`--json` 每个 bot 一个对象：`name`、`state`、`recorded_state`、`address`、`session`、`reason`、`started_at`、`updated_at`、`hc_error`。
+**认会话**（B7，`session_find::capture`）：常驻 bot 第一次起来后，Yonder 从 harness 自己写的会话文件里认出会话 id 记进 `bot_sessions`，之后 `pause` / `resume` 就接上原会话，不用手动 `bot session`。认不准就不记。
+
+- 只认 `kind = "persistent"`、harness 的文件名是 `codex` / `pi` / `claude`（pi 的 `args` 里有 `--session-dir` 时不认，不报错）、台账里还没有会话、当前 run 是 `ready` 的 bot。已有会话的一律不动：只有 `bot session` 手动改、`bot reset --yes` 清空。
+- 时机：A. `bot start` / `resume` / `reset` 就绪、发完第一条和排队的交接之后，每秒看一次，最多 5 秒，认到就停；没认到不算失败，输出照旧。看不了（hc 调不通、cwd 不在）就不再等。所以这类 bot 没有会话时，`start` 认不到会多等 5 秒。B. `bot status`（含 `--json`）对每个这样的 bot 看一次（hc 调不通、这行是 `unknown` 时不看）。C. `bot pause`、`bot stop` 在 interrupt / kill 之前看一次（定义不合法时不看）。不满足上一条的 bot 一律不读文件、不调 `hc exec`，所以 `status` 不会每次都去远端。
+- 位置（`<H>` 是 bot 所在机器的家目录，`<R>` 是 bot 的 cwd 进去后的真实路径：本机 `canonicalize`，远端 `pwd -P`）：codex 是 `<H>/.codex/sessions/` 下任意深度的 `rollout-*.jsonl`；pi 是 `<H>/.pi/agent/sessions/<enc>/*.jsonl`，`<enc>` = `--` + `<R>` 去掉开头的 `/`、`/` `\` `:` 换成 `-` + `--`（`/srv/work/ops` → `--srv-work-ops--`）；claude 是 `<H>/.claude/projects/*/*.jsonl`，不靠目录名反推 cwd。只看修改时间不早于这次 run 的 `started_at` 减 2 秒的、最新的 20 个文件，符号链接不跟随。
+- 文件头：codex 第 1 行 `type` 是 `session_meta`，取 `payload.id`（没有就 `payload.session_id`）、`payload.cwd`、`payload.timestamp`；pi 第 1 行 `type` 是 `session`，取 `id`、`cwd`、`timestamp`；claude 读前 10 行，取第一行同时有 `sessionId`、`cwd`、`timestamp` 的，这几行里出现的 `sessionId` 不全一样就不算。只反序列化这几个字段（codex 第 1 行有几 KB 的 `base_instructions`）。每个文件最多读前 10 行、最多 1 MiB，只在内存里，不写日志、不打印。
+- 算数的条件（全部满足）：id 符合 `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`；文件头的 cwd 和 `<R>` 逐字节相等（子目录、父目录都不算）；文件头的 timestamp（RFC3339，可带小数秒和 `±HH:MM`）不早于 `started_at` 减 2 秒；这个 id 不是台账里别的 bot 的会话。同一个 id 出现在几个文件里算一个。
+- 结果：正好一个就记下（`INSERT … ON CONFLICT DO NOTHING`，同时被手动设了就不覆盖），`bots.log` 记 `<UTC> <名字> session address=<地址> reason=captured:<id>`；没有就什么都不写；两个以上不记，时机 A、C 在 `bots.log` 记 `reason=ambiguous:<个数>`，时机 B 不记（免得每次 status 刷屏）。hc 调不通、文件读不了、JSON 不对都按没有处理：命令照常成功，退出码和标准输出不变（`bot status --json` 仍是合法 JSON）。
+- 远端：一次 `hc exec --on <machine> -- /bin/sh -c <session_find::FIND_THERE> yonder-session <cwd> <harness> <分钟数>`，脚本固定，cwd 等都只经 argv 传（cwd 和 `hc run --cwd` 一样，去掉 `~/` 的相对路径从家目录算）。脚本先 `cd -- "$HOME"` 再 `cd -- <cwd>`（不在就退出 10），打印 `R <pwd -P>`，再 `find <目录> … -type f -mmin -<分钟数>`（分钟数是 run 开始到现在的秒数加 2 秒向上取整到分钟再加 1）按修改时间取最新 20 个，每个打印 `F <路径>` 和文件头（codex、pi 第 1 行，claude 前 10 行，用 `awk`），每行 `L <行>`。文件头就在这一次里读，不另外 `hc file read`。修改时间和 timestamp 的 2 秒判断仍由 Yonder 按文件头做。
+- 不是 harness 正式的接口：文件位置和格式按任务给的样子写，harness 改了格式就认不到（不会认错，见上面的条件）。
+
+**`yonder bot status [<名字>] [--json]`**：每个 bot 一行：名字、state（没有记录是 `stopped`）、地址、会话、上次原因；顺手按 hc 的实际情况推进记录，并按上面的「认会话」B 看一次（认到的会话这次就显示）。hc 调不通时这一行显示 `unknown` 和台账里记的状态，不改台账。`--json` 每个 bot 一个对象：`name`、`state`、`recorded_state`、`address`、`session`、`reason`、`started_at`、`updated_at`、`hc_error`。
 
 **`yonder bot stop <名字>`**：只叫停当前这一轮：`hc interrupt <地址>`（按一次 ctrl+c），不关终端、不改会话，输出 hc 看到的结果（实测多半是 `unknown`）。没有 `ready` 的记录、或终端已经结束，报 `not_running`（顺便记 `gone`）。
 
@@ -195,7 +206,7 @@ Your session was reset; you start fresh. The start of your MEMORY.md:
 
 **`yonder bot diagnostics <名字> [--json]`**（B3b）：一段可以直接贴出去的纯文本，每行 `键 值`：yonder 版本、系统（`uname -sr`）、hc 版本（`hc --version` 的第一行，拿不到写 `unknown`）、bot 的 name/kind/machine/cwd/harness/model/memory_id、是否暂停和时间、run 的 state/address/started_at/reason（台账里记的，不去问 hc）、会话 id、`env` 每个变量 `set` / `not set`（`find-generic-password` 不带 `-w`，输出丢掉，只看退出码；钥匙串出错写 `unknown`）、`MEMORY.md` 的字节数、有哪些定义文件、上次同步（`bot_pushes` 里最近的推送时间）、`bot check` 的 problems。不含任何 env 值和文件内容。台账不存在时不建。`--json` 是同样内容的一个对象。
 
-**bot 日志**（B3b）：`<home>/logs/bots.log`，bot 的每一步一行：`<UTC> <名字> <事件> [address=…] [reason=…]`，事件是 `start`（`hc run` 成功后）、`ready`、`failed`（reason 是错误码）、`stop`、`pause`、`resume`、`reset`、`rm`；`pause`、`reset` 的 address 是结束的终端（逗号隔开，没有就不写）。值里的空白换成 `_`，最多 200 字。不写 env 值、不写消息正文。文件 0600，超过 1 MiB 时改名成 `bots.log.1`。写不进去不让命令失败（`botrun::log_event`）。
+**bot 日志**（B3b）：`<home>/logs/bots.log`，bot 的每一步一行：`<UTC> <名字> <事件> [address=…] [reason=…]`，事件是 `start`（`hc run` 成功后）、`ready`、`failed`（reason 是错误码）、`stop`、`pause`、`resume`、`reset`、`rm`，以及认会话的 `session`（reason `captured:<id>` 或 `ambiguous:<个数>`，B7）；`pause`、`reset` 的 address 是结束的终端（逗号隔开，没有就不写）。值里的空白换成 `_`，最多 200 字。不写 env 值、不写消息正文。文件 0600，超过 1 MiB 时改名成 `bots.log.1`。写不进去不让命令失败（`botrun::log_event`）。
 
 **`yonder log [--bot <名字>] [--lines <N>]`**（B3b）：打印 `logs/yonderd.log` 和 `logs/bots.log` 末尾各 N 行（默认 50），每段一行标题 `== yonderd.log (last N lines) ==`；文件不存在写 `(none)`。`--bot X`：两个文件都只留按整词提到 X 的行（前后不是字母、数字、`-`、`_`，所以 `trainer` 不匹配 `trainer-2`），再附上它活着的终端（`hc ls --label`）屏幕最后 N 行（`hc read`），段标题写地址；没有活着的终端就不附，hc 出错写一行 `(hc: …)`。
 
@@ -280,8 +291,8 @@ A handoff for you: read it all, merge what will matter later into MEMORY.md (do 
 | `yonder bot resume` | 已实现 | 清掉暂停标记，像 `start` 一样起（续记着的会话）；没暂停报 `not_paused` |
 | `yonder bot reset` | 已实现 | `--yes`：结束终端、清会话和暂停，开新会话，第一条是模板加近况包（`MEMORY.md` 前 4096 字节，untrusted）；没有 `--yes` 报 `confirm_needed` |
 | `yonder bot rm` | 已实现 | `--yes`：目录挪进 `bots/.trash/<名字>-<UTC>/`，台账和钥匙串条目删掉，工作目录和终端不动；在跑报 `bot_running`，没有 `--yes` 报 `confirm_needed` |
-| `yonder bot status` | 已实现 | 每个 bot 一行：state（`stopped`、`starting`、`ready`、`failed`、`gone`，暂停着 `paused`，hc 调不通时 `unknown`）、地址、会话、上次原因；顺手推进记录；`--json` |
-| `yonder bot session` | 已实现 | `<名字> [<id>] [--clear]`：记下、打印（没有就打印 `none`）或清掉 bot 下次 start 时续的会话 |
+| `yonder bot status` | 已实现 | 每个 bot 一行：state（`stopped`、`starting`、`ready`、`failed`、`gone`，暂停着 `paused`，hc 调不通时 `unknown`）、地址、会话、上次原因；顺手推进记录；还没会话的常驻 codex / pi / claude bot 顺手认一次会话（2.7「认会话」）；`--json` |
+| `yonder bot session` | 已实现 | `<名字> [<id>] [--clear]`：记下、打印（没有就打印 `none`）或清掉 bot 下次 start 时续的会话；常驻 codex / pi / claude bot 的会话在 start、status、pause、stop 时自动认（B7，2.7「认会话」），手动设的不会被覆盖 |
 | `yonder bot exec` | 已实现（内部） | hc 终端里跑的：从钥匙串取 env，`exec` harness；缺值报 `env_missing`，不起 |
 | `yonder bot diagnostics` | 已实现 | 一份可以直接贴出去排查的纯文本：版本、系统、字段、暂停和 run、会话、env 有没有设（绝不取值）、文件、上次同步、problems；`--json` |
 | `yonder log` | 已实现 | `[--bot <名字>] [--lines N]`：`yonderd.log` 和 `bots.log` 末尾各 N 行（默认 50）；`--bot` 只留提到它的行，再附它活着的终端屏幕 |
@@ -428,6 +439,7 @@ scripts/check.sh    # clippy 和全部测试
 | B4 | App 里的 bot 页（列表、状态、启动、叫停、暂停、恢复）；交接卡在 `sending` 超过 10 分钟记 `lost`（迁移第 7 步） | 已完成 |
 | Y1 | `yonderd` 并进 `yonder`，成为 `yonder daemon`；plist 跑 `[yonder, daemon]`；`ctl status` 写 `daemon:`；锁和日志文件名不变 | 已完成 |
 | B6 | `bot.toml` 的 `labels`：起终端时一并打上（本机和远端），`bot show` 显示，`bot new` 给注释示例 | 已完成（B6 done） |
+| B7 | 常驻 codex / pi / claude bot 自动认会话 id（start / resume / reset 之后、status、pause / stop 之前），认不准不记，`bots.log` 记 `captured` / `ambiguous` | 已完成（B7 已完成） |
 
 之后暂停：台账页、桌面管理页、IM。
 
@@ -474,6 +486,7 @@ scripts/check.sh    # clippy 和全部测试
 - 新台账被两个进程同时打开（Y1 打回时查到）：`yonderd_runs_alone_and_stops_on_sigterm` 在 Y1 的 `d88e537` 上单独跑 10 次失败 9 次（`ctl status` 报 `database is locked`，或者后台进程自己在 `Store::open` 报同样的错、退出 1，测试就等成 `the daemon never started`），在 base `8ee1a87` 上 10 次 0 次。原因不在后台进程，在 `Store::open`：新建的库是回滚日志模式，`PRAGMA journal_mode = WAL` 要拿排他锁，两个连接都拿着共享锁时 SQLite 为了避免死锁直接返回 BUSY，不走 `busy_timeout`。base 上也有这个竞争，只是 yonderd 和 yonder 是两个二进制、启动快慢不一样，很少撞上；合成一个二进制后两边几乎同时起，就经常撞。修法：只对这一步，BUSY 时每 5 毫秒再试，最多到打开的等待时限（`OPEN_WAIT` 5 秒，和 `busy_timeout` 同一个值，没加大）；WAL 一旦被谁设上就是持久的，后面的连接不再要排他锁。`store::tests::a_new_ledger_opened_at_once_opens_for_all`（4 个线程同时打开同一个新台账，40 轮；修之前第 0 轮就失败，失败的步骤经临时打点确认是 WAL 那一步）；修之后 `yonderd_runs_alone_and_stops_on_sigterm` 单独连跑 20 次 0 失败，手工脚本（新 home 里起 `yonder daemon`、同时死循环 `ctl status`）20 轮 0 失败、后台进程没有一次起不来。
 - 输出被截断：`output_cut_short_is_quiet`（输出超过管道容量、读端先关）；不改时它报 `failed printing to stdout: Broken pipe`。
 - bot 的 `labels`（B6）：顺序保留、value 里的 `=` 和空格 `/`、16 项和 64 字符 key 和 256 字节 value 的上限可以：`bot::tests::labels_are_kept_in_order`；没有 `=`、空 key、空 value、大写和 `.` 开头和带空格的 key、`yonder.` 开头、value 有换行和制表、重复 key、17 项、不是数组、数组里有非字符串、257 字节、65 字符 key 都是 error：`bot::tests::wrong_labels_are_errors`；`bot start`、`resume`、`reset` 的 run 参数依次带 `yonder.bot=` 和各个标签、`bot show` 和 `--json`、去掉后 `-` 和空数组：`bots_carry_their_labels_to_their_terminals`；`check` 的 error 原文、`start` 报 `bot_invalid` 不调 `hc run`：`wrong_labels_keep_a_bot_from_starting`；远端 bot 也带：`bots_elsewhere_carry_their_labels_too`。都用假 hc。
+- 认会话（B7）：三种文件头的解析（codex 第 1 行带几 KB 的 `base_instructions`、没有 `payload.id` 用 `session_id`，pi，claude 的 cwd 在第 4 行、中间有非 JSON 行）：`session_find::tests::the_three_headers_are_read`；坏 JSON、类型不对、缺字段、时间不是 RFC3339、claude 前 10 行有两个 `sessionId`：`wrong_headers_are_none`；RFC3339（小数秒、`±HH:MM`）、id 合法性（`bad;id`、`-a`、`../a`、129 字符、非 ASCII 都不行）、pi 目录名：`times_and_ids`；cwd 不等（子目录、父目录、末尾 `/`、大小写）、早 3 秒不算早 2 秒算、两个候选、同一 id 两个文件、别的 bot 已占用：`only_one_that_counts_is_taken`；harness 按文件名认、pi 带 `--session-dir` 不认：`harnesses_are_known_by_their_file_name`；远端脚本在真 `/bin/sh` 上跑（临时 HOME）、输出解析、cwd 不在退出 10：`the_script_finds_the_newest_heads_there`、`what_the_script_there_prints_is_read`。CLI（临时 `HOME`、假 hc）：本机 codex 的文件在 start 中途出现、start 结束时已认到并记 `captured`，resume 带 `codex resume <id>`；pi 起完才出现、一次 `status --json` 认到；claude 起完才出现、`pause` 时认到；启动前一小时的旧文件和子目录的文件不认；本机 bot 不调认会话的 `hc exec`：`bots_here_find_their_sessions`。远端 codex 经 `FAKE_HC_EXEC_REMOTE` 在 `status` 时认到、之后的 `status` / `status --json` 不再调 `hc exec`；`FAKE_HC_EXEC_CODE=7` 时 `status --json` 退出 0、合法；两个候选时 `status` 不记、`pause` 记 `ambiguous:2`；手动设的会话不被覆盖：`bots_elsewhere_find_their_sessions_and_none_is_written_over`。假 hc 的 `file read` 支持 `--offset` / `--limit`，`exec --on` 支持 `FAKE_HC_EXEC_REMOTE=1`（手工核对过切片和 `first`/`last`）。
 - Android 没坏：D1 验收第 6 条（`app/apk.sh --debug` 退出 0）和 `app/tests/app.rs` 的 headless 测试。
 
 ### 9.2 待验证
@@ -498,7 +511,9 @@ scripts/check.sh    # clippy 和全部测试
 - harness 的登录状态：不查。
 - 钥匙串：只在本机、登录着、钥匙串解锁时试过 hc 终端里能读；锁屏或钥匙串锁着时 `bot exec` 会怎样（弹窗还是失败）没试过。条目由 `/usr/bin/security` 建，它在条目的访问列表里；别的程序读会不会弹窗没试过。
 - `hc interrupt` 对真实 harness 的效果：只对 sh 试过，结果总是 `outcome: unknown`。B3b 时在真实 hc 上看到：带 `--keep` 的终端，`interrupt` 之后终端仍是 live（zsh 接上）；`hc kill` 之后 `"state":"finished"`、`"reason":"killed"`，带 `--keep` 也一样。
-- 会话 id 不会自动抓：Yonder 不从 harness 读会话 id，只用 `bot session <名字> <id>` 记下的。所以 `pause` 后 `resume` 能不能接上之前的对话，取决于有没有人记过会话；没记过就是开新会话（和 `start` 一样，没有近况包）。真实 harness 的 `resume` 参数（codex `resume`、pi `--session`、claude `--resume`）没在真实会话上试过能不能接上。
+- 认会话（B7）只对着任务给的文件样子和假 hc 测过：没读过真实 codex、pi、claude 写下的会话文件（测试和验收不碰真实 `~/.codex`、`~/.pi`、`~/.claude`），它们的位置、第 1 行字段、timestamp 写法、claude 前 10 行里有没有 `sessionId` 都按任务写；harness 换了格式就认不到（会话照旧可以 `bot session` 手动记）。真实 harness 是不是在 `bot start` 的 5 秒内就写出文件也没看过；写得晚的靠下一次 `status`、`pause`、`stop` 补认。
+- 认会话的远端脚本经真实 `hc exec --on` 没跑过：argv 原样到达这一点和 `check --live` 同一个写法；远端的 `find -mmin`、`ls -t`、`awk` 只在本机 macOS 的 `/bin/sh` 上跑过，GNU 系统没跑过；文件路径里有换行时会读错那个文件（读出来的文件头不对就不算，不会认错）。
+- 真实 harness 的 `resume` 参数（codex `resume`、pi `--session`、claude `--resume`）没在真实会话上试过能不能接上。
 - `pause` 先 `interrupt` 再立刻 `kill`，中间不等；harness 有没有机会在被杀前存好会话，没看过。
 - 交接投给真实 harness：B5 验收第 11 条只看 `pi` 的屏幕上出现了 `kind=handoff` 和正文；pi 会不会照提示把它整理进 `MEMORY.md`，没看。codex、claude 没试过。
 - 交接只在 `idle`、`done` 时投：hc 只给 pi 报过这两个状态（见上）；harness 一直不报 status 时交接永远等着。`bot start` 发完第一条以后，真实 harness 多半在 `working`，那时交接要等 yonderd 的下一轮；yonderd 没在跑时就一直等。

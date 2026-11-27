@@ -1289,3 +1289,177 @@ fn harnesses_are_found_and_run_by_the_login_shell() {
     }
     assert_eq!(std::fs::read_to_string(&got).unwrap_or_default(), "a b|$HOME|");
 }
+
+/// A session file as `harness` (codex, pi or claude) writes it, under
+/// `home`, for a bot in `real` (its real path), dated `ago` seconds back.
+fn session_file(home: &std::path::Path, harness: &str, real: &std::path::Path, id: &str, ago: i64) {
+    let (cwd, ts) = (real.display().to_string(), when::format_utc(when::now() - ago));
+    let (path, text) = match harness {
+        "codex" => (
+            home.join(format!(".codex/sessions/2026/11/27/rollout-2026-11-27T10-00-00-{id}.jsonl")),
+            format!(
+                "{{\"type\":\"session_meta\",\"timestamp\":\"{ts}\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"{cwd}\",\"timestamp\":\"{ts}\",\"base_instructions\":{{\"text\":\"{}\"}}}}}}\n{{\"type\":\"event_msg\",\"payload\":{{\"message\":\"hello\"}}}}\n",
+                "x".repeat(3000)
+            ),
+        ),
+        "pi" => {
+            let dir = format!("--{}--", cwd.trim_start_matches('/').replace('/', "-"));
+            (home.join(".pi/agent/sessions").join(dir).join(format!("s_{id}.jsonl")), format!("{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\",\"timestamp\":\"{ts}\",\"cwd\":\"{cwd}\"}}\n"))
+        }
+        _ => (
+            home.join(".claude/projects").join(cwd.replace(['/', '.'], "-")).join(format!("{id}.jsonl")),
+            format!(
+                "{{\"type\":\"mode\",\"sessionId\":\"{id}\"}}\n{{\"type\":\"file-history-snapshot\"}}\n{{\"type\":\"summary\"}}\n{{\"type\":\"system\",\"sessionId\":\"{id}\",\"cwd\":\"{cwd}\",\"timestamp\":\"{ts}\"}}\n"
+            ),
+        ),
+    };
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, text).unwrap();
+    if ago > 0 {
+        let old = std::time::SystemTime::now() - Duration::from_secs(ago as u64);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+    }
+}
+
+/// Harnesses named codex, pi and claude in `l`'s bin/, doing nothing, and
+/// a persistent bot `name` of `harness` working in `cwd` (made, if not ~/).
+fn session_bot(l: &Ledger, name: &str, harness: &str, machine: &str, cwd: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = l.0.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for h in ["codex", "pi", "claude"] {
+        std::fs::write(bin.join(h), "#!/bin/sh\nsleep 30\n").unwrap();
+        std::fs::set_permissions(bin.join(h), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    if !cwd.starts_with('~') {
+        std::fs::create_dir_all(cwd).unwrap();
+    }
+    let toml = format!("name = \"{name}\"\ndescription = \"x\"\nkind = \"persistent\"\nmachine = \"{machine}\"\ncwd = \"{cwd}\"\nharness = \"{}\"\n", bin.join(harness).display());
+    bot(l, name, &toml, Some(&format!("hello {name}\n")));
+}
+
+#[test]
+fn bots_here_find_their_sessions() {
+    let l = Ledger::new("bots_here_find_their_sessions");
+    let home = l.0.join("uh");
+    std::fs::create_dir_all(&home).unwrap();
+    let env = [("HOME", home.to_str().unwrap())];
+    let y = |args: &[&str]| {
+        let (code, out, err) = with_env(&l, args, &env);
+        assert_eq!(code, Some(0), "{args:?}: {err}");
+        out
+    };
+    let real = |name: &str| std::fs::canonicalize(l.0.join(name)).unwrap();
+    let log = || std::fs::read_to_string(l.0.join("logs/bots.log")).unwrap_or_default();
+    let ids = ["019a0000-0000-7000-8000-000000000001", "019a0000-0000-7000-8000-000000000002", "019a0000-0000-7000-8000-000000000003"];
+
+    // codex: its file comes while it starts; found before start is done.
+    session_bot(&l, "ops", "codex", "local", &l.0.join("w-ops").display().to_string());
+    let (h, r) = (home.clone(), real("w-ops"));
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        session_file(&h, "codex", &r, "019a0000-0000-7000-8000-000000000001", 0);
+    });
+    assert_eq!(y(&["bot", "start", "ops"]), "ops: ready at t70\n");
+    late.join().unwrap();
+    assert_eq!(y(&["bot", "session", "ops"]), format!("{}\n", ids[0]));
+    assert!(log().contains(&format!(" ops session address=t70 reason=captured:{}\n", ids[0])), "{}", log());
+    y(&["bot", "pause", "ops"]);
+    y(&["bot", "resume", "ops"]);
+    assert!(runs(&l).last().unwrap().ends_with(&format!("/codex resume {}", ids[0])), "{:?}", runs(&l));
+
+    // pi: its file comes later; found by bot status, its JSON still JSON.
+    session_bot(&l, "homelab", "pi", "local", &l.0.join("w-homelab").display().to_string());
+    y(&["bot", "start", "homelab"]);
+    assert_eq!(y(&["bot", "session", "homelab"]), "none\n");
+    session_file(&home, "pi", &real("w-homelab"), ids[1], 0);
+    let status: Vec<serde_json::Value> = serde_json::from_str(&y(&["bot", "status", "homelab", "--json"])).unwrap();
+    assert_eq!(status[0]["session"].as_str(), Some(ids[1]));
+    y(&["bot", "pause", "homelab"]);
+    y(&["bot", "resume", "homelab"]);
+    assert!(runs(&l).last().unwrap().ends_with(&format!("/pi --session {}", ids[1])), "{:?}", runs(&l));
+
+    // claude (its cwd only on line 4): found by bot pause.
+    session_bot(&l, "nova", "claude", "local", &l.0.join("w-nova").display().to_string());
+    y(&["bot", "start", "nova"]);
+    session_file(&home, "claude", &real("w-nova"), ids[2], 0);
+    y(&["bot", "pause", "nova"]);
+    assert_eq!(y(&["bot", "session", "nova"]), format!("{}\n", ids[2]));
+    y(&["bot", "resume", "nova"]);
+    assert!(runs(&l).last().unwrap().ends_with(&format!("/claude --resume {}", ids[2])), "{:?}", runs(&l));
+    assert!(!l.sent().contains("/bin/sh -c cd -- \"$HOME\""), "bots here are looked for here: {}", l.sent());
+
+    // Not taken: a file from before the start, or one for a folder in its cwd.
+    session_bot(&l, "trainer", "codex", "local", &l.0.join("w-trainer").display().to_string());
+    std::fs::create_dir(l.0.join("w-trainer/sub")).unwrap();
+    session_file(&home, "codex", &real("w-trainer"), "old-1", 3600);
+    y(&["bot", "start", "trainer"]);
+    session_file(&home, "codex", &real("w-trainer/sub"), "sub-1", 0);
+    y(&["bot", "status", "trainer"]);
+    assert_eq!(y(&["bot", "session", "trainer"]), "none\n");
+}
+
+#[test]
+fn bots_elsewhere_find_their_sessions_and_none_is_written_over() {
+    let l = Ledger::new("bots_elsewhere_find_their_sessions_and_none_is_written_over");
+    let home = l.0.join("uh");
+    std::fs::create_dir_all(&home).unwrap();
+    let there = l.0.join("hc/gpu-box/home");
+    std::fs::create_dir_all(there.join("bots/trainer")).unwrap();
+    std::fs::create_dir_all(there.join("bots/nova")).unwrap();
+    let y = |args: &[&str], more: &[(&str, &str)]| {
+        let env = [&[("HOME", home.to_str().unwrap()), ("FAKE_HC_EXEC_REMOTE", "1")], more].concat();
+        let (code, out, err) = with_env(&l, args, &env);
+        assert_eq!(code, Some(0), "{args:?}: {err}");
+        out
+    };
+    let execs = || l.sent().lines().filter(|x| x.starts_with(">>> exec --on gpu-box -- /bin/sh -c cd -- \"$HOME\"")).count();
+    let log = || std::fs::read_to_string(l.0.join("logs/bots.log")).unwrap_or_default();
+    let id = "019a0000-0000-7000-8000-000000000004";
+
+    // On gpu-box: what is there is looked at through hc exec.
+    session_bot(&l, "trainer", "codex", "gpu-box", "~/bots/trainer");
+    y(&["bot", "start", "trainer"], &[]);
+    assert_eq!(y(&["bot", "session", "trainer"], &[]), "none\n");
+    assert!(execs() > 0);
+    session_file(&there, "codex", &std::fs::canonicalize(there.join("bots/trainer")).unwrap(), id, 0);
+    assert!(y(&["bot", "status", "trainer"], &[]).contains(&format!(" session {id}")));
+    // Found: not looked for again.
+    let before = execs();
+    y(&["bot", "status", "trainer"], &[]);
+    y(&["bot", "status", "--json"], &[]);
+    assert_eq!(execs(), before);
+    y(&["bot", "pause", "trainer"], &[]);
+    y(&["bot", "resume", "trainer"], &[]);
+    assert!(runs(&l).last().unwrap().ends_with(&format!("/codex resume {id}")), "{:?}", runs(&l));
+
+    // hc exec failing: as if none were found.
+    session_bot(&l, "nova", "codex", "gpu-box", "~/bots/nova");
+    y(&["bot", "start", "nova"], &[]);
+    let status: Vec<serde_json::Value> = serde_json::from_str(&y(&["bot", "status", "nova", "--json"], &[("FAKE_HC_EXEC_CODE", "7")])).unwrap();
+    assert_eq!((status[0]["state"].as_str(), status[0]["session"].as_str()), (Some("ready"), None));
+
+    // Two that would do: neither, said in bots.log by pause, not by status.
+    let work = l.0.join("w-homelab");
+    session_bot(&l, "homelab", "codex", "local", &work.display().to_string());
+    y(&["bot", "start", "homelab"], &[]);
+    let real = std::fs::canonicalize(&work).unwrap();
+    session_file(&home, "codex", &real, "a-1", 0);
+    session_file(&home, "codex", &real, "a-2", 0);
+    y(&["bot", "status", "homelab"], &[]);
+    assert!(!log().contains("ambiguous"), "{}", log());
+    y(&["bot", "pause", "homelab"], &[]);
+    assert!(log().contains(" homelab session address=t73 reason=ambiguous:2\n"), "{}", log());
+    assert_eq!(y(&["bot", "session", "homelab"], &[]), "none\n");
+
+    // One set by hand stays: start, status and pause leave it.
+    let work = l.0.join("w-ops");
+    session_bot(&l, "ops", "codex", "local", &work.display().to_string());
+    y(&["bot", "session", "ops", "s-by-hand"], &[]);
+    y(&["bot", "start", "ops"], &[]);
+    session_file(&home, "codex", &std::fs::canonicalize(&work).unwrap(), "new-1", 0);
+    y(&["bot", "status", "ops"], &[]);
+    y(&["bot", "pause", "ops"], &[]);
+    assert_eq!(y(&["bot", "session", "ops"], &[]), "s-by-hand\n");
+    assert!(!log().contains("new-1"), "{}", log());
+}

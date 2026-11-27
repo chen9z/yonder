@@ -212,6 +212,20 @@ impl Store {
         Ok(())
     }
 
+    /// Records `session` for `bot` unless it has one; whether it did.
+    pub fn set_session_if_none(&self, bot: &str, session: &str, now: i64) -> Result<bool> {
+        let added = self.conn.execute(
+            "INSERT INTO bot_sessions (bot, session, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT (bot) DO NOTHING",
+            params![bot, session, format_utc(now)],
+        )?;
+        Ok(added == 1)
+    }
+
+    /// Whether a bot other than `bot` has `session`.
+    pub fn session_of_another(&self, bot: &str, session: &str) -> Result<bool> {
+        Ok(self.conn.query_row("SELECT 1 FROM bot_sessions WHERE session = ?1 AND bot <> ?2", [session, bot], |_| Ok(())).optional()?.is_some())
+    }
+
     /// When the owner paused `bot`, if it is paused.
     pub fn paused(&self, bot: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT paused_at FROM bot_pauses WHERE bot = ?1", [bot], |r| r.get(0)).optional()?)

@@ -5,7 +5,9 @@
 # With FAKE_HC_SEND_ERROR=<kind>, send then fails as hc does (exit 5, the
 # error on stderr): having typed the text first, unless the kind is
 # not_found, which hc raises before typing.
-#   file read [--json] [--on M] <path>   prints {"first","last","lines","text"}
+#   file read [--json] [--on M] [--offset N] [--limit N] <path>
+#     prints {"first","last","lines","text"}: lines N (default 1) on, at
+#     most --limit of them
 #   file write [--on M] <path>           the file is what comes on stdin
 # Files are kept under $FAKE_HC_ROOT/<M>/ (M is local without --on): a
 # relative path under its home/, an absolute one as it is beneath it. A
@@ -26,7 +28,9 @@
 #   interrupt <t>, kill <t>          log ">>> interrupt <t>" / ">>> kill <t>";
 #                                    kill finishes it
 #   exec [--on M] -- <argv...>       logs ">>> exec --on <M> -- <argv>"; runs
-#     argv here without --on, else exits $FAKE_HC_EXEC_CODE (default 0)
+#     argv here without --on, else exits $FAKE_HC_EXEC_CODE (default 0);
+#     with FAKE_HC_EXEC_REMOTE=1 and that code 0 (or unset), argv runs here
+#     as if on M: in $FAKE_HC_ROOT/<M>/home (made if missing), its HOME
 #   --version                        "hc 0.0.0-fake"
 # Unknown terminals are not_found, exit 3, as hc says it.
 
@@ -79,11 +83,13 @@ send)
     ;;
 file)
     verb=$2; shift 2
-    machine=local
+    machine=local offset=1 limit=
     while [ $# -gt 1 ]; do
         case "$1" in
         --json) shift ;;
         --on) machine=$2; shift 2 ;;
+        --offset) offset=$2; shift 2 ;;
+        --limit) limit=$2; shift 2 ;;
         *) break ;;
         esac
     done
@@ -105,8 +111,10 @@ file)
         lines=$(wc -l < "$real" | tr -d ' ')
         # A last line without a newline is a line too.
         if [ -s "$real" ] && [ -n "$(tail -c 1 "$real")" ]; then lines=$((lines + 1)); fi
-        text=$(perl -0777 -pe 's/\\/\\\\/g; s/"/\\"/g; s/\n/\\n/g; s/\r/\\r/g; s/\t/\\t/g; s/([\x00-\x1f])/sprintf("\\u%04x", ord($1))/ge' "$real")
-        printf '{"first":1,"last":%s,"lines":%s,"text":"%s"}\n' "$lines" "$lines" "$text"
+        last=$lines
+        if [ -n "$limit" ] && [ $((offset + limit - 1)) -lt "$lines" ]; then last=$((offset + limit - 1)); fi
+        text=$(perl -ne "print if \$. >= $offset && \$. <= $last" "$real" | perl -0777 -pe 's/\\/\\\\/g; s/"/\\"/g; s/\n/\\n/g; s/\r/\\r/g; s/\t/\\t/g; s/([\x00-\x1f])/sprintf("\\u%04x", ord($1))/ge')
+        printf '{"first":%s,"last":%s,"lines":%s,"text":"%s"}\n' "$offset" "$last" "$lines" "$text"
         ;;
     write)
         printf '>>> file write --on %s %s\n' "$machine" "$path" >> "${FAKE_HC_LOG:?set FAKE_HC_LOG}"
@@ -200,6 +208,12 @@ exec)
     log ">>> exec --on ${machine:-local} -- $*"
     if [ -z "$machine" ]; then
         "$@"
+        exit $?
+    fi
+    if [ "$FAKE_HC_EXEC_REMOTE" = 1 ] && [ "${FAKE_HC_EXEC_CODE:-0}" = 0 ]; then
+        there=${FAKE_HC_ROOT:?set FAKE_HC_ROOT}/$machine/home
+        mkdir -p "$there" && cd "$there" || exit 1
+        HOME=$there "$@"
         exit $?
     fi
     exit "${FAKE_HC_EXEC_CODE:-0}"
