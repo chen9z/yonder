@@ -192,7 +192,7 @@ pub fn lead_page(live: Live) -> impl IntoElement {
                 .child(team(live.clone(), address.clone()))
                 .child(dynamic(move || {
                     if talking.get() {
-                        crate::chat::chat(shown.clone(), address.clone(), name.clone()).into_element()
+                        crate::chat::chat(shown.clone(), address.clone(), name.clone(), None).into_element()
                     } else {
                         crate::terminal::talk(shown.engine.clone(), address.clone(), name.clone()).into_element()
                     }

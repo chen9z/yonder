@@ -18,7 +18,8 @@ use yonder_model::bots::BotRow;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Main {
     /// Its terminal runs: read as a conversation (`readable`), else shown.
-    Talk { address: String, readable: bool },
+    /// `session`: the one its ledger says it runs.
+    Talk { address: String, readable: bool, session: Option<String> },
     Starting,
     /// The owner's choice: neutral, with Resume.
     Paused,
@@ -41,7 +42,7 @@ pub fn main_of(row: &BotRow, alive: bool, readable: bool) -> Main {
         "paused" => Main::Paused,
         "starting" => Main::Starting,
         "ready" => match (&row.address, alive) {
-            (Some(address), true) => Main::Talk { address: address.clone(), readable },
+            (Some(address), true) => Main::Talk { address: address.clone(), readable, session: row.session.clone() },
             _ => Main::Lost,
         },
         "failed" => Main::Asleep { why: Some(row.reason.clone().unwrap_or_default()).filter(|w| !w.is_empty()) },
@@ -157,8 +158,8 @@ pub fn talk(live: Live, name: String, main: Main) -> View {
     };
     let held = doing.is_some();
     match main {
-        Main::Talk { address, readable: true } => view().flex_1().child(crate::chat::chat(live, address, name)),
-        Main::Talk { address, readable: false } => view().flex_1().child(crate::terminal::talk(live.engine.clone(), address, name)),
+        Main::Talk { address, readable: true, session } => view().flex_1().child(crate::chat::chat(live, address, name, session)),
+        Main::Talk { address, readable: false, .. } => view().flex_1().child(crate::terminal::talk(live.engine.clone(), address, name)),
         Main::Starting => empty(&name, "starting", t!("{} is starting", name), t!("Waiting until it is ready (90 s at most).").into(), None, failed),
         Main::Paused => view()
             .flex_1()
@@ -312,9 +313,9 @@ mod tests {
 
     #[test]
     fn a_bot_shows_its_conversation_only_while_its_terminal_runs() {
-        let talk = Main::Talk { address: "t7".into(), readable: false };
+        let talk = Main::Talk { address: "t7".into(), readable: false, session: None };
         assert_eq!(main_of(&bot("ready", Some("t7")), true, false), talk);
-        assert_eq!(main_of(&bot("ready", Some("t7")), true, true), Main::Talk { address: "t7".into(), readable: true });
+        assert_eq!(main_of(&bot("ready", Some("t7")), true, true), Main::Talk { address: "t7".into(), readable: true, session: None });
         assert_eq!(main_of(&bot("ready", Some("t7")), false, false), Main::Lost);
         assert_eq!(main_of(&bot("ready", None), true, false), Main::Lost);
         assert_eq!(main_of(&bot("starting", Some("t7")), true, false), Main::Starting);

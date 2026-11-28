@@ -1,4 +1,9 @@
-//! A Pi session as a conversation. Pi keeps each session in a file of
+//! An agent's session as a conversation: Pi's, Claude Code's or codex's
+//! ([`Harness`]), each from the file the harness writes. Below, Pi's;
+//! Claude Code's and codex's are read the same way, line by line as the
+//! file grows ([`claude`], [`codex`]).
+//!
+//! Pi keeps each session in a file of
 //! its own (`~/.pi/agent/sessions/<folder>/<time>_<id>.jsonl`), one entry
 //! a line, each naming the one before it: going back and compacting
 //! branch it, so what is said now is the line from the last entry back.
@@ -21,6 +26,54 @@ const RESULT: usize = 6000;
 
 /// How much of what a tool was given is kept (a file written, an edit).
 const INPUT: usize = 20000;
+
+/// Whose session file it is: how it is found and read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Harness {
+    #[default]
+    Pi,
+    /// Claude Code: `~/.claude/projects/<folder>/<id>.jsonl`, entries
+    /// chained by `uuid` and `parentUuid`.
+    Claude,
+    /// codex: `~/.codex/sessions/<y>/<m>/<d>/rollout-<time>-<id>.jsonl`,
+    /// one line after another (no chain).
+    Codex,
+}
+
+impl Harness {
+    /// The harness a program's key (herdr's program table: `pi`,
+    /// `claude`, `codex`) or a report's app names, if one read here.
+    pub fn of(name: &str) -> Option<Harness> {
+        match name {
+            "pi" => Some(Harness::Pi),
+            "claude" | "claude-code" => Some(Harness::Claude),
+            "codex" => Some(Harness::Codex),
+            _ => None,
+        }
+    }
+
+    /// The prefix of its session's label (`alma.session`: `pi:id:<id>`).
+    fn label(self) -> &'static str {
+        match self {
+            Harness::Pi => "pi:id:",
+            Harness::Claude => "claude:id:",
+            Harness::Codex => "codex:id:",
+        }
+    }
+
+    /// The label naming session `id` of this harness's, as a terminal's
+    /// would (a bot's session as its ledger keeps it, when its terminal
+    /// isn't labelled so).
+    pub fn labelled(self, id: &str) -> String {
+        format!("{}{id}", self.label())
+    }
+
+    /// The session id a terminal's label names, when it is this
+    /// harness's (a terminal that ran another before keeps its label).
+    pub fn id_in(self, label: &str) -> Option<&str> {
+        label.strip_prefix(self.label()).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    }
+}
 
 /// One thing said, as the conversation shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,7 +136,9 @@ enum Kind {
     You { text: String, images: usize },
     /// Its words and tool calls in order (thinking left out); how it ended.
     Answer { parts: Vec<Part>, failed: Option<String>, stopped: bool },
-    Result { call: String, text: String, error: bool },
+    /// What tools gave back: the call each answers, the text, whether it
+    /// failed (Claude Code gives back several in one entry).
+    Results(Vec<(String, String, bool)>),
     Shell { command: String, output: String, failed: bool },
     Compacted,
     Change(Change),
@@ -101,12 +156,16 @@ struct Entry {
     parent: Option<String>,
     kind: Kind,
     at: u64,
+    /// Its line in the file (codex's are in this order).
+    n: usize,
 }
 
 /// A session as read so far: from line `start` to line `read` of its
 /// file (earlier lines can be read in later, before them).
 #[derive(Clone, Debug, Default)]
 pub struct Transcript {
+    /// Whose file it is (Pi's by default).
+    pub harness: Harness,
     entries: HashMap<String, Entry>,
     /// The entry on the last line read, and that line.
     last: Option<(usize, String)>,
@@ -117,6 +176,11 @@ pub struct Transcript {
 }
 
 impl Transcript {
+    /// None read yet, of `harness`'s file.
+    pub fn new(harness: Harness) -> Transcript {
+        Transcript { harness, ..Transcript::default() }
+    }
+
     /// It began before the lines read: older entries aren't known.
     pub fn cut(&self) -> bool {
         self.start > 1
@@ -137,7 +201,24 @@ impl Transcript {
 
     fn add(&mut self, line: &str, n: usize) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        let Some(id) = v["id"].as_str() else { return };
+        let got = match self.harness {
+            Harness::Pi => pi(&v),
+            Harness::Claude => claude::entry(&v),
+            Harness::Codex => codex::entry(&v, n),
+        };
+        let Some((id, parent, kind)) = got else { return };
+        let at = v["timestamp"].as_str().and_then(epoch_ms).unwrap_or(0);
+        self.entries.insert(id.clone(), Entry { parent, kind, at, n });
+        if self.last.as_ref().is_none_or(|(m, _)| n >= *m) {
+            self.last = Some((n, id));
+        }
+    }
+}
+
+/// A Pi entry: its id, the one before it, what it is.
+fn pi(v: &Value) -> Option<(String, Option<String>, Kind)> {
+    {
+        let id = v["id"].as_str()?;
         let parent = v["parentId"].as_str().map(str::to_owned);
         let kind = match v["type"].as_str() {
             Some("message") => message(&v["message"]),
@@ -148,32 +229,37 @@ impl Transcript {
             Some("thinking_level_change") => v["thinkingLevel"].as_str().map_or(Kind::Other, |l| Kind::Change(Change::Thinking(l.to_owned()))),
             _ => Kind::Other,
         };
-        let at = v["timestamp"].as_str().and_then(epoch_ms).unwrap_or(0);
-        self.entries.insert(id.to_owned(), Entry { parent, kind, at });
-        if self.last.as_ref().is_none_or(|(m, _)| n >= *m) {
-            self.last = Some((n, id.to_owned()));
-        }
+        Some((id.to_owned(), parent, kind))
     }
+}
 
-    /// What is said now: the branch the last entry is on, oldest first.
+impl Transcript {
+    /// What is said now, oldest first: the branch the last entry is on
+    /// (codex's: every line, in order).
     pub fn lines(&self) -> Vec<Line> {
         let mut branch = Vec::new();
-        let mut at = self.last.as_ref().map(|(_, id)| id.clone());
-        while let Some(id) = at {
-            let Some(entry) = self.entries.get(&id) else { break };
-            branch.push((id, entry));
-            if branch.len() > self.entries.len() {
-                break;
+        if self.harness == Harness::Codex {
+            branch = self.entries.iter().map(|(id, e)| (id.clone(), e)).collect();
+            branch.sort_by_key(|(_, e)| e.n);
+        } else {
+            let mut at = self.last.as_ref().map(|(_, id)| id.clone());
+            while let Some(id) = at {
+                let Some(entry) = self.entries.get(&id) else { break };
+                branch.push((id, entry));
+                if branch.len() > self.entries.len() {
+                    break;
+                }
+                at = entry.parent.clone();
             }
-            at = entry.parent.clone();
+            branch.reverse();
         }
-        branch.reverse();
         let results: HashMap<&str, (&str, bool)> = branch
             .iter()
             .filter_map(|(_, e)| match &e.kind {
-                Kind::Result { call, text, error } => Some((call.as_str(), (text.as_str(), *error))),
+                Kind::Results(all) => Some(all.iter().map(|(call, text, error)| (call.as_str(), (text.as_str(), *error)))),
                 _ => None,
             })
+            .flatten()
             .collect();
         let mut out: Vec<Line> = Vec::new();
         // One run of tools between words, however many answers it spans.
@@ -214,7 +300,7 @@ impl Transcript {
                 Kind::Compacted => out.push(Line { id, said: Said::Compacted, at }),
                 // Once something was said: before, it is how it began.
                 Kind::Change(change) if out.iter().any(|l| matches!(l.said, Said::You { .. } | Said::Told { .. })) => out.push(Line { id, said: Said::Changed(change.clone()), at }),
-                Kind::Change(_) | Kind::Result { .. } | Kind::Other => {}
+                Kind::Change(_) | Kind::Results(_) | Kind::Other => {}
             }
         }
         out
@@ -236,18 +322,7 @@ fn message(m: &Value) -> Kind {
                 .iter()
                 .filter_map(|p| match p["type"].as_str() {
                     Some("text") => p["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| Part::Words(t.to_owned())),
-                    Some("toolCall") => {
-                        let name = p["name"].as_str().unwrap_or_default();
-                        let (input, diff) = input(name, &p["arguments"]);
-                        Some(Part::Call(Call {
-                            id: p["id"].as_str().unwrap_or_default().to_owned(),
-                            name: name.to_owned(),
-                            said: given(name, &p["arguments"]),
-                            input,
-                            diff,
-                            ..Call::default()
-                        }))
-                    }
+                    Some("toolCall") => Some(Part::Call(call(p["id"].as_str().unwrap_or_default(), p["name"].as_str().unwrap_or_default(), &p["arguments"]))),
                     _ => None,
                 })
                 .collect();
@@ -256,7 +331,7 @@ fn message(m: &Value) -> Kind {
         }
         Some("toolResult") => {
             let text = parts().iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
-            Kind::Result { call: m["toolCallId"].as_str().unwrap_or_default().to_owned(), text: cut(&text, RESULT), error: m["isError"] == true }
+            Kind::Results(vec![(m["toolCallId"].as_str().unwrap_or_default().to_owned(), cut(&text, RESULT), m["isError"] == true)])
         }
         Some("bashExecution") => Kind::Shell {
             command: m["command"].as_str().unwrap_or_default().to_owned(),
@@ -326,7 +401,7 @@ fn given(name: &str, args: &Value) -> String {
     let first = |keys: &[&str]| keys.iter().find_map(|k| args[*k].as_str().or_else(|| args[*k][0].as_str()));
     let said = match name {
         "bash" => first(&["command"]),
-        "read" | "write" | "edit" => first(&["path", "file_path"]),
+        "read" | "write" | "edit" | "multiedit" => first(&["path", "file_path"]),
         _ => first(&["description", "command", "path", "pattern", "query", "queries", "url", "urls", "prompt"]),
     };
     let said = said.or_else(|| args.as_object()?.values().find_map(Value::as_str)).unwrap_or_default();
@@ -338,17 +413,21 @@ fn given(name: &str, args: &Value) -> String {
 /// (`+ `: a diff, then); else its arguments as they were.
 fn input(name: &str, args: &Value) -> (String, bool) {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
+    // Pi's `path`, Claude Code's `file_path`.
+    let path = || if s("path").is_empty() { s("file_path") } else { s("path") };
     let (text, diff) = match name {
         "bash" => (s("command").to_owned(), false),
-        "read" => (s("path").to_owned(), false),
-        "write" => (format!("{}\n\n{}", s("path"), s("content")), false),
-        "edit" => {
+        "read" => (path().to_owned(), false),
+        "write" => (format!("{}\n\n{}", path(), s("content")), false),
+        "edit" | "multiedit" => {
             let edits = args["edits"].as_array().cloned().unwrap_or_else(|| vec![args.clone()]);
-            let mut out = s("path").to_owned();
+            let mut out = path().to_owned();
             for e in edits {
                 out.push('\n');
-                for (sign, key) in [("- ", "oldText"), ("+ ", "newText")] {
-                    for line in e[key].as_str().unwrap_or_default().lines() {
+                // Pi's `oldText`, Claude Code's `old_string`.
+                for (sign, key, other) in [("- ", "oldText", "old_string"), ("+ ", "newText", "new_string")] {
+                    let text = e[key].as_str().or_else(|| e[other].as_str()).unwrap_or_default();
+                    for line in text.lines() {
                         out.push_str(&format!("\n{sign}{line}"));
                     }
                 }
@@ -385,6 +464,236 @@ fn cut(text: &str, at: usize) -> String {
     }
 }
 
+/// A tool's name as the conversation shows it: Claude Code's `Bash`,
+/// `Edit` as Pi's `bash`, `edit` (others as they are).
+fn tool_name(name: &str) -> String {
+    match name {
+        "Bash" | "Read" | "Write" | "Edit" | "MultiEdit" => name.to_ascii_lowercase(),
+        _ => name.to_owned(),
+    }
+}
+
+/// A call to a tool as the conversation keeps it.
+fn call(id: &str, name: &str, args: &Value) -> Call {
+    let name = tool_name(name);
+    let (input, diff) = input(&name, args);
+    Call { id: id.to_owned(), said: given(&name, args), name, input, diff, ..Call::default() }
+}
+
+/// Claude Code's session file: an entry a line, chained by `uuid` and
+/// `parentUuid`; each block of an answer (words, a tool call) its own
+/// entry. Lines that aren't the conversation (its requests to the API,
+/// settings, snapshots) have no `uuid` and are passed over, as are a
+/// subagent's (`isSidechain`) and what it adds itself (`isMeta`, the
+/// summary a compaction starts from).
+pub mod claude {
+    use super::*;
+
+    /// What it wraps around a command typed, its output and its notes:
+    /// not the person's words.
+    const WRAPPED: [&str; 6] = ["<local-command-caveat>", "<local-command-stdout>", "<local-command-stderr>", "<system-reminder>", "<task-notification>", "<command-message>"];
+
+    pub(super) fn entry(v: &Value) -> Option<(String, Option<String>, Kind)> {
+        let id = v["uuid"].as_str()?.to_owned();
+        if v["isSidechain"] == true {
+            return None;
+        }
+        let parent = v["parentUuid"].as_str().map(str::to_owned);
+        let kind = match v["type"].as_str()? {
+            // A compaction: the chain starts again, its place before kept.
+            "system" if v["subtype"] == "compact_boundary" => return Some((id, v["logicalParentUuid"].as_str().or(parent.as_deref()).map(str::to_owned), Kind::Compacted)),
+            "user" if v["isMeta"] == true || v["isCompactSummary"] == true => Kind::Other,
+            "user" => user(&v["message"]["content"]),
+            "assistant" => answer(v),
+            _ => Kind::Other,
+        };
+        Some((id, parent, kind))
+    }
+
+    fn user(content: &Value) -> Kind {
+        let parts = content.as_array().map(Vec::as_slice).unwrap_or_default();
+        let results: Vec<(String, String, bool)> = parts
+            .iter()
+            .filter(|p| p["type"] == "tool_result")
+            .map(|p| {
+                let text = match &p["content"] {
+                    Value::String(s) => s.clone(),
+                    Value::Array(a) => a.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                    _ => String::new(),
+                };
+                (p["tool_use_id"].as_str().unwrap_or_default().to_owned(), cut(&text, RESULT), p["is_error"] == true)
+            })
+            .collect();
+        if !results.is_empty() {
+            return Kind::Results(results);
+        }
+        let text = match content {
+            Value::String(s) => s.clone(),
+            _ => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
+        };
+        let text = text.trim();
+        if text.starts_with("[Request interrupted by user") {
+            return Kind::Answer { parts: Vec::new(), failed: None, stopped: true };
+        }
+        if WRAPPED.iter().any(|w| text.starts_with(w)) {
+            return Kind::Other;
+        }
+        // A command typed (`/compact`): as it was typed.
+        if let Some(name) = between(text, "<command-name>", "</command-name>") {
+            let args = between(text, "<command-args>", "</command-args>").unwrap_or_default();
+            let typed = if args.is_empty() { name.to_owned() } else { format!("{name} {args}") };
+            return Kind::You { text: typed, images: 0 };
+        }
+        Kind::You { text: text.to_owned(), images: parts.iter().filter(|p| p["type"] == "image").count() }
+    }
+
+    fn answer(v: &Value) -> Kind {
+        let m = &v["message"];
+        let parts = m["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let words = || parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
+        // An error said as an answer (the API refused, the limit hit).
+        if v["isApiErrorMessage"] == true {
+            return Kind::Answer { parts: Vec::new(), failed: Some(words()), stopped: false };
+        }
+        let parts = parts
+            .iter()
+            .filter_map(|p| match p["type"].as_str() {
+                Some("text") => p["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| Part::Words(t.to_owned())),
+                Some("tool_use") => Some(Part::Call(call(p["id"].as_str().unwrap_or_default(), p["name"].as_str().unwrap_or_default(), &p["input"]))),
+                _ => None,
+            })
+            .collect();
+        Kind::Answer { parts, failed: None, stopped: false }
+    }
+
+    fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+        let (_, rest) = text.split_once(open)?;
+        Some(rest.split_once(close)?.0.trim())
+    }
+}
+
+/// codex's session file (`rollout-…jsonl`): a record a line, in order;
+/// what the model saw and said are `response_item`s (messages, tool
+/// calls and what they gave back), the rest (settings, token counts,
+/// events) is passed over but a turn stopped or failed. What codex adds
+/// to the person's turn (its environment, AGENTS.md) and the
+/// developer's messages aren't the person's words.
+pub mod codex {
+    use super::*;
+
+    /// How what codex adds to a turn begins.
+    const ADDED: [&str; 6] = ["<environment_context>", "<user_instructions>", "<permissions", "# AGENTS.md", "<INSTRUCTIONS>", "<user_shell_command>"];
+
+    pub(super) fn entry(v: &Value, n: usize) -> Option<(String, Option<String>, Kind)> {
+        let p = &v["payload"];
+        let kind = match (v["type"].as_str()?, p["type"].as_str()) {
+            ("compacted", _) => Kind::Compacted,
+            ("event_msg", Some("turn_aborted")) => Kind::Answer { parts: Vec::new(), failed: None, stopped: true },
+            ("event_msg", Some("error")) => Kind::Answer { parts: Vec::new(), failed: Some(p["message"].as_str().unwrap_or_default().to_owned()), stopped: false },
+            ("response_item", Some("message")) => message(p),
+            ("response_item", Some("function_call")) => {
+                let args = p["arguments"].as_str().and_then(|a| serde_json::from_str::<Value>(a).ok()).unwrap_or(Value::Null);
+                let args = shell_args(&args);
+                Kind::Answer { parts: vec![Part::Call(call(p["call_id"].as_str().unwrap_or_default(), &shell_name(p["name"].as_str().unwrap_or_default()), &args))], failed: None, stopped: false }
+            }
+            ("response_item", Some("custom_tool_call")) => custom(p),
+            ("response_item", Some("local_shell_call")) => {
+                let args = shell_args(&p["action"]);
+                Kind::Answer { parts: vec![Part::Call(call(p["call_id"].as_str().unwrap_or_default(), "bash", &args))], failed: None, stopped: false }
+            }
+            ("response_item", Some("function_call_output" | "custom_tool_call_output")) => {
+                let (text, error) = output(&p["output"]);
+                Kind::Results(vec![(p["call_id"].as_str().unwrap_or_default().to_owned(), cut(&text, RESULT), error)])
+            }
+            _ => return None,
+        };
+        Some((format!("c{n}"), None, kind))
+    }
+
+    fn message(p: &Value) -> Kind {
+        let parts = p["content"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let text = parts.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
+        let text = text.trim();
+        match p["role"].as_str() {
+            Some("user") if ADDED.iter().any(|a| text.starts_with(a)) => Kind::Other,
+            Some("user") => Kind::You { text: text.to_owned(), images: parts.iter().filter(|c| c["type"] == "input_image").count() },
+            Some("assistant") if !text.is_empty() => Kind::Answer { parts: vec![Part::Words(text.to_owned())], failed: None, stopped: false },
+            _ => Kind::Other,
+        }
+    }
+
+    /// A shell tool's name as Pi's (`shell`, `exec_command` are `bash`).
+    fn shell_name(name: &str) -> String {
+        match name {
+            "shell" | "exec_command" | "container.exec" => "bash".to_owned(),
+            other => other.to_owned(),
+        }
+    }
+
+    /// A shell call's arguments with the command as a line: codex gives
+    /// it as words (`["bash", "-lc", "ls"]`) or a string (`cmd`).
+    fn shell_args(args: &Value) -> Value {
+        let words = args["command"].as_array().map(|w| w.iter().filter_map(Value::as_str).collect::<Vec<_>>());
+        let line = match words.as_deref() {
+            Some([sh, "-lc" | "-c", line]) if sh.ends_with("sh") => Some((*line).to_owned()),
+            Some(words) => Some(words.join(" ")),
+            None => args["cmd"].as_str().map(str::to_owned),
+        };
+        match line {
+            Some(line) => json!({ "command": line }),
+            None => args.clone(),
+        }
+    }
+
+    /// A custom tool's call: `exec` runs a script that calls its tools
+    /// (`tools.exec_command({cmd:"ls"})`: the command is what shows);
+    /// `apply_patch` a patch.
+    fn custom(p: &Value) -> Kind {
+        let id = p["call_id"].as_str().unwrap_or_default();
+        let input = p["input"].as_str().unwrap_or_default();
+        let c = match p["name"].as_str().unwrap_or_default() {
+            "exec" => match command_in(input) {
+                Some(cmd) => call(id, "bash", &json!({ "command": cmd })),
+                None => call(id, "exec", &json!({ "script": input })),
+            },
+            "apply_patch" => {
+                let file = input.lines().find_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: "))).unwrap_or_default();
+                Call { id: id.to_owned(), name: "patch".into(), said: cut(file, 160), input: cut(input, INPUT), ..Call::default() }
+            }
+            other => call(id, other, &json!({ "input": input })),
+        };
+        Kind::Answer { parts: vec![Part::Call(c)], failed: None, stopped: false }
+    }
+
+    /// The command a script runs (`cmd:"…"` or `"cmd":"…"`, a JSON
+    /// string either way); None when it isn't one call of a command.
+    fn command_in(script: &str) -> Option<String> {
+        let at = script.find("cmd:\"").map(|i| i + 4).or_else(|| script.find("\"cmd\":\"").map(|i| i + 6))?;
+        let mut de = serde_json::Deserializer::from_str(&script[at..]).into_iter::<String>();
+        de.next()?.ok()
+    }
+
+    /// What a tool gave back, and whether it failed: the texts given;
+    /// a command's (a JSON object with its `output` and `exit_code`, or
+    /// `metadata.exit_code`) as its output.
+    fn output(o: &Value) -> (String, bool) {
+        let texts: Vec<&str> = match o {
+            Value::String(s) => vec![s.as_str()],
+            Value::Array(a) => a.iter().filter_map(|x| x["text"].as_str()).collect(),
+            _ => Vec::new(),
+        };
+        for t in texts.iter().rev() {
+            if let Ok(r) = serde_json::from_str::<Value>(t.trim())
+                && let Some(out) = r["output"].as_str()
+            {
+                let code = r["exit_code"].as_i64().or_else(|| r["metadata"]["exit_code"].as_i64());
+                return (out.to_owned(), code.is_some_and(|c| c != 0));
+            }
+        }
+        (texts.join("\n").trim().to_owned(), false)
+    }
+}
+
 /// Lines a read gave: from `first` (from 1), and how many the file has.
 #[derive(Clone, Debug, Default)]
 pub struct Read {
@@ -393,21 +702,46 @@ pub struct Read {
     pub lines: usize,
 }
 
-/// The session file of a Pi running in `cwd`: the one its terminal's
-/// label names (`alma.session`: `pi:id:<id>`; none yet, none: not
-/// another), else the newest there.
-pub async fn find(there: &There, label: Option<&str>, cwd: &str) -> Result<Option<String>, String> {
-    let id = label.and_then(|l| l.strip_prefix("pi:id:")).filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).unwrap_or_default();
-    let script = r#"d="$HOME/.pi/agent/sessions"
-if [ -n "$1" ]; then for f in "$d"/*/*_"$1".jsonl; do [ -f "$f" ] && printf %s "$f"; done; exit 0; fi
-ls -t "$d/$2"/*.jsonl 2>/dev/null | head -n 1 | tr -d '\n'"#;
-    let ran = there.run(&["sh", "-c", script, "sh", id, &folder(cwd)], None, Duration::from_secs(15)).await?;
+/// The session file of `harness`'s agent running in `cwd`: the one
+/// its terminal's label names (`alma.session`: `pi:id:<id>`; named and
+/// not there yet: none, not another), else the newest there (codex's:
+/// the newest of the last two days begun in `cwd`).
+pub async fn find(there: &There, harness: Harness, label: Option<&str>, cwd: &str) -> Result<Option<String>, String> {
+    let id = label.and_then(|l| harness.id_in(l)).unwrap_or_default();
+    let (name, folder) = match harness {
+        Harness::Pi => ("pi", folder(cwd)),
+        Harness::Claude => ("claude", claude_folder(cwd)),
+        Harness::Codex => ("codex", String::new()),
+    };
+    let ran = there.run(&["sh", "-c", FIND, "sh", name, id, &folder, cwd], None, Duration::from_secs(15)).await?;
     Ok(Some(ran.out()).filter(|p| ran.ok() && p.ends_with(".jsonl")))
 }
+
+/// [`find`]'s script: `$1` the harness, `$2` the id, `$3` the folder,
+/// `$4` the cwd; prints the file's path.
+const FIND: &str = r#"case $1 in
+pi) d="$HOME/.pi/agent/sessions"
+  if [ -n "$2" ]; then for f in "$d"/*/*_"$2".jsonl; do [ -f "$f" ] && printf %s "$f"; done; exit 0; fi
+  ls -t "$d/$3"/*.jsonl 2>/dev/null | head -n 1 | tr -d '\n';;
+claude) d="$HOME/.claude/projects"
+  if [ -n "$2" ]; then for f in "$d"/*/"$2".jsonl; do [ -f "$f" ] && printf %s "$f"; done; exit 0; fi
+  ls -t "$d/$3"/*.jsonl 2>/dev/null | head -n 1 | tr -d '\n';;
+codex) d="$HOME/.codex/sessions"
+  if [ -n "$2" ]; then find "$d" -name "rollout-*-$2.jsonl" 2>/dev/null | head -n 1 | tr -d '\n'; exit 0; fi
+  for f in $(find "$d" -name 'rollout-*.jsonl' -mtime -2 2>/dev/null | xargs ls -t 2>/dev/null); do
+    head -n 1 "$f" | grep -qF "\"cwd\":\"$4\"" && { printf %s "$f"; exit 0; }
+  done;;
+esac"#;
 
 /// Pi's folder for the sessions started in `cwd`.
 fn folder(cwd: &str) -> String {
     format!("--{}--", cwd.trim_start_matches(['/', '\\']).replace(['/', '\\', ':'], "-"))
+}
+
+/// Claude Code's folder for the sessions started in `cwd`: every
+/// character not a letter or digit a dash (`/work/nova` is `-work-nova`).
+fn claude_folder(cwd: &str) -> String {
+    cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
 /// The lines after the first `from`; the first time (`from` 0), only
@@ -706,6 +1040,124 @@ mod tests {
         t.take(&read(&[json!({"type": "message", "id": "f", "parentId": "a", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "502", "content": []}})], 15));
         let said: Vec<Said> = t.lines().into_iter().map(|l| l.said).collect();
         assert_eq!(said, vec![Said::You { text: "first".into(), images: 0 }, Said::Failed("502".into())]);
+    }
+
+    fn said(t: &Transcript) -> Vec<Said> {
+        t.lines().into_iter().map(|l| l.said).collect()
+    }
+
+    /// Shaped as Claude Code 2.1 writes them (seen in real sessions; the
+    /// words made up).
+    #[test]
+    fn a_claude_code_session_is_its_chain_without_its_requests_subagents_and_notes() {
+        let base = |uuid: &str, parent: Option<&str>| json!({"uuid": uuid, "parentUuid": parent, "isSidechain": false, "timestamp": "2026-11-28T10:00:00.000Z", "sessionId": "s1", "cwd": "/work/nova"});
+        let with = |mut v: Value, more: Value| {
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        let lines = [
+            json!({"type": "mode", "mode": "default", "sessionId": "s1"}),
+            json!({"type": "api-request", "sessionId": "s1", "id": "r1", "params": {}}),
+            with(base("1", None), json!({"type": "system", "subtype": "informational", "content": "hello"})),
+            with(base("2", Some("1")), json!({"type": "user", "message": {"role": "user", "content": "check the disk"}})),
+            with(base("3", Some("2")), json!({"type": "user", "isMeta": true, "message": {"role": "user", "content": "<system-reminder>x</system-reminder>"}})),
+            with(base("4", Some("3")), json!({"type": "assistant", "message": {"role": "assistant", "stop_reason": "tool_use", "content": [{"type": "thinking", "thinking": "hm"}]}})),
+            with(base("5", Some("4")), json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Looking."}]}})),
+            with(base("6", Some("5")), json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "df -h", "description": "Disk use"}}]}})),
+            with(base("7", Some("6")), json!({"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu2", "name": "Edit", "input": {"file_path": "/etc/x", "old_string": "a", "new_string": "b"}}]}})),
+            // A subagent's, beside the chain.
+            with(base("s1", Some("7")), json!({"type": "assistant", "isSidechain": true, "message": {"role": "assistant", "content": [{"type": "text", "text": "subagent"}]}})),
+            with(base("8", Some("7")), json!({"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu1", "content": "90% used", "is_error": false},
+                {"type": "tool_result", "tool_use_id": "tu2", "content": [{"type": "text", "text": "denied"}], "is_error": true}]}})),
+            with(base("9", Some("8")), json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user for tool use]"}]}})),
+            with(base("10", Some("9")), json!({"type": "user", "message": {"role": "user", "content": "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args>keep it short</command-args>"}})),
+            with(base("11", Some("10")), json!({"type": "user", "message": {"role": "user", "content": "<local-command-stdout>done</local-command-stdout>"}})),
+            // Compacted: the chain starts again, its place kept.
+            with(base("12", None), json!({"type": "system", "subtype": "compact_boundary", "logicalParentUuid": "11", "content": "Conversation compacted"})),
+            with(base("13", Some("12")), json!({"type": "user", "isCompactSummary": true, "message": {"role": "user", "content": "This session is being continued…"}})),
+            with(base("14", Some("13")), json!({"type": "user", "message": {"role": "user", "content": "<hc from=\"t3 ops\">\nall green\n</hc>"}})),
+            with(base("15", Some("14")), json!({"type": "assistant", "isApiErrorMessage": true, "message": {"role": "assistant", "content": [{"type": "text", "text": "API Error: 529"}]}})),
+            json!({"type": "last-prompt", "lastPrompt": "x", "leafUuid": "15", "sessionId": "s1"}),
+        ];
+        let mut t = Transcript::new(Harness::Claude);
+        t.take(&read(&lines, 1));
+        assert_eq!(said(&t), vec![
+            Said::You { text: "check the disk".into(), images: 0 },
+            Said::Reply("Looking.".into()),
+            Said::Tools(vec![
+                Call { id: "tu1".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("90% used".into()), ..Call::default() },
+                Call { id: "tu2".into(), name: "edit".into(), said: "/etc/x".into(), input: "/etc/x\n\n- a\n+ b".into(), diff: true, result: Some("denied".into()), error: true },
+            ]),
+            Said::Stopped,
+            Said::You { text: "/compact keep it short".into(), images: 0 },
+            Said::Compacted,
+            Said::Told { from: Some("t3 ops".into()), text: "all green".into() },
+            Said::Failed("API Error: 529".into()),
+        ]);
+    }
+
+    /// Shaped as codex 0.172 writes them (seen in real sessions; the
+    /// words made up).
+    #[test]
+    fn a_codex_session_is_its_lines_in_order_without_what_codex_adds() {
+        let item = |payload: Value| json!({"timestamp": "2026-11-28T10:00:00.000Z", "type": "response_item", "payload": payload});
+        let text = |role: &str, kind: &str, words: &str| item(json!({"type": "message", "role": role, "content": [{"type": kind, "text": words}]}));
+        let lines = [
+            json!({"type": "session_meta", "payload": {"id": "c1", "cwd": "/work/nova"}}),
+            text("developer", "input_text", "<permissions instructions>…"),
+            text("user", "input_text", "# AGENTS.md instructions for /work/nova\n…"),
+            text("user", "input_text", "<environment_context>\n  <cwd>/work/nova</cwd>\n</environment_context>"),
+            json!({"type": "turn_context", "payload": {"cwd": "/work/nova"}}),
+            json!({"type": "event_msg", "payload": {"type": "task_started"}}),
+            item(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "check the disk"}, {"type": "input_image", "image_url": "data:"}]})),
+            item(json!({"type": "reasoning", "summary": [], "encrypted_content": "x"})),
+            text("assistant", "output_text", "Looking."),
+            item(json!({"type": "custom_tool_call", "call_id": "k1", "name": "exec", "input": "text(await tools.exec_command({cmd:\"df -h\",max_output_tokens:4000}));\n"})),
+            item(json!({"type": "custom_tool_call_output", "call_id": "k1", "output": [
+                {"type": "input_text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"},
+                {"type": "input_text", "text": "{\"chunk_id\":\"a1\",\"exit_code\":1,\"output\":\"90% used\"}"}]})),
+            item(json!({"type": "function_call", "call_id": "k2", "name": "shell", "arguments": "{\"command\":[\"bash\",\"-lc\",\"ls /tmp/example\"]}"})),
+            item(json!({"type": "function_call_output", "call_id": "k2", "output": "a\nb"})),
+            item(json!({"type": "custom_tool_call", "call_id": "k3", "name": "apply_patch", "input": "*** Begin Patch\n*** Update File: notes.md\n@@\n-a\n+b\n*** End Patch"})),
+            text("assistant", "output_text", "**90%** used."),
+            json!({"type": "event_msg", "payload": {"type": "token_count", "info": {}}}),
+            json!({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "x"}}),
+            text("user", "input_text", "<hc from=\"t3 ops\">\nall green\n</hc>"),
+            json!({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}),
+            json!({"type": "compacted", "payload": {"message": ""}}),
+            json!({"type": "event_msg", "payload": {"type": "error", "message": "stream disconnected"}}),
+        ];
+        let mut t = Transcript::new(Harness::Codex);
+        t.take(&read(&lines, 1));
+        let patch = "*** Begin Patch\n*** Update File: notes.md\n@@\n-a\n+b\n*** End Patch";
+        assert_eq!(said(&t), vec![
+            Said::You { text: "check the disk".into(), images: 1 },
+            Said::Reply("Looking.".into()),
+            Said::Tools(vec![
+                Call { id: "k1".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("90% used".into()), error: true, ..Call::default() },
+                Call { id: "k2".into(), name: "bash".into(), said: "ls /tmp/example".into(), input: "ls /tmp/example".into(), result: Some("a\nb".into()), ..Call::default() },
+                Call { id: "k3".into(), name: "patch".into(), said: "notes.md".into(), input: patch.into(), ..Call::default() },
+            ]),
+            Said::Reply("**90%** used.".into()),
+            Said::Told { from: Some("t3 ops".into()), text: "all green".into() },
+            Said::Stopped,
+            Said::Compacted,
+            Said::Failed("stream disconnected".into()),
+        ]);
+    }
+
+    #[test]
+    fn a_harness_is_known_by_its_program_and_its_label_names_its_session() {
+        assert_eq!(Harness::of("claude-code"), Some(Harness::Claude));
+        assert_eq!(Harness::of("codex"), Some(Harness::Codex));
+        assert_eq!(Harness::of("shell"), None);
+        assert_eq!(Harness::Codex.id_in("codex:id:01a1-c9"), Some("01a1-c9"));
+        assert_eq!(Harness::Codex.id_in("pi:id:01a1"), None);
+        assert_eq!(Harness::Claude.id_in("claude:id:../x"), None);
+        // A bot's session from its ledger, as its label would name it.
+        assert_eq!(Harness::Codex.id_in(&Harness::Codex.labelled("01a1-c9")), Some("01a1-c9"));
+        assert_eq!(claude_folder("/work/my.nova_1"), "-work-my-nova-1");
     }
 
     #[test]

@@ -128,11 +128,11 @@ async fn a_pi_session_is_found_by_its_label_or_folder_and_read_as_it_grows() {
     let path = file.to_string_lossy().into_owned();
 
     // By the label, else the newest in its folder; none elsewhere.
-    assert_eq!(transcript::find(&there, Some("pi:id:01a1-b3"), "/nowhere").await.unwrap().as_deref(), Some(path.as_str()));
-    assert_eq!(transcript::find(&there, None, "/work/nova").await.unwrap().as_deref(), Some(path.as_str()));
-    assert_eq!(transcript::find(&there, Some("pi:id:gone"), "/work/elsewhere").await.unwrap(), None);
+    assert_eq!(transcript::find(&there, transcript::Harness::Pi, Some("pi:id:01a1-b3"), "/nowhere").await.unwrap().as_deref(), Some(path.as_str()));
+    assert_eq!(transcript::find(&there, transcript::Harness::Pi, None, "/work/nova").await.unwrap().as_deref(), Some(path.as_str()));
+    assert_eq!(transcript::find(&there, transcript::Harness::Pi, Some("pi:id:gone"), "/work/elsewhere").await.unwrap(), None);
     // Named, and not there yet (a Pi just started): not the newest instead.
-    assert_eq!(transcript::find(&there, Some("pi:id:new"), "/work/nova").await.unwrap(), None);
+    assert_eq!(transcript::find(&there, transcript::Harness::Pi, Some("pi:id:new"), "/work/nova").await.unwrap(), None);
 
     // The end of it first; then what was added, a line half written held back.
     let mut t = Transcript::default();
@@ -161,6 +161,37 @@ async fn a_pi_session_is_found_by_its_label_or_folder_and_read_as_it_grows() {
     assert!(landed.ends_with("shot.png"), "{landed}");
     assert_eq!(std::fs::read(&landed).unwrap(), b"\x89PNG");
     there.core.call("terminal.kill", serde_json::json!({"terminal": address})).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_code_and_codex_sessions_are_found_by_their_label_or_folder() {
+    use herdc_engine::tools::transcript::{self, Harness};
+    let session = Session::new();
+    let there = There::new(session.connect().await, None);
+    let home = session.home();
+    // Claude Code's: under the folder named for its cwd, as `<id>.jsonl`.
+    let claude = home.join(".claude/projects/-work-my-nova");
+    std::fs::create_dir_all(&claude).unwrap();
+    let file = claude.join("0b5e-c1.jsonl");
+    std::fs::write(&file, "{}\n").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    assert_eq!(transcript::find(&there, Harness::Claude, Some("claude:id:0b5e-c1"), "/nowhere").await.unwrap().as_deref(), Some(path.as_str()));
+    assert_eq!(transcript::find(&there, Harness::Claude, None, "/work/my.nova").await.unwrap().as_deref(), Some(path.as_str()));
+    assert_eq!(transcript::find(&there, Harness::Claude, Some("claude:id:gone"), "/work/my.nova").await.unwrap(), None);
+
+    // codex's: by the id in its name, else the newest begun in its cwd.
+    let day = home.join(".codex/sessions/2026/11/28");
+    std::fs::create_dir_all(&day).unwrap();
+    let meta = |cwd: &str| format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"x\",\"cwd\":\"{cwd}\"}}}}\n");
+    let mine = day.join("rollout-2026-11-28T10-00-00-01a1-c9.jsonl");
+    std::fs::write(&mine, meta("/work/nova")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(day.join("rollout-2026-11-28T10-00-01-01a1-d0.jsonl"), meta("/work/ops")).unwrap();
+    let path = mine.to_string_lossy().into_owned();
+    assert_eq!(transcript::find(&there, Harness::Codex, Some("codex:id:01a1-c9"), "/nowhere").await.unwrap().as_deref(), Some(path.as_str()));
+    // A label of another harness's (it ran Pi before): as if none.
+    assert_eq!(transcript::find(&there, Harness::Codex, Some("pi:id:01a1"), "/work/nova").await.unwrap().as_deref(), Some(path.as_str()));
+    assert_eq!(transcript::find(&there, Harness::Codex, None, "/work/elsewhere").await.unwrap(), None);
 }
 
 /// Going back in a real Pi's session by its keys, against the Pi it was

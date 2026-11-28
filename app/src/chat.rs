@@ -11,7 +11,7 @@
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
 use crate::{theme, ui};
-use herdc_engine::tools::transcript::{self, Call, Change, Line, Said, Transcript};
+use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, Said, Transcript};
 use herdc_engine::{Note, Viewer};
 use herdc_term::{Key, Mods};
 use nsh_base::{text_view, TextViewLinks};
@@ -51,16 +51,23 @@ pub fn talking() -> Signal<Talking> {
     global::<Talking>()
 }
 
-/// Whether an agent can be shown as a conversation: Pi, whose sessions
-/// are files.
+/// Whether an agent can be shown as a conversation: Pi, Claude Code or
+/// codex, whose sessions are files.
 pub fn readable(a: &herdc_engine::AgentView) -> bool {
-    a.app.as_deref() == Some("pi") || a.program["key"] == "pi"
+    a.app.as_deref().and_then(Harness::of).or_else(|| a.program["key"].as_str().and_then(Harness::of)).is_some()
 }
 
 /// The same, from the core's record of a terminal: a bot runs in none of
 /// the spaces' panes, so it is no agent of the view's.
 pub fn readable_record(t: &serde_json::Value) -> bool {
-    t.pointer("/report/app").and_then(serde_json::Value::as_str) == Some("pi") || t["program"]["key"] == "pi"
+    harness_of(t).is_some()
+}
+
+/// Whose session a terminal's agent writes, from the core's record: its
+/// report's app, else its program.
+pub fn harness_of(t: &serde_json::Value) -> Option<Harness> {
+    let named = |p: &str| t.pointer(p).and_then(serde_json::Value::as_str).and_then(Harness::of);
+    named("/report/app").or_else(|| named("/program/key"))
 }
 
 /// Where the session stands.
@@ -292,8 +299,10 @@ fn machine_of(live: &Live, address: &str) -> Option<String> {
     live.view.with_untracked(|v| v.agents.iter().find(|a| a.address == address).and_then(|a| a.machine.clone()))
 }
 
-/// The conversation with the agent at `address`; `name` says whose it is.
-pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
+/// The conversation with the agent at `address`; `name` says whose it is;
+/// `session`, the session a bot's ledger says it runs (its file found by
+/// it when its terminal's label doesn't name one of its harness's).
+pub fn chat(live: Live, address: String, name: String, session: Option<String>) -> impl IntoElement {
     let world = live.view;
     let lines = signal(Vec::<Line>::new());
     // Pi's status line, as last read; the folded turns opened.
@@ -313,6 +322,12 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     let status = {
         let address = address.clone();
         computed(move || world.with(|v| v.agents.iter().find(|a| a.address == address).map_or("idle", |a| a.status)))
+    };
+    // Whose session it is: only Pi's goes back to before a message and
+    // has its commands offered.
+    let pi = {
+        let address = address.clone();
+        computed(move || world.with(|v| v.terminal(&address).and_then(harness_of)).is_none_or(|h| h == Harness::Pi))
     };
     let list = element_ref();
     // At the end, following it; else where it was left (`away`), with
@@ -335,7 +350,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         Some(Kept { read, path, footer, .. }) => Held { who, read, path, footer, ready: true },
         None => Held { who, read: Transcript::default(), path: None, footer: None, ready: false },
     };
-    spawn(follow(live.clone(), address.clone(), Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, footer }, held));
+    spawn(follow(live.clone(), address.clone(), session, Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, footer }, held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -404,7 +419,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                     Some((e, later))
                 }
             };
-            let command = back.is_none().then(|| command(&text).map(|(name, rest)| shown_there(name, rest))).flatten();
+            let command = (back.is_none() && pi.get_untracked()).then(|| command(&text).map(|(name, rest)| shown_there(name, rest))).flatten();
             if command.is_some() && busy {
                 crate::terminal::unsent(&text);
                 live.say(Note::info(t!("Still working"), t!("Commands go in once it's done.")));
@@ -498,12 +513,24 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
 
     let placeholder = {
         let name = name.clone();
-        move || if status.get() == "blocked" { t!("Type an answer").to_owned() } else { t!("Message {} · / for commands", name.clone()) }
+        move || {
+            if status.get() == "blocked" {
+                t!("Type an answer").to_owned()
+            } else if pi.get() {
+                t!("Message {} · / for commands", name.clone())
+            } else {
+                t!("Message {}", name.clone())
+            }
+        }
     };
     // Held, a message of yours offers to be edited: back in the field.
     let edit: Edit = {
         let live = live.clone();
         Rc::new(move |id: String, text: String| {
+            if !pi.get_untracked() {
+                live.say(Note::info(t!("Not here"), t!("Only Pi's messages are edited here; send it again instead.")));
+                return;
+            }
             if going_back() {
                 live.say(Note::info(t!("A moment"), t!("It is still going back to before your message.")));
                 return;
@@ -523,7 +550,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         let written = crate::terminal::draft();
         let typed = written.strip_prefix('/').filter(|t| !t.contains(char::is_whitespace));
         match typed {
-            Some(typed) if editing.with(Option::is_none) && status.get() != "blocked" => OFFERED.iter().copied().filter(|c| c.starts_with(typed)).collect(),
+            Some(typed) if pi.get() && editing.with(Option::is_none) && status.get() != "blocked" => OFFERED.iter().copied().filter(|c| c.starts_with(typed)).collect(),
             _ => Vec::new(),
         }
     });
@@ -684,7 +711,7 @@ impl Drop for Held {
 /// Reads `address`'s conversation as it goes: its file found (again when
 /// the session changes), what was added since, earlier lines when asked,
 /// and the messages sent let go of once they show.
-async fn follow(live: Live, address: String, r: Reading, mut held: Held) {
+async fn follow(live: Live, address: String, session: Option<String>, r: Reading, mut held: Held) {
     let Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, footer } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
@@ -704,11 +731,25 @@ async fn follow(live: Live, address: String, r: Reading, mut held: Held) {
     let mut earlier_seen = 0u32;
     let mut last = Instant::now() - RESTING;
     loop {
-        let (label, cwd, turn, word) = world.with_untracked(|v| {
+        let (label, cwd, turn, word, harness) = world.with_untracked(|v| {
             v.terminal(&address)
-                .map(|t| (t["labels"]["alma.session"].as_str().unwrap_or_default().to_owned(), t["cwd"].as_str().unwrap_or_default().to_owned(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned()))
+                .map(|t| (t["labels"]["alma.session"].as_str().unwrap_or_default().to_owned(), t["cwd"].as_str().unwrap_or_default().to_owned(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned(), harness_of(t)))
                 .unwrap_or_default()
         });
+        // Another harness in its terminal now: its session read afresh
+        // (not known for a moment: as it was).
+        if let Some(h) = harness
+            && h != held.read.harness
+        {
+            (held.read, held.path, fresh) = (Transcript::new(h), None, true);
+        }
+        let harness = held.read.harness;
+        // Its label of another harness's (it ran one before), or none: the
+        // session its bot's ledger names, if any.
+        let label = match &session {
+            Some(id) if harness.id_in(&label).is_none() => harness.labelled(id),
+            _ => label,
+        };
         let on = machine_of(&live, &address);
         // Named by its label; without one, looked for again each
         // turn (a `/new` shows only as a newer file).
@@ -721,9 +762,11 @@ async fn follow(live: Live, address: String, r: Reading, mut held: Held) {
         if due && shown && let Ok(there) = live.there(on.clone()) {
             seen = now;
             last = Instant::now();
-            // Its status line, as Pi shows it under its field.
+            // Its status line, as Pi shows it under its field (the others'
+            // aren't read).
             let (t, a) = (there.clone(), address.clone());
-            if let Some(Ok(now)) = off(async move { transcript::footer_of(&t, &a).await }).await
+            let now = if harness == Harness::Pi { off(async move { transcript::footer_of(&t, &a).await }).await } else { Some(Ok(None)) };
+            if let Some(Ok(now)) = now
                 && footer.with_untracked(|f| *f != now)
             {
                 held.footer = now.clone();
@@ -732,10 +775,10 @@ async fn follow(live: Live, address: String, r: Reading, mut held: Held) {
             // Another session (`/new`, a restart): read afresh.
             if held.path.as_ref().is_none_or(|(k, _)| *k != key) {
                 let (t, l, c) = (there.clone(), label.clone(), cwd.clone());
-                match off(async move { transcript::find(&t, Some(&l), &c).await }).await {
+                match off(async move { transcript::find(&t, harness, Some(&l), &c).await }).await {
                     Some(Ok(Some(file))) => {
                         if held.path.as_ref().is_none_or(|(_, f)| *f != file) {
-                            (held.read, fresh) = (Transcript::default(), true);
+                            (held.read, fresh) = (Transcript::new(harness), true);
                         }
                         held.path = Some((key.clone(), file));
                     }
@@ -746,7 +789,7 @@ async fn follow(live: Live, address: String, r: Reading, mut held: Held) {
                         // a read since, the path let go).
                         held.path = None;
                         if held.read.read > 0 {
-                            held.read = Transcript::default();
+                            held.read = Transcript::new(harness);
                             lines.set(Vec::new());
                             cut.set(false);
                         }
@@ -754,7 +797,7 @@ async fn follow(live: Live, address: String, r: Reading, mut held: Held) {
                         held.ready = true;
                     }
                     Some(Ok(None)) if held.path.is_none() => {
-                        found.set(Found::Not(t!("No Pi session found for it.").into()));
+                        found.set(Found::Not(t!("No session file found for it.").into()));
                         held.ready = false;
                     }
                     Some(Err(e)) if held.path.is_none() => {
@@ -770,7 +813,7 @@ async fn follow(live: Live, address: String, r: Reading, mut held: Held) {
                     Some(Ok(got)) => {
                         // Shorter than read: made again, read it all again.
                         if got.lines < held.read.read {
-                            (held.read, fresh) = (Transcript::default(), true);
+                            (held.read, fresh) = (Transcript::new(harness), true);
                             seen.0 = u64::MAX;
                             continue;
                         }
@@ -1676,10 +1719,13 @@ mod tests {
     }
 
     #[test]
-    fn a_bot_s_terminal_is_read_as_a_conversation_when_it_runs_pi() {
+    fn a_bot_s_terminal_is_read_as_a_conversation_when_it_runs_pi_claude_code_or_codex() {
         assert!(readable_record(&serde_json::json!({"report": {"app": "pi"}})));
         assert!(readable_record(&serde_json::json!({"program": {"key": "pi"}})));
-        assert!(!readable_record(&serde_json::json!({"report": {"app": "claude"}, "program": {"key": "shell"}})));
+        assert_eq!(harness_of(&serde_json::json!({"report": {"app": "claude-code"}, "program": {"key": "shell"}})), Some(Harness::Claude));
+        assert_eq!(harness_of(&serde_json::json!({"program": {"key": "codex"}})), Some(Harness::Codex));
+        // Whose session isn't read here: its terminal.
+        assert!(!readable_record(&serde_json::json!({"report": {"app": "opencode"}, "program": {"key": "opencode"}})));
         assert!(!readable_record(&serde_json::json!({})));
     }
 

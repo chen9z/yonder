@@ -1611,6 +1611,54 @@ fn desktop_conversation_shows_deliveries_and_other_agents_as_cards() {
     assert_eq!(b.app.screen().count("id:panel"), Ok(0), "taken over: no column");
 }
 
+/// Claude Code as far as the conversation sees it (C1): its session
+/// written as Claude Code 2.1 writes it (an entry a line chained by
+/// `uuid`, each block of an answer its own, its requests to the API
+/// between), its status said as `claude-code`.
+const FAKE_CLAUDE: &str = r#"f="$HOME/.claude/projects/-fake/fake-c1.jsonl"
+mkdir -p "${f%/*}"
+: > "$f"
+n=0; p=null
+say() { printf '\033]7501;state=%s:app=claude-code\033\\' "$1"; }
+add() { n=$((n+1)); printf '{"type":"%s","uuid":"u%s","parentUuid":%s,"isSidechain":false,"timestamp":"2026-11-28T10:00:00.000Z","message":%s}\n' "$1" "$n" "$p" "$2" >> "$f"; p="\"u$n\""; }
+say idle
+while IFS= read -r m; do
+  say working
+  add user "{\"role\":\"user\",\"content\":\"$m\"}"
+  printf '{"type":"api-request","sessionId":"s","id":"r%s"}\n' "$n" >> "$f"
+  add assistant '{"role":"assistant","content":[{"type":"thinking","thinking":"hm"}]}'
+  add assistant '{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"echo hi","description":"Say hi"}}]}'
+  add user '{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"hi","is_error":false}]}'
+  add assistant "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done with $m\"}]}"
+  say idle
+done"#;
+
+/// A bot running Claude Code is talked to as a conversation (C1): its
+/// session found by its label, read with its tool steps folded.
+#[test]
+fn desktop_claude_code_bot_is_talked_to_as_a_conversation() {
+    let mut b = Bots::start(true, "English", true);
+    let address = b.session.json(&["run", "--bg", "--json", "--name", "ops", "--keep", "--", "sh", "-c", FAKE_CLAUDE])["address"].as_str().unwrap().to_owned();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let core = b.session.connect().await;
+        core.call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": "claude:id:fake-c1"}})).await.unwrap();
+    });
+    let status = BOTS_STATUS.replace(r#""address":"t70""#, &format!(r#""address":"{address}""#));
+    std::fs::write(b.session.path("fake/status.json"), status).unwrap();
+    b.app.wait_for_within("id:roster:ops", SLOW).unwrap();
+    b.app.press("id:roster:ops").unwrap();
+    b.app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
+    runtime.block_on(async {
+        let core = b.session.connect().await;
+        core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "check the disk" })).await.unwrap();
+    });
+    b.app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
+    b.app.wait_for("text:check the disk").unwrap();
+    assert_eq!(b.app.screen().count("text:Can't show it as a conversation"), Ok(0));
+    assert!(!b.app.screen().texts().iter().any(|t| t.contains("api-request") || *t == "hm"), "{:?}", b.app.screen().texts());
+}
+
 const REMINDERS: &str = r#"[
  {"id":"R-0001","content":"stand up and stretch","state":"active","next_fire_at":"2099-01-01T09:00:00Z","every":"daily@09:00","snooze_until":null,"check_cmd":null,"check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":0,"check_error":null,"last_fired_at":null,"task_id":null,"created_at":"x","updated_at":"x"},
  {"id":"R-0002","content":"port 8030 back","state":"active","next_fire_at":"2099-01-01T09:05:00Z","every":"5m","snooze_until":null,"check_cmd":"curl -sf http://127.0.0.1:8030/health","check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":3,"check_error":"exit:7","last_fired_at":null,"task_id":null,"created_at":"x","updated_at":"x"}
