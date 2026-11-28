@@ -110,6 +110,17 @@ fn said(ran: &herdc_engine::Ran) -> String {
         })
 }
 
+/// `yonder <args>` there: what it printed, or why it did not do it (in
+/// the words the bots page uses).
+pub async fn run(there: There, args: Vec<String>, timeout: Duration) -> Result<String, String> {
+    match yonder(there, args, timeout).await {
+        Ok(ran) if ran.ok() => Ok(ran.out()),
+        Ok(ran) => Err(said(&ran)),
+        Err(Fail::Missing) => Err(t!("There is no yonder on this computer.").to_owned()),
+        Err(Fail::Said(why) | Fail::Away(why)) => Err(why),
+    }
+}
+
 /// The bots there, with their states.
 async fn load(there: There) -> Result<Vec<BotRow>, Fail> {
     let words = |args: &[&str]| args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();

@@ -21,6 +21,7 @@ mod live;
 mod machines;
 mod menu;
 mod nav;
+mod panel;
 mod new_menu;
 mod notes;
 mod pick;

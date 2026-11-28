@@ -2,7 +2,8 @@
 //! the left (the main agent, the persistent bots, the one-off bots at
 //! work), what is picked in the middle, and the pages pushed over it
 //! there. Narrower than [`NARROW`], the roster is a drawer. The right
-//! column comes later (U4); until then the middle has its room.
+//! column ([`crate::panel`]) is beside the middle from 1100 pt, opened
+//! over it by the header's button when narrower.
 
 use crate::avatar::avatar;
 use crate::lead::Lead;
@@ -11,7 +12,7 @@ use crate::nav::{self, Route};
 use crate::prefs::Prefs;
 use crate::theme::{self, desk};
 use crate::bot_view::{self, Main, Shown};
-use crate::{bots, home, lead, ui, workspace};
+use crate::{bots, home, lead, panel, ui, workspace};
 use herdc_engine::AgentView;
 use nsh_core::color::rgba;
 use nsh_core::desktop::TitleBarStyle;
@@ -52,6 +53,7 @@ fn drawer() -> Signal<Drawer> {
 pub fn go(to: Pick) {
     nav::truncate(0);
     drawer().set(Drawer(false));
+    panel::open().set(panel::Open(false));
     if picked().with_untracked(|p| *p != to) {
         bot_view::level().set(bot_view::Level::Off);
         bot_view::tab().set(bot_view::Tab::Talk);
@@ -97,23 +99,23 @@ pub fn shortcuts(members: &[String]) -> Vec<(char, Pick)> {
 
 /// One row of the roster.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Member {
-    name: String,
+pub struct Member {
+    pub name: String,
     /// What its face shows ([`crate::avatar::face`]).
-    look: &'static str,
+    pub look: &'static str,
     /// Its state and machine; or what it needs of the owner (`alert`).
-    sub: String,
-    alert: bool,
-    pick: Pick,
+    pub sub: String,
+    pub alert: bool,
+    pub pick: Pick,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Roster {
-    lead: Member,
-    members: Vec<Member>,
-    active: Vec<Member>,
+pub struct Roster {
+    pub lead: Member,
+    pub members: Vec<Member>,
+    pub active: Vec<Member>,
     /// Why the bots may be wrong or old, in gray.
-    note: Option<String>,
+    pub note: Option<String>,
 }
 
 /// The persistent bots (not the one named as the main agent is) and the
@@ -215,6 +217,7 @@ pub fn frame(live: Live, stack: impl IntoElement) -> impl IntoElement {
     set_title_bar(TitleBarStyle::Hidden, Some(px(desk::HEADER)));
     cleanup(|| set_title_bar(TitleBarStyle::Default, None));
     spawn(bots::keep_reading(live.clone()));
+    spawn(panel::keep_reading(live.clone()));
     let roster = roster(&live);
     effect(move || {
         let names: Vec<String> = roster.with(|r| r.members.iter().map(|m| m.name.clone()).collect());
@@ -487,6 +490,8 @@ pub fn stage(live: Live) -> impl IntoElement {
     });
     let roster = roster(&live);
     let shown = live.clone();
+    let aside = live.clone();
+    let beside = computed(|| panel::beside(window().width.0));
     view()
         .flex_1()
         .bg(desk::BG)
@@ -500,13 +505,37 @@ pub fn stage(live: Live) -> impl IntoElement {
                 };
                 bot_view::takeover(shown.clone(), name, address).into_element()
             }
-            (at, address) => view()
-                .flex_1()
-                .flex_row()
-                .child(middle(shown.clone()))
-                .children(address.filter(|_| at == Shown::Side).map(|a| bot_view::side(shown.clone(), a)))
-                .into_element(),
+            // The terminal's preview in the right column's place; the
+            // column narrower over the middle, by the header's button.
+            (at, address) => {
+                let side = address.filter(|_| at == Shown::Side).map(|a| bot_view::side(shown.clone(), a));
+                let column = (side.is_none() && beside.get()).then(|| panel::panel(aside.clone(), roster, false));
+                let over = (side.is_none() && !beside.get() && panel::open().get().0).then(|| panel::panel(aside.clone(), roster, true));
+                view().flex_1().flex_row().child(middle(shown.clone())).children(side).children(column).children(over).into_element()
+            }
         }))
+}
+
+/// The header's button for the right column, narrower than it needs: a
+/// count of what needs the owner on it.
+fn panel_button(needs: usize) -> View {
+    let open = computed(|| panel::open().get().0);
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(5.0))
+        .px(desk::S8)
+        .h(px(30.0))
+        .rounded(desk::R_ROW)
+        .bg(move || if open.get() { theme::now(desk::ACCENT_TINT) } else { Hsla::transparent_black() })
+        .hover(|s| s.bg(desk::BG3))
+        .cursor_pointer()
+        .role(AccessibilityRole::Button)
+        .label(if needs > 0 { t!("{} need you", needs) } else { t!("Needs you and reminders").to_owned() })
+        .test_id("panel-button")
+        .on_press(|| panel::open().update(|o| o.0 = !o.0))
+        .child(ui::glyph("bell", 15.0, if needs > 0 { desk::AMBER } else { desk::INK2 }))
+        .children((needs > 0).then(|| text(needs.to_string()).text_size(desk::CAPTION).font_weight(FontWeight::SEMIBOLD).text_color(desk::AMBER)))
 }
 
 /// The picked one's own page in the middle.
@@ -569,6 +598,7 @@ fn header(live: Live, computer: Memo<Option<Computer>>) -> View {
         }))
         .child(dynamic(move || {
             let r = roster.get();
+            let r_all = r.clone();
             let m = match picked().get() {
                 Pick::Lead => Some(r.lead),
                 Pick::Bot(name) => r.members.into_iter().chain(r.active).find(|m| m.name == name).or(Some(Member { name, look: "unknown", ..Member::default() })),
@@ -612,6 +642,9 @@ fn header(live: Live, computer: Memo<Option<Computer>>) -> View {
             }
             let lit = computer.get().map(|c| terminal_button(c.working, c.talks));
             right = right.children(lit);
+            if !panel::beside(window().width.0) {
+                right = right.child(panel_button(panel::sorted(&r_all).0.len()));
+            }
             view().flex_1().min_w(px(0.0)).flex_row().items_center().gap(desk::S8).child(who).child(right).into_element()
         }))
 }

@@ -1159,6 +1159,7 @@ printf '%s\n' "$*" >> "$HOME/yonder.argv"
 case "$1 $2" in
 "bot ls") cat "$HOME/fake/ls.json" ;;
 "bot status") cat "$HOME/fake/status.json" ;;
+"remind ls") cat "$HOME/fake/reminders.json" ;;
 *)
   if [ -f "$HOME/fake/fail" ]; then
     echo "bot_invalid: $3 has a broken bot.toml; yonder bot check $3" >&2
@@ -1211,6 +1212,7 @@ impl Bots {
         std::fs::create_dir_all(&fake).unwrap();
         std::fs::write(fake.join("ls.json"), BOTS_LS).unwrap();
         std::fs::write(fake.join("status.json"), BOTS_STATUS).unwrap();
+        std::fs::write(fake.join("reminders.json"), "[]").unwrap();
         // The login shell's PATH: the fake's folder, or only the system's
         // (so no `yonder` installed for the person running the tests).
         let path = if there { "$HOME/fake/bin:/usr/bin:/bin" } else { "/usr/bin:/bin" };
@@ -1560,6 +1562,7 @@ fn desktop_bot_page_and_its_terminal_preview_and_takeover() {
 /// centered column; what Yonder delivered (an envelope) as an event card,
 /// not its `[yonder …]` header; what another agent sent through hc as a
 /// card under its name; the agent's own under a head with its name.
+/// Asking, it needs the owner in the right column, and is taken over.
 #[test]
 fn desktop_conversation_shows_deliveries_and_other_agents_as_cards() {
     let mut b = Bots::start(true, "English", true);
@@ -1596,4 +1599,73 @@ fn desktop_conversation_shows_deliveries_and_other_agents_as_cards() {
     // ivy is not a member: no button to its page.
     assert_eq!(b.app.screen().count("id:told-open"), Ok(0));
     assert_eq!(b.app.screen().count("text:<hc from=\"t9 ivy\">all done</hc>"), Ok(0));
+
+    // Asking in its terminal (U4): the right column says it needs you,
+    // and Take over puts its terminal over the middle at once.
+    b.app.press("id:roster:idle").unwrap();
+    send("ask");
+    b.app.wait_for_within("id:need:ops", Duration::from_secs(45)).unwrap();
+    assert!(b.app.shows("ops is waiting for you"), "{:?}", b.app.screen().texts());
+    b.app.press("id:need-takeover:ops").unwrap();
+    b.app.wait_for_within("id:terminal-takeover", SLOW).unwrap();
+    assert_eq!(b.app.screen().count("id:panel"), Ok(0), "taken over: no column");
+}
+
+const REMINDERS: &str = r#"[
+ {"id":"R-0001","content":"stand up and stretch","state":"active","next_fire_at":"2099-01-01T09:00:00Z","every":"daily@09:00","snooze_until":null,"check_cmd":null,"check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":0,"check_error":null,"last_fired_at":null,"task_id":null,"created_at":"x","updated_at":"x"},
+ {"id":"R-0002","content":"port 8030 back","state":"active","next_fire_at":"2099-01-01T09:05:00Z","every":"5m","snooze_until":null,"check_cmd":"curl -sf http://127.0.0.1:8030/health","check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":3,"check_error":"exit:7","last_fired_at":null,"task_id":null,"created_at":"x","updated_at":"x"}
+]"#;
+
+/// The desktop window's right column (U4): from 1100 pt beside the
+/// middle, a bot that didn't start in "needs you" with Retry; the
+/// reminders with their checks, snoozed an hour, cancelled after a
+/// confirmation in the row (no dialog: `Bots` panics on one); narrower,
+/// the header's button opens it over the middle.
+#[test]
+fn desktop_right_column_needs_you_and_reminders() {
+    let mut b = Bots::start(true, "Chinese", true);
+    std::fs::write(b.session.path("fake/reminders.json"), REMINDERS).unwrap();
+    let argv = b.session.path("yonder.argv");
+    let ran = |line: &str| std::fs::read_to_string(&argv).unwrap_or_default().lines().any(|l| l == line);
+    b.app.wait_for_within("id:panel", SLOW).unwrap();
+    b.app.wait_for_within("id:need:flaky", Duration::from_secs(45)).unwrap();
+    assert!(b.app.shows("flaky 没起来"), "{:?}", b.app.screen().texts());
+    assert!(b.app.shows("等你处理 · 1"));
+    // Paused is the owner's choice, not something that needs them.
+    assert_eq!(b.app.screen().count("id:need:trainer"), Ok(0));
+    b.app.press("id:need-retry:flaky").unwrap();
+    b.app.wait_until("yonder bot start flaky", SLOW, |_| ran("bot start flaky")).unwrap();
+
+    b.app.wait_for_within("id:remind:R-0002", Duration::from_secs(45)).unwrap();
+    for shown in ["提醒 · 2", "stand up and stretch", "port 8030 back", "curl -sf http://127.0.0.1:8030/health", "检查失败"] {
+        assert!(b.app.shows(shown), "{shown:?} in {:?}", b.app.screen().texts());
+    }
+    assert!(b.app.screen().texts().iter().any(|t| t.starts_with("每天 09:00 · 下次 ")), "{:?}", b.app.screen().texts());
+    assert!(b.app.screen().texts().iter().any(|t| t.starts_with("每 5m · 下次 ")), "{:?}", b.app.screen().texts());
+    assert_eq!(b.app.screen().count("id:check:R-0002:Failing"), Ok(1));
+    assert_eq!(b.app.screen().count("id:check:R-0001:Fine"), Ok(0), "no check, no dot");
+
+    b.app.press("id:remind-snooze:R-0001").unwrap();
+    b.app.wait_until("yonder remind snooze", SLOW, |_| ran("remind snooze R-0001 --by 1h")).unwrap();
+    // Cancel asks in its row; Keep leaves it, Cancel it cancels it.
+    b.app.press("id:remind-cancel:R-0002").unwrap();
+    b.app.wait_for_within("id:remind-asking:R-0002", SLOW).unwrap();
+    assert!(b.app.shows("取消这条提醒？"));
+    b.app.press("id:remind-keep:R-0002").unwrap();
+    b.app.wait_for_gone("id:remind-asking:R-0002", SLOW).unwrap();
+    assert!(!ran("remind cancel R-0002"));
+    b.app.press("id:remind-cancel:R-0002").unwrap();
+    b.app.wait_for_within("id:remind-confirm:R-0002", SLOW).unwrap();
+    b.app.press("id:remind-confirm:R-0002").unwrap();
+    b.app.wait_until("yonder remind cancel", SLOW, |_| ran("remind cancel R-0002")).unwrap();
+
+    // Narrower than 1100: no column; the header's button opens it over.
+    b.app.set_viewport(size(px(1000.0), px(800.0))).unwrap();
+    b.app.wait_for_gone("id:panel", SLOW).unwrap();
+    b.app.press("id:panel-button").unwrap();
+    b.app.wait_for_within("id:panel-over", SLOW).unwrap();
+    b.app.wait_for("id:need:flaky").unwrap();
+    // A pick closes it.
+    b.app.press("id:roster:idle").unwrap();
+    b.app.wait_for_gone("id:panel-over", SLOW).unwrap();
 }
