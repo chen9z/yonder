@@ -374,6 +374,7 @@ mod tests {
             args: args.iter().map(|a| (*a).to_owned()).collect(),
             memory_id: None,
             env: Vec::new(),
+            lead: false,
         }
     }
 

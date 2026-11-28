@@ -1,19 +1,16 @@
 //! The desktop app's window (macOS, [`crate::desktop`]): the roster on
-//! the left (the main agent, the persistent bots, the one-off bots at
-//! work), what is picked in the middle, and the pages pushed over it
+//! the left (the lead, the persistent bots; one-off jobs only in the
+//! right column's Working now), what is picked in the middle, and the pages pushed over it
 //! there. Narrower than [`NARROW`], the roster is a drawer. The right
 //! column ([`crate::panel`]) is beside the middle from 1100 pt, opened
 //! over it by the header's button when narrower.
 
 use crate::avatar::avatar;
-use crate::lead::Lead;
 use crate::live::Live;
 use crate::nav::{self, Route};
-use crate::prefs::Prefs;
 use crate::theme::{self, desk};
 use crate::bot_view::{self, Main, Shown};
 use crate::{bots, home, lead, panel, ui, workspace};
-use herdc_engine::AgentView;
 use nsh_core::color::rgba;
 use nsh_core::desktop::TitleBarStyle;
 use nsh_core::element::desktop::{set_title_bar, title_bar};
@@ -76,7 +73,7 @@ pub enum Shortcut {
     Settings,
 }
 
-/// What ⌘`key` goes to: 1 the main agent, 2 to 9 the persistent bots in
+/// What ⌘`key` goes to: 1 the lead, 2 to 9 the persistent bots in
 /// the roster's order, `,` Settings.
 pub fn shortcut(key: char, members: &[String]) -> Option<Shortcut> {
     match key {
@@ -113,12 +110,14 @@ pub struct Member {
 pub struct Roster {
     pub lead: Member,
     pub members: Vec<Member>,
+    /// The one-off jobs starting or running: not shown in the roster, only
+    /// in the right column.
     pub active: Vec<Member>,
     /// Why the bots may be wrong or old, in gray.
     pub note: Option<String>,
 }
 
-/// The persistent bots (not the one named as the main agent is) and the
+/// The persistent bots (not the lead, which has its own row) and the
 /// one-off bots starting or running, in `rows`' order.
 fn groups<'r>(rows: &'r [BotRow], lead: Option<&str>) -> (Vec<&'r BotRow>, Vec<&'r BotRow>) {
     let persistent = rows.iter().filter(|r| r.valid && r.kind == "persistent" && Some(r.name.as_str()) != lead).collect();
@@ -161,35 +160,27 @@ fn member(name: String, look: &'static str, machine: &str, reason: Option<&str>,
     Member { name, look, sub, alert, pick }
 }
 
-/// The main agent's row: as its terminal is, else not running; none
-/// chosen, the way to choose.
-fn lead_member(kept: Option<&Lead>, found: Option<&AgentView>, here: &str) -> Member {
-    match (kept, found) {
-        (kept, Some(a)) => {
-            let name = kept.map(Lead::name).filter(|n| !n.is_empty()).unwrap_or_else(|| a.space_name.clone());
-            let look = match a.status {
-                "working" => "working",
-                "blocked" => "blocked",
-                _ => "idle",
-            };
-            member(name, look, a.machine.as_deref().unwrap_or(here), None, Pick::Lead)
-        }
-        (Some(kept), None) => member(kept.name(), "stopped", "", None, Pick::Lead),
-        (None, None) => Member { name: t!("Main agent").into(), look: "stopped", sub: t!("Choose an agent").into(), alert: false, pick: Pick::Lead },
+/// The lead's row while no bot says `lead = true`: how to make one.
+fn no_lead() -> Member {
+    Member { name: t!("Lead").into(), look: "stopped", sub: t!("No lead yet").into(), alert: false, pick: Pick::Lead }
+}
+
+/// The bot `pick` shows: a bot's, or the lead's (None: no lead).
+fn bot_of(pick: &Pick, rows: &[BotRow]) -> Option<String> {
+    match pick {
+        Pick::Bot(name) => Some(name.clone()),
+        Pick::Lead => lead::row_of(rows).map(|r| r.name.clone()),
+        Pick::Terminals => None,
     }
 }
 
 fn roster(live: &Live) -> Memo<Roster> {
-    let prefs = use_context::<Prefs>().expect("prefs");
-    let computer = live.computer.id();
     let here = live.computer.place();
-    let (found, listed, world) = (lead::found(live), bots::listed(live), live.view);
+    let (listed, world) = (bots::listed(live), live.view);
     computed(move || {
-        let kept = prefs.lead(&computer);
-        let lead = found.with(|f| lead_member(kept.as_ref(), f.as_ref(), &here));
         let (rows, note) = listed.get();
-        let lead_name = kept.as_ref().map(Lead::name);
-        let (persistent, active) = groups(&rows, lead_name.as_deref());
+        let lead_row = lead::row_of(&rows);
+        let (persistent, active) = groups(&rows, lead_row.map(|r| r.name.as_str()));
         let terminal = |address: &Option<String>| -> Option<&'static str> {
             let address = address.as_deref()?;
             world.with(|v| v.agents.iter().find(|a| a.address == address).map(|a| a.status).or_else(|| {
@@ -205,6 +196,7 @@ fn roster(live: &Live) -> Memo<Roster> {
             let reason = (r.state == "failed").then(|| r.reason.clone().unwrap_or_else(|| t!("Failed").into()));
             member(r.name.clone(), look(&r.state, terminal(&r.address)), &machine, reason.as_deref(), Pick::Bot(r.name.clone()))
         };
+        let lead = lead_row.map_or_else(no_lead, |r| Member { pick: Pick::Lead, ..row(&r) });
         Roster { lead, members: persistent.iter().map(row).collect(), active: active.iter().map(row).collect(), note }
     })
 }
@@ -250,7 +242,8 @@ pub fn frame(live: Live, stack: impl IntoElement) -> impl IntoElement {
 }
 
 /// The roster: the brand line (the window's buttons on its left), the
-/// main agent, the persistent bots, the one-off bots at work; the
+/// lead, the persistent bots (one-off jobs are no members: they show in
+/// the right column's Working now, L1); the
 /// terminals and Settings at its foot.
 fn sidebar(live: Live, roster: Memo<Roster>, drawn: bool) -> View {
     view()
@@ -274,9 +267,6 @@ fn sidebar(live: Live, roster: Memo<Roster>, drawn: bool) -> View {
             let mut list = view().px(desk::S8).pb(desk::S8).child(heading(t!("Lead").into())).child(row(r.lead));
             if !r.members.is_empty() {
                 list = list.child(heading(format!("{} · {}", t!("Members"), r.members.len()))).children(r.members.into_iter().map(row));
-            }
-            if !r.active.is_empty() {
-                list = list.child(heading(format!("{} · {}", t!("At work"), r.active.len()))).children(r.active.into_iter().map(row));
             }
             if let Some(note) = r.note {
                 list = list.child(view().px(px(10.0)).pt(desk::S8).test_id("roster-note").child(text(note).text_size(desk::CAPTION).text_color(desk::INK3).number_of_lines(3)));
@@ -428,11 +418,11 @@ struct Computer {
 }
 
 fn computer(live: &Live) -> Memo<Option<Computer>> {
-    let (found, listed, world) = (lead::found(live), bots::listed(live), live.view);
-    let talking = computed(|| crate::chat::talking().get().0);
-    computed(move || match picked().get() {
-        Pick::Lead => found.with(|f| f.as_ref().map(|a| Computer { address: a.address.clone(), working: a.status == "working", talks: crate::chat::readable(a) && talking.get() })),
-        Pick::Bot(name) => {
+    let (listed, world) = (bots::listed(live), live.view);
+    computed(move || {
+        let pick = picked().get();
+        {
+            let name = listed.with(|(rows, _)| bot_of(&pick, rows))?;
             let address = listed.with(|(rows, _)| rows.iter().find(|r| r.name == name && r.state == "ready").and_then(|r| r.address.clone()))?;
             world.with(|v| {
                 let t = v.terminals.iter().find(|t| t["address"] == address.as_str() && t["state"].as_str() != Some("finished"))?;
@@ -440,7 +430,6 @@ fn computer(live: &Live) -> Memo<Option<Computer>> {
                 Some(Computer { address: address.clone(), working: t["status"].as_str() == Some("working"), talks })
             })
         }
-        Pick::Terminals => None,
     })
 }
 
@@ -463,7 +452,7 @@ fn bot_main(live: &Live, name: String) -> Memo<(Option<Main>, Acting)> {
 }
 
 /// The middle's own page: its header (the picked one's face, name, state
-/// and machine), then the main agent's conversation, a bot's (or its
+/// and machine), then the lead's or a bot's conversation (or its
 /// settings), or the spaces; the picked one's terminal beside it or over
 /// it, as the header's button says.
 pub fn stage(live: Live) -> impl IntoElement {
@@ -503,6 +492,7 @@ pub fn stage(live: Live) -> impl IntoElement {
                     Pick::Bot(name) => name,
                     _ => roster.with_untracked(|r| r.lead.name.clone()),
                 };
+                // (The lead's row is named for its bot while there is one.)
                 bot_view::takeover(shown.clone(), name, address).into_element()
             }
             // The terminal's preview in the right column's place; the
@@ -539,8 +529,14 @@ fn panel_button(needs: usize) -> View {
 }
 
 /// The picked one's own page in the middle.
+/// The lead, once a bot says it is one, is a bot's page as the others'.
 fn middle(live: Live) -> View {
-    view().flex_1().child(dynamic(move || match picked().get() {
+    let listed = bots::listed(&live);
+    let shown = computed(move || match picked().get() {
+        Pick::Lead => listed.with(|(rows, _)| bot_of(&Pick::Lead, rows)).map_or(Pick::Lead, Pick::Bot),
+        other => other,
+    });
+    view().flex_1().child(dynamic(move || match shown.get() {
         Pick::Lead => lead::lead_page(live.clone()).into_element(),
         Pick::Bot(name) => {
             let main = bot_main(&live, name.clone());
@@ -567,7 +563,7 @@ fn middle(live: Live) -> View {
 fn header(live: Live, computer: Memo<Option<Computer>>) -> View {
     let roster = roster(&live);
     let wide = computed(|| docked(window().width.0));
-    let prefs = use_context::<Prefs>().expect("prefs");
+    let lead_row = lead::row(&live);
     view()
         .flex_row()
         .items_center()
@@ -613,7 +609,7 @@ fn header(live: Live, computer: Memo<Option<Computer>>) -> View {
                     .child(view().window_drag(false).child(home::new_space_button(live.clone())))
                     .into_element();
             };
-            let mut who = view()
+            let who = view()
                 .flex_1()
                 .min_w(px(0.0))
                 .flex_row()
@@ -623,13 +619,10 @@ fn header(live: Live, computer: Memo<Option<Computer>>) -> View {
                 .child(avatar(&m.name, m.look, 28.0))
                 .child(text(m.name.clone()).flex_shrink(0.0).max_w(percentage(0.5)).text_size(desk::TITLE).font_weight(FontWeight::SEMIBOLD).text_color(desk::INK).number_of_lines(1))
                 .child(text(m.sub.clone()).flex_shrink(1.0).text_size(desk::CAPTION).text_color(if m.alert { desk::AMBER } else { desk::INK3 }).number_of_lines(1));
-            if m.pick == Pick::Lead {
-                let live = live.clone();
-                who = who.window_drag(false).cursor_pointer().role(AccessibilityRole::Button).label(t!("Main agent: {}", m.name)).on_press(move || lead::choose(prefs, live.clone()));
-            }
             let bot = match &m.pick {
                 Pick::Bot(name) => Some(name.clone()),
-                _ => None,
+                Pick::Lead => lead_row.with(|r| r.as_ref().map(|r| r.name.clone())),
+                Pick::Terminals => None,
             };
             let mut right = view().flex_row().flex_shrink(0.0).items_center().gap(desk::S8).window_drag(false);
             if let Some(name) = &bot {

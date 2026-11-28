@@ -1,6 +1,7 @@
 #!/bin/sh
 # A stand-in for hc, for tests: no terminals are touched.
-#   ls --json --label K=V   lists the terminal $FAKE_HC_LEAD, or none if empty
+#   ls --json --label yonder.bot=lead   lists the terminal $FAKE_HC_LEAD (the
+#                           lead bot's), or none if empty
 #   send <address> <text>   appends the address and the text to $FAKE_HC_LOG
 # With FAKE_HC_SEND_ERROR=<kind>, send then fails as hc does (exit 5, the
 # error on stderr): having typed the text first, unless the kind is
@@ -51,6 +52,7 @@ ls)
     label=
     while [ $# -gt 0 ]; do [ "$1" = --label ] && label=$2; shift; done
     case "$label" in
+    yonder.bot=lead) ;;
     yonder.bot=*)
         list=
         for f in "${FAKE_HC_ROOT:?set FAKE_HC_ROOT}"/terms/*; do

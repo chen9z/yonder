@@ -102,6 +102,10 @@ pub struct BotDef {
     pub memory_id: Option<String>,
     /// Names of the environment variables it gets; their values are never here.
     pub env: Vec<String>,
+    /// The lead (chief of staff): what is delivered goes to it, the app
+    /// shows it first. One persistent bot on this computer at most.
+    #[serde(default)]
+    pub lead: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

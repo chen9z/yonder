@@ -51,14 +51,9 @@ pub fn talking() -> Signal<Talking> {
     global::<Talking>()
 }
 
-/// Whether an agent can be shown as a conversation: Pi, Claude Code or
-/// codex, whose sessions are files.
-pub fn readable(a: &herdc_engine::AgentView) -> bool {
-    a.app.as_deref().and_then(Harness::of).or_else(|| a.program["key"].as_str().and_then(Harness::of)).is_some()
-}
-
-/// The same, from the core's record of a terminal: a bot runs in none of
-/// the spaces' panes, so it is no agent of the view's.
+/// Whether a terminal's agent can be shown as a conversation, from the
+/// core's record of it: Pi, Claude Code or codex, whose sessions are
+/// files (a bot runs in none of the spaces' panes: no agent of the view's).
 pub fn readable_record(t: &serde_json::Value) -> bool {
     harness_of(t).is_some()
 }

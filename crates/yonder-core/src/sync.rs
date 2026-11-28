@@ -438,6 +438,7 @@ mod tests {
             args: vec![],
             memory_id: None,
             env: vec![],
+            lead: false,
         };
         let home = || Some(OsString::from("/tmp/example"));
         assert_eq!(target(&def("gpu-box", "~/bots/trainer")), "gpu-box:~/bots/trainer");

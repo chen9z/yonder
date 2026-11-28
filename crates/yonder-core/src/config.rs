@@ -1,4 +1,4 @@
-//! `config.toml` in Yonder's home (`~/.yonder`): who the lead is, the workers, where to
+//! `config.toml` in Yonder's home (`~/.yonder`): the workers, where to
 //! push. Everything personal lives there, never in this repository. A
 //! missing file, or a missing section or key, means the local default: one
 //! machine, no workers, no state file, no pushes.
@@ -10,7 +10,6 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub lead: Lead,
     pub state_file: StateFile,
     pub startup_guards: StartupGuards,
     pub workers: Vec<Worker>,
@@ -33,32 +32,6 @@ pub struct Bot {
 impl Default for Bot {
     fn default() -> Bot {
         Bot { start_timeout_secs: 90 }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Lead {
-    pub name: String,
-    pub workspace: String,
-    /// Empty: never started by Yonder.
-    pub launch_cmd: Vec<String>,
-    pub herdr_space: String,
-    pub extra_labels: Vec<String>,
-    /// The `key=value` label its terminal carries.
-    pub label: String,
-}
-
-impl Default for Lead {
-    fn default() -> Lead {
-        Lead {
-            name: "lead".into(),
-            workspace: String::new(),
-            launch_cmd: Vec::new(),
-            herdr_space: String::new(),
-            extra_labels: Vec::new(),
-            label: "yonder.role=lead".into(),
-        }
     }
 }
 
@@ -240,9 +213,6 @@ impl Config {
         if !(1..=3600).contains(&config.bot.start_timeout_secs) {
             return Err(ConfigError::Invalid(path.into(), "bot.start_timeout_secs must be 1 to 3600"));
         }
-        if !config.lead.label.contains('=') {
-            return Err(ConfigError::Invalid(path.into(), "lead.label must be key=value"));
-        }
         Ok(config)
     }
 }
@@ -273,8 +243,6 @@ mod tests {
     fn parses_example_config() {
         let path = write_temp("parses_example_config", EXAMPLE);
         let c = Config::load(&path).unwrap();
-        assert_eq!(c.lead.name, "nova");
-        assert_eq!(c.lead.launch_cmd, ["zsh", "-lic", "exec pi"]);
         assert!(c.state_file.enabled);
         assert_eq!(c.state_file.path, "/tmp/example/state.md");
         assert_eq!(c.workers.len(), 2);
@@ -291,7 +259,6 @@ mod tests {
         assert_eq!(c.backup.remote_machine, "homelab");
         assert_eq!(c.backup.local_keep_days, 14);
         assert!(!c.privacy.default_redacted);
-        assert_eq!(c.lead.label, "yonder.role=lead");
         assert_eq!(c.hc.bin, "/tmp/example/bin/hc");
         assert_eq!(c.daemon.tick_secs, 30);
         assert!(!c.notify.local);
@@ -305,15 +272,12 @@ mod tests {
         let dir = crate::test_dir("missing_config_uses_defaults");
         let c = Config::load(&dir.join("config.toml")).unwrap();
         assert_eq!(c, Config::default());
-        assert_eq!(c.lead.name, "lead");
-        assert!(c.lead.launch_cmd.is_empty());
         assert!(c.workers.is_empty());
         assert!(!c.state_file.enabled);
         assert!(!c.notify.ntfy.enabled);
         assert_eq!(c.notify.ntfy.click_package, "dev.yonder.app");
         assert_eq!(c.backup.local_keep_days, 30);
         assert!(c.backup.remote_machine.is_empty());
-        assert_eq!(c.lead.label, "yonder.role=lead");
         assert!(c.hc.bin.is_empty());
         assert_eq!(c.daemon.tick_secs, 15);
         assert_eq!(c.bot.start_timeout_secs, 90);
@@ -322,7 +286,8 @@ mod tests {
         // So does an empty file, and one with only some sections.
         let path = write_temp("missing_config_uses_defaults_empty", "");
         assert_eq!(Config::load(&path).unwrap(), Config::default());
-        let path2 = write_temp("missing_config_uses_defaults_part", "[privacy]\ndefault_redacted = true\n");
+        // A [lead] left from before the lead was a bot: ignored.
+        let path2 = write_temp("missing_config_uses_defaults_part", "[lead]\nlabel = \"yonder.role=lead\"\n[privacy]\ndefault_redacted = true\n");
         let c = Config::load(&path2).unwrap();
         assert!(c.privacy.default_redacted);
         assert_eq!(c.backup, Backup::default());
@@ -333,12 +298,12 @@ mod tests {
 
     #[test]
     fn rejects_bad_config() {
-        let path = write_temp("rejects_bad_config", "[lead]\nname = 3\n");
+        let path = write_temp("rejects_bad_config", "[daemon]\ntick_secs = \"x\"\n");
         assert!(matches!(Config::load(&path), Err(ConfigError::Parse(..))));
         let twice = "[[workers]]\nname = \"ops\"\n[[workers]]\nname = \"ops\"\n";
         std::fs::write(&path, twice).unwrap();
         assert!(matches!(Config::load(&path), Err(ConfigError::DuplicateWorker(_, n)) if n == "ops"));
-        for bad in ["[daemon]\ntick_secs = 0\n", "[lead]\nlabel = \"lead\"\n", "[bot]\nstart_timeout_secs = 0\n"] {
+        for bad in ["[daemon]\ntick_secs = 0\n", "[bot]\nstart_timeout_secs = 0\n"] {
             std::fs::write(&path, bad).unwrap();
             assert!(matches!(Config::load(&path), Err(ConfigError::Invalid(..))), "{bad}");
         }

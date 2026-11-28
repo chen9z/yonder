@@ -68,8 +68,20 @@ fn shown() -> Signal<Shown> {
     global::<Shown>()
 }
 
+/// The bots as last read, now (not followed: for a press).
+pub fn rows_now() -> Vec<BotRow> {
+    shown().with_untracked(|s| s.rows.clone())
+}
+
 /// The shown list is computer `id`'s: if it was another's, the one kept
 /// for `id` from before (not fresh).
+/// Whether the bots last read from computer `id` had a lead (the app
+/// opens on its tab then).
+pub fn kept_lead(id: &str) -> bool {
+    let kept: Option<Vec<BotRow>> = Storage::get_item(&format!("{KEPT}{id}")).and_then(|t| serde_json::from_str(&t).ok());
+    kept.is_some_and(|rows| crate::lead::row_of(&rows).is_some())
+}
+
 fn on(id: &str) {
     if shown().with_untracked(|s| s.computer == id) {
         return;

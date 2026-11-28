@@ -112,12 +112,12 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         engine.close();
         return Err(error);
     }
-    // Saved again: its choices (main agent, names, colors) move before its
+    // Saved again: its choices (names, colors) move before its
     // page is made, which would give its spaces new colors meanwhile.
     if let (Some(was), Some(prefs)) = (&was, use_context::<crate::prefs::Prefs>()) {
         prefs.saved_again(was, &computer);
-        // Another computer, without a main agent: its page would be empty.
-        if prefs.lead(&computer.id()).is_none() && crate::home::shown().get_untracked() == crate::home::Home::Lead {
+        // Another computer, without a lead: its page would be empty.
+        if !crate::bots::kept_lead(&computer.id()) && crate::home::shown().get_untracked() == crate::home::Home::Lead {
             crate::home::shown().set(crate::home::Home::Agents);
         }
     }
@@ -224,12 +224,12 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         live
     }));
     debug_assert_eq!(owner, live.owner);
-    // Opened afresh, it shows the main agent, when there is one.
-    let lead = replacing.is_none() && crate::prefs::Prefs::kept_lead(&live.computer.id());
+    // Opened afresh, it shows the lead, when its bots had one.
+    let lead = replacing.is_none() && crate::bots::kept_lead(&live.computer.id());
     if replacing.is_none() {
         crate::home::shown().set(if lead { crate::home::Home::Lead } else { crate::home::Home::Agents });
     }
-    // Reopened without a main agent, the phone shows its terminals; the
+    // Reopened without a lead, the phone shows its terminals; the
     // desktop has them in its roster, and its window stays uncovered.
     crate::nav::routes().set(crate::nav::Routes(if reopened && !lead && !crate::desktop() { vec![crate::nav::Route::Workspace] } else { Vec::new() }));
     current().set(Current(Some(live)));

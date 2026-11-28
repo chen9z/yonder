@@ -719,6 +719,7 @@ mod tests {
             args: vec!["--no-daemon".into()],
             memory_id: Some("ops-mem".into()),
             env: env.iter().map(|e| e.to_string()).collect(),
+            lead: false,
         }
     }
 

@@ -1,13 +1,8 @@
 # An example ~/.yonder/config.toml ($YONDER_HOME/config.toml). Every section and key is
 # optional; what is left out takes the default shown in the comment.
 
-[lead]
-name = "nova"                           # default "lead"
-workspace = "/tmp/example/agent-home"
-launch_cmd = ["zsh", "-lic", "exec pi"] # default empty: never started by Yonder
-herdr_space = ""
-extra_labels = []
-label = "yonder.role=lead"              # the label of its terminal; yonderd delivers there
+# The lead is a bot: lead = true in its bot.toml (bots/<name>/bot.toml), not here.
+# A [lead] section left from before is ignored.
 
 [state_file]
 enabled = true                          # default false

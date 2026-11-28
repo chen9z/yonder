@@ -28,8 +28,14 @@ impl Ledger {
         self.program(env!("CARGO_BIN_EXE_yonder"), args)
     }
 
-    /// `yonder daemon <args>`.
+    /// `yonder daemon <args>`, with a lead bot (`lead`, `lead = true`) whose
+    /// terminal the fake hc says is `$FAKE_HC_LEAD`.
     fn daemon(&self, args: &[&str]) -> Command {
+        let dir = self.0.join("bots/lead");
+        if !dir.exists() {
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("bot.toml"), "name = \"lead\"\ndescription = \"the lead\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\nlead = true\n").unwrap();
+        }
         self.cmd(&[&["daemon"], args].concat())
     }
 
@@ -287,6 +293,23 @@ fn yonderd_tells_the_third_failure_once() {
     assert_eq!(l.sent().matches("trigger=check_failing").count(), 1, "{}", l.sent());
     let listed = l.ok(&["remind", "ls"]);
     assert!(listed.contains(", 4 failed (exit:1)]"), "{listed}");
+}
+
+/// The lead is the bot whose bot.toml says `lead = true`: without one,
+/// what is due waits and the log says why; with one, it goes to its
+/// terminal (found by `yonder.bot=<name>`).
+#[test]
+fn yonderd_delivers_to_the_lead_bot_only() {
+    let l = Ledger::new("yonderd_delivers_to_the_lead_bot_only");
+    let now = when::now();
+    l.ok(&["remind", "set", "喝水", "--in", "1m"]);
+    let out = l.cmd(&["daemon", "--once", "--now", &when::format_utc(now + 120)]).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(l.sent(), "");
+    let log = std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap();
+    assert!(log.contains("no lead: no bot.toml says lead = true; 1 waiting"), "{log}");
+    l.round(now + 135, "t9");
+    assert!(l.sent().starts_with(">>> send to t9\n"), "{}", l.sent());
 }
 
 #[test]
@@ -694,7 +717,12 @@ fn bots_sync_to_where_they_work() {
     define("trainer", trainer, Some("trainer rules\n"));
     let there = l.0.join("hc/gpu-box/home/bots/trainer");
     assert_eq!(sync(&l, &["trainer"], &[]).1, "trainer: AGENTS.md pushed; MEMORY.md missing\n");
-    assert!(read(&there.join("AGENTS.md")).starts_with("trainer rules\n\n<!-- yonder manual"));
+    let remote = read(&there.join("AGENTS.md"));
+    assert!(remote.starts_with("trainer rules\n\n<!-- yonder manual"));
+    // Not the manual of this computer's (`yonder` isn't there): how to
+    // reach the others through hc.
+    assert!(remote.contains("# Working with the others, from this machine") && remote.contains("hc send <address>"), "{remote}");
+    assert!(!remote.contains("yonder task") && !remote.contains(&manual));
     assert!(l.sent().contains(">>> file write --on gpu-box bots/trainer/AGENTS.md\n"), "{}", l.sent());
     std::fs::write(there.join("MEMORY.md"), "t-mem\n").unwrap();
     assert_eq!(sync(&l, &["trainer"], &[]).1, "trainer: AGENTS.md unchanged; MEMORY.md pulled\n");

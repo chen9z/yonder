@@ -82,7 +82,7 @@ pub fn notes(live: Live) -> impl IntoElement {
         .pointer_events(PointerEvents::BoxNone)
         .child(each(move || shown.get(), |(id, _)| *id, {
             let live = live.clone();
-            move |n, _| note(live.clone(), prefs, n)
+            move |n, _| note(live.clone(), n)
         }))
         // The others, under the newest: a card's edge saying how many.
         .child(when(move || !open.get() && more.get() > 0, move || {
@@ -138,12 +138,12 @@ fn put_away(live: &Live, id: u64) {
     live.notes.update(|all| all.retain(|(i, _)| *i != id));
 }
 
-/// Goes where a note says: the main agent on its own tab, another agent
+/// Goes where a note says: the lead on its own tab, another agent
 /// in the workspace, else what it offers run.
-fn go(live: &Live, prefs: Prefs, note: Note) {
+fn go(live: &Live, note: Note) {
     let Some(action) = note.action else { return };
     let Some(address) = about_action(&action.name, &action.args) else { return live.run(&action.name, action.args) };
-    let lead = live.view.with_untracked(|v| prefs.lead(&live.computer.id()).and_then(|l| l.find(&v.agents).map(|a| a.address.clone())));
+    let lead = crate::lead::address_now(live);
     if lead.as_deref() == Some(address.as_str()) {
         nav::truncate(0);
         ui::smoothly();
@@ -159,7 +159,7 @@ fn about_action(name: &str, args: &Value) -> Option<String> {
     (name == "agent.focus").then(|| args["terminal"].as_str().map(str::to_owned)).flatten()
 }
 
-fn note(live: Live, prefs: Prefs, n: ReadSignal<(u64, Note)>) -> impl IntoElement {
+fn note(live: Live, n: ReadSignal<(u64, Note)>) -> impl IntoElement {
     let id = n.with_untracked(|n| n.0);
     let alert = n.with_untracked(|n| n.1.alert);
     let error = n.with_untracked(|n| n.1.level == "error");
@@ -205,7 +205,7 @@ fn note(live: Live, prefs: Prefs, n: ReadSignal<(u64, Note)>) -> impl IntoElemen
         .on_press(move || {
             let note = n.with_untracked(|n| n.1.clone());
             put_away(&tapped, id);
-            go(&tapped, prefs, note);
+            go(&tapped, note);
         })
         // What it is about: the agent's program, a dot in its status on it.
         .child(

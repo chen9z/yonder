@@ -31,6 +31,9 @@ pub struct BotListed {
     pub machine: Option<String>,
     #[serde(default)]
     pub harness: Option<String>,
+    /// `lead = true` in its bot.toml.
+    #[serde(default)]
+    pub lead: bool,
     #[serde(default)]
     pub problems: Vec<BotProblem>,
 }
@@ -63,6 +66,9 @@ pub struct BotRow {
     pub machine: String,
     pub harness: String,
     pub kind: String,
+    /// The lead (chief of staff).
+    #[serde(default)]
+    pub lead: bool,
     /// Why it is invalid: its first error.
     pub problem: Option<String>,
     /// As `BotStatus::state`; `stopped` if status did not say.
@@ -86,6 +92,7 @@ pub fn bot_rows(listed: &[BotListed], statuses: &[BotStatus]) -> Vec<BotRow> {
                 machine: l.machine.clone().unwrap_or_default(),
                 harness: l.harness.clone().unwrap_or_default(),
                 kind: l.kind.clone().unwrap_or_default(),
+                lead: l.lead,
                 problem: problem.or_else(|| (!l.valid).then(|| "invalid".to_owned())),
                 state: status.map_or_else(|| "stopped".to_owned(), |s| s.state.clone()),
                 address: status.and_then(|s| s.address.clone()),

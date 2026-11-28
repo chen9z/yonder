@@ -1,6 +1,6 @@
 //! `yonder daemon` (once a binary of its own, yonderd): fires reminders
 //! when they are due. Every `daemon.tick_secs` it sends what is due to the
-//! lead agent's terminal (`hc send`) and shows a notification here; it runs reminder checks and tells what changed.
+//! lead bot's terminal (`hc send`; the bot with `lead = true`) and shows a notification here; it runs reminder checks and tells what changed.
 //! One per Yonder home; SIGTERM or SIGINT stop it within two seconds.
 //! Logs to `logs/yonderd.log` in Yonder's home (the names of its files
 //! are yonderd's still, so a home it ran in keeps working).
@@ -61,7 +61,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     }
 
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let hc = Hc { bin: Hc::bin(&config.hc.bin, &home), label: config.lead.label.clone(), stop: &STOP };
+    let hc = Hc { bin: Hc::bin(&config.hc.bin, &home), bots: yonder_core::home::bots_dir(&dir), stop: &STOP };
     let bots = HcBots { bin: hc.bin.clone(), stop: &STOP };
     // Each round, after the lead's: handoffs to the bots free for them.
     let handoffs = |store: &Store, log: &Rc<RefCell<Log>>| {

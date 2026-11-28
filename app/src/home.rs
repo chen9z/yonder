@@ -1,4 +1,4 @@
-//! Home navigation between the main agent, the agents, and the spaces
+//! Home navigation between the lead, the agents, and the spaces
 //! grouped by machine.
 
 use crate::live::Live;
@@ -23,7 +23,7 @@ struct Group {
     spaces: Vec<SpaceView>,
 }
 
-/// The home page's tabs: the main agent, the agents, the spaces.
+/// The home page's tabs: the lead, the agents, the spaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Home {
     Lead,
@@ -32,7 +32,7 @@ pub enum Home {
     Spaces,
 }
 
-/// The tab shown: the main agent's as the app opens, when there is one
+/// The tab shown: the lead's as the app opens, when there is one
 /// ([`crate::live`]), else the agents'.
 pub fn shown() -> Signal<Home> {
     global::<Home>()
@@ -42,7 +42,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
     let tab = shown();
     let world = live.view;
     // Agents that need you, else that are done, in the color of what they
-    // are, as the Agents list counts them; on the main agent's page, the
+    // are, as the Agents list counts them; on the lead's page, the
     // others (it and its team show there).
     let waiting = computed(move || world.with(|v| agents::waiting(v, |_| false)));
     let others = {
@@ -59,12 +59,16 @@ pub fn home_page(live: Live) -> impl IntoElement {
     // Reordering the spaces: their handles show, and Done ends it.
     let reorder = signal(false);
     effect(move || if tab.get() != Home::Spaces { reorder.set(false) });
-    let prefs = use_context::<crate::prefs::Prefs>().unwrap();
-    let computer = live.computer.id();
-    let lead_name = move || prefs.lead(&computer).map(|l| l.name()).filter(|n| !n.is_empty()).unwrap_or_else(|| t!("Main").into());
+    // The lead is a bot: the bots' list says which, read while the app
+    // can be seen (the desktop's roster reads it itself).
+    if !crate::desktop() {
+        spawn(crate::bots::keep_reading(live.clone()));
+    }
+    let lead_name = lead::name(&live);
+    let lead_name = move || lead_name.get();
     let lead_waiting = lead::waiting(&live);
     let shown_live = live.clone();
-    // The keyboard up (writing to the main agent), the tabs make room;
+    // The keyboard up (writing to the lead), the tabs make room;
     // sideways, they are smaller (no words under them).
     let typing = computed(|| keyboard_height().0 > 0.0);
     let wide = computed(|| {
@@ -102,10 +106,9 @@ pub fn home_page(live: Live) -> impl IntoElement {
             // Scrolled, a row swiped open closes.
             Home::Agents => scroll().flex_1().on_scroll(agents::on_scrolled()).child(view().pb(px(8.0)).child(agents::agents_section(live.clone(), false))).into_element(),
         }))
-        // The main agent's page is the whole screen: its way out is the
+        // The lead's page is the whole screen: its way out is the
         // header's back arrow, not the tabs.
         .child(when(move || typing.get() || tab.get() == Home::Lead, || view().h(ui::bottom_inset)).otherwise(move || {
-            let lead_name = lead_name.clone();
             view().items_center().pt(px(4.0)).pb(move || ui::bottom_inset() + px(if wide.get() { 2.0 } else { 6.0 })).child(
                 view().flex_row().p(px(4.0)).rounded(px(32.0)).bg(theme::RAISED)
                     .border_1().border_color(theme::BORDER)
@@ -114,7 +117,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
                     .child(home_tab(|| t!("Spaces").into(), "spaces", tab, Home::Spaces, None, wide)),
             )
         }))
-        // Back on the main agent's page (nothing over it) is Agents, as its
+        // Back on the lead's page (nothing over it) is Agents, as its
         // ‹ is; elsewhere back is as it was (listened to only here).
         .child(when(move || tab.get() == Home::Lead && nav::routes().with(|r| r.0.is_empty()), move || {
             on_back_press(move || {
@@ -161,11 +164,11 @@ fn top_bar(live: Live, tab: Signal<Home>, reorder: Signal<bool>, waiting: Memo<(
     let talking = computed(|| crate::chat::talking().get().0);
     let readable = {
         let found = lead::found(&live);
-        computed(move || found.with(|f| f.as_ref().is_some_and(crate::chat::readable)))
+        computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)))
     };
     ui::top_bar()
         .border_b(px(0.0))
-        // On the main agent's tab, the way to the others (no tabs there),
+        // On the lead's tab, the way to the others (no tabs there),
         // saying how many need you, as the workspace's does.
         .child(when(move || tab.get() == Home::Lead, move || {
             view()
@@ -177,13 +180,13 @@ fn top_bar(live: Live, tab: Signal<Home>, reorder: Signal<bool>, waiting: Memo<(
                     ui::badge(move || waiting.get().0, move || theme::now(theme::status(waiting.get().1))).top(px(4.0)).right(px(-2.0))
                 }))
         }))
-        // The computer's name; on the main agent's tab, the agent.
+        // The computer's name; on the lead's tab, the agent.
         .child(dynamic(move || if tab.get() == Home::Lead {
             lead::title(titled.clone()).into_element()
         } else {
             text(name.clone()).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1).into_element()
         }))
-        // On the main agent's tab: its conversation or its terminal.
+        // On the lead's tab: its conversation or its terminal.
         .child(when(move || tab.get() == Home::Lead && readable.get(), move || {
             dynamic(move || if talking.get() {
                 ui::icon_button("terminal", t!("Show the terminal"), || { ui::smoothly(); crate::chat::talking().set(crate::chat::Talking(false)) }).into_element()

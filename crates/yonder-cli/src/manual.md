@@ -1,8 +1,8 @@
 # Yonder, for agents
 
 Yonder runs on the owner's own computer. It keeps a ledger of tasks and
-reminders, fires the reminders, and types what is due into the lead agent's
-terminal. This is how to work with it. `yonder --help` lists every command.
+reminders, fires the reminders, and types what is due into the lead's terminal (the
+bot whose `bot.toml` says `lead = true`). This is how to work with it. `yonder --help` lists every command.
 
 ## Messages from Yonder
 

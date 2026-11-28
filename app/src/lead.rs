@@ -1,109 +1,77 @@
-//! The main agent: the one the person talks to, which hands the work to
-//! others (the agents it starts, its sub-agents). One per computer, on a
-//! tab of its own: the conversation with it ([`crate::chat`], Pi's), else
-//! its terminal; a field under it to write to it, and the agents working
-//! for it over it.
+//! The lead (chief of staff): the bot whose `bot.toml` says `lead = true`
+//! (spec 1.1, L1), started and stopped by Yonder as the other bots are.
+//! Nobody picks it here: the bots' list (`yonder bot ls --json`) says
+//! which it is. On the phone it has a tab of its own: the conversation
+//! with it ([`crate::chat`]), else its terminal, the agents working for
+//! it over it; not running, why and the one button (start, resume). On
+//! the desktop it is the roster's first row, a bot's page as the others'.
 
 use crate::agents;
-use crate::home::{self, Home};
+use crate::avatar::avatar;
+use crate::bots;
 use crate::live::Live;
 use crate::nav::{self, Route};
-use crate::prefs::Prefs;
 use crate::{theme, ui};
-use herdc_engine::AgentView;
 use nsh_core::prelude::*;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
+use yonder_model::bots::BotRow;
 
-/// The main agent as kept: its terminal, and where it runs and what, to
-/// find it again once its terminal is another (a restart takes a new
-/// address).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Lead {
+/// The lead's row of the bots' list: the one valid bot saying `lead =
+/// true` (yonder lists two as invalid leads: neither is it).
+pub fn row_of(rows: &[BotRow]) -> Option<&BotRow> {
+    let mut leads = rows.iter().filter(|r| r.valid && r.lead);
+    let one = leads.next();
+    if leads.next().is_some() { None } else { one }
+}
+
+/// The lead as the bots' list last said it.
+pub fn row(live: &Live) -> Memo<Option<BotRow>> {
+    let listed = bots::listed(live);
+    computed(move || listed.with(|(rows, _)| row_of(rows).cloned()))
+}
+
+/// The lead running: its terminal, as the core has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub name: String,
     pub address: String,
-    pub space: String,
-    pub space_name: String,
-    pub app: Option<String>,
+    /// The terminal's status (`working`, `blocked`, `done`, `idle`).
+    pub status: &'static str,
+    /// Its harness's session reads as a conversation.
+    pub talks: bool,
+    /// The session its ledger says it runs.
+    pub session: Option<String>,
 }
 
-impl Lead {
-    pub fn of(a: &AgentView) -> Lead {
-        Lead { address: a.address.clone(), space: a.space.clone(), space_name: a.space_name.clone(), app: a.app.clone() }
-    }
-
-    /// The agent it is now: its terminal, else the same program in its
-    /// space (by its id, else its name).
-    pub fn find<'v>(&self, agents: &'v [AgentView]) -> Option<&'v AgentView> {
-        let same = |a: &&AgentView| a.app == self.app;
-        agents
-            .iter()
-            .find(|a| a.address == self.address)
-            .or_else(|| agents.iter().filter(same).find(|a| a.space == self.space))
-            .or_else(|| agents.iter().filter(same).find(|a| !self.space_name.is_empty() && a.space_name == self.space_name))
-    }
-
-    /// What it is called: its space's name, else its program's.
-    pub fn name(&self) -> String {
-        if self.space_name.is_empty() { self.app.clone().unwrap_or_default() } else { self.space_name.clone() }
+/// A terminal's status word, kept.
+fn status_of(t: &serde_json::Value) -> &'static str {
+    match t["status"].as_str() {
+        Some("working") => "working",
+        Some("blocked") => "blocked",
+        Some("done") => "done",
+        _ => "idle",
     }
 }
 
-/// The main agent of the computer shown, as kept.
-fn kept(live: &Live) -> Memo<Option<Lead>> {
-    let prefs = use_context::<Prefs>().expect("prefs");
-    let computer = live.computer.id();
-    computed(move || prefs.lead(&computer))
+/// The lead's terminal while it is ready and the core has it running.
+pub fn found(live: &Live) -> Memo<Option<Found>> {
+    let (row, world) = (row(live), live.view);
+    computed(move || {
+        let row = row.get()?;
+        let address = row.address.clone().filter(|_| row.state == "ready")?;
+        world.with(|v| {
+            let t = v.terminals.iter().find(|t| t["address"] == address.as_str() && t["state"].as_str() != Some("finished"))?;
+            Some(Found { name: row.name.clone(), address: address.clone(), status: status_of(t), talks: crate::chat::readable_record(t), session: row.session.clone() })
+        })
+    })
 }
 
-/// The main agent of the computer shown, where it runs now.
-pub fn found(live: &Live) -> Memo<Option<AgentView>> {
-    let (kept, world) = (kept(live), live.view);
-    computed(move || kept.with(|k| k.as_ref().and_then(|k| world.with(|v| k.find(&v.agents).cloned()))))
-}
-
-/// Makes `agent` the main one (`None`: none), and shows it.
-pub fn set(prefs: Prefs, live: &Live, agent: Option<&AgentView>) {
-    let computer = live.computer.id();
-    prefs.leads.update(|l| match agent {
-        Some(a) => { l.insert(computer, Lead::of(a)); }
-        None => { l.remove(&computer); }
-    });
-    if agent.is_some() {
-        nav::truncate(0);
-        ui::smoothly();
-        home::shown().set(Home::Lead);
-    }
-}
-
-/// Offers the agents to choose the main one from (none, too, once one is).
-pub fn choose(prefs: Prefs, live: Live) {
-    let computer = live.computer.id();
-    let now = prefs.lead(&computer);
-    let agents = live.view.with_untracked(|v| v.agents.clone());
-    let current = now.as_ref().and_then(|n| n.find(&agents)).map(|a| a.address.clone());
-    spawn(async move {
-        use crate::pick::{self, Icon, Item};
-        let mut items: Vec<Item> = agents
-            .iter()
-            .map(|a| {
-                let program = a.program["name"].as_str().or(a.app.as_deref()).unwrap_or_default();
-                let named = [a.space_name.as_str(), program].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                Item::new(a.address.clone(), named, Icon::Program(a.program.clone())).checked(current.as_deref() == Some(&a.address))
-            })
-            .collect();
-        if now.is_some() {
-            items.push(Item::glyph("none", t!("No main agent"), "x"));
-        }
-        match pick::one(t!("Main agent"), items).await.as_deref() {
-            Some("none") => set(prefs, &live, None),
-            Some(address) => {
-                let agent = agents.iter().find(|a| a.address == address).cloned();
-                set(prefs, &live, agent.as_ref());
-            }
-            None => {}
-        }
-    });
+/// The lead's terminal now, if it runs (not followed: for a press).
+pub fn address_now(live: &Live) -> Option<String> {
+    let rows = bots::rows_now();
+    let row = row_of(&rows).filter(|r| r.state == "ready")?;
+    let address = row.address.clone()?;
+    live.view.with_untracked(|v| v.terminals.iter().any(|t| t["address"] == address.as_str() && t["state"].as_str() != Some("finished"))).then_some(address)
 }
 
 /// What it and the agents working for it ask of the person: how many
@@ -120,22 +88,29 @@ pub fn waiting(live: &Live) -> Memo<(usize, &'static str)> {
     })
 }
 
-/// The home page's title on its tab: the main agent, how it is, and a tap
-/// to choose another. The computer's name while there is none.
+/// Its tab's name: the lead's, else "Lead".
+pub fn name(live: &Live) -> Memo<String> {
+    let row = row(live);
+    computed(move || row.with(|r| r.as_ref().map(|r| r.name.clone()).unwrap_or_else(|| t!("Lead").into())))
+}
+
+/// The phone's title on its tab: the lead's face, name and how it is;
+/// the computer's name while there is none.
 pub fn title(live: Live) -> impl IntoElement {
-    let found = found(&live);
-    let prefs = use_context::<Prefs>().expect("prefs");
-    let computer = live.computer.id();
+    let (row, found) = (row(&live), found(&live));
     let name = live.computer.name.clone();
-    // Drawn again for another agent, not for each turn of this one.
-    let who = computed(move || found.with(|f| f.as_ref().map(|a| (a.space.clone(), a.space_name.clone()))));
+    let who = computed(move || row.with(|r| r.as_ref().map(|r| (r.name.clone(), r.state.clone()))));
     dynamic(move || match who.get() {
         None => text(name.clone()).flex_1().pl(px(4.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1).into_element(),
-        Some((space, space_name)) => {
-            let color = prefs.colors.with_untracked(|c| c.get(&format!("{computer}\u{0}{space}")).copied()).unwrap_or(0);
-            let program = move || found.with(|f| f.as_ref().map(|a| a.program.clone()).unwrap_or_default());
-            let called = space_name.clone();
-            let live = live.clone();
+        Some((called, state)) => {
+            let look = computed(move || found.with(|f| match f.as_ref().map(|f| f.status) {
+                Some("working") => "working",
+                Some("blocked") => "blocked",
+                Some(_) => "ready",
+                None => look_of(&state),
+            }));
+            let look = move || look.get();
+            let face = called.clone();
             view()
                 .flex_1()
                 .flex_row()
@@ -143,81 +118,111 @@ pub fn title(live: Live) -> impl IntoElement {
                 .gap(px(12.0))
                 .pl(px(4.0))
                 .h(px(48.0))
-                .role(AccessibilityRole::Button)
-                .label(t!("Main agent: {}", called))
-                .active(|s| s.opacity(0.6))
-                .on_press(move || choose(prefs, live.clone()))
-                .child(ui::space_badge(move || space_name.clone(), move || color, program))
+                .label(t!("Lead: {}", called))
+                .child(dynamic(move || avatar(&face, look(), 32.0).into_element()))
                 .child(
                     view()
                         .flex_shrink(1.0)
                         .gap(px(1.0))
                         .child(text(called).text_size(theme::HEADLINE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1))
-                        .child(
-                            view()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(text(move || found.with(|f| f.as_ref().map(|a| a.program["name"].as_str().or(a.app.as_deref()).unwrap_or_default().to_owned()).unwrap_or_default())).text_size(theme::CAPTION).text_color(theme::MUTED))
-                                .child(ui::status_mark(move || found.with(|f| f.as_ref().map(|a| a.status)), || false)),
-                        ),
+                        .child(text(move || bots::state_word(look())).text_size(theme::CAPTION).text_color(theme::MUTED).number_of_lines(1)),
                 )
-                .child(ui::glyph("chevron-down", 14.0, theme::DIM))
                 .into_element()
         }
     })
 }
 
-/// Whether the main agent shows as a conversation now: read so, and
-/// not turned to its terminal.
-pub fn talking(live: &Live) -> Memo<bool> {
-    let found = found(live);
-    let readable = computed(move || found.with(|f| f.as_ref().is_some_and(crate::chat::readable)));
-    computed(move || readable.get() && crate::chat::talking().get().0)
+/// A bot's state as its face shows it.
+fn look_of(state: &str) -> &'static str {
+    match state {
+        "starting" => "starting",
+        "failed" => "failed",
+        "paused" => "paused",
+        "gone" => "gone",
+        "unknown" => "unknown",
+        _ => "stopped",
+    }
 }
 
-/// The main agent's tab: the agents working for it, the conversation (or
-/// its terminal), and what the person says to it. Chosen and gone, it
-/// says so.
+/// Whether the lead shows as a conversation now: read so, and not turned
+/// to its terminal.
+pub fn talking(live: &Live) -> Memo<bool> {
+    let found = found(live);
+    computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)) && crate::chat::talking().get().0)
+}
+
+/// What the lead's tab shows.
+#[derive(Clone, Debug, PartialEq)]
+enum Page {
+    /// Running: its terminal, as a conversation or not.
+    Running(Found, bool),
+    /// Listed, not running: its name, state, why it failed.
+    Asleep(String, String, Option<String>),
+    /// None says `lead = true`; why the list may be wrong (not read yet).
+    None(Option<String>),
+}
+
+/// The lead's tab: the agents working for it, the conversation (or its
+/// terminal), and what the person says to it; not running, why and the
+/// button that starts or resumes it; none, how to make one.
 pub fn lead_page(live: Live) -> impl IntoElement {
-    let (kept, found) = (kept(&live), found(&live));
-    let address = computed(move || found.with(|f| f.as_ref().map(|a| a.address.clone())));
+    let (row, found, listed) = (row(&live), found(&live), bots::listed(&live));
     let talking = talking(&live);
-    dynamic(move || match (address.get(), kept.get()) {
-        (Some(address), _) => {
-            let name = kept.with_untracked(|k| k.as_ref().map(Lead::name).unwrap_or_default());
+    let page = computed(move || match (found.get(), row.get()) {
+        (Some(f), _) => Page::Running(f, talking.get()),
+        (None, Some(r)) => Page::Asleep(r.name, r.state, r.reason),
+        (None, None) => Page::None(listed.with(|(_, note)| note.clone())),
+    });
+    dynamic(move || match page.get() {
+        Page::Running(f, talks) => {
             let shown = live.clone();
             view()
                 .flex_1()
-                .child(team(live.clone(), address.clone()))
-                .child(dynamic(move || {
-                    if talking.get() {
-                        crate::chat::chat(shown.clone(), address.clone(), name.clone(), None).into_element()
-                    } else {
-                        crate::terminal::talk(shown.engine.clone(), address.clone(), name.clone()).into_element()
-                    }
-                }))
+                .child(team(live.clone(), f.address.clone()))
+                .child(if talks {
+                    crate::chat::chat(shown, f.address, f.name, f.session).into_element()
+                } else {
+                    crate::terminal::talk(shown.engine.clone(), f.address, f.name).into_element()
+                })
                 .into_element()
         }
-        (None, Some(lead)) => empty(live.clone(), t!("{} isn't running", lead.name()), t!("Its space is kept. Start it there again, or choose another.")).into_element(),
-        (None, None) => empty(live.clone(), t!("Your main agent").into(), t!("Choose the agent you talk to. It shows here, ready for what you say, with the agents it hands work to above it.")).into_element(),
+        Page::Asleep(name, state, reason) => asleep(live.clone(), name, &state, reason).into_element(),
+        Page::None(note) => empty(t!("No lead yet").into(), note.unwrap_or_else(|| t!("Write lead = true in the bot.toml of one persistent bot on this computer: it is the lead, and shows here.").into()), None).into_element(),
     })
 }
 
-/// No main agent to show: why, and the way to choose one.
-fn empty(live: Live, title: String, said: &'static str) -> impl IntoElement {
-    let prefs = use_context::<Prefs>().expect("prefs");
+/// The lead not running: as its state says, with the one button.
+fn asleep(live: Live, name: String, state: &str, reason: Option<String>) -> impl IntoElement {
+    let (title, said, verb): (String, String, Option<(&'static str, String)>) = match state {
+        "starting" => (t!("{} is starting", name), t!("Waiting until it is ready (90 s at most).").into(), None),
+        // yonder says it runs; the core has no such terminal.
+        "ready" => (t!("Can't see {}'s terminal", name), t!("yonder says it runs, but this computer's core has no such terminal. Its settings say more.").into(), None),
+        "paused" => (t!("{} is paused", name), t!("Its session is kept on its computer; resumed, it carries on.").into(), Some(("resume", t!("Resume").into()))),
+        "failed" => (t!("{} isn't running", name), reason.map_or_else(|| t!("It didn't start last time.").into(), |why| t!("Didn't start last time: {}", why)), Some(("start", t!("Start {}", name)))),
+        _ => (t!("{} isn't running", name), t!("Its last session is kept; started, it carries on.").into(), Some(("start", t!("Start {}", name)))),
+    };
+    let act = verb.map(move |(verb, words)| {
+        let (doing, failed) = untracked(|| bots::acting(&name));
+        let label = if doing.is_some() { t!("Working on it…").to_owned() } else { words };
+        let button = ui::button(label, move || bots::act(&live, verb, &name)).test_id("lead-act");
+        view().gap(px(8.0)).items_center().child(button).children(failed.map(|f| text(f).text_size(theme::CAPTION).text_color(theme::BLOCKED).text_center().number_of_lines(3)))
+    });
+    empty(title, said, act)
+}
+
+/// No lead to talk to: why, and what can be done.
+fn empty(title: String, said: String, act: Option<View>) -> impl IntoElement {
     view()
         .flex_1()
         .items_center()
         .justify_center()
         .px(px(32.0))
         .gap(px(12.0))
+        .test_id("lead-empty")
         .child(ui::glyph("lead", 40.0, theme::DIM))
         .child(text(title).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).text_center())
         .child(text(said).text_size(theme::CALLOUT).line_height(px(20.0)).text_color(theme::MUTED).text_center())
-        .child(view().h(px(8.0)))
-        .child(ui::button(t!("Choose an agent"), move || choose(prefs, live.clone())).test_id("choose-lead"))
+        .children(act.map(|a| view().pt(px(8.0)).child(a)))
 }
 
 /// The agents working for it (those it started, theirs too), each a tap
@@ -277,25 +282,17 @@ fn member(live: Live, s: ReadSignal<agents::Sub>) -> impl IntoElement {
 mod tests {
     use super::*;
 
-    fn agent(address: &str, space: &str, name: &str, app: &str) -> AgentView {
-        serde_json::from_value(json!({ "address": address, "pane": "p", "space": space, "space_name": name, "machine": null,
-            "tab": "tab", "tab_index": 1, "tab_name": "1", "status": "idle", "app": app, "program": {},
-            "title": "", "seq": 1, "pinned": false, "focused": false })).unwrap()
+    fn bot(name: &str, lead: bool, valid: bool) -> BotRow {
+        BotRow { name: name.into(), valid, lead, kind: "persistent".into(), ..BotRow::default() }
     }
 
     #[test]
-    fn a_main_agent_restarted_is_found_again_in_its_space() {
-        let lead = Lead::of(&agent("t1q", "sp1", "nova", "pi"));
-        // As it was.
-        let now = [agent("t17", "sp2", "kg", "claude"), agent("t1q", "sp1", "nova", "pi")];
-        assert_eq!(lead.find(&now).map(|a| a.address.as_str()), Some("t1q"));
-        // Restarted: another terminal, the same program in the same space.
-        let now = [agent("t2a", "sp1", "nova", "codex"), agent("t2b", "sp1", "nova", "pi")];
-        assert_eq!(lead.find(&now).map(|a| a.address.as_str()), Some("t2b"));
-        // Its space made again: by its name.
-        let now = [agent("t3", "sp9", "nova", "pi")];
-        assert_eq!(lead.find(&now).map(|a| a.address.as_str()), Some("t3"));
-        // Another program there is not it.
-        assert_eq!(lead.find(&[agent("t4", "sp1", "nova", "codex")]), None);
+    fn the_lead_is_the_one_valid_bot_saying_so() {
+        assert_eq!(row_of(&[bot("ops", false, true)]), None);
+        let rows = [bot("ops", false, true), bot("nova", true, true)];
+        assert_eq!(row_of(&rows).map(|r| r.name.as_str()), Some("nova"));
+        // An invalid one is not it; two are none.
+        assert_eq!(row_of(&[bot("nova", true, false)]), None);
+        assert_eq!(row_of(&[bot("nova", true, true), bot("homelab", true, true)]), None);
     }
 }

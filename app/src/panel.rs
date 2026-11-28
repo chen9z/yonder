@@ -37,11 +37,13 @@ pub fn open() -> Signal<Open> {
 }
 
 /// What needs the owner, and who is at work, in the roster's order: a
-/// face that fails or asks needs the owner; one that works is at work.
+/// face that fails or asks needs the owner; one that works is at work,
+/// and so is every one-off job starting or running (they are no members
+/// of the roster: this is where they show, L1).
 pub fn sorted(r: &Roster) -> (Vec<Member>, Vec<Member>) {
     let all = || std::iter::once(&r.lead).chain(&r.members).chain(&r.active);
     let needs = all().filter(|m| matches!(m.look, "failed" | "blocked")).cloned().collect();
-    let working = all().filter(|m| m.look == "working").cloned().collect();
+    let working = std::iter::once(&r.lead).chain(&r.members).filter(|m| m.look == "working").chain(&r.active).cloned().collect();
     (needs, working)
 }
 
@@ -308,9 +310,11 @@ fn card(id: String, uneasy: bool) -> View {
 /// middle at once, the third level).
 fn need(live: Live, m: Member) -> View {
     let asking = m.look == "blocked";
+    // The lead's row is named for its bot (it needs the owner only then).
     let name = match &m.pick {
         Pick::Bot(name) => name.clone(),
-        _ => String::new(),
+        Pick::Lead => m.name.clone(),
+        Pick::Terminals => String::new(),
     };
     let (title, said) = if asking { (t!("{} is waiting for you", m.name), t!("It asked something in its terminal.").to_owned()) } else { (t!("{} didn't start", m.name), m.sub.clone()) };
     let mut buttons = view().flex_row().gap(desk::S8);
@@ -508,13 +512,14 @@ mod tests {
         let r = Roster {
             lead: member("nova", "blocked", Pick::Lead),
             members: vec![member("ops", "working", Pick::Bot("ops".into())), member("trainer", "failed", Pick::Bot("trainer".into())), member("idle", "stopped", Pick::Bot("idle".into())), member("watch", "paused", Pick::Bot("watch".into()))],
-            active: vec![member("builder", "working", Pick::Bot("builder".into()))],
+            active: vec![member("builder", "working", Pick::Bot("builder".into())), member("scout", "starting", Pick::Bot("scout".into()))],
             note: None,
         };
         let names = |v: Vec<Member>| v.into_iter().map(|m| m.name).collect::<Vec<_>>();
         let (needs, working) = sorted(&r);
         assert_eq!(names(needs), ["nova", "trainer"]);
-        assert_eq!(names(working), ["ops", "builder"]);
+        // A one-off job only starting is at work too: nowhere else shows it.
+        assert_eq!(names(working), ["ops", "builder", "scout"]);
         let calm = Roster { lead: member("nova", "idle", Pick::Lead), ..Roster::default() };
         assert_eq!(sorted(&calm), (vec![], vec![]));
     }

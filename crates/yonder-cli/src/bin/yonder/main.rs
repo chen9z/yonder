@@ -24,6 +24,10 @@ use yonder_model::{BotDef, BotKind, Reminder, Task, TaskState};
 /// AGENTS.md that `yonder bot sync` pushes.
 const MANUAL: &str = include_str!("../../manual.md");
 
+/// What a bot on another machine is told instead, at the end of its
+/// AGENTS.md: `yonder` isn't there, the others are reached through hc.
+const MANUAL_REMOTE: &str = include_str!("../../manual-remote.md");
+
 /// `print!` and `println!` that drop what they print once stdout is closed
 /// (`yonder ctl status | head -1`): the command still does all it does and
 /// ends as it would, without std's "failed printing to stdout" panic. Only
@@ -665,6 +669,7 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
                     ("args", format!("{:?}", d.args)),
                     ("memory_id", d.memory_id.clone().unwrap_or_else(none)),
                     ("env", format!("{:?}", d.env)),
+                    ("lead", d.lead.to_string()),
                     ("labels", if b.labels.is_empty() { none() } else { b.labels.join(", ") }),
                 ] {
                     println!("  {key:<12} {value}");
@@ -1378,7 +1383,7 @@ fn bot_sync(home: &std::path::Path, bots: &std::path::Path, names: Vec<String>, 
             None => None,
         };
         let mut synced = match sync::files_of(def, user_home.clone(), &hc, &NEVER) {
-            Ok(mut there) => sync::sync(&b.dir, there.as_mut(), MANUAL, last.as_deref(), opts),
+            Ok(mut there) => sync::sync(&b.dir, there.as_mut(), if def.machine == "local" { MANUAL } else { MANUAL_REMOTE }, last.as_deref(), opts),
             Err(e) => sync::Synced::failed(e),
         };
         if let (Some(hash), Some(s), false) = (&synced.record, &store, opts.dry_run)

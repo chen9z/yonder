@@ -1,5 +1,6 @@
-//! The lead agent's terminal, through the `hc` command: the first live
-//! terminal carrying its label (`hc ls --json --label key=value`), written
+//! The lead's terminal, through the `hc` command: the first live terminal
+//! of the lead bot (the one bot.toml with `lead = true`, `bot::lead`),
+//! found by its label (`hc ls --json --label yonder.bot=<name>`), written
 //! to with `hc send`. Every call is bounded in time and ends when the
 //! daemon stops. A send that never started, or that hc refused before
 //! typing anything (`REFUSED_BEFORE_TYPING`), surely did not arrive; any
@@ -87,8 +88,8 @@ pub enum SendError {
 
 pub struct Hc {
     pub bin: PathBuf,
-    /// `key=value`.
-    pub label: String,
+    /// Yonder's `bots/`, read again each time the lead is looked for.
+    pub bots: PathBuf,
     pub stop: &'static AtomicBool,
 }
 
@@ -141,7 +142,11 @@ fn outcome(verb: &str, bin: &Path, run: Result<(ExitStatus, Vec<u8>), CheckError
 
 impl Lead for Hc {
     fn find(&mut self) -> Result<Option<String>, String> {
-        let out = self.call(&["ls", "--json", "--label", &self.label], LS_TIMEOUT).map_err(|e| e.to_string())?;
+        let Some(name) = crate::bot::lead(&self.bots)? else {
+            return Err("no lead: no bot.toml says lead = true".into());
+        };
+        let label = crate::botrun::label(&name);
+        let out = self.call(&["ls", "--json", "--label", &label], LS_TIMEOUT).map_err(|e| e.to_string())?;
         first_live(&out).map_err(|e| format!("hc ls: {e}"))
     }
 
@@ -552,11 +557,16 @@ mod tests {
         let dir = crate::test_dir("runs_the_program_it_is_given");
         let bin = dir.join("hc");
         // Errors on stderr, as hc prints them.
-        let script = "#!/bin/sh\ncase $1 in\n ls) echo '{\"terminals\":[{\"address\":\"t9\",\"state\":\"live\"}]}' ;;\n send) printf '%s|%s' \"$2\" \"$3\" > \"$(dirname \"$0\")/sent\" ;;\n *) echo '{\"error\":{\"kind\":\"not_found\",\"message\":\"no\"}}' >&2; exit 3 ;;\nesac\n";
+        let script = "#!/bin/sh\ncase $1 in\n ls) echo \"$@\" > \"$(dirname \"$0\")/args\"; echo '{\"terminals\":[{\"address\":\"t9\",\"state\":\"live\"}]}' ;;\n send) printf '%s|%s' \"$2\" \"$3\" > \"$(dirname \"$0\")/sent\" ;;\n *) echo '{\"error\":{\"kind\":\"not_found\",\"message\":\"no\"}}' >&2; exit 3 ;;\nesac\n";
         std::fs::write(&bin, script).unwrap();
         std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let mut hc = Hc { bin: bin.clone(), label: "yonder.role=lead".into(), stop: &NEVER };
+        let bots = dir.join("bots");
+        let mut hc = Hc { bin: bin.clone(), bots: bots.clone(), stop: &NEVER };
+        assert_eq!(hc.find(), Err("no lead: no bot.toml says lead = true".into()));
+        std::fs::create_dir_all(bots.join("nova")).unwrap();
+        std::fs::write(bots.join("nova/bot.toml"), "name = \"nova\"\ndescription = \"lead\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\nlead = true\n").unwrap();
         assert_eq!(hc.find(), Ok(Some("t9".into())));
+        assert!(std::fs::read_to_string(dir.join("args")).unwrap().contains("yonder.bot=nova"));
         hc.send("t9", "[yonder kind=remind]\nwater").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("sent")).unwrap(), "t9|[yonder kind=remind]\nwater");
         assert_eq!(hc.call(&["rm"], LS_TIMEOUT), Err(SendError::NotSent("hc rm: exit:3: not_found: no".into())));

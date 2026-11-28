@@ -14,7 +14,7 @@ use yonder_model::{BotDef, BotKind};
 pub const FILES: &[&str] = &["bot.toml", "template.md", "AGENTS.md", "MEMORY.md"];
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
-const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels"];
+const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels", "lead"];
 
 /// The most `labels` a bot may have, and the longest value of one.
 pub const MAX_LABELS: usize = 16;
@@ -172,7 +172,27 @@ pub fn list(bots: &Path) -> Result<Vec<Bot>, BotError> {
         }
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
+    // More than one says it is the lead: each is told, none is it.
+    let leads: Vec<String> = found.iter().filter(|b| b.def.as_ref().is_some_and(|d| d.lead)).map(|b| b.name.clone()).collect();
+    if leads.len() > 1 {
+        for bot in found.iter_mut().filter(|b| leads.contains(&b.name)) {
+            bot.problems.push(warning(format!("lead = true in {}: none of them is the lead until one is left", leads.join(", "))));
+        }
+    }
     Ok(found)
+}
+
+/// The lead among `bots` (`home::bots_dir`): the one valid bot whose
+/// bot.toml says `lead = true`; none when no bot does; why not, when
+/// more than one does or the bots can't be read.
+pub fn lead(bots: &Path) -> Result<Option<String>, String> {
+    let all = list(bots).map_err(|e| e.to_string())?;
+    let leads: Vec<&str> = all.iter().filter(|b| b.def.as_ref().is_some_and(|d| d.lead)).map(|b| b.name.as_str()).collect();
+    match leads.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).to_owned())),
+        more => Err(format!("lead = true in {}; leave it in one", more.join(", "))),
+    }
 }
 
 /// The bot `name` in `bots`.
@@ -253,7 +273,9 @@ fn template(name: &str, kind: BotKind, harness: Option<&str>) -> String {
          # Names only; the values are kept in the keychain.\n\
          # env = [\"EXAMPLE_API_KEY\"]\n\
          # More labels on its terminal, key=value (yonder.bot=<name> is always there).\n\
-         # labels = [\"herdr.space=...\"]\n"
+         # labels = [\"herdr.space=...\"]\n\
+         # The lead (chief of staff): one persistent bot on this computer.\n\
+         # lead = true\n"
     )
 }
 
@@ -366,6 +388,14 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     let args = strings("args");
     let env = strings("env");
     let mut labels = strings("labels");
+    let lead = match table.get("lead") {
+        None => false,
+        Some(toml::Value::Boolean(b)) => *b,
+        Some(_) => {
+            problems.push(error("lead must be true or false".into()));
+            false
+        }
+    };
 
     if !valid_name(dir_name) {
         problems.push(error(format!("the directory {dir_name:?} is not a bot name: ^[a-z][a-z0-9-]{{0,31}}$")));
@@ -387,6 +417,12 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
         }
         kind
     });
+    if lead && kind == Some(BotKind::Oneoff) {
+        problems.push(error("a oneoff bot cannot be the lead: lead = true is for a persistent one".into()));
+    }
+    if lead && machine.as_deref().is_some_and(|m| !m.trim().is_empty() && m != "local") {
+        problems.push(error("the lead runs on this computer: lead = true needs machine = \"local\"".into()));
+    }
     if let Some(cwd) = cwd.as_deref().filter(|c| !c.starts_with('/') && !c.starts_with("~/")) {
         problems.push(error(format!("cwd {cwd:?} is neither absolute nor under ~/")));
     }
@@ -431,6 +467,7 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
             args,
             memory_id,
             env,
+            lead,
         }),
         _ => None,
     };
@@ -464,6 +501,40 @@ mod tests {
         for bad in ["example", "1X", "A-B", "", "PATH", "HOME", "SHELL", "YONDER_HOME", "LC_ALL", "DYLD_INSERT_LIBRARIES"] {
             assert!(env_problem(bad).is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_lead_is_one_persistent_bot_here() {
+        let (def, problems) = parse("trainer", &format!("{TRAINER}lead = true\n"));
+        assert!(def.unwrap().lead && problems.is_empty(), "{problems:?}");
+        assert!(!parse("trainer", TRAINER).0.unwrap().lead);
+        for (more, said) in [
+            ("lead = \"yes\"\n", "lead must be true or false"),
+            ("lead = true\nmachine = \"gpu-box\"\n", "the lead runs on this computer: lead = true needs machine = \"local\""),
+        ] {
+            let (def, problems) = parse("trainer", &format!("{TRAINER}{more}"));
+            assert!(def.is_none() && errors(&problems) == [said], "{problems:?}");
+        }
+        let oneoff = "name = \"scout\"\ndescription = \"x\"\nkind = \"oneoff\"\nharness = \"pi\"\nlead = true\n";
+        assert_eq!(errors(&parse("scout", oneoff).1), ["a oneoff bot cannot be the lead: lead = true is for a persistent one"]);
+
+        // Among the bots: none, one, or two (each told, none the lead).
+        let dir = crate::test_dir("the_lead_is_one_persistent_bot_here");
+        let bots = dir.join("bots");
+        let define = |name: &str, lead: bool| {
+            std::fs::create_dir_all(bots.join(name)).unwrap();
+            std::fs::write(bots.join(name).join("bot.toml"), TRAINER.replace("trainer", name) + if lead { "lead = true\n" } else { "" }).unwrap();
+        };
+        define("ops", false);
+        assert_eq!(lead(&bots), Ok(None));
+        define("nova", true);
+        assert_eq!(lead(&bots), Ok(Some("nova".into())));
+        define("homelab", true);
+        assert_eq!(lead(&bots), Err("lead = true in homelab, nova; leave it in one".into()));
+        let listed = list(&bots).unwrap();
+        let told: Vec<_> = listed.iter().filter(|b| b.problems.iter().any(|p| p.level == Level::Warning && p.message.starts_with("lead = true in homelab, nova"))).map(|b| b.name.as_str()).collect();
+        assert_eq!(told, ["homelab", "nova"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
