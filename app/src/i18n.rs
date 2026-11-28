@@ -654,6 +654,12 @@ fn zh(en: &str) -> Option<&'static str> {
         "There is no yonder on this computer." => "这台电脑上没有 yonder。",
         "Install it there (in the Yonder repository: cargo install --path crates/yonder-cli), so that a login shell finds yonder; then pull down to look again." => "先在电脑上装好（在 Yonder 仓库里运行 cargo install --path crates/yonder-cli），让登录 shell 找得到 yonder；然后下拉再看一次。",
         "This bot is not on the computer's list." => "电脑上的列表里没有这个 bot。",
+        // The desktop window's roster.
+        "Lead" => "总管",
+        "Members" => "常驻成员",
+        "At work" => "进行中",
+        "Terminals" => "终端工作台",
+        "Roster" => "名册",
         _ => return None,
     })
 }

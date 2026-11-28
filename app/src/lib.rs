@@ -7,6 +7,7 @@
 mod i18n;
 mod keybar;
 mod agents;
+mod avatar;
 mod bots;
 mod changes;
 mod chat;
@@ -25,6 +26,7 @@ mod pick;
 mod prefs;
 mod search;
 mod settings;
+mod shell;
 mod terminal;
 mod theme;
 mod ui;
@@ -120,7 +122,7 @@ pub fn App() -> impl IntoElement {
             }
         }
     });
-    effect(move || desktop_menu(current.with(|c| c.0.is_some())));
+    effect(move || desktop_menu(current.with(|c| c.0.is_some()), &shell::members().get().0));
     view()
         .flex_1()
         .bg(theme::BACKGROUND)
@@ -138,8 +140,9 @@ pub fn App() -> impl IntoElement {
 }
 
 /// The menu bar on a desktop: the platform's usual one (Quit ⌘Q, Close
-/// ⌘W, the text fields' Edit), with Settings ⌘, while a computer is open.
-fn desktop_menu(open: bool) {
+/// ⌘W, the text fields' Edit), with Settings ⌘, while a computer is open,
+/// and the roster's ⌘1 (the main agent) to ⌘9 (its persistent bots).
+fn desktop_menu(open: bool, members: &[String]) {
     use nsh_core::desktop::MenuRole;
     use nsh_core::element::desktop::{set_application_menu, MenuItem};
     let _ = i18n::chinese();
@@ -149,28 +152,38 @@ fn desktop_menu(open: bool) {
             nav::push(Route::Settings);
         }
     });
+    let roster = shell::shortcuts(members).into_iter().map(|(key, pick)| {
+        let label = match &pick {
+            shell::Pick::Bot(name) => name.clone(),
+            _ => t!("Lead").to_owned(),
+        };
+        MenuItem::new(label).shortcut(&format!("mod+{key}")).disabled(!open).on_select(move || shell::go(pick.clone()))
+    });
     set_application_menu(vec![
         MenuItem::submenu("Yonder", [role(MenuRole::About), MenuItem::separator(), settings, MenuItem::separator(), role(MenuRole::Hide), role(MenuRole::HideOthers), role(MenuRole::ShowAll), MenuItem::separator(), role(MenuRole::Quit)]),
         MenuItem::submenu("Edit", [role(MenuRole::Undo), role(MenuRole::Redo), MenuItem::separator(), role(MenuRole::Cut), role(MenuRole::Copy), role(MenuRole::Paste), role(MenuRole::SelectAll)]),
+        MenuItem::submenu(t!("Roster"), roster.collect::<Vec<_>>()),
         MenuItem::submenu("Window", [role(MenuRole::Minimize), role(MenuRole::Zoom), role(MenuRole::ToggleFullScreen), MenuItem::separator(), role(MenuRole::Close)]),
     ]);
 }
 
+/// A computer open: its home and the pages over it; on the desktop, the
+/// window of [`shell`] with the picked one's page and those over it.
 fn connected(live: Live) -> impl IntoElement {
     let routes = nav::routes();
     let pages = live.clone();
+    let home = if desktop() { shell::stage(live.clone()).into_element() } else { home::home_page(live.clone()).into_element() };
+    let stack = nav_stack()
+        .flex_1()
+        .child(nav_page().title(live.computer.name.clone()).header_visible(false).status_bar(theme::status_bar).child(home))
+        .child(each(
+            move || routes.with(|r| r.0.clone()),
+            Route::key,
+            move |route, depth| page(pages.clone(), route.get_untracked()).on_dismiss(move || nav::truncate(depth.get_untracked())),
+        ));
     view()
         .flex_1()
-        .child(
-            nav_stack()
-                .flex_1()
-                .child(nav_page().title(live.computer.name.clone()).header_visible(false).status_bar(theme::status_bar).child(home::home_page(live.clone())))
-                .child(each(
-                    move || routes.with(|r| r.0.clone()),
-                    Route::key,
-                    move |route, depth| page(pages.clone(), route.get_untracked()).on_dismiss(move || nav::truncate(depth.get_untracked())),
-                )),
-        )
+        .child(if desktop() { shell::frame(live.clone(), stack).into_element() } else { stack.into_element() })
         // Over every page: toasts, and the words a command asks for.
         .child(notes::notes(live.clone()))
         .child(ui::prompt_dialog(live.asking, {

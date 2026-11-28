@@ -152,6 +152,47 @@ async fn refresh(live: Live) {
     });
 }
 
+/// The desktop's roster reads the list for as long as it is shown (the
+/// window's left column always is): every [`EVERY`] while the window can
+/// be seen (in front or behind another: a desktop's window is not away
+/// until it is hidden) and connected, and at once when it is again.
+pub async fn keep_reading(live: Live) {
+    let mut last: Option<std::time::Instant> = None;
+    loop {
+        let up = lifecycle() != nsh_core::platform::Lifecycle::Background && live.view.with_untracked(|v| v.connected());
+        if !up {
+            last = None;
+        } else if last.is_none_or(|at| at.elapsed() >= EVERY) {
+            refresh(live.clone()).await;
+            last = Some(std::time::Instant::now());
+        }
+        off(tokio::time::sleep(Duration::from_secs(1))).await;
+    }
+}
+
+/// The computer's bots as last read, and a line on why they may be
+/// wrong or old (no yonder, what it said, not connected, not read yet).
+/// Rows already shown stay through a failed read.
+pub fn listed(live: &Live) -> Memo<(Vec<BotRow>, Option<String>)> {
+    on(&live.computer.id());
+    let world = live.view;
+    computed(move || {
+        let connected = world.with(|v| matches!(v.link, Link::Connected { .. }));
+        shown().with(|s| {
+            let note = if s.missing {
+                Some(t!("There is no yonder on this computer.").to_owned())
+            } else if let Some(line) = &s.error {
+                Some(line.clone())
+            } else if !s.loaded {
+                Some(t!("Loading bots…").to_owned())
+            } else {
+                (!connected).then(|| t!("Not up to date: the computer is not connected.").to_owned())
+            };
+            (s.rows.clone(), note)
+        })
+    })
+}
+
 /// Runs `yonder bot <verb> <name>`, once at a time a bot; then reads the
 /// list again. A failure is said where the buttons are.
 fn act(live: &Live, verb: &'static str, name: &str) {
@@ -188,7 +229,7 @@ fn act(live: &Live, verb: &'static str, name: &str) {
 
 /// A state in words, and how it is marked: a shape and a color each, so
 /// they differ without color too. Paused is the owner's choice: neutral.
-fn state_word(state: &str) -> &'static str {
+pub fn state_word(state: &str) -> &'static str {
     match state {
         "stopped" => t!("Not running"),
         "starting" => t!("Starting"),
@@ -348,11 +389,17 @@ fn bot_row(row: BotRow) -> View {
 /// One bot: what the list says and its terminal, session and last reason,
 /// and the buttons its state allows.
 pub fn bot_page(live: Live, name: String) -> nsh_core::element::Screen {
-    on(&live.computer.id());
     {
         let live = live.clone();
         spawn(nav::while_looked_at(Route::Bot(name.clone()), EVERY, move || refresh(live.clone())));
     }
+    ui::page(name.clone()).child(scroll().flex_1().bg(theme::CANVAS).child(bot_details(live, name)))
+}
+
+/// What [`bot_page`] shows under its header (the desktop shows it under
+/// its own, the roster reading the list).
+pub fn bot_details(live: Live, name: String) -> impl IntoElement {
+    on(&live.computer.id());
     let world = live.view;
     let found = {
         let name = name.clone();
@@ -361,8 +408,7 @@ pub fn bot_page(live: Live, name: String) -> nsh_core::element::Screen {
             shown().with(|s| (s.rows.iter().find(|r| r.name == name).cloned(), s.fresh && connected, s.busy.clone(), s.failed.clone().filter(|(n, _)| *n == name)))
         })
     };
-    let title = name.clone();
-    ui::page(title).child(scroll().flex_1().bg(theme::CANVAS).child(dynamic(move || {
+    dynamic(move || {
         let (row, fresh, busy, failed) = found.get();
         let page = view().pt(px(4.0)).pb(move || px(safe_area().bottom.0 + 24.0));
         let Some(row) = row else {
@@ -428,7 +474,7 @@ pub fn bot_page(live: Live, name: String) -> nsh_core::element::Screen {
             page = page.child(view().px(px(32.0)).pt(px(8.0)).test_id("bot-error").child(text(line).text_size(theme::FOOTNOTE).text_color(theme::REMOVED).number_of_lines(4)));
         }
         page.into_element()
-    })))
+    })
 }
 
 /// A fact about the bot: what it is, and its value (selectable).

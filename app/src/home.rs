@@ -227,7 +227,7 @@ pub fn section(title: &'static str, right: impl IntoElement) -> View {
         .child(right)
 }
 
-fn new_space_button(live: Live) -> impl IntoElement {
+pub(crate) fn new_space_button(live: Live) -> impl IntoElement {
     let world = live.view;
     ui::icon_button("plus", t!("New space"), move || {
         live.run("space.new", json!({}));
@@ -237,7 +237,7 @@ fn new_space_button(live: Live) -> impl IntoElement {
     .disabled_style(|s| s.opacity(0.4))
 }
 
-fn spaces(live: Live, reorder: Signal<bool>) -> impl IntoElement {
+pub(crate) fn spaces(live: Live, reorder: Signal<bool>) -> impl IntoElement {
     let world = live.view;
     let prefs = use_context::<crate::prefs::Prefs>().unwrap();
     let (folded, colors) = (prefs.folded, prefs.colors);

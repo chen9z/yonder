@@ -396,7 +396,7 @@ scripts/check.sh    # clippy 和全部测试
 - 打包时 `--remap-path-prefix` 去掉家目录路径。
 - Android 不加 Java（打包出来的 APK 不能带自定义 Java）。
 - 桌面交互（已实现）：菜单栏「设置 ⌘,」（连着电脑时可用）、「关闭 ⌘W」、「退出 ⌘Q」，编辑和窗口菜单；Agents 行右键弹出「置顶 / 停止」，停止仍要确认。
-- 桌面没做：行尾悬停图标、⌘K、⌘1..9、⌘+ / ⌘−、关窗后留在 Dock。NSH 0.4 的 macOS 后端没有托盘、系统通知、登录自启、防睡眠，默认 runner 也不暴露关窗不退出。
+- 桌面没做：行尾悬停图标、⌘K、⌘+ / ⌘−、关窗后留在 Dock（⌘1..9 见 U1）。NSH 0.4 的 macOS 后端没有托盘、系统通知、登录自启、防睡眠，默认 runner 也不暴露关窗不退出。
 - 桌面版连本机不走 SSH，见下面的「D2a」；别的电脑仍和手机一样走 SSH。
 
 **D2a：桌面版本机直连**（已实现，`crates/herdc-ssh/src/local.rs`、`app/src/link.rs`）：
@@ -409,6 +409,19 @@ scripts/check.sh    # clippy 和全部测试
 - 语言（`i18n::chinese`）：设置是「跟随系统」时，桌面版看 CoreFoundation 的首选语言第一项（`CFLocaleCopyPreferredLanguages`，进程里读一次），是 `zh` 开头就中文；手机仍看 `locale()`。原因（实测）：`nsh package` 打的包 Info.plist 只有 `CFBundleDevelopmentRegion` `en`、没有 `CFBundleLocalizations`，包里的 `NSLocale.currentLocale` 因此是 `en_CN`（同一个程序不放在包里是 `zh_CN`；加上 `CFBundleLocalizations` `["en","zh-Hans"]` 变成 `zh_CN`），NSH 的 macOS 后端拿它当 `locale()`，就是 `en-CN`。首选语言不受包的本地化影响，包里读出来仍是 `zh-Hans-CN`。改了系统语言要重开 app。
 - 文案：桌面版上「这台手机」的说法都换成这台电脑（密钥卡片「这台电脑的密钥」、「终端按窗口尺寸排版」、密码「加密保存在这台电脑上」），Android 用原来的。
 - 恢复到「第一次打开」：退出 app，删掉 `~/Library/Application Support/dev.yonder.app/`（NSH 的 storage，`storage.json` 里是保存的电脑 `computers`、上次打开的 `open`、设置 `prefs`、各电脑上次的画面 `seen.*`）。SSH 电脑的密码和这台电脑的 SSH 私钥是用钥匙串 `dev.yonder.app.vault` 的密钥加密后存在同一个 `storage.json` 里的，删了文件就没了；钥匙串条目本身可以留着（只是加密用的密钥）。
+
+**U1：桌面三栏骨架和名册**（已实现，`app/src/shell.rs`、`app/src/avatar.rs`、`app/src/theme.rs` 的 `desk`；设计依据是第七轮设计稿第 1、3、5 节）：
+
+- 只在桌面版（`crate::desktop()`）。连上电脑后窗口是 `shell::frame`：左栏名册（228pt，`wing` 底，纯色，没用 `backdrop_blur`）+ 中间主区（`shell::stage`，上面照旧压 `nav` 的页面）。右栏留给 U4，现在不显示。Android 不变（底部三个页签照旧）。
+- 标题栏：`set_title_bar(Hidden, 52pt)`，红绿灯在名册第一行「Yonder」左边（让出 `title_bar().left`）；名册第一行和主区页头可拖动窗口（`window_drag`），页头里的按钮除外。断开电脑回到电脑列表时恢复系统标题栏。
+- 断点：窗口宽 < 760pt（`shell::NARROW`，`docked()` 纯函数）时名册收成抽屉，主区页头左边出「名册」按钮（让出红绿灯），点开抽屉，点名册里一行或点外面关上。设计稿里 760–1099 用 212pt 名册、≥1100 三栏，U1 只做 760 这一档（右栏 U4 才有）。
+- 名册从上到下：「总管」（`lead.rs` 记住的主 agent，没选时一行「主 Agent / 选择 agent」，默认选中）；「常驻成员 · N」（`kind = persistent`、定义有效、名字不等于主 agent 名字的 bot，按 `bot ls` 的顺序）；「进行中 · N」（`kind = oneoff` 且 `starting` / `ready`，没有就整组不显示）；底部「终端工作台」（原来的空间列表，进去还是原来的终端工作区）和「设置 ⌘,」。
+- 每行：头像 34pt、名字（13.5pt，一行截断）、副标题「状态词 · 机器」（12pt；机器 `local` 或空时写 `Computer::place()`，这台 Mac 上是「这台 Mac」）。`failed` / `blocked` 时副标题用 amber 写原因（`reason`，没有就写「失败」）、行尾 `!` 角标。`ready` 的 bot 按它终端在 hc 里的状态显示工作中 / 等你处理 / 空闲。选中行 `sel` 底，悬停 `bg3`。
+- 数据：沿用 bot 页的 `yonder bot ls/status --json`（同一个全局 `Shown`），由 `bots::keep_reading` 在窗口不是 Background 且连着时每 10 秒读一次（名册一直在，不靠页面开着）。读失败、没有 yonder、没连上时名册底下一行灰字说原因，已显示的名单不清空，不弹窗。
+- 头像（`avatar::avatar`）：圆角方块（圆角 28%），底色按名字 FNV-1a 取 8 色之一（同名永远同色），白色眼窗里两颗胶囊眼珠。状态到外观是纯函数 `avatar::face`：idle / ready 平视；working / starting 眼珠偏右上、外圈 green 细环；needs_attention / failed / blocked amber 描边、眼睛变圆、右下 `!`；paused 半透明 55%、眼睛两条横线；stopped / gone 灰色、横线。没有动画。
+- 主区：页头 52pt，头像 28pt + 名字（15pt）+「状态 · 机器」淡字；选中总管时点名字是「选主 Agent」，能读成对话时页头右边是对话 / 终端切换。选中总管主区是原来的 `lead_page`（样子没改）；选中别的 bot 是 bot 页的详情和按钮（`bots::bot_details`，U2 换成时间线）；「终端工作台」是空间列表，页头右边「新空间」。
+- 快捷键：菜单栏多一个「名册」菜单，⌘1 总管，⌘2..⌘9 按名册顺序的常驻成员（`shell::shortcut`、`shortcuts` 纯函数）；⌘, 设置照旧在 Yonder 菜单里。
+- 色板和字阶：`theme::desk`（浅 / 深两套语义色 bg、wing、bg2、bg3、sel、line、line2、ink/2/3、accent、green、amber、red 和 tint；字号 15 / 14 / 13.5 / 13 / 12 / 11.5；4pt 间距；圆角 6 / 8 / 12 / 14）。U1 只有名册、页头用它；主区里原来的页面（lead 对话、bot 详情、设置）还是原来的字号和颜色，U2 起换。
 
 **bot 页**（已实现，B4，`app/src/bots.rs`；样子见 `docs/DESIGN.md` 的「Bots 页」）：
 
@@ -452,6 +465,7 @@ scripts/check.sh    # clippy 和全部测试
 | B6 | `bot.toml` 的 `labels`：起终端时一并打上（本机和远端），`bot show` 显示，`bot new` 给注释示例 | 已完成（B6 done） |
 | B7 | 常驻 codex / pi / claude bot 自动认会话 id（start / resume / reset 之后、status、pause / stop 之前），认不准不记，`bots.log` 记 `captured` / `ambiguous` | 已完成（B7 已完成） |
 | D2a | 桌面版本机直连：「这台 Mac」起 `hc connect` 不走 SSH，第一次打开直接进它的工作区，SSH 页挪到「设置 → 添加电脑」；macOS 上「跟随系统」按首选语言判中文；桌面文案不说手机 | 已完成 |
+| U1 | 桌面三栏骨架和名册：左栏总管、常驻成员、进行中的一次性 bot，几何眼睛头像表达状态；中间主区和页头；窄于 760pt 名册成抽屉；⌘1..⌘9；桌面色板和字阶 | 已完成 |
 
 之后暂停：台账页、桌面管理页、IM。
 
@@ -502,6 +516,8 @@ scripts/check.sh    # clippy 和全部测试
 - 桌面版本机直连（D2a）：`herdc-ssh` 的 `local::tests`，全用假 `hc` 脚本：登录 shell 先打印别的字、再打印 hc 的路径时找得到，`hc connect` 握手成功，客户端丢掉后子进程退出：`hc_found_by_the_login_shell_says_hello_and_ends_with_the_line`；登录 shell 找不到时按顺序试几个位置（不存在的、不能执行的跳过），都没有是 None，shell 本身不存在也一样：`hc_not_in_the_shell_is_looked_for_in_the_usual_places_or_is_not_there`；`hc connect` 被杀后连接变成断开、再起是新的子进程，不是 core 时报它 stderr 的话，程序不存在报 `Start`：`an_hc_that_ends_loses_the_line_and_one_that_is_no_core_is_said`。headless（os 设成 macOS，界面中文）：storage 为空时直接进这台 Mac、没有密码框，找不到 hc 时显示中文提示；hc 出现后（假 hc 脚本 exec 测试用的隔离 core 的 `connect`）连上、`还没有空间`；杀掉那个 `hc connect` 后 15 秒内起了新的、连上；设置里没有「编辑连接」，「添加电脑」进 SSH 页；storage 里没有 `phone.*`（没生成 SSH 密钥）：`app/tests/app.rs` 的 `a_mac_opens_on_itself_without_ssh_and_reconnects`。语言判定：`i18n::tests::the_system_s_language_is_its_first_preferred_on_a_mac`（en-CN 加首选 zh-Hans-CN 是中文，手机看 locale，本机 CoreFoundation 读得到首选语言）。`hc connect` 读到 stdin 的 EOF 就退出：本机 hc 0.1.22 在临时 session 里手工试过（FIFO 开着时子进程在，关掉 2 秒内没了）。包里 `NSLocale.currentLocale` 是 `en_CN`：同样 Info.plist 的 Swift 小程序实测（见 D2a 的「语言」）。
 - Android 没坏：D1 验收第 6 条（`app/apk.sh --debug` 退出 0）和 `app/tests/app.rs` 的 headless 测试。
 
+- 桌面三栏和名册（U1）：纯函数单测 `shell::tests`（`breakpoint_docks_the_roster_from_760pt`、`narrow_window_turns_the_roster_into_a_drawer`、`shortcut_keys_go_to_the_lead_the_members_and_settings`、`roster_lists_persistent_bots_but_the_lead_and_one_off_bots_at_work`、`avatar_state_of_a_bot_follows_its_terminal_while_ready`）、`avatar::tests`（`avatar_color_is_the_same_for_the_same_name`、`avatar_face_says_the_state`）。headless（macOS、中文、1240×820，假 yonder）：名册列出总管和 6 个常驻、每个头像的状态、坏定义不列、没有「进行中」、没有 phone / 手机 / 空间页签 / 密码框，默认主区是选主 Agent；点 ops 主区是详情、按「叫停这一轮」跑了 `bot stop ops`；600 宽时名册没了、「名册」按钮打开抽屉、点 trainer 后抽屉关上；把 `ls.json` 改坏后名册出灰字、ops 还在：`app/tests/app.rs` 的 `desktop_roster_lists_bots_with_their_faces_narrow_in_a_drawer`。真窗口：`nsh test --target macos` 起开发宿主，连一个隔离的 hc session（假登录 shell 只给出包了 `HC_SESSION`、`HOME` 的 hc，假 yonder 给 ops / trainer / watcher / scout），截了宽屏、选中 bot、600 宽抽屉、深色、终端工作台几张图，名册、头像、副标题不折行，「名册」按钮不折行。锁屏时窗口的 lifecycle 是 `Background`（实测，`nsh test -v` 日志），所以 B4 bot 页之前在 `--target macos` 下停在「正在读取 bot…」：bot 页和名册都只在不是 Background 时读，截图时临时去掉了这个条件（没提交）；锁屏下点击能送到（日志看到 `go` 被调用），但画面要过几秒才重画，截图要多等。
+
 ### 9.2 待验证
 
 - 材料写的是 `yonder remind add`，代码里是 `yonder remind set`；本文按代码写。
@@ -517,7 +533,8 @@ scripts/check.sh    # clippy 和全部测试
 - 真实钥匙串条目 `dev.yonder.app.vault` 的创建和桌面版真连一台电脑：没做（要输真实的 SSH 密码）。
 - 打包后的路径残留：NSH 的 `asset!()` 把每个资源的源文件绝对路径写进二进制，`--remap-path-prefix` 管不到。`app/macos.sh` 现在把二进制里的家目录等长改写后重新签名，这个做法是临时的，待换成正经修法；Android 的 `libnsh.so` 里也有同样的残留，`app/apk.sh` 还没处理。
 - D2a 的真实桌面版：真实 `/Applications/Yonder.app` 从 Finder 打开、`ps` 看到子进程 `hc connect`、没有 22 端口连接、杀子进程后重连、退出后没有残留的 `hc connect`、界面是中文：由 owner 按 D2a 验收 B 手测；builder 没装 app、没截图（headless 不能截图）。真实 app 里 `hc connect` 是 app 退出时读到 EOF 退出，还是被 launchd 收掉，没看过。登录 shell 的 rc 在没有终端时会怎样（等输入、启动 tmux）：只有 10 秒超时兜底，超时就试固定位置。语言判定的首选语言只读一次，改系统语言后要重开 app。
-- bot 页的画面：NSH 0.4 headless 不能截图；`--target macos` 试过，停在 Loading bots… 没出图，原因未查；bot 页的界面由 owner 手测。
+- bot 页的画面：原因已查到（锁屏时窗口是 Background，见 9.1 的 U1），解锁后的真实画面由 owner 手测。
+- U1 的真实桌面版：没装进 `/Applications`，名册对真实 `yonder bot status`、真实主 agent 的样子由 owner 解锁后看。没解锁、窗口在后面（Inactive）时名册照样每 10 秒读：按 NSH 的 lifecycle 说法推的，没实测。隐藏标题栏下红绿灯的位置只在开发宿主里看过（截图里不出现红绿灯本身）；全屏时 `title_bar` 是 0，名册第一行左边距会变成 12pt，没看过。⌘1..⌘9 菜单项没在真实菜单栏里按过（单测只验映射）。
 - bot 页对真实 `yonder` 和真实电脑：只用假 yonder 测过；动作的超时（启动、恢复 240 秒，叫停、暂停 120 秒）是按 `bot start` 默认等 90 秒就绪定的，没在真实 bot 上量过。
 - 真实 harness 的就绪：只对 `pi` 实测过（见 9.1 的 B3a.1 冒烟），codex、claude 没起过。就绪靠 hc 的 `status.state` 是 idle 或 done；不报 status 的 harness（如 sh）永远等不到就绪，只能超时。已知对话框的文字（`Hooks need review`、`open in another app`）照任务给的写，没在真实 harness 上见过。
 - 远端的登录 shell：包装和 `check --live` 在远端都用那边的 `$SHELL -lic`，没在真实远端上起过 harness；`hc exec --on` 和 hc 终端里的 `$SHELL` 是不是同一个没核对过。

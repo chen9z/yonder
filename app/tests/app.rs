@@ -1188,7 +1188,21 @@ const BOTS_STATUS: &str = r#"[
 ]"#;
 
 impl Bots {
+    /// The bots page (the phone's: Settings, then Bots).
     fn open(there: bool, language: &str) -> Bots {
+        let mut b = Bots::start(there, language, false);
+        let settings = if language == "Chinese" { "label:设置" } else { "label:Settings" };
+        let bots = if language == "Chinese" { "label:Bot" } else { "label:Bots" };
+        b.app.wait_for_within(settings, SLOW).unwrap();
+        b.app.press(settings).unwrap();
+        b.app.wait_for_within(bots, SLOW).unwrap();
+        b.app.press(bots).unwrap();
+        b
+    }
+
+    /// The app open on the test computer, with the fake yonder there (or
+    /// none); `mac`: the desktop app on a Mac, its window 1240 by 820.
+    fn start(there: bool, language: &str, mac: bool) -> Bots {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let session = Session::new();
         let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
@@ -1212,20 +1226,20 @@ impl Bots {
             "fingerprint": served.fingerprint, "password": "open sesame",
         });
         let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+        if mac {
+            config.environment.os = nsh_core::platform::Os::MacOs;
+        }
         config.storage = Some(MemoryStorage::new(vec![
             ("computers".to_owned(), serde_json::json!([computer]).to_string()),
             ("open".to_owned(), format!("me@127.0.0.1:{}", served.port)),
             ("prefs".to_owned(), format!(r#"{{"language":"{language}"}}"#)),
         ]));
         let mut app = Headless::start(config).unwrap();
+        if mac {
+            app.set_viewport(size(px(1240.0), px(820.0))).unwrap();
+        }
         // Nothing on the bots page asks first.
         app.on_dialog(|d| panic!("a dialog on the bots page: {:?} {:?}", d.title, d.message));
-        let settings = if language == "Chinese" { "label:设置" } else { "label:Settings" };
-        let bots = if language == "Chinese" { "label:Bot" } else { "label:Bots" };
-        app.wait_for_within(settings, SLOW).unwrap();
-        app.press(settings).unwrap();
-        app.wait_for_within(bots, SLOW).unwrap();
-        app.press(bots).unwrap();
         Bots { app, session, _runtime: runtime }
     }
 
@@ -1394,6 +1408,8 @@ fn a_mac_opens_on_itself_without_ssh_and_reconnects() {
     let storage = MemoryStorage::new(vec![("prefs".to_owned(), r#"{"language":"Chinese"}"#.to_owned())]);
     config.storage = Some(storage.clone());
     let mut app = Headless::start(config).unwrap();
+    // A desktop's window, wide enough for the roster beside the middle.
+    app.set_viewport(size(px(1240.0), px(820.0))).unwrap();
     let says = |s: &nsh_testing::Screen, words: &str| s.texts().concat().contains(words);
     app.wait_until("no hc, said in Chinese", SLOW, |s| says(s, "这台 Mac 上没有找到 hc")).unwrap();
     assert_eq!(app.screen().count("id:password"), Ok(0), "no SSH form");
@@ -1402,7 +1418,8 @@ fn a_mac_opens_on_itself_without_ssh_and_reconnects() {
     let started = || std::fs::read_to_string(&pids).unwrap_or_default().lines().filter_map(|l| l.parse::<i32>().ok()).collect::<Vec<_>>();
     script("hc", &format!("echo $$ >> '{}'\nexec env {} '{}' \"$@\"\n", pids.display(), session.env_line(), session.bin.display()));
     app.wait_until("This Mac connected", SLOW, |s| started().len() == 1 && !says(s, "没有找到 hc") && !says(s, "正在连接")).unwrap();
-    app.press("label:空间").unwrap();
+    // The spaces: the roster's Terminals (the window has no tabs).
+    app.press("label:终端工作台").unwrap();
     app.wait_for_within("text:还没有空间", SLOW).unwrap();
 
     // Its hc connect killed: the line goes, and a new one is started.
@@ -1422,4 +1439,60 @@ fn a_mac_opens_on_itself_without_ssh_and_reconnects() {
     // No SSH key was made or kept for this Mac.
     let keys: Vec<String> = storage.entries().into_keys().collect();
     assert!(keys.iter().all(|k| !k.starts_with("phone.")), "{keys:?}");
+}
+
+/// The desktop window (a Mac, in Chinese): the roster lists the main
+/// agent (none chosen: the way to choose) and the persistent bots, each
+/// with its face for its state and its state and machine in a line,
+/// what failed saying why; picked by default, the main agent's page; a
+/// bot picked, its details and buttons in the middle. Narrow, the roster
+/// is a drawer. A list that cannot be read is said in a gray line, the
+/// rows kept.
+#[test]
+fn desktop_roster_lists_bots_with_their_faces_narrow_in_a_drawer() {
+    let mut b = Bots::start(true, "Chinese", true);
+    b.app.wait_for_within("id:roster:ops", SLOW).unwrap();
+    let screen = b.app.screen();
+    let texts = screen.texts();
+    for shown in ["Yonder", "总管", "常驻成员 · 6", "主 Agent", "选择 agent", "终端工作台", "设置", "空闲 · 127.0.0.1", "已暂停 · gpu-box", "not ready in 90s · 127.0.0.1", "已结束 · homelab", "启动中 · 127.0.0.1"] {
+        assert!(screen.shows(shown), "{shown:?} in {texts:?}");
+    }
+    for face in ["ops:ready", "trainer:paused", "warm:starting", "flaky:failed", "idle:stopped", "old:gone"] {
+        assert_eq!(screen.count(&format!("id:avatar:{face}")), Ok(1), "{face}");
+    }
+    // A bot with a broken definition is not a member; no one-off at work.
+    assert_eq!(screen.count("id:roster:broken"), Ok(0));
+    assert!(!screen.shows("进行中"));
+    // No phone's words, no tabs, no SSH form.
+    assert!(!texts.iter().any(|t| t.to_lowercase().contains("phone") || t.contains("手机")), "{texts:?}");
+    for gone in ["label:空间", "id:password"] {
+        assert_eq!(screen.count(gone), Ok(0), "{gone}");
+    }
+    // The main agent's page first; wide, no drawer's button.
+    assert_eq!(screen.count("id:choose-lead"), Ok(1));
+    assert_eq!(screen.count("id:roster-button"), Ok(0));
+
+    // A bot picked: its details and buttons in the middle, run there.
+    b.app.press("id:roster:ops").unwrap();
+    b.app.wait_for_within("id:bot-stop", SLOW).unwrap();
+    assert!(b.app.shows("t70"));
+    assert_eq!(b.app.screen().count("id:roster"), Ok(1), "the roster stays");
+    b.app.press("id:bot-stop").unwrap();
+    let argv = b.session.path("yonder.argv");
+    b.app.wait_until("yonder bot stop ops", SLOW, |_| std::fs::read_to_string(&argv).unwrap_or_default().lines().any(|l| l == "bot stop ops")).unwrap();
+
+    // Narrow: the roster is a drawer, opened by its button; a pick closes it.
+    b.app.set_viewport(size(px(600.0), px(800.0))).unwrap();
+    b.app.wait_for_gone("id:roster", SLOW).unwrap();
+    b.app.press("id:roster-button").unwrap();
+    b.app.wait_for_within("id:roster-drawer", SLOW).unwrap();
+    b.app.press("id:roster:trainer").unwrap();
+    b.app.wait_for_within("id:bot-resume", SLOW).unwrap();
+    assert_eq!(b.app.screen().count("id:roster-drawer"), Ok(0));
+
+    // The list unreadable: why, in a line; the rows stay.
+    b.app.set_viewport(size(px(1240.0), px(820.0))).unwrap();
+    std::fs::write(b.session.path("fake/ls.json"), "not json").unwrap();
+    b.app.wait_for_within("id:roster-note", Duration::from_secs(45)).unwrap();
+    assert_eq!(b.app.screen().count("id:roster:ops"), Ok(1));
 }
