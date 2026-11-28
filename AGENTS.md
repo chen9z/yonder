@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core（`hc`）里，Yonder 管台账、提醒、投递、bot，并提供 Android 和 macOS 的 app。规格见 `docs/spec.md`。
+Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core（`hc`）里，Yonder 管台账、提醒、投递、bot，并提供 Android 和 macOS 的 app。产品形态照 Grok Bot：人面对一群长期存在的 bot，终端只是兜底（`docs/spec.md` 1.1）。规格见 `docs/spec.md`。
 
 ## 代码地图
 

@@ -22,7 +22,20 @@ Yonder 是跑在自己电脑上的个人 agent 底座和客户端。agent 本身
 
 - 不调大模型，不自己当 agent harness；agent 一律由 `hc` 跑。
 - 不做记忆搜索、记忆自动整理（见「记忆」一节）。
+- 不做多 bot 群聊：hc 只有点对点的 `send`，bot 之间一对一说话（2026-11-28 定）。
 - 暂停（排在 bot 之后，另行排期）：台账页、桌面管理页、IM（Discord、Telegram）、锁屏推送。
+
+### 1.1 产品形态（2026-11-28 定）
+
+形态照 Grok Bot（xAI《Designing Grok Bot》）：人面对的是一群长期存在的 bot（名册），不是会话，也不是终端。底层不自己实现 harness，经 herdr / hc 调度现成的 pi、Claude Code、codex。Yonder 是平台：管 bot 的定义、起停、记忆的搬运和提醒、bot 之间的协调。
+
+- **为什么留着 hc**：bot 之间的通信用 hc 现成的 `hc send`（收到的是 `<hc from="…">…</hc>`），简洁，不另造通信原语；某个 bot 跑偏时，人可以通过它的终端接管。终端是兜底，不是主要入口：app 默认是对话和时间线，终端在第一级只是页头的一个按钮（6 节 U2）。
+- **总管**：主 agent 是一个 `bot.toml` 定义的常驻 bot（Chief of Staff），由 Yonder 起停，和别的常驻 bot 走同一套生命周期；人主要对它提目标，它负责派单和汇总（计划 L1，现在主 agent 还是「选一个终端」）。
+- **常驻 bot**：各有身份、记忆、机器、cwd 和 harness（trainer 在 gpu-box、ops 在 homelab），是名册的成员。
+- **工种**：builder、reviewer、verifier 这类一次性的活不是名册成员，是总管按模板拉起的派单（现在的 `kind = "oneoff"`）：只在「正在干活」里出现，做完回报派它的 bot，不写记忆，回报里给经验候选（计划 L1）。
+- **提醒归属 bot**：提醒和检查属于各个 bot，到点投进那个 bot 自己的终端，而不是都经总管转交（计划 R1，现在都投给主 agent）。
+- **协调不靠人**：不做派单看板和分配界面；builder → reviewer → 验收这类门禁由总管自己调度，界面只安静地显示谁在干活、什么需要人。bot 之间来回失控时由 Yonder 观察会话里的 `<hc from>` 计轮停下（计划 W1）。
+- **参照 Mingle**：bot 是一等对象、会话可丢 bot 不丢、提醒属于 bot、owner 在界面上的改动下次投递时告诉 bot（不单独唤醒）、bot 之间只保证「能协作、不失控」。不照搬：OAR 起 harness（我们用 hc，能看能接管能跨机器）、单 Agent 加「线」（我们的常驻 bot 有真实的机器和权限边界，走名册）、记忆每天自动整理。
 
 公开仓库：代码、注释、测试、文档里不出现个人信息（家目录绝对路径、真实机器名、Tailscale 主机、域名、真实 agent 名、会话 id）。个人的东西只放在仓库外的配置文件里。
 
@@ -472,7 +485,7 @@ scripts/check.sh    # clippy 和全部测试
 - 一次性 bot（`kind = "oneoff"`）不写记忆；它在回报里提「经验候选」，由主 agent 决定写到哪。
 - 正在做的事进台账，不进记忆。
 - `bot reset` 的近况包带上 `MEMORY.md` 的开头（已实现，B3b，见 2.7）；主 agent 冷启动的近况包仍是计划。`yonder handoff` 交来的内容由 bot 自己整理进 `MEMORY.md`（已实现，B5，见 2.8；Yonder 只投递，不替它写）。
-- 不做：记忆体检、每天自动整理、记忆搜索（没有 `yonder memory search`）。
+- 不做：每天自动整理（2026-11-28 再次确认）、记忆搜索（没有 `yonder memory search`）。`MEMORY.md` 太大时的提醒（只提醒、由 bot 自己删）排在 K1。
 - Nowledge 只作为可选身份：`bot.toml` 有 `memory_id` 时，起 bot 时带上 `NMEM_AGENT_ID=<memory_id>`，别的不接。Yonder 不依赖 Nowledge，没有它一切照常。
 - `bot sync` 不生成 hc 模板（B2 照此实现）：`bot start` 由 yonder 直接 `hc run` 起 bot（B3a 已实现），模板不再需要；hc 模板目录里原有的软链由用户自己删，Yonder 不碰。
 
@@ -499,7 +512,17 @@ scripts/check.sh    # clippy 和全部测试
 | U3 | 时间线：对话改成文档流（不用气泡、居中 680），提醒、交接、跨 bot 回报渲染成卡片 | 已完成 |
 | U4 | 右栏：需要你处理、进行中、提醒与盯梢；原地确认 | 已完成（交接面板、机器断连没做） |
 
-之后暂停：台账页、桌面管理页、IM。
+按 1.1 的形态排的下一批（2026-11-28 定，顺序即优先级）：
+
+| 包 | 内容 | 状态 |
+|---|---|---|
+| C1 | Claude Code、codex 的会话也读成对话（现在只有 pi）：先采真实会话样本、脱敏做 fixture；只做读消息流、折叠工具步骤、信封和 `<hc from>` 卡片、发消息、附图、叫停，不做 pi 那套回到某条消息之前（`/tree`）和 `/` 命令；读不出时提示并一键看终端 | 计划 |
+| L1 | 总管成为 `bot.toml` 定义的常驻 bot（取代 `yonder.role=lead` 标签认领终端，补上总管的叫停、同步、重置）；一次性 bot 改叫工种、移出名册；远端 bot 的 `bot sync` 不再拼本机才有的 `yonder manual`，换成精简的协作说明；实测远端 bot 能不能 `hc send` 回本机的总管（hc 0.1.22 有「只能发给启动它的终端」的限制）；实测 Claude Code 读不读 `AGENTS.md`、压缩后还在不在 | 计划 |
+| R1 | 提醒和检查归属 bot（`reminders.bot`，人不写 `--bot` 时归总管）；本机 bot 起来时注入 `YONDER_BOT`，`yonder remind set` 记到自己名下；投递前等它空闲（同交接的 `handoff::free`），卡在权限框时不再丢；远端 bot 的检查在它所在的机器上跑；目标 bot 没在运行时不自动拉起，提醒留着并在「等你处理」里说；owner 在界面上取消、关闭只记备注，下次投给它时带上 | 计划 |
+| W1 | bot 之间的护栏：daemon 读各 bot 会话里的 `<hc from>` 行，没有人插话时来回满 N 轮就叫停并在「等你处理」里说（事后打断，不拦发送）；派出去的工种异常结束时给派它的 bot 投 `bot_down` 信封；bot 卡在权限或提问（blocked）时，问题和选项直接出现在时间线和右栏，点了就答，不用进终端 | 计划 |
+| K1 | `MEMORY.md` 超过 64 KiB 时投一条信封提醒它瘦身（只提醒，不整理，不唤醒空闲的 bot）；`MEMORY.md` 是索引、细节进 `notes/`，`bot sync` 一起拉回；未暂停的常驻 bot 崩了自动拉起（退避，连续失败停在 failed）；会话太长或续不上时换新会话（带 `MEMORY.md` 开头），app 的设置里原地确认 | 计划 |
+
+之后暂停：台账页、桌面管理页、IM、多 bot 群聊、记忆每天自动整理。
 
 ## 9. 已实测与待验证
 
