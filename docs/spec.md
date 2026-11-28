@@ -437,6 +437,13 @@ scripts/check.sh    # clippy 和全部测试
 - lead：页头原来的「对话 / 终端」切换去掉，改成同一个终端按钮；lead 的页面本身没变（U3 换时间线）。
 - 「谁在被看着」（`engine.set_looking`）：主区没被别的页面盖住时是选中者的终端，终端工作台是空。
 
+**U3：时间线**（已实现，`app/src/timeline.rs`，接在 `chat.rs` 上，只在桌面版）：
+
+- 对话（lead 和 bot 的 `chat::chat`）在桌面版是一列居中的文档流：内容最宽 680pt（左右各 24 内边距，列宽 728），输入框跟着同一列。你说的话是右边一块安静的 bg3 底色块（圆角 12，最宽 78%），不是手机的气泡；agent 说的、做的（回复、步骤、折叠的一轮）缩进 28pt，挂在一个「头」下面：20pt 头像 + 名字 + 时间（`chat::heads`，纯函数：每段 agent 自己的连续行前面插一个头，时间分隔不打断）。
+- Yonder 投进去的信封 v1（`[yonder kind=… ]` 开头的用户消息，或不带 from 的 hc 消息）不再显示原文，渲染成事件卡片（`timeline::event`）：提醒是铃铛 + 正文第一行 +「提醒 R-0004 · 到点 / 检查输出变了 / 检查一直失败 / 检查到期了」，检查失败、到期用琥珀边；交接是收件箱 + 交过来内容的第一行 +「交接 H-0002 · 来自 paste」；重置会话是「{bot} 的会话已重置，带上了 MEMORY.md 的开头」；别的 kind 显示 kind 名。payload（检查输出、交接正文、MEMORY.md 开头）收着，点「展开内容」看（等宽、可选中）。信封的读回在 `yonder_model::envelope::open`（和写的那几个函数放在一起，`unescape` 反做 `escape`）。
+- 别的 agent 经 hc 发来的（`<hc from="t9 ivy">`）是一张卡片：头像 +「{名字} 发来」+ 时间，正文按 Markdown；发来的是名册里的 bot 时右边有「打开 {名字}」，点了切到它。
+- 顺带修了两处桌面版问题：重开电脑时没选主 agent，原来会在窗口上压一页终端工作台（手机的做法），对话因此被当成「被盖住」从不读，桌面版不再压（名册里本来就有终端工作台）；bot 能不能读成对话原来只在 view 的 agents 里找，bot 的终端不在任何空间的格子里、永远找不到，改看 core 对这个终端的记录（`chat::readable_record`：`report.app` 或 `program.key` 是 pi）。
+
 **bot 页**（已实现，B4，`app/src/bots.rs`；样子见 `docs/DESIGN.md` 的「Bots 页」）：
 
 - 入口：设置 → 电脑卡片 →「Bots」。
@@ -481,7 +488,7 @@ scripts/check.sh    # clippy 和全部测试
 | D2a | 桌面版本机直连：「这台 Mac」起 `hc connect` 不走 SSH，第一次打开直接进它的工作区，SSH 页挪到「设置 → 添加电脑」；macOS 上「跟随系统」按首选语言判中文；桌面文案不说手机 | 已完成 |
 | U1 | 桌面三栏骨架和名册：左栏总管、常驻成员、进行中的一次性 bot，几何眼睛头像表达状态；中间主区和页头；窄于 760pt 名册成抽屉；⌘1..⌘9；桌面色板和字阶 | 已完成 |
 | U2 | bot 的主区：对话优先，没在运行 / 启动中 / 已暂停 / 失败各有空态和那一个按钮；页头「对话 / 设置」页签、「叫停」；终端三级可见（页头按钮、右侧预览、接管再交还） | 已完成 |
-| U3 | 时间线：对话改成文档流（不用气泡、居中 680），提醒、交接、跨 bot 回报渲染成卡片 | 计划 |
+| U3 | 时间线：对话改成文档流（不用气泡、居中 680），提醒、交接、跨 bot 回报渲染成卡片 | 已完成 |
 | U4 | 右栏：需要你处理、进行中、提醒与盯梢；原地确认 | 计划 |
 
 之后暂停：台账页、桌面管理页、IM。
@@ -534,6 +541,7 @@ scripts/check.sh    # clippy 和全部测试
 - Android 没坏：D1 验收第 6 条（`app/apk.sh --debug` 退出 0）和 `app/tests/app.rs` 的 headless 测试。
 
 - 桌面三栏和名册（U1）：纯函数单测 `shell::tests`（`breakpoint_docks_the_roster_from_760pt`、`narrow_window_turns_the_roster_into_a_drawer`、`shortcut_keys_go_to_the_lead_the_members_and_settings`、`roster_lists_persistent_bots_but_the_lead_and_one_off_bots_at_work`、`avatar_state_of_a_bot_follows_its_terminal_while_ready`）、`avatar::tests`（`avatar_color_is_the_same_for_the_same_name`、`avatar_face_says_the_state`）。headless（macOS、中文、1240×820，假 yonder）：名册列出总管和 6 个常驻、每个头像的状态、坏定义不列、没有「进行中」、没有 phone / 手机 / 空间页签 / 密码框，默认主区是选主 Agent；点 ops 主区是详情、按「叫停这一轮」跑了 `bot stop ops`；600 宽时名册没了、「名册」按钮打开抽屉、点 trainer 后抽屉关上；把 `ls.json` 改坏后名册出灰字、ops 还在：`app/tests/app.rs` 的 `desktop_roster_lists_bots_with_their_faces_narrow_in_a_drawer`。真窗口：`nsh test --target macos` 起开发宿主，连一个隔离的 hc session（假登录 shell 只给出包了 `HC_SESSION`、`HOME` 的 hc，假 yonder 给 ops / trainer / watcher / scout），截了宽屏、选中 bot、600 宽抽屉、深色、终端工作台几张图，名册、头像、副标题不折行，「名册」按钮不折行。锁屏时窗口的 lifecycle 是 `Background`（实测，`nsh test -v` 日志），所以 B4 bot 页之前在 `--target macos` 下停在「正在读取 bot…」：bot 页和名册都只在不是 Background 时读，截图时临时去掉了这个条件（没提交）；锁屏下点击能送到（日志看到 `go` 被调用），但画面要过几秒才重画，截图要多等。
+- 时间线（U3）：`yonder_model::envelope::tests::envelopes_open_again_as_they_were_written`、`timeline::tests::timeline_cards_say_what_was_delivered`、`chat::tests::timeline_heads_go_over_each_run_of_the_agent_s_own`、`chat::tests::a_bot_s_terminal_is_read_as_a_conversation_when_it_runs_pi`、`bot_view::tests`（`main_of` 改收 `readable`）。headless（macOS、英文、假 yonder）：测试 core 里起一个假 pi（发 `app=pi`，写 pi 会话文件，标 `alma.session`），把 ops 的地址指过去；ops 的中间读成对话；投一条提醒信封后出现 `event:remind` 卡片、「drink water」「Reminder R-0004 · on time」，屏上没有 `[yonder`，回复挂在头下面；hc 发来 `<hc from="t9 ivy">` 后是 `told` 卡片「From ivy」、没有原文、ivy 不在名册所以没有「打开」：`app/tests/app.rs` 的 `desktop_conversation_shows_deliveries_and_other_agents_as_cards`。这个测试先挂了，查出上面两处桌面版问题。
 - bot 的主区和终端三级（U2）：`bot_view::tests`（`a_bot_shows_its_conversation_only_while_its_terminal_runs`、`narrow_window_takes_the_terminal_over_the_middle_not_beside_it`、`a_terminal_shown_already_is_taken_over_not_previewed_twice`）。headless（macOS、中文、假 yonder）：trainer 暂停卡片、按「恢复」跑了 `bot resume trainer`；idle 闭眼头像（名册、页头、主区共 3 个）、按「启动 idle」跑了 `bot start idle`；flaky 琥珀提示「上次没起来：not ready in 90s」、没有终端按钮；把 ops 的地址换成测试 core 里真起的一个 `sh` 终端后，ops 主区是它的终端、终端按钮直接接管、琥珀条的话对、「交还」后收起；900 宽同样直接接管；换选 trainer 后接管收起：`app/tests/app.rs` 的 `desktop_bot_page_and_its_terminal_preview_and_takeover`。真窗口（`nsh test --target macos`，隔离 hc session，假 yonder 给出一个真实 sh 终端的地址）：截了 ops 的终端页、并排预览（改成「对话时才并排」之前）、接管、暂停卡片、失败页、深色的启动中页，逐张看过；失败页的琥珀框原来钉在顶部、和居中的头像分家，已改到头像上方。
 
 ### 9.2 待验证
@@ -552,7 +560,8 @@ scripts/check.sh    # clippy 和全部测试
 - 打包后的路径残留：NSH 的 `asset!()` 把每个资源的源文件绝对路径写进二进制，`--remap-path-prefix` 管不到。`app/macos.sh` 现在把二进制里的家目录等长改写后重新签名，这个做法是临时的，待换成正经修法；Android 的 `libnsh.so` 里也有同样的残留，`app/apk.sh` 还没处理。
 - D2a 的真实桌面版：真实 `/Applications/Yonder.app` 从 Finder 打开、`ps` 看到子进程 `hc connect`、没有 22 端口连接、杀子进程后重连、退出后没有残留的 `hc connect`、界面是中文：由 owner 按 D2a 验收 B 手测；builder 没装 app、没截图（headless 不能截图）。真实 app 里 `hc connect` 是 app 退出时读到 EOF 退出，还是被 launchd 收掉，没看过。登录 shell 的 rc 在没有终端时会怎样（等输入、启动 tmux）：只有 10 秒超时兜底，超时就试固定位置。语言判定的首选语言只读一次，改系统语言后要重开 app。
 - bot 页的画面：原因已查到（锁屏时窗口是 Background，见 9.1 的 U1），解锁后的真实画面由 owner 手测。
-- U2 的并排预览：只在改成「中间是对话时才并排」之前截过图；对一个 core 认得出的 pi bot（能读成对话）的并排预览没在真窗口里看过，测试 core 里起不出被认成 pi 的终端（假的 `pi` 脚本 hc 不认）。叫停只在头像是工作中时出现，没在真实 bot 上按过。lead 的叫停没做。
+- U2 的并排预览：只在改成「中间是对话时才并排」之前截过图；对一个能读成对话的 pi bot 的并排预览没在真窗口里看过（U3 的 headless 测试里已经能起被认成 pi 的终端：发 OSC 7501 `app=pi` 的假 pi 脚本）。
+- U3 的时间线：真窗口里没截图（锁屏）；交接卡片、重置卡片、名册里 bot 发来的「打开」按钮只有单测和代码，没在 headless 里出现过；真实 `yonder` 投递的提醒在 pi 会话里存成什么样（是否原样一条用户消息）没对真实 daemon 核对过。叫停只在头像是工作中时出现，没在真实 bot 上按过。lead 的叫停没做。
 - U1 的真实桌面版：没装进 `/Applications`，名册对真实 `yonder bot status`、真实主 agent 的样子由 owner 解锁后看。没解锁、窗口在后面（Inactive）时名册照样每 10 秒读：按 NSH 的 lifecycle 说法推的，没实测。隐藏标题栏下红绿灯的位置只在开发宿主里看过（截图里不出现红绿灯本身）；全屏时 `title_bar` 是 0，名册第一行左边距会变成 12pt，没看过。⌘1..⌘9 菜单项没在真实菜单栏里按过（单测只验映射）。
 - bot 页对真实 `yonder` 和真实电脑：只用假 yonder 测过；动作的超时（启动、恢复 240 秒，叫停、暂停 120 秒）是按 `bot start` 默认等 90 秒就绪定的，没在真实 bot 上量过。
 - 真实 harness 的就绪：只对 `pi` 实测过（见 9.1 的 B3a.1 冒烟），codex、claude 没起过。就绪靠 hc 的 `status.state` 是 idle 或 done；不报 status 的 harness（如 sh）永远等不到就绪，只能超时。已知对话框的文字（`Hooks need review`、`open in another app`）照任务给的写，没在真实 harness 上见过。

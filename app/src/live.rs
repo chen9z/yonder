@@ -229,7 +229,9 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
     if replacing.is_none() {
         crate::home::shown().set(if lead { crate::home::Home::Lead } else { crate::home::Home::Agents });
     }
-    crate::nav::routes().set(crate::nav::Routes(if reopened && !lead { vec![crate::nav::Route::Workspace] } else { Vec::new() }));
+    // Reopened without a main agent, the phone shows its terminals; the
+    // desktop has them in its roster, and its window stays uncovered.
+    crate::nav::routes().set(crate::nav::Routes(if reopened && !lead && !crate::desktop() { vec![crate::nav::Route::Workspace] } else { Vec::new() }));
     current().set(Current(Some(live)));
     Ok(())
 }

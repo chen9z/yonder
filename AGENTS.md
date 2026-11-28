@@ -8,7 +8,7 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 - `crates/yonder-core`：存储（`ledger.db`）、配置、提醒规则、检查执行、投递状态机、hc 调用（`hc.rs`）、bot 定义（`bot.rs`）、bot 同步（`sync.rs`）、bot 起停、暂停、重置、删除、运行状态机和 `bots.log`（`botrun.rs`）、钥匙串里的 bot env（`keychain.rs`）、交接（`handoff.rs`）。
 - `crates/yonder-cli`：一个二进制 `yonder`（`src/bin/yonder/`），常驻后台是它的子命令 `yonder daemon`（`daemon_cmd.rs`，原来的 `yonderd`）；集成测试在 `tests/cli.rs`，假 hc 是 `tests/fake-hc.sh`。
 - `crates/herdc-*`：app 用的 SSH、协议、终端、引擎和测试工具（`herdc-testkit` 起隔离的 hc core）；桌面版连本机不走 SSH，起 `hc connect`（`herdc-ssh/src/local.rs`）。
-- `app/`：NSH app，独立 workspace，同一份代码出 Android 和 macOS 版；只能依赖 `yonder-model`；桌面版的窗口（名册 + 主区）在 `app/src/shell.rs`，bot 的主区和终端三级在 `bot_view.rs`，头像在 `avatar.rs`。
+- `app/`：NSH app，独立 workspace，同一份代码出 Android 和 macOS 版；只能依赖 `yonder-model`；桌面版的窗口（名册 + 主区）在 `app/src/shell.rs`，bot 的主区和终端三级在 `bot_view.rs`，对话里的事件卡片（提醒、交接、别的 agent 发来的）在 `timeline.rs`，头像在 `avatar.rs`。
 - `docs/spec.md`：规格；`docs/DESIGN.md`：手机 app 的界面和交互。
 
 ## 命令

@@ -977,6 +977,7 @@ while IFS= read -r m; do
     ask) you ask; reply "Which one?"; say blocked; printf 'Pick one:\n> yes\n  no\n'; IFS= read -r a; reply Answered; say idle;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
+    remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
     told) t='<hc from=\"t9 ivy\">all done</hc>'; printf 'e%s|%s|%s\n' "$((n+1))" "$p" "ivy" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$t\"}]}"; reply "Thanks ivy";;
     /name\ *) printf '{"type":"session_info","id":"i%s","parentId":"%s","name":"%s"}\n' "$n" "$p" "${m#/name }" >> "$f";;
     *) you "$m"; say working
@@ -1553,4 +1554,46 @@ fn desktop_bot_page_and_its_terminal_preview_and_takeover() {
     // Another picked: the terminal goes.
     b.app.press("id:roster:trainer").unwrap();
     b.app.wait_for_gone("id:terminal-takeover", SLOW).unwrap();
+}
+
+/// The desktop conversation (U3): a Pi bot's session as a document, one
+/// centered column; what Yonder delivered (an envelope) as an event card,
+/// not its `[yonder …]` header; what another agent sent through hc as a
+/// card under its name; the agent's own under a head with its name.
+#[test]
+fn desktop_conversation_shows_deliveries_and_other_agents_as_cards() {
+    let mut b = Bots::start(true, "English", true);
+    let address = b.session.json(&["run", "--bg", "--json", "--name", "ops", "--keep", "--", "sh", "-c", FAKE_PI])["address"].as_str().unwrap().to_owned();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        let core = b.session.connect().await;
+        core.call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": "pi:id:fake"}})).await.unwrap();
+    });
+    let status = BOTS_STATUS.replace(r#""address":"t70""#, &format!(r#""address":"{address}""#));
+    std::fs::write(b.session.path("fake/status.json"), status).unwrap();
+    b.app.wait_for_within("id:roster:ops", SLOW).unwrap();
+    b.app.press("id:roster:ops").unwrap();
+    b.app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
+    let send = |text: &str| {
+        runtime.block_on(async {
+            let core = b.session.connect().await;
+            core.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap();
+        })
+    };
+    send("remind");
+    b.app.wait_for_within("text:Noted", SLOW).unwrap();
+    b.app.wait_for("id:event:remind").unwrap();
+    b.app.wait_for("text:drink water").unwrap();
+    b.app.wait_for("text:Reminder R-0004 · on time").unwrap();
+    assert!(!b.app.screen().texts().iter().any(|t| t.contains("[yonder")), "{:?}", b.app.screen().texts());
+    // The reply under a head: its name.
+    assert!(b.app.screen().count("id:head").unwrap() >= 1);
+
+    send("told");
+    b.app.wait_for_within("text:Thanks ivy", SLOW).unwrap();
+    b.app.wait_for("id:told").unwrap();
+    b.app.wait_for("text:From ivy").unwrap();
+    // ivy is not a member: no button to its page.
+    assert_eq!(b.app.screen().count("id:told-open"), Ok(0));
+    assert_eq!(b.app.screen().count("text:<hc from=\"t9 ivy\">all done</hc>"), Ok(0));
 }

@@ -677,6 +677,14 @@ fn zh(en: &str) -> Option<&'static str> {
         "You have {}'s terminal: what you type goes to it." => "正在接管 {} 的终端：你打的字会直接进它的终端。",
         "Give it back" => "交还",
         "Interrupt" => "叫停",
+        "its check's output changed" => "检查输出变了",
+        "its check keeps failing" => "检查一直失败",
+        "its check ran out" => "检查到期了",
+        "on time" => "到点",
+        "Reminder {} · {}" => "提醒 {} · {}",
+        "Handoff {} · from {}" => "交接 {} · 来自 {}",
+        "Session reset for {}, with the start of its MEMORY.md" => "{} 的会话已重置，带上了 MEMORY.md 的开头",
+        "Show what it carries" => "展开内容",
         _ => return None,
     })
 }

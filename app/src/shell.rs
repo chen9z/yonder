@@ -433,7 +433,7 @@ fn computer(live: &Live) -> Memo<Option<Computer>> {
             let address = listed.with(|(rows, _)| rows.iter().find(|r| r.name == name && r.state == "ready").and_then(|r| r.address.clone()))?;
             world.with(|v| {
                 let t = v.terminals.iter().find(|t| t["address"] == address.as_str() && t["state"].as_str() != Some("finished"))?;
-                let talks = v.agents.iter().any(|a| a.address == address && crate::chat::readable(a));
+                let talks = crate::chat::readable_record(t);
                 Some(Computer { address: address.clone(), working: t["status"].as_str() == Some("working"), talks })
             })
         }
@@ -451,8 +451,8 @@ fn bot_main(live: &Live, name: String) -> Memo<(Option<Main>, Acting)> {
         let main = row.map(|row| {
             world.with(|v| {
                 let address = row.address.as_deref();
-                let alive = address.is_some_and(|a| v.terminals.iter().any(|t| t["address"] == a && t["state"].as_str() != Some("finished")));
-                bot_view::main_of(&row, alive, v.agents.iter().find(|ag| Some(ag.address.as_str()) == address))
+                let record = address.and_then(|a| v.terminals.iter().find(|t| t["address"] == a && t["state"].as_str() != Some("finished")));
+                bot_view::main_of(&row, record.is_some(), record.is_some_and(crate::chat::readable_record))
             })
         });
         (main, bots::acting(&name))

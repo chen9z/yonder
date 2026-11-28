@@ -30,6 +30,7 @@ mod settings;
 mod shell;
 mod terminal;
 mod theme;
+mod timeline;
 mod ui;
 mod vault;
 

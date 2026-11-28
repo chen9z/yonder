@@ -57,6 +57,12 @@ pub fn readable(a: &herdc_engine::AgentView) -> bool {
     a.app.as_deref() == Some("pi") || a.program["key"] == "pi"
 }
 
+/// The same, from the core's record of a terminal: a bot runs in none of
+/// the spaces' panes, so it is no agent of the view's.
+pub fn readable_record(t: &serde_json::Value) -> bool {
+    t.pointer("/report/app").and_then(serde_json::Value::as_str) == Some("pi") || t["program"]["key"] == "pi"
+}
+
 /// Where the session stands.
 #[derive(Clone, Debug, PartialEq)]
 enum Found {
@@ -159,6 +165,9 @@ enum Item {
     /// many words on the way, how long (ms, 0: not known), and whether
     /// it is open.
     Worked { key: String, steps: usize, words: usize, ms: u64, open: bool },
+    /// Who speaks and when, over what the agent said and did after the
+    /// person's words (the desktop's: [`heads`]).
+    Head { key: String, at: u64 },
 }
 
 impl Item {
@@ -166,9 +175,38 @@ impl Item {
         match self {
             Item::Time(id, _) => id.clone(),
             Item::Said(l) => l.id.clone(),
-            Item::Worked { key, .. } => key.clone(),
+            Item::Worked { key, .. } | Item::Head { key, .. } => key.clone(),
         }
     }
+
+    /// The agent's own: its words, its steps, a turn's work folded.
+    fn agents(&self) -> bool {
+        matches!(self, Item::Worked { .. } | Item::Said(Line { said: Said::Reply(_) | Said::Tools(_) | Said::Failed(_) | Said::Stopped, .. }))
+    }
+}
+
+/// The rows with a head (the agent's name and the time, the desktop's
+/// conversation) over each run of the agent's own after something else.
+fn heads(items: Vec<Item>) -> Vec<Item> {
+    let mut out = Vec::with_capacity(items.len() + 4);
+    let mut speaking = false;
+    for i in items {
+        if matches!(i, Item::Time(..)) {
+            out.push(i);
+            continue;
+        }
+        let agents = i.agents();
+        if agents && !speaking {
+            let at = match &i {
+                Item::Said(l) => l.at,
+                _ => 0,
+            };
+            out.push(Item::Head { key: format!("head:{}", i.key()), at });
+        }
+        speaking = agents;
+        out.push(i);
+    }
+    out
 }
 
 /// What starts a turn: the person's words, or what hc brought.
@@ -537,15 +575,25 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                         }
                                         grown.replace(lines.with_untracked(|l| (l.len(), l.last().cloned())));
                                     })
-                                    .px(px(16.0))
-                                    .pt(px(8.0))
+                                    .px(px(if crate::desktop() { 24.0 } else { 16.0 }))
+                                    .pt(px(if crate::desktop() { 16.0 } else { 8.0 }))
                                     .pb(px(16.0))
                                     .gap(px(14.0))
+                                    // The desktop's: one column, 680 at most, centered.
+                                    .w_full()
+                                    .max_w(px(if crate::desktop() { 728.0 } else { f32::INFINITY }))
+                                    .self_center()
                                     .child(when(move || cut.get(), move || before(loading, earlier)))
                                     .child({
                                         let edit = edit.clone();
                                         let going = computed(move || matches!(status.get(), "working" | "blocked"));
-                                        each(move || opened.with(|o| lines.with(|l| items(l, o, going.get()))), Item::key, move |i, _| item(i, edit.clone(), opened))
+                                        let named = asked.2.clone();
+                                        let desktop = crate::desktop();
+                                        each(
+                                            move || opened.with(|o| lines.with(|l| if desktop { heads(items(l, o, going.get())) } else { items(l, o, going.get()) })),
+                                            Item::key,
+                                            move |i, _| item(i, edit.clone(), opened, named.clone()),
+                                        )
                                     })
                                     .child(each(move || sent.get(), |m| m.n, move |m, _| waiting(m, working)))
                                     .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, asked.2.clone(), answering)),
@@ -566,7 +614,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         .child(when(move || editing.with(Option::is_some), move || edited(editing)))
         // Not while typing: the room above the keyboard is small.
         .child(when(move || keyboard_height().0 <= 0.0 && footer.with(Option::is_some), move || status_line(footer)))
-        .child(crate::terminal::talk_bar(placeholder, send, offers))
+        .child(view().w_full().max_w(px(if crate::desktop() { 728.0 } else { f32::INFINITY })).self_center().child(crate::terminal::talk_bar(placeholder, send, offers)))
 }
 
 /// Edits a message of yours: its line, its words.
@@ -965,15 +1013,42 @@ fn missing(why: String) -> impl IntoElement {
 }
 
 /// A row: the time, or what was said.
-fn item(i: ReadSignal<Item>, edit: Edit, opened: Signal<HashSet<String>>) -> impl IntoElement {
+fn item(i: ReadSignal<Item>, edit: Edit, opened: Signal<HashSet<String>>, name: String) -> impl IntoElement {
+    let row = i.get_untracked();
+    // The desktop's: the agent's own under its head, indented.
+    if crate::desktop() && row.agents() {
+        return view().pl(px(28.0)).child(item_shown(i, edit, opened)).into_element();
+    }
+    if let Item::Head { at, .. } = row {
+        return head(&name, at).into_element();
+    }
+    item_shown(i, edit, opened).into_element()
+}
+
+/// The agent's name and face, and the time, over what it said.
+fn head(name: &str, at: u64) -> View {
+    use crate::theme::desk;
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .mb(px(-6.0))
+        .test_id("head")
+        .child(crate::avatar::avatar(name, "ready", 20.0))
+        .child(text(name.to_owned()).text_size(desk::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(desk::INK).number_of_lines(1))
+        .children((at > 0).then(|| text(time_of(at)).text_size(desk::CAPTION).text_color(desk::INK3)))
+}
+
+fn item_shown(i: ReadSignal<Item>, edit: Edit, opened: Signal<HashSet<String>>) -> impl IntoElement {
     match i.get_untracked() {
+        Item::Head { .. } => view().into_element(),
         Item::Time(_, at) => text(time_of(at)).self_center().pt(px(4.0)).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::DIM).into_element(),
         Item::Worked { key, .. } => worked(i, key, opened).into_element(),
         Item::Said(_) => {
             let line = computed(move || match i.get() {
                 Item::Said(l) => l,
                 Item::Time(id, at) => Line { id, said: Said::Stopped, at },
-                Item::Worked { key, .. } => Line { id: key, said: Said::Stopped, at: 0 },
+                Item::Worked { key, .. } | Item::Head { key, .. } => Line { id: key, said: Said::Stopped, at: 0 },
             });
             said(line, edit).into_element()
         }
@@ -1155,6 +1230,9 @@ fn said(l: Memo<Line>, edit: Edit) -> impl IntoElement {
     dynamic(move || {
         let _ = kind.get();
         match l.with_untracked(|l| l.said.clone()) {
+            Said::You { text, .. } if crate::desktop() && yonder_model::envelope::open(&text).is_some() => crate::timeline::event(yonder_model::envelope::open(&text).unwrap_or_default(), l.with_untracked(|l| l.at)).into_element(),
+            Said::Told { from: None, text } if crate::desktop() && yonder_model::envelope::open(&text).is_some() => crate::timeline::event(yonder_model::envelope::open(&text).unwrap_or_default(), l.with_untracked(|l| l.at)).into_element(),
+            Said::Told { from: Some(from), text } if crate::desktop() => crate::timeline::told(&from, text, l.with_untracked(|l| l.at)).into_element(),
             Said::You { .. } => {
                 let edit = edit.clone();
                 let edit = move |text| edit(l.with_untracked(|l| l.id.clone()), text);
@@ -1241,13 +1319,16 @@ fn you(words: impl Fn() -> String + Clone + 'static, images: impl Fn() -> usize 
 }
 
 fn bubble(words: impl Fn() -> String + 'static, images: impl Fn() -> usize + 'static) -> View {
+    // The desktop's: a quiet block (Mingle's), not a bubble.
+    let desk = crate::desktop();
     view()
         .flex_shrink(1.0)
         .gap(px(4.0))
-        .px(px(14.0))
-        .py(px(9.0))
-        .rounded(px(18.0))
-        .bg(theme::RAISED)
+        .px(px(if desk { 12.0 } else { 14.0 }))
+        .py(px(if desk { 8.0 } else { 9.0 }))
+        .rounded(px(if desk { 12.0 } else { 18.0 }))
+        .max_w(percentage(if desk { 0.78 } else { 1.0 }))
+        .bg(if desk { crate::theme::desk::BG3 } else { theme::RAISED })
         .child(dynamic(move || match images() {
             0 => view().into_element(),
             n => view()
@@ -1536,7 +1617,7 @@ fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Op
 
 /// When something was said, in the phone's time: the time today,
 /// yesterday's said so, the date before that.
-fn time_of(at: u64) -> String {
+pub(crate) fn time_of(at: u64) -> String {
     let local = |ms: u64| {
         let s = (ms / 1000) as i64;
         s + utc_offset(s)
@@ -1589,6 +1670,35 @@ fn utc_offset(_: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn row(id: &str, said: Said) -> Line {
+        Line { id: id.into(), said, at: 1 }
+    }
+
+    #[test]
+    fn a_bot_s_terminal_is_read_as_a_conversation_when_it_runs_pi() {
+        assert!(readable_record(&serde_json::json!({"report": {"app": "pi"}})));
+        assert!(readable_record(&serde_json::json!({"program": {"key": "pi"}})));
+        assert!(!readable_record(&serde_json::json!({"report": {"app": "claude"}, "program": {"key": "shell"}})));
+        assert!(!readable_record(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn timeline_heads_go_over_each_run_of_the_agent_s_own() {
+        let you = || Said::You { text: "hi".into(), images: 0 };
+        let rows = vec![
+            Item::Time("time:a".into(), 1),
+            Item::Said(row("a", you())),
+            Item::Said(row("b", Said::Reply("one".into()))),
+            Item::Said(row("c", Said::Reply("two".into()))),
+            Item::Said(row("d", Said::Told { from: Some("t2 ops".into()), text: "done".into() })),
+            Item::Worked { key: "worked:e".into(), steps: 2, words: 0, ms: 0, open: false },
+            Item::Said(row("f", Said::Reply("three".into()))),
+        ];
+        let keys: Vec<String> = heads(rows).iter().map(Item::key).collect();
+        assert_eq!(keys, ["time:a", "a", "head:b", "b", "c", "d", "head:worked:e", "worked:e", "f"]);
+        assert!(heads(vec![]).is_empty());
+    }
 
     /// Run again by itself in each zone (`TZ` is read once in a process).
     #[cfg(unix)]

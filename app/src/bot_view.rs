@@ -11,7 +11,6 @@ use crate::avatar::avatar;
 use crate::live::Live;
 use crate::theme::desk;
 use crate::{bots, ui};
-use herdc_engine::AgentView;
 use nsh_core::prelude::*;
 use yonder_model::bots::BotRow;
 
@@ -34,7 +33,7 @@ pub enum Main {
 /// What `row` shows, its terminal running (`alive`) or not, and the agent
 /// the core sees there (`agent`, to know whether it reads as a
 /// conversation).
-pub fn main_of(row: &BotRow, alive: bool, agent: Option<&AgentView>) -> Main {
+pub fn main_of(row: &BotRow, alive: bool, readable: bool) -> Main {
     if !row.valid {
         return Main::Invalid;
     }
@@ -42,7 +41,7 @@ pub fn main_of(row: &BotRow, alive: bool, agent: Option<&AgentView>) -> Main {
         "paused" => Main::Paused,
         "starting" => Main::Starting,
         "ready" => match (&row.address, alive) {
-            (Some(address), true) => Main::Talk { address: address.clone(), readable: agent.is_some_and(crate::chat::readable) },
+            (Some(address), true) => Main::Talk { address: address.clone(), readable },
             _ => Main::Lost,
         },
         "failed" => Main::Asleep { why: Some(row.reason.clone().unwrap_or_default()).filter(|w| !w.is_empty()) },
@@ -314,18 +313,19 @@ mod tests {
     #[test]
     fn a_bot_shows_its_conversation_only_while_its_terminal_runs() {
         let talk = Main::Talk { address: "t7".into(), readable: false };
-        assert_eq!(main_of(&bot("ready", Some("t7")), true, None), talk);
-        assert_eq!(main_of(&bot("ready", Some("t7")), false, None), Main::Lost);
-        assert_eq!(main_of(&bot("ready", None), true, None), Main::Lost);
-        assert_eq!(main_of(&bot("starting", Some("t7")), true, None), Main::Starting);
-        assert_eq!(main_of(&bot("paused", None), false, None), Main::Paused);
+        assert_eq!(main_of(&bot("ready", Some("t7")), true, false), talk);
+        assert_eq!(main_of(&bot("ready", Some("t7")), true, true), Main::Talk { address: "t7".into(), readable: true });
+        assert_eq!(main_of(&bot("ready", Some("t7")), false, false), Main::Lost);
+        assert_eq!(main_of(&bot("ready", None), true, false), Main::Lost);
+        assert_eq!(main_of(&bot("starting", Some("t7")), true, false), Main::Starting);
+        assert_eq!(main_of(&bot("paused", None), false, false), Main::Paused);
         for off in ["stopped", "gone", "unknown"] {
-            assert_eq!(main_of(&bot(off, None), false, None), Main::Asleep { why: None }, "{off}");
+            assert_eq!(main_of(&bot(off, None), false, false), Main::Asleep { why: None }, "{off}");
         }
         let failed = BotRow { reason: Some("Hooks need review".into()), ..bot("failed", None) };
-        assert_eq!(main_of(&failed, false, None), Main::Asleep { why: Some("Hooks need review".into()) });
-        assert_eq!(main_of(&bot("failed", None), false, None), Main::Asleep { why: None });
-        assert_eq!(main_of(&BotRow { valid: false, ..bot("ready", Some("t7")) }, true, None), Main::Invalid);
+        assert_eq!(main_of(&failed, false, false), Main::Asleep { why: Some("Hooks need review".into()) });
+        assert_eq!(main_of(&bot("failed", None), false, false), Main::Asleep { why: None });
+        assert_eq!(main_of(&BotRow { valid: false, ..bot("ready", Some("t7")) }, true, false), Main::Invalid);
     }
 
     #[test]
