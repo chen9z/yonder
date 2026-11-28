@@ -197,6 +197,9 @@ pub mod desk {
     pub const INK3: AdaptiveColor = tone(0x8a8a94, 0x787c8a);
     pub const ACCENT: AdaptiveColor = tone(0x524ed2, 0x8e8bff);
     pub const ACCENT_TINT: AdaptiveColor = tone(0xf1f0fd, 0x252447);
+    /// A solid button's own (white words on it).
+    pub const ACCENT_SOLID: AdaptiveColor = tone(0x524ed2, 0x5b57e0);
+    pub const ON_ACCENT: AdaptiveColor = tone(0xffffff, 0xffffff);
     /// At work, checked, done.
     pub const GREEN: AdaptiveColor = tone(0x289856, 0x48c77e);
     pub const GREEN_TINT: AdaptiveColor = tone(0xeaf7ef, 0x193326);

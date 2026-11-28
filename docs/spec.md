@@ -423,6 +423,20 @@ scripts/check.sh    # clippy 和全部测试
 - 快捷键：菜单栏多一个「名册」菜单，⌘1 总管，⌘2..⌘9 按名册顺序的常驻成员（`shell::shortcut`、`shortcuts` 纯函数）；⌘, 设置照旧在 Yonder 菜单里。
 - 色板和字阶：`theme::desk`（浅 / 深两套语义色 bg、wing、bg2、bg3、sel、line、line2、ink/2/3、accent、green、amber、red 和 tint；字号 15 / 14 / 13.5 / 13 / 12 / 11.5；4pt 间距；圆角 6 / 8 / 12 / 14）。U1 只有名册、页头用它；主区里原来的页面（lead 对话、bot 详情、设置）还是原来的字号和颜色，U2 起换。
 
+**桌面版借鉴的两个产品**（U1 起）：
+
+- Grok Bot（xAI 的设计文章 *Designing Grok Bot*）：主对象是 bot 不是会话（左栏是名册）；头像同时说「是谁」和「在干什么」；bot 的电脑分三级可见：页头图标亮（状态）→ 右侧钉住的预览（看它干活、不离开对话）→ 需要帮忙时全幅接管、再交还；对话、系统事件、卡片混排在一条时间线（U3）；做减法，界面少问人。
+- Mingle（`DESIGN.md`）：三栏（左名册、中间单列内容、右侧「需要你处理 / 任务 / 提醒」，U4）；页头 52 和名册品牌行对齐、可拖窗口，右边是页签和「叫停」；已暂停是中性灰卡加「恢复」（是 owner 的选择，不用琥珀红）；空态居中 56 的头像、一句标题一句说明、一个主按钮；提示框是图标 + 一句发生了什么，琥珀在等人、红是坏了；不弹窗，确认原地展开；一屏最多一个主按钮；文案短句、不暴露内部词。
+
+**U2：bot 的主区和终端三级可见**（已实现，`app/src/bot_view.rs`，接在 `shell.rs` 上）：
+
+- 选中 bot 时页头右边是「对话 | 设置」页签（`bot_view::Tab`，换选中时回到对话）。「设置」是 B4 的详情和按钮（`bots::bot_details`）。
+- 「对话」按 `bot_view::main_of`（纯函数）：`ready` 且它的终端在 core 里活着 → 能读成对话（pi，`chat::readable`）就是 `chat::chat`，否则是它的终端加一个写给它的输入框（`terminal::talk`，和 lead 一样）；`starting` → 56 的头像（工作中的样子）+「{名字} 正在启动」「等它就绪，最多 90 秒」；`paused` → 顶部中性卡片「{名字} 已暂停」「会话保留在它的电脑上，恢复后接着做」+ 主按钮「恢复」，下面是暂停的头像；`stopped` / `gone` / `unknown` → 闭眼头像 +「{名字} 没有在运行」「上次的会话保存着，启动后接着做」+ 主按钮「启动 {名字}」；`failed` 同上，头像上方一块琥珀提示框「上次没起来：{reason}」；`ready` 但 core 里没有它的终端 →「看不到 {名字} 的终端」+「看它的设置」；定义有误 →「{名字} 的定义有误」+「看它的设置」。按钮跑的是 `yonder bot resume|start <名字>`（`bots::act`，同 B4：一次一个、进行中按钮变「正在…」、失败在按钮下面红字写 yonder 的第一行）。
+- 叫停：选中的 bot 终端在工作（头像 working）时页头出「叫停」，跑 `yonder bot stop <名字>`（只停这一轮）。lead 没有（没有对应的 yonder 命令，待定）。
+- 终端三级（`bot_view::Level`，换选中时回到 Off）：页头的终端按钮在选中者的终端活着时出现，终端在工作时是 accent 色（状态）。点它：中间显示的是对话、且窗口 ≥ 1100pt 时右侧钉出 460pt 的实时终端（预览，`bot_view::side`：标题「终端」+ 地址 +「接管」+ 关闭）；否则直接接管（`bot_view::takeover`：中间换成终端，顶上琥珀条「正在接管 {名字} 的终端：你打的字会直接进它的终端。」+ 主按钮「交还」）。预览开着时窗口缩到 1100 以下，变成接管。再点按钮收起。去哪由纯函数 `shown` / `toggled` 决定。中间本来就是终端时（不能读成对话的 harness、没选成对话的 lead）不再并排显示同一个终端，按钮直接接管。
+- lead：页头原来的「对话 / 终端」切换去掉，改成同一个终端按钮；lead 的页面本身没变（U3 换时间线）。
+- 「谁在被看着」（`engine.set_looking`）：主区没被别的页面盖住时是选中者的终端，终端工作台是空。
+
 **bot 页**（已实现，B4，`app/src/bots.rs`；样子见 `docs/DESIGN.md` 的「Bots 页」）：
 
 - 入口：设置 → 电脑卡片 →「Bots」。
@@ -466,6 +480,9 @@ scripts/check.sh    # clippy 和全部测试
 | B7 | 常驻 codex / pi / claude bot 自动认会话 id（start / resume / reset 之后、status、pause / stop 之前），认不准不记，`bots.log` 记 `captured` / `ambiguous` | 已完成（B7 已完成） |
 | D2a | 桌面版本机直连：「这台 Mac」起 `hc connect` 不走 SSH，第一次打开直接进它的工作区，SSH 页挪到「设置 → 添加电脑」；macOS 上「跟随系统」按首选语言判中文；桌面文案不说手机 | 已完成 |
 | U1 | 桌面三栏骨架和名册：左栏总管、常驻成员、进行中的一次性 bot，几何眼睛头像表达状态；中间主区和页头；窄于 760pt 名册成抽屉；⌘1..⌘9；桌面色板和字阶 | 已完成 |
+| U2 | bot 的主区：对话优先，没在运行 / 启动中 / 已暂停 / 失败各有空态和那一个按钮；页头「对话 / 设置」页签、「叫停」；终端三级可见（页头按钮、右侧预览、接管再交还） | 已完成 |
+| U3 | 时间线：对话改成文档流（不用气泡、居中 680），提醒、交接、跨 bot 回报渲染成卡片 | 计划 |
+| U4 | 右栏：需要你处理、进行中、提醒与盯梢；原地确认 | 计划 |
 
 之后暂停：台账页、桌面管理页、IM。
 
@@ -517,6 +534,7 @@ scripts/check.sh    # clippy 和全部测试
 - Android 没坏：D1 验收第 6 条（`app/apk.sh --debug` 退出 0）和 `app/tests/app.rs` 的 headless 测试。
 
 - 桌面三栏和名册（U1）：纯函数单测 `shell::tests`（`breakpoint_docks_the_roster_from_760pt`、`narrow_window_turns_the_roster_into_a_drawer`、`shortcut_keys_go_to_the_lead_the_members_and_settings`、`roster_lists_persistent_bots_but_the_lead_and_one_off_bots_at_work`、`avatar_state_of_a_bot_follows_its_terminal_while_ready`）、`avatar::tests`（`avatar_color_is_the_same_for_the_same_name`、`avatar_face_says_the_state`）。headless（macOS、中文、1240×820，假 yonder）：名册列出总管和 6 个常驻、每个头像的状态、坏定义不列、没有「进行中」、没有 phone / 手机 / 空间页签 / 密码框，默认主区是选主 Agent；点 ops 主区是详情、按「叫停这一轮」跑了 `bot stop ops`；600 宽时名册没了、「名册」按钮打开抽屉、点 trainer 后抽屉关上；把 `ls.json` 改坏后名册出灰字、ops 还在：`app/tests/app.rs` 的 `desktop_roster_lists_bots_with_their_faces_narrow_in_a_drawer`。真窗口：`nsh test --target macos` 起开发宿主，连一个隔离的 hc session（假登录 shell 只给出包了 `HC_SESSION`、`HOME` 的 hc，假 yonder 给 ops / trainer / watcher / scout），截了宽屏、选中 bot、600 宽抽屉、深色、终端工作台几张图，名册、头像、副标题不折行，「名册」按钮不折行。锁屏时窗口的 lifecycle 是 `Background`（实测，`nsh test -v` 日志），所以 B4 bot 页之前在 `--target macos` 下停在「正在读取 bot…」：bot 页和名册都只在不是 Background 时读，截图时临时去掉了这个条件（没提交）；锁屏下点击能送到（日志看到 `go` 被调用），但画面要过几秒才重画，截图要多等。
+- bot 的主区和终端三级（U2）：`bot_view::tests`（`a_bot_shows_its_conversation_only_while_its_terminal_runs`、`narrow_window_takes_the_terminal_over_the_middle_not_beside_it`、`a_terminal_shown_already_is_taken_over_not_previewed_twice`）。headless（macOS、中文、假 yonder）：trainer 暂停卡片、按「恢复」跑了 `bot resume trainer`；idle 闭眼头像（名册、页头、主区共 3 个）、按「启动 idle」跑了 `bot start idle`；flaky 琥珀提示「上次没起来：not ready in 90s」、没有终端按钮；把 ops 的地址换成测试 core 里真起的一个 `sh` 终端后，ops 主区是它的终端、终端按钮直接接管、琥珀条的话对、「交还」后收起；900 宽同样直接接管；换选 trainer 后接管收起：`app/tests/app.rs` 的 `desktop_bot_page_and_its_terminal_preview_and_takeover`。真窗口（`nsh test --target macos`，隔离 hc session，假 yonder 给出一个真实 sh 终端的地址）：截了 ops 的终端页、并排预览（改成「对话时才并排」之前）、接管、暂停卡片、失败页、深色的启动中页，逐张看过；失败页的琥珀框原来钉在顶部、和居中的头像分家，已改到头像上方。
 
 ### 9.2 待验证
 
@@ -534,6 +552,7 @@ scripts/check.sh    # clippy 和全部测试
 - 打包后的路径残留：NSH 的 `asset!()` 把每个资源的源文件绝对路径写进二进制，`--remap-path-prefix` 管不到。`app/macos.sh` 现在把二进制里的家目录等长改写后重新签名，这个做法是临时的，待换成正经修法；Android 的 `libnsh.so` 里也有同样的残留，`app/apk.sh` 还没处理。
 - D2a 的真实桌面版：真实 `/Applications/Yonder.app` 从 Finder 打开、`ps` 看到子进程 `hc connect`、没有 22 端口连接、杀子进程后重连、退出后没有残留的 `hc connect`、界面是中文：由 owner 按 D2a 验收 B 手测；builder 没装 app、没截图（headless 不能截图）。真实 app 里 `hc connect` 是 app 退出时读到 EOF 退出，还是被 launchd 收掉，没看过。登录 shell 的 rc 在没有终端时会怎样（等输入、启动 tmux）：只有 10 秒超时兜底，超时就试固定位置。语言判定的首选语言只读一次，改系统语言后要重开 app。
 - bot 页的画面：原因已查到（锁屏时窗口是 Background，见 9.1 的 U1），解锁后的真实画面由 owner 手测。
+- U2 的并排预览：只在改成「中间是对话时才并排」之前截过图；对一个 core 认得出的 pi bot（能读成对话）的并排预览没在真窗口里看过，测试 core 里起不出被认成 pi 的终端（假的 `pi` 脚本 hc 不认）。叫停只在头像是工作中时出现，没在真实 bot 上按过。lead 的叫停没做。
 - U1 的真实桌面版：没装进 `/Applications`，名册对真实 `yonder bot status`、真实主 agent 的样子由 owner 解锁后看。没解锁、窗口在后面（Inactive）时名册照样每 10 秒读：按 NSH 的 lifecycle 说法推的，没实测。隐藏标题栏下红绿灯的位置只在开发宿主里看过（截图里不出现红绿灯本身）；全屏时 `title_bar` 是 0，名册第一行左边距会变成 12pt，没看过。⌘1..⌘9 菜单项没在真实菜单栏里按过（单测只验映射）。
 - bot 页对真实 `yonder` 和真实电脑：只用假 yonder 测过；动作的超时（启动、恢复 240 秒，叫停、暂停 120 秒）是按 `bot start` 默认等 90 秒就绪定的，没在真实 bot 上量过。
 - 真实 harness 的就绪：只对 `pi` 实测过（见 9.1 的 B3a.1 冒烟），codex、claude 没起过。就绪靠 hc 的 `status.state` 是 idle 或 done；不报 status 的 harness（如 sh）永远等不到就绪，只能超时。已知对话框的文字（`Hooks need review`、`open in another app`）照任务给的写，没在真实 harness 上见过。

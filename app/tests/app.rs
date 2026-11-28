@@ -1472,8 +1472,11 @@ fn desktop_roster_lists_bots_with_their_faces_narrow_in_a_drawer() {
     assert_eq!(screen.count("id:choose-lead"), Ok(1));
     assert_eq!(screen.count("id:roster-button"), Ok(0));
 
-    // A bot picked: its details and buttons in the middle, run there.
+    // A bot picked: its conversation tab first (its terminal is not one
+    // the core has), its details and buttons under Settings, run there.
     b.app.press("id:roster:ops").unwrap();
+    b.app.wait_for_within("text:看不到 ops 的终端", SLOW).unwrap();
+    b.app.press("id:tab-settings").unwrap();
     b.app.wait_for_within("id:bot-stop", SLOW).unwrap();
     assert!(b.app.shows("t70"));
     assert_eq!(b.app.screen().count("id:roster"), Ok(1), "the roster stays");
@@ -1487,7 +1490,7 @@ fn desktop_roster_lists_bots_with_their_faces_narrow_in_a_drawer() {
     b.app.press("id:roster-button").unwrap();
     b.app.wait_for_within("id:roster-drawer", SLOW).unwrap();
     b.app.press("id:roster:trainer").unwrap();
-    b.app.wait_for_within("id:bot-resume", SLOW).unwrap();
+    b.app.wait_for_within("id:bot-paused", SLOW).unwrap();
     assert_eq!(b.app.screen().count("id:roster-drawer"), Ok(0));
 
     // The list unreadable: why, in a line; the rows stay.
@@ -1495,4 +1498,59 @@ fn desktop_roster_lists_bots_with_their_faces_narrow_in_a_drawer() {
     std::fs::write(b.session.path("fake/ls.json"), "not json").unwrap();
     b.app.wait_for_within("id:roster-note", Duration::from_secs(45)).unwrap();
     assert_eq!(b.app.screen().count("id:roster:ops"), Ok(1));
+}
+
+/// A bot in the desktop window's middle: paused, a neutral card and
+/// Resume; not running, its face asleep and Start; failed, why in amber.
+/// Its terminal running (a real one of the test core, not read as a
+/// conversation): the header's terminal button takes it over, Give it
+/// back ends that, another pick too. (Beside a conversation needs a Pi
+/// the core knows: the pure functions' tests.)
+#[test]
+fn desktop_bot_page_and_its_terminal_preview_and_takeover() {
+    let mut b = Bots::start(true, "Chinese", true);
+    let argv = b.session.path("yonder.argv");
+    let ran = |verb: &str| std::fs::read_to_string(&argv).unwrap_or_default().lines().any(|l| l == verb);
+    b.app.wait_for_within("id:roster:trainer", SLOW).unwrap();
+    b.app.press("id:roster:trainer").unwrap();
+    b.app.wait_for_within("id:bot-paused", SLOW).unwrap();
+    assert!(b.app.shows("trainer 已暂停"), "{:?}", b.app.screen().texts());
+    b.app.press("id:bot-resume-main").unwrap();
+    b.app.wait_until("yonder bot resume trainer", SLOW, |_| ran("bot resume trainer")).unwrap();
+
+    b.app.press("id:roster:idle").unwrap();
+    b.app.wait_for_within("id:bot-start-main", SLOW).unwrap();
+    assert!(b.app.shows("idle 没有在运行"), "{:?}", b.app.screen().texts());
+    assert_eq!(b.app.screen().count("id:avatar:idle:stopped"), Ok(3), "the roster's face, the header's and the page's");
+    b.app.press("id:bot-start-main").unwrap();
+    b.app.wait_until("yonder bot start idle", SLOW, |_| ran("bot start idle")).unwrap();
+
+    b.app.press("id:roster:flaky").unwrap();
+    b.app.wait_for_within("id:bot-failed", SLOW).unwrap();
+    assert!(b.app.shows("上次没起来：not ready in 90s"), "{:?}", b.app.screen().texts());
+    assert_eq!(b.app.screen().count("id:header-terminal"), Ok(0), "no terminal to show");
+
+    // ops's terminal is a real one now; read again within 10 s.
+    let address = b.session.json(&["run", "--bg", "--json", "--name", "ops", "--keep", "--", "sh"])["address"].as_str().unwrap().to_owned();
+    let status = BOTS_STATUS.replace(r#""address":"t70""#, &format!(r#""address":"{address}""#));
+    std::fs::write(b.session.path("fake/status.json"), status).unwrap();
+    b.app.press("id:roster:ops").unwrap();
+    b.app.wait_for_within("id:header-terminal", Duration::from_secs(45)).unwrap();
+    assert_eq!(b.app.screen().count("id:bot-empty"), Ok(0), "its terminal, not an empty page");
+    // Not a conversation (no harness the core knows): its terminal is
+    // the page already, so the button takes it over, not beside it.
+    b.app.press("id:header-terminal").unwrap();
+    b.app.wait_for_within("id:terminal-takeover", SLOW).unwrap();
+    assert_eq!(b.app.screen().count("id:terminal-preview"), Ok(0));
+    assert!(b.app.shows("正在接管 ops 的终端：你打的字会直接进它的终端。"), "{:?}", b.app.screen().texts());
+    b.app.press("id:terminal-give-back").unwrap();
+    b.app.wait_for_gone("id:terminal-takeover", SLOW).unwrap();
+    // No room beside: taken over at once.
+    b.app.set_viewport(size(px(900.0), px(800.0))).unwrap();
+    b.app.wait_for_within("id:header-terminal", SLOW).unwrap();
+    b.app.press("id:header-terminal").unwrap();
+    b.app.wait_for_within("id:terminal-takeover", SLOW).unwrap();
+    // Another picked: the terminal goes.
+    b.app.press("id:roster:trainer").unwrap();
+    b.app.wait_for_gone("id:terminal-takeover", SLOW).unwrap();
 }

@@ -193,9 +193,19 @@ pub fn listed(live: &Live) -> Memo<(Vec<BotRow>, Option<String>)> {
     })
 }
 
+/// What runs on bot `name` now (a verb), and what yonder said when its
+/// last action failed (reactive).
+pub fn acting(name: &str) -> (Option<&'static str>, Option<String>) {
+    shown().with(|s| {
+        let doing = s.busy.as_ref().filter(|(n, _)| n == name).map(|(_, verb)| *verb);
+        let failed = s.failed.as_ref().filter(|(n, _)| n == name).map(|(_, line)| line.clone());
+        (doing, failed)
+    })
+}
+
 /// Runs `yonder bot <verb> <name>`, once at a time a bot; then reads the
 /// list again. A failure is said where the buttons are.
-fn act(live: &Live, verb: &'static str, name: &str) {
+pub fn act(live: &Live, verb: &'static str, name: &str) {
     if shown().with_untracked(|s| s.busy.is_some()) {
         return;
     }

@@ -8,6 +8,7 @@ mod i18n;
 mod keybar;
 mod agents;
 mod avatar;
+mod bot_view;
 mod bots;
 mod changes;
 mod chat;

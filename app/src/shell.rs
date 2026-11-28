@@ -10,6 +10,7 @@ use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::prefs::Prefs;
 use crate::theme::{self, desk};
+use crate::bot_view::{self, Main, Shown};
 use crate::{bots, home, lead, ui, workspace};
 use herdc_engine::AgentView;
 use nsh_core::color::rgba;
@@ -52,6 +53,8 @@ pub fn go(to: Pick) {
     nav::truncate(0);
     drawer().set(Drawer(false));
     if picked().with_untracked(|p| *p != to) {
+        bot_view::level().set(bot_view::Level::Off);
+        bot_view::tab().set(bot_view::Tab::Talk);
         picked().set(to);
     }
 }
@@ -343,6 +346,53 @@ fn row(m: Member) -> View {
         }))
 }
 
+/// The bot's tabs: its conversation, its settings (details and buttons).
+fn tabs() -> View {
+    let tab = |which: bot_view::Tab, words: &'static str, id: &'static str| {
+        view()
+            .px(desk::S12)
+            .h(px(24.0))
+            .rounded(px(6.0))
+            .items_center()
+            .justify_center()
+            .bg(move || if bot_view::tab().get() == which { theme::now(desk::BG) } else { Hsla::transparent_black() })
+            .cursor_pointer()
+            .role(AccessibilityRole::Tab)
+            .label(words)
+            .accessibility_state(move || AccessibilityState { selected: bot_view::tab().get() == which, ..Default::default() })
+            .test_id(id)
+            .on_press(move || bot_view::tab().set(which))
+            .child(text(words).text_size(desk::CALLOUT).text_color(desk::INK).number_of_lines(1))
+    };
+    view()
+        .flex_row()
+        .p(px(2.0))
+        .rounded(desk::R_ROW)
+        .bg(desk::BG3)
+        .child(tab(bot_view::Tab::Talk, t!("Conversation"), "tab-talk"))
+        .child(tab(bot_view::Tab::Settings, t!("Settings"), "tab-settings"))
+}
+
+/// The header's terminal button: the accent's while the terminal works
+/// (status); pressed, the terminal beside (preview) or over (takeover).
+fn terminal_button(working: bool, talks: bool) -> View {
+    let open = computed(|| bot_view::level().get() != bot_view::Level::Off);
+    view()
+        .w(px(30.0))
+        .h(px(30.0))
+        .rounded(desk::R_ROW)
+        .items_center()
+        .justify_center()
+        .bg(move || if open.get() { theme::now(desk::ACCENT_TINT) } else { Hsla::transparent_black() })
+        .hover(|s| s.bg(desk::BG3))
+        .cursor_pointer()
+        .role(AccessibilityRole::Button)
+        .label(t!("Terminal"))
+        .test_id(if working { "header-terminal-working" } else { "header-terminal" })
+        .on_press(move || bot_view::level().update(|l| *l = bot_view::toggled(*l, window().width.0, talks)))
+        .child(dynamic(move || ui::glyph("terminal", 16.0, if working || open.get() { desk::ACCENT } else { desk::INK2 }).into_element()))
+}
+
 /// One of the roster's two ways out at its foot.
 fn foot(icon: &'static str, words: &'static str, key: Option<&'static str>, id: &'static str, press: impl Fn() + 'static) -> View {
     view()
@@ -364,17 +414,64 @@ fn foot(icon: &'static str, words: &'static str, key: Option<&'static str>, id: 
         .children(key.map(|k| text(k).text_size(px(11.0)).text_color(desk::INK3).number_of_lines(1)))
 }
 
+/// The picked one's terminal while it runs.
+#[derive(Clone, Debug, PartialEq)]
+struct Computer {
+    address: String,
+    /// It works now (the header's button lit).
+    working: bool,
+    /// The middle shows a conversation, not this terminal.
+    talks: bool,
+}
+
+fn computer(live: &Live) -> Memo<Option<Computer>> {
+    let (found, listed, world) = (lead::found(live), bots::listed(live), live.view);
+    let talking = computed(|| crate::chat::talking().get().0);
+    computed(move || match picked().get() {
+        Pick::Lead => found.with(|f| f.as_ref().map(|a| Computer { address: a.address.clone(), working: a.status == "working", talks: crate::chat::readable(a) && talking.get() })),
+        Pick::Bot(name) => {
+            let address = listed.with(|(rows, _)| rows.iter().find(|r| r.name == name && r.state == "ready").and_then(|r| r.address.clone()))?;
+            world.with(|v| {
+                let t = v.terminals.iter().find(|t| t["address"] == address.as_str() && t["state"].as_str() != Some("finished"))?;
+                let talks = v.agents.iter().any(|a| a.address == address && crate::chat::readable(a));
+                Some(Computer { address: address.clone(), working: t["status"].as_str() == Some("working"), talks })
+            })
+        }
+        Pick::Terminals => None,
+    })
+}
+
+/// What bot `name`'s conversation tab shows (None: not listed yet), and
+/// the action running on it.
+type Acting = (Option<&'static str>, Option<String>);
+fn bot_main(live: &Live, name: String) -> Memo<(Option<Main>, Acting)> {
+    let (listed, world) = (bots::listed(live), live.view);
+    computed(move || {
+        let row = listed.with(|(rows, _)| rows.iter().find(|r| r.name == name).cloned());
+        let main = row.map(|row| {
+            world.with(|v| {
+                let address = row.address.as_deref();
+                let alive = address.is_some_and(|a| v.terminals.iter().any(|t| t["address"] == a && t["state"].as_str() != Some("finished")));
+                bot_view::main_of(&row, alive, v.agents.iter().find(|ag| Some(ag.address.as_str()) == address))
+            })
+        });
+        (main, bots::acting(&name))
+    })
+}
+
 /// The middle's own page: its header (the picked one's face, name, state
-/// and machine), then the main agent's conversation, a bot's details
-/// and buttons, or the spaces.
+/// and machine), then the main agent's conversation, a bot's (or its
+/// settings), or the spaces; the picked one's terminal beside it or over
+/// it, as the header's button says.
 pub fn stage(live: Live) -> impl IntoElement {
+    let computer = computer(&live);
     // What the person looks at, as the phone's home says it.
     {
-        let (engine, found, routes) = (live.engine.clone(), lead::found(&live), nav::routes());
+        let (engine, routes) = (live.engine.clone(), nav::routes());
         let was = stored(None::<Vec<String>>);
         effect(move || {
             let looking = match routes.with(|r| r.0.last().cloned()) {
-                None if picked().get() == Pick::Lead => Some(found.with(|f| f.iter().map(|a| a.address.clone()).collect())),
+                None => Some(computer.with(|c| c.iter().map(|c| c.address.clone()).collect())),
                 Some(Route::Workspace) => None,
                 _ => Some(Vec::new()),
             };
@@ -383,28 +480,64 @@ pub fn stage(live: Live) -> impl IntoElement {
             }
         });
     }
+    let place = computed(move || {
+        let (address, talks) = computer.with(|c| c.as_ref().map_or((None, false), |c| (Some(c.address.clone()), c.talks)));
+        let at = if address.is_some() { bot_view::shown(bot_view::level().get(), window().width.0, talks) } else { Shown::Nowhere };
+        (at, address)
+    });
+    let roster = roster(&live);
     let shown = live.clone();
     view()
         .flex_1()
         .bg(desk::BG)
-        .child(header(live.clone()))
+        .child(header(live.clone(), computer))
         .child(workspace::link_banner(live.clone()))
-        .child(dynamic(move || match picked().get() {
-            Pick::Lead => lead::lead_page(shown.clone()).into_element(),
-            Pick::Bot(name) => scroll().flex_1().bg(theme::CANVAS).child(bots::bot_details(shown.clone(), name)).into_element(),
-            Pick::Terminals => scroll().flex_1().bg(theme::CHROME).child(view().pb(px(8.0)).child(home::spaces(shown.clone(), signal(false)))).into_element(),
+        .child(dynamic(move || match place.get() {
+            (Shown::Full, Some(address)) => {
+                let name = match picked().get_untracked() {
+                    Pick::Bot(name) => name,
+                    _ => roster.with_untracked(|r| r.lead.name.clone()),
+                };
+                bot_view::takeover(shown.clone(), name, address).into_element()
+            }
+            (at, address) => view()
+                .flex_1()
+                .flex_row()
+                .child(middle(shown.clone()))
+                .children(address.filter(|_| at == Shown::Side).map(|a| bot_view::side(shown.clone(), a)))
+                .into_element(),
         }))
+}
+
+/// The picked one's own page in the middle.
+fn middle(live: Live) -> View {
+    view().flex_1().child(dynamic(move || match picked().get() {
+        Pick::Lead => lead::lead_page(live.clone()).into_element(),
+        Pick::Bot(name) => {
+            let main = bot_main(&live, name.clone());
+            let live = live.clone();
+            dynamic(move || match bot_view::tab().get() {
+                bot_view::Tab::Settings => scroll().flex_1().bg(theme::CANVAS).child(bots::bot_details(live.clone(), name.clone())).into_element(),
+                bot_view::Tab::Talk => {
+                    let (live, name) = (live.clone(), name.clone());
+                    dynamic(move || match main.get().0 {
+                        Some(m) => bot_view::talk(live.clone(), name.clone(), m).into_element(),
+                        None => view().flex_1().into_element(),
+                    })
+                    .into_element()
+                }
+            })
+            .into_element()
+        }
+        Pick::Terminals => scroll().flex_1().bg(theme::CHROME).child(view().pb(px(8.0)).child(home::spaces(live.clone(), signal(false)))).into_element(),
+    }))
 }
 
 /// The middle's header, 52 pt, a handle for the window: narrow, the
 /// roster's button first (after the window's buttons).
-fn header(live: Live) -> View {
+fn header(live: Live, computer: Memo<Option<Computer>>) -> View {
     let roster = roster(&live);
     let wide = computed(|| docked(window().width.0));
-    let readable = {
-        let found = lead::found(&live);
-        computed(move || found.with(|f| f.as_ref().is_some_and(crate::chat::readable)))
-    };
     let prefs = use_context::<Prefs>().expect("prefs");
     view()
         .flex_row()
@@ -464,16 +597,22 @@ fn header(live: Live) -> View {
                 let live = live.clone();
                 who = who.window_drag(false).cursor_pointer().role(AccessibilityRole::Button).label(t!("Main agent: {}", m.name)).on_press(move || lead::choose(prefs, live.clone()));
             }
-            let toggle = (m.pick == Pick::Lead && readable.get()).then(|| {
-                dynamic(move || {
-                    if crate::chat::talking().get().0 {
-                        ui::icon_button("terminal", t!("Show the terminal"), || crate::chat::talking().set(crate::chat::Talking(false))).into_element()
-                    } else {
-                        ui::icon_button("lead", t!("Show the conversation"), || crate::chat::talking().set(crate::chat::Talking(true))).into_element()
-                    }
-                })
-            });
-            view().flex_1().flex_row().items_center().child(who).children(toggle.map(|t| view().window_drag(false).child(t))).into_element()
+            let bot = match &m.pick {
+                Pick::Bot(name) => Some(name.clone()),
+                _ => None,
+            };
+            let mut right = view().flex_row().flex_shrink(0.0).items_center().gap(desk::S8).window_drag(false);
+            if let Some(name) = &bot {
+                right = right.child(tabs());
+                if m.look == "working" {
+                    let (live, name) = (live.clone(), name.clone());
+                    let held = untracked(|| bots::acting(&name).0.is_some());
+                    right = right.child(bot_view::button(t!("Interrupt").into(), false, "header-stop", held, move || bots::act(&live, "stop", &name)));
+                }
+            }
+            let lit = computer.get().map(|c| terminal_button(c.working, c.talks));
+            right = right.children(lit);
+            view().flex_1().min_w(px(0.0)).flex_row().items_center().gap(desk::S8).child(who).child(right).into_element()
         }))
 }
 
