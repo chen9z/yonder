@@ -8,7 +8,7 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 - `crates/yonder-core`：存储（`ledger.db`）、配置、提醒规则、检查执行、投递状态机、hc 调用（`hc.rs`）、bot 定义（`bot.rs`）、`bot exec` 的上下文、hc 模板和 harness 参数（`exec.rs`）、钥匙串里的 bot env（`keychain.rs`）。
 - `crates/yonder-cli`：一个二进制 `yonder`（`src/bin/yonder/`），常驻后台是它的子命令 `yonder daemon`（`daemon_cmd.rs`，原来的 `yonderd`）；集成测试在 `tests/cli.rs`，假 hc 是 `tests/fake-hc.sh`。
 - `crates/herdc-*`：app 用的 SSH、协议、终端、引擎（`herdc-engine/src/tools/transcript.rs` 把 pi、Claude Code、codex 的会话文件读成对话）和测试工具（`herdc-testkit` 起隔离的 hc core）。
-- `app/`：NSH app，独立 workspace，只出 Android 版（桌面直接用 Herdr）；不依赖 Yonder 的 crate；首页（Agents、Spaces）在 `app/src/home.rs`，Agents 列表和对话页（`talk_page`）在 `agents.rs`，对话（读 pi、Claude Code、codex 的会话）在 `chat.rs`。
+- `app/`：NSH app，独立 workspace，只出 Android 版（桌面直接用 Herdr）；不依赖 Yonder 的 crate；首页（首页对话、Agents、Spaces）在 `app/src/home.rs`，首页对话（设置里选的 bot，按 `yonder.bot` 标签认）在 `lead.rs`，Agents 列表和对话页（`talk_page`）在 `agents.rs`，对话（读 pi、Claude Code、codex 的会话）在 `chat.rs`。
 - `docs/spec.md`：规格；`docs/DESIGN.md`：手机 app 的界面和交互（对话页的入口和 C1 以 spec 第 6 节为准）。
 
 ## 命令

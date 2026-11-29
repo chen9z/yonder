@@ -216,9 +216,10 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         live
     }));
     debug_assert_eq!(owner, live.owner);
-    // Opened afresh, the agents; reopened, its terminals.
+    // Opened afresh, the lead (else the agents); reopened, its terminals.
     if replacing.is_none() {
-        crate::home::shown().set(crate::home::Home::Agents);
+        let lead = use_context::<crate::prefs::Prefs>().is_some_and(|p| untracked(|| p.lead(&id)).is_some());
+        crate::home::shown().set(if lead { crate::home::Home::Lead } else { crate::home::Home::Agents });
     }
     crate::nav::routes().set(crate::nav::Routes(if reopened { vec![crate::nav::Route::Workspace] } else { Vec::new() }));
     current().set(Current(Some(live)));

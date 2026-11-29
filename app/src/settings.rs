@@ -34,6 +34,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
         Link::Lost { .. } => theme::BLOCKED,
     }));
     let copied = about.clone();
+    let lead_live = live.clone();
     ui::page(t!("Settings")).child(
         scroll().flex_1().bg(theme::CANVAS).child(
             view()
@@ -144,6 +145,40 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                             });
                         },
                     ),
+                    // The bot the first home tab talks to, by its terminal's
+                    // `yonder.bot` label (spec 6).
+                    leads(
+                        setting("lead", || t!("Talk to first").into(), {
+                            let id = lead_live.computer.id();
+                            move || prefs.lead(&id).map_or_else(|| t!("None").into(), |l| l.bot)
+                        }),
+                        {
+                            let live = lead_live.clone();
+                            move || {
+                                let live = live.clone();
+                                spawn(async move {
+                                    use crate::pick::{self, Icon, Item};
+                                    let id = live.computer.id();
+                                    let now = prefs.lead(&id).map(|l| l.bot);
+                                    let mut bots = live.view.with_untracked(|v| crate::lead::bots(v));
+                                    if let Some(now) = &now && !bots.contains(now) {
+                                        bots.push(now.clone());
+                                    }
+                                    let mut items = vec![Item::new("none", t!("None"), Icon::None).checked(now.is_none())];
+                                    items.extend(bots.iter().map(|b| Item::new(format!("bot:{b}"), b.clone(), Icon::Glyph("lead")).checked(now.as_ref() == Some(b))));
+                                    match pick::one(t!("Talk to first"), items).await.as_deref() {
+                                        Some("none") => prefs.choose_lead(&id, None),
+                                        Some(picked) => {
+                                            if let Some(bot) = picked.strip_prefix("bot:") {
+                                                prefs.choose_lead(&id, Some(bot.to_owned()));
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                });
+                            }
+                        },
+                    ),
                     // How the Agents list goes: by what needs you, or by space.
                     leads(
                         setting("layers", || t!("Sort agents").into(), move || if prefs.grouped.get() { t!("Grouped by space").into() } else { t!("Priority").into() }),
@@ -164,6 +199,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                         },
                     ),
                 ]))
+                .child(ui::card_footer(t!("The bot you talk to first gets the first tab on the home page: a bot whose terminal Yonder started (yonder bot exec labels it).")))
                 // The key SSH logs in with.
                 .children({
                     let short = short_key(&public);

@@ -21,7 +21,7 @@ Yonder 是跑在自己电脑上的、herdr 之上的一层薄薄的 agent 底座
 不做：
 
 - 不调大模型，不自己当 agent harness；agent 一律由 `hc` 跑。
-- 不重复 herdr 已有的：不自己起停、暂停、重置 bot（hc 和 Herdr 做），不做任务台账、交接、「总管」，不做桌面客户端（桌面直接用 Herdr，2026-11-29 定，S1 删除）。
+- 不重复 herdr 已有的：不自己起停、暂停、重置 bot（hc 和 Herdr 做），不做任务台账、交接、「总管」，不做桌面客户端（桌面直接用 Herdr，2026-11-29 定，S1 删除）。手机首页第一个页签对着哪个 bot 是手机自己的设置，不是 Yonder 的「总管」（第 6 节「首页对话」）。
 - 不往 bot 的工作目录写东西：身份和记忆在 `~/.yonder/bots/<名字>/`，经系统提示词带给它（S1，取代以前往工作目录推 `AGENTS.md`）。
 - 不做记忆搜索、记忆自动整理，改 `SOUL.md`、`MEMORY.md` 不要审批（2026-11-29 定）。
 - 远端机器上的 bot：S1 只做本机，远端的 `SOUL.md` / `MEMORY.md` 怎么回写待定（见 9.2）。
@@ -264,13 +264,20 @@ scripts/check.sh    # clippy 和全部测试
 
 ## 6. App
 
-NSH 0.4 app（`app/`，纯 Rust，`nsh.json` 的 `root` 是 `App`），只出 Android 包（S1，2026-11-29 定：桌面直接用 Herdr）。S1 删掉的：macOS 版和 `app/macos.sh`、桌面窗口（U1 名册、U2 bot 主区和终端三级、U3 时间线、U4 右栏）、「这台 Mac」本机直连（D2a，`crates/herdc-ssh/src/local.rs`）、总管页签（L1）、bot 页（B4）、app 对 `yonder-model` 的依赖（`yonder_model::bots` 一起删了）。它们的说明见 git 历史（S1 之前的本文）。`docs/DESIGN.md` 的主 Agent 页签、Bots 页 S1 后删了，「主 Agent」一节改写成对话页（冲突时以本文为准）。
+NSH 0.4 app（`app/`，纯 Rust，`nsh.json` 的 `root` 是 `App`），只出 Android 包（S1，2026-11-29 定：桌面直接用 Herdr）。S1 删掉的：macOS 版和 `app/macos.sh`、桌面窗口（U1 名册、U2 bot 主区和终端三级、U3 时间线、U4 右栏）、「这台 Mac」本机直连（D2a，`crates/herdc-ssh/src/local.rs`）、总管页签（L1，按 bot.toml 的 `lead`；2026-11-29 以「首页对话」加回，见下）、bot 页（B4）、app 对 `yonder-model` 的依赖（`yonder_model::bots` 一起删了）。它们的说明见 git 历史（S1 之前的本文）。`docs/DESIGN.md` 的主 Agent 页签、Bots 页 S1 后删了，「主 Agent」一节改写成对话页（冲突时以本文为准）。
 
 - 打包：`app/apk.sh`（不带 `--debug` 用正式签名，签名不可用就停；`--debug` 用调试签名）；`--check` 只编译。
 - 密钥：Android Keystore；Android 12 以前用 app 自己 `no_backup` 目录里的密钥。加密失败就报错，任何构建都不退回明文。headless 测试用 `test-vault` feature：密钥是测试进程内存里的随机数，存的照样是密文；release 构建带这个 feature 编译不过。
 - 时区 `localtime_r`；按键栏默认显示；语言「跟随系统」看 `locale()`。
 - 打包时 `--remap-path-prefix` 去掉家目录路径。Android 不加 Java（打包出来的 APK 不能带自定义 Java）。
-- 首页两个页签：Agents、Spaces。第一次打开一台电脑在 Agents；重开上次那台时在它的工作区（`live::switch_connection`）。
+- 首页页签：Agents、Spaces；设置了首页对话时前面多一个，名字是那个 bot（见下）。第一次打开一台电脑在首页对话（没设置在 Agents）；重开上次那台时在它的工作区（`live::switch_connection`）。
+
+**首页对话**（2026-11-29 加，`app/src/lead.rs`；取代 S1 删掉的 L1 总管页签）：
+
+- 选哪个：设置 → 通用 →「首页对话」，每台电脑一个（`prefs` 的 `leads`，按电脑 id；编辑连接换 id 时跟着 `Prefs::carry` 走，忘记电脑时删）。可选的是正在跑、终端带 `yonder.bot` 标签的 bot（`yonder bot exec` 打的），加上已经选着的那个；还有「无」。按标签认，所以 bot 换会话、换终端号以后还是它。Yonder 本身不知道这个选择（没有 `lead` 字段，daemon 不管）。
+- 页签：首页第一个，名字是 bot 名，角标是它「在问」（红）或「说完没看」（done）。内容：它派出去的子 agent 一排（点了和 Agents 列表一样打开），下面是和它的对话（能读成对话时；否则是它的终端），页头右边「终端 / 对话」切换（和对话页同一个开关）。在这个页签、上面没盖别的页时 `set_looking` 是它的终端。
+- 「它在跑」：带这个标签、没结束的终端里，它的 agent 报了自己是什么（7501 的 `app`），或者前台不是 shell；harness 退出回到 shell 的终端不算。几个都在跑时先取能读成对话的。
+- 不在跑：写「{名字} 没在跑」。手机见过它在跑时记下它的命令（终端 argv 去掉 tab 外面包的那层 shell：Herdr 的 `zsh -lic '"$@"; exec "$0" -li' zsh …` 和本 app 的 `sh -c <脚本> sh …` 都在 argv[4..]）和所在 space（`herdr.space` 标签），给一个「起 {名字}」按钮：在那个 space 里 `tab.new` 跑这条命令，等于在 Herdr 里点那个 space 的「+」再选它；那个 space 关了（它是最后一个 tab）就在当前 space 开（一个都没有就新建）。没见过就只写「先在电脑上起它一次……」。手机自己的程序表不读电脑的 `programs.json`，所以不是照 Herdr 的「+」菜单起。
 
 **对话页**（S1，`app/src/agents.rs` 的 `talk_page`，`Route::Talk(<终端地址>)`）：
 
@@ -327,6 +334,7 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
 - S1 删掉的功能（任务、交接、总管、bot 起停 / 暂停 / 重置 / 删除 / 状态 / 会话 / 诊断、认会话、`bot sync`、桌面版、D2a、bot 页）的实测和待验证 S1 后从本节删了，见 git 历史（S1 之前的本文）。
 - S1：`exec::tests`（`each_harness_gets_its_context_its_own_way`、`the_context_says_who_it_is_and_where_its_files_are`、`templates_run_bot_exec_and_are_known_by_their_mark`、`cwds_are_a_persistent_bots_own`、`the_login_shell_gets_each_argument_whole`、`a_memory_over_the_limit_is_to_be_trimmed`）；`bot::tests::a_memory_over_the_limit_is_warned_of`（K1）；`daemon::tests::each_bot_gets_its_own_and_none_waits_for_a_bot_gone`、`firing::tests::deliveries_go_once`（各 bot 的、bot 没了记 lost、没有归属的只本机通知）、`store::tests::what_waited_for_the_lead_is_lost_at_version_8`、`hc::tests::runs_the_program_it_is_given`（按 `yonder.bot=<名字>` 找、`hc label`）；`crates/yonder-cli/tests/cli.rs` 的 `yonderd_delivers_each_to_its_bot`、`bots_get_hc_templates_that_run_bot_exec`、`bot_exec_gives_the_harness_its_context`（假 pi 收到 `--model`、`--append-system-prompt <home>/run/ops.md`、`YONDER_BOT`、cwd；假 hc 收到 `label t5 yonder.bot=ops where=homelab`；上下文文件 0600）、`env_values_go_from_the_keychain_to_the_bot_only`、`harnesses_are_found_by_the_login_shell`、`bot_exec_finds_hc_where_it_is_installed`（PATH 里没有 hc、没有 `YONDER_HC`，hc 在 `~/.local/bin`；不修时报 `cannot run hc`，和本机真实终端里一样）。app（S1）：`app/tests/app.rs` 的 `a_pi_agent_is_talked_to_as_a_conversation`（原来的总管 Pi 测试改成从 Agents 列表点进对话页，另加切到终端再切回；通知点进去回到对话页）、`a_claude_code_agent_is_talked_to_as_a_conversation`（原来桌面版的 Claude Code bot 测试改到手机的对话页），`notes::tests::only_what_matters_comes_over_the_page`（「只提醒要紧的」不再有总管那一条：只剩在等人的）。
 - S1 真实冒烟（2026-11-29，本机，pi 交互模式 + 自部署的 27B 本地模型）：`hc run -- <yonder> bot exec <一次性 bot>` 起来后，pi 启动画面的 `[Context]` 列出 `<home>/run/<名字>.md`；终端打上了 `yonder.bot=<名字>`（先修了上面 hc 找不到的问题）；不用工具问它，答对自己的名字和 `SOUL.md`、`MEMORY.md` 的绝对路径；它在自己终端里 `yonder remind set … --in 1m`，提醒自动归它（`YONDER_BOT`），到点 daemon 按标签投回它的终端（`sent … to <名字> at <地址>`），它认出了信封；它往自己的 `MEMORY.md` 写一行，重启后新会话不用工具就答出写的内容。试完删掉了测试建的文件。codex 0.172 交互模式（临时建的持久 bot，`args` 带 `--dangerously-bypass-approvals-and-sandbox`）同样三项都过：`-c developer_instructions=` 读到了，不用工具答对名字和两个路径，自己设的提醒不带 `--to` 归它、投回它的终端，它往 `MEMORY.md` 写的一行重启后答得出。Claude Code 的交互模式没试（定了不测）。
+- 首页对话（2026-11-29）：`lead::tests`（`the_lead_is_found_by_its_label_running_and_talking_first`、`a_command_loses_the_shell_its_tab_put_around_it`）、`prefs::tests::a_computer_s_choices_go_with_it_or_go`（加了 `leads`）；headless `the_lead_is_talked_to_on_its_own_tab_and_started_from_there`：设置里选 bot 后首页变三个页签，第一个页签里对话、发消息、切终端再切回；隔离 core 里杀掉它的终端后页签写「没在跑」，按「起」后同一个 space 里多了一个跑同一条命令的终端；选「无」后回到两个页签。测试里那个 space 只有它一个 tab 时，杀掉它 space 就关了，所以加了「space 没了就在当前 space 开」的退路，测试里给 space 多放了一个 tab。真实 Herdr「+」起的主 agent 终端 argv 是 `["/bin/zsh","-lic","\"$@\"; exec \"$0\" -li","/bin/zsh","<yonder>","bot","exec","nova"]`（`hc get`），去壳后是 `<yonder> bot exec nova`。截图（macOS 开发宿主，400×860，同 S1 的做法：临时把 lifecycle 当成前台、默认 `test-vault`，这次还临时让手机一开始就选着 nova，因为这个宿主里设置页按不到返回）：首页对话浅色、深色、切到终端，没在跑的两种（见过、没见过），设置页、选择面板、Agents 列表，逐张看过（没进仓库）。
 - K1 真实冒烟（2026-11-29，本机，pi 交互模式 + 自部署的 27B 本地模型）：临时持久 bot 的 `MEMORY.md` 填到 71740 字节（一条要留的暗号加几百行过时流水账），`bot check` 报 `MEMORY.md is 71 KiB, over 64 KiB; …`；起来后只发一句「你好，开始吧」，它先改了自己的 `MEMORY.md`：删掉流水账，剩 354 字节，暗号留着。它还自己设了一条提醒（description 里写着「冒烟」），手动取消了。试完删掉了这个 bot。
 - S1 装到本机（2026-11-29）：真实台账从第 7 版迁到第 8 版，`ctl status` 0 pending、0 lost，daemon 经 `launchctl kickstart -k` 换上新二进制后照常一轮 15 秒；`bot templates` 写的模板被真实 hc 0.1.22 的 `hc templates` 列出（`command` 是 `exec '<yonder>' bot exec <名字>`），别人的模板（符号链接）原样留着、报 `templates_incomplete`，远端 bot 报 skipped。迁移旧 bot：`AGENTS.md` 改名 `SOUL.md`，一次性 bot 把旧 `template.md` 去掉 frontmatter 的正文当 `SOUL.md`，旧文件和工作目录里 `bot sync` 生成的 `AGENTS.md` 挪进 home 外的备份目录。
 - S1 实测（2026-11-29，本机）：三家把一段写着暗号的文字当系统提示词，一轮不用工具就答出暗号：`pi -p --append-system-prompt <文件>`（本地模型）、`claude -p --append-system-prompt-file <文件>`（Claude Code 2.1.323）、`codex exec -c developer_instructions="…"`（codex-cli 0.172.0；`-c model_instructions_file=<文件>` 也行，但它替换 codex 自己的说明，所以用前者）。hc 0.1.22 的模板：只读 `$HOME/.config/herdr-core/templates`，设了 `XDG_CONFIG_HOME` 也不看；frontmatter 多一个 `generated-by: yonder` 照样列出、能起；正文为空时，不带 task 起什么都不发，带 task 只发 task（`first_message.sent: true`）。`hc --skill` 写明模板把正文和 task 拼成第一条消息、codex 必须带 `--no-daemon`、`$HC_TERMINAL_ID` 是终端自己的地址；`hc label <t> <k=v>...` 一次设多个。试的终端都在隔离的 HOME 里起、用完 `hc server stop` 停掉那个隔离 core，真实 hc 没动。
@@ -367,6 +375,7 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
 
 - S1：用模板名起 bot（`hc run <名字>`、Herdr、手机）走一遍没做（实测用的是 `hc run -- <yonder> bot exec <名字>`，和模板的 `command` 同一条，见 9.1）。Claude Code 在交互模式（不是 `-p`）下读不读追加的系统提示词，只按同一个参数推断（pi、codex 的交互模式实测过，见 9.1）。codex 启动时如果有新的或改过的 hooks，会先弹「Hooks need review」的选择框，等人按键才进会话；这时 daemon 投来的信封会落在这个框上，结果没试过。Claude Code 压缩之后还记不记得追加的系统提示词没测。hc 模板 frontmatter 的 `description` 里有 `:` 等字符时 hc 怎么解析没试过。远端 bot（`machine` 不是 `local`）不支持，怎么回写没定（第 8 节 R2）。
 - S1：带 `yonder.bot=<名字>` 的终端里 harness 退出、前台回到 shell 时（以前在 `zsh -l` 里敲命令起的 bot 会这样；模板起的终端 `command` 是 `exec`，harness 退出终端就结束），daemon 仍当它活着，会把信封当命令敲进 shell。本机装 S1 时遇到一个这样的旧终端，手动摘了标签（`hc label <t> yonder.bot=`）。`Hc::find` 要不要看前台进程是不是 shell，待定。
+- 首页对话：没在真手机上看过；「起 {名字}」只在 headless 测试和截图里起过假 pi，没起过真的 `yonder bot exec`（命令是从终端 argv 去壳得来的，真实主 agent 的 argv 见 9.1）。
 - S1 的对话页：没在真手机上看过。截图是 macOS 开发宿主（`nsh test --target macos`，手机尺寸 400×860，锁屏所以临时把 lifecycle 判断当成在前台）：Agents 首页、对话页浅色和深色、设置页；这个宿主的页头是原生的，截图里没有，`nsh test` 的步骤也按不到页头的按钮（实测），所以「终端 / 对话」切换只在 headless 测试里按过。codex 只有 C1 的纯函数测试。
 
 - 材料写的是 `yonder remind add`，代码里是 `yonder remind set`；本文按代码写。
