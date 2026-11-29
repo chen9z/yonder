@@ -147,6 +147,14 @@ pub fn load(dir: &Path) -> Bot {
             Err(e) => bot.problems.push(error(format!("reading bot.toml: {e}"))),
         },
     }
+    let memory = bot.files.iter().find(|(f, _)| *f == "MEMORY.md").and_then(|(_, p)| std::fs::metadata(p).ok());
+    if let (Some(def), Some(m)) = (&bot.def, memory)
+        && def.kind == BotKind::Persistent
+        && m.len() > crate::exec::MEMORY_LIMIT as u64
+    {
+        let limit = crate::exec::MEMORY_LIMIT / 1024;
+        bot.problems.push(warning(format!("MEMORY.md is {} KiB, over {limit} KiB; it is asked to trim it at its next start", m.len().div_ceil(1024))));
+    }
     bot
 }
 
@@ -595,6 +603,27 @@ mod tests {
         assert!(matches!(create(&other, "homelab", BotKind::Oneoff, None), Err(BotError::Link(_))));
         assert!(!bots.join("homelab").exists());
         std::fs::remove_dir_all(other).unwrap();
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// K1: a persistent bot's MEMORY.md over 64 KiB is a warning, not an
+    /// error; a oneoff one's is nothing.
+    #[test]
+    fn a_memory_over_the_limit_is_warned_of() {
+        let home = crate::test_dir("bot-memory-limit");
+        let bots = home.join("bots");
+        create(&home, "trainer", BotKind::Persistent, Some("codex")).unwrap();
+        std::fs::write(bots.join("trainer/bot.toml"), TRAINER).unwrap();
+        create(&home, "ops", BotKind::Oneoff, Some("pi")).unwrap();
+        let big = "x".repeat(crate::exec::MEMORY_LIMIT + 1);
+        for b in ["trainer", "ops"] {
+            std::fs::write(bots.join(b).join("MEMORY.md"), &big).unwrap();
+        }
+        let warned = |b: &str| find(&bots, b).unwrap().problems.into_iter().filter(|p| p.message.starts_with("MEMORY.md")).collect::<Vec<_>>();
+        assert_eq!(warned("trainer"), [warning("MEMORY.md is 65 KiB, over 64 KiB; it is asked to trim it at its next start".into())]);
+        assert!(warned("ops").is_empty());
+        std::fs::write(bots.join("trainer/MEMORY.md"), &big[1..]).unwrap();
+        assert!(warned("trainer").is_empty());
         std::fs::remove_dir_all(home).unwrap();
     }
 

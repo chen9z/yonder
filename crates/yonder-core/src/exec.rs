@@ -30,6 +30,24 @@ pub fn label(bot: &str) -> String {
 pub const SOUL: &str = "SOUL.md";
 pub const MEMORY: &str = "MEMORY.md";
 
+/// The size a persistent bot's `MEMORY.md` should stay under (K1): it all
+/// goes into the system prompt at every start. Over it, the bot is asked
+/// at its start to trim the file itself (`memory_over`); nothing is
+/// trimmed for it.
+pub const MEMORY_LIMIT: usize = 64 * 1024;
+
+/// For a persistent bot whose `memory` is over `MEMORY_LIMIT`, what it is
+/// told first.
+pub fn memory_over(def: &BotDef, memory: &str) -> Option<String> {
+    (def.kind == BotKind::Persistent && memory.len() > MEMORY_LIMIT).then(|| {
+        format!(
+            "Your MEMORY.md is {} KiB, over the {} KiB it should stay under. Before anything else this session, trim it yourself: drop what is stale, merge what repeats, move details into files beside it and keep MEMORY.md the index.\n\n",
+            memory.len().div_ceil(1024),
+            MEMORY_LIMIT / 1024
+        )
+    })
+}
+
 /// The marker in the frontmatter of a template Yonder wrote.
 pub const MARK: &str = "generated-by: yonder";
 
@@ -99,9 +117,10 @@ pub fn context(def: &BotDef, soul: (&Path, &str), memory: (&Path, &str), manual:
          You are {name}, one of the owner's agents, run by Yonder in an hc terminal. These files are yours to keep, and to change whenever you see fit, with nobody to ask:\n\n\
          - SOUL.md ({soul_path}): who you are: your role, your character, how you work, what you will not do.\n\
          {memory_part}\n\
-         Edit them directly with your own tools. What follows is what they held when you started; what you change is read at your next start.\n\n\
+         {over}Edit them directly with your own tools. What follows is what they held when you started; what you change is read at your next start.\n\n\
          ## SOUL.md\n\n{soul_text}\n\n## MEMORY.md\n\n{memory_text}\n\n---\n\n{manual}",
         description = def.description,
+        over = memory_over(def, memory.1).unwrap_or_default(),
         soul_path = soul.0.display(),
         soul_text = shown(soul.1),
         memory_text = shown(memory.1),
@@ -293,6 +312,24 @@ mod tests {
         let mut once = d.clone();
         once.kind = BotKind::Oneoff;
         assert!(context(&once, (Path::new("/s"), ""), (Path::new("/m"), ""), "").contains("you keep none"));
+        assert!(!text.contains("trim it yourself"));
+    }
+
+    /// K1: a persistent bot whose MEMORY.md is over 64 KiB is asked at its
+    /// start to trim it, before its files; at the limit, or a oneoff one,
+    /// is not.
+    #[test]
+    fn a_memory_over_the_limit_is_to_be_trimmed() {
+        let d = def("pi");
+        let (soul, memory) = ((Path::new("/s"), ""), "x".repeat(MEMORY_LIMIT + 1));
+        let text = context(&d, soul, (Path::new("/m"), &memory), "");
+        let ask = text.find("Your MEMORY.md is 65 KiB, over the 64 KiB it should stay under. Before anything else this session, trim it yourself").unwrap();
+        assert!(ask < text.find("## SOUL.md").unwrap());
+        let at = "x".repeat(MEMORY_LIMIT);
+        assert!(!context(&d, soul, (Path::new("/m"), &at), "").contains("trim it yourself"));
+        let mut once = d.clone();
+        once.kind = BotKind::Oneoff;
+        assert!(!context(&once, soul, (Path::new("/m"), &memory), "").contains("trim it yourself"));
     }
 
     #[test]
