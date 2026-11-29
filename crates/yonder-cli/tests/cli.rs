@@ -774,26 +774,35 @@ fn bot_exec_gives_the_harness_its_context() {
 }
 
 /// In an hc terminal the core's short PATH has no hc (and no
-/// `YONDER_HC`): bot exec labels its terminal with the hc its login
-/// shell finds.
+/// `YONDER_HC`): bot exec labels its terminal with the hc installed in
+/// `~/.local/bin`.
 #[test]
-fn bot_exec_finds_hc_through_the_login_shell() {
+fn bot_exec_finds_hc_where_it_is_installed() {
     use std::os::unix::fs::PermissionsExt;
-    let l = Ledger::new("bot_exec_finds_hc_through_the_login_shell");
+    let l = Ledger::new("bot_exec_finds_hc_where_it_is_installed");
     let work = l.0.join("work");
     std::fs::create_dir(&work).unwrap();
+    let home = l.0.join("someone");
+    std::fs::create_dir_all(home.join(".local/bin")).unwrap();
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"), home.join(".local/bin/hc")).unwrap();
+    // The harness, on the PATH only the login shell's profile sets.
     let bin = l.0.join("bin");
     std::fs::create_dir(&bin).unwrap();
-    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"), bin.join("hc")).unwrap();
     std::fs::write(bin.join("pi"), "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::set_permissions(bin.join("pi"), PermissionsExt::from_mode(0o755)).unwrap();
     let profile = l.0.join("profile");
-    std::fs::write(&profile, format!("echo hello from the profile\nPATH={}:$PATH; export PATH\n", bin.display())).unwrap();
+    std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
     bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"pi\"\n", work.display()));
-    let out = l.cmd(&["bot", "exec", "ops"]).env_remove("YONDER_HC").env("PATH", "/usr/bin:/bin").env("ENV", &profile).env("HC_TERMINAL_ID", "t5").output().unwrap();
+    let run = |home: &std::path::Path| {
+        l.cmd(&["bot", "exec", "ops"]).env_remove("YONDER_HC").env("HOME", home).env("PATH", "/usr/bin:/bin").env("ENV", &profile).env("HC_TERMINAL_ID", "t5").output().unwrap()
+    };
+    let out = run(&home);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(!stderr(&out).contains("not labelled"), "{}", stderr(&out));
     assert!(l.sent().contains(">>> label t5 yonder.bot=ops\n"), "{}", l.sent());
+    // Nowhere: it still starts, and says so.
+    let out = run(&l.0.join("nobody"));
+    assert!(out.status.success() && stderr(&out).contains("its terminal is not labelled (hc label: cannot run hc"), "{}", stderr(&out));
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv

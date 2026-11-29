@@ -171,9 +171,6 @@ pub fn login_exec(argv: Vec<String>) -> Vec<String> {
     wrapped
 }
 
-/// Where the login shell, as `LOGIN_EXEC`'s, finds its argument.
-const LOGIN_WHICH: &str = r#"exec "${SHELL:-/bin/sh}" -lic 'command -v "$1"' yonder-bot "$1""#;
-
 /// Whether `program` is an executable file in a folder of `path` (a
 /// PATH's value).
 pub fn on_path(program: &str, path: Option<&OsStr>) -> bool {
@@ -185,16 +182,14 @@ fn executable(file: &Path) -> bool {
     std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// Where the login shell finds `program` (`command -v`): the last line it
-/// prints that is an absolute path to an executable file (its startup
-/// files may print before it); None when there is none within `within`.
-/// For what hc's terminals do not find on the core's short PATH (hc).
-pub fn login_which(program: &str, within: std::time::Duration) -> Option<PathBuf> {
-    static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let mut command = std::process::Command::new("/bin/sh");
-    command.args(["-c", LOGIN_WHICH, "yonder-bot", program]).stderr(std::process::Stdio::null());
-    let (_, out) = crate::check_exec::capture_input(command, None, within, 64 * 1024, &NEVER, false).ok()?;
-    String::from_utf8_lossy(&out).lines().rev().map(str::trim).map(PathBuf::from).find(|p| p.is_absolute() && executable(p))
+/// Where hc is installed when it is not on PATH (an hc terminal has the
+/// core's short PATH): `~/.local/bin/hc` (`home`), as herdc-ssh looks for
+/// herdr-core, else Homebrew's. Not the login shell's `command -v`: an
+/// interactive shell started in a process group of its own in a terminal
+/// stops there (seen in a real hc terminal: nothing within 10 s).
+pub fn installed_hc(home: Option<&OsStr>) -> Option<PathBuf> {
+    let home = home.filter(|h| !h.is_empty()).map(|h| Path::new(h).join(".local/bin/hc"));
+    home.into_iter().chain([PathBuf::from("/opt/homebrew/bin/hc")]).find(|p| executable(p))
 }
 
 /// `hc exec`'s startup check, in the same login shell as `LOGIN_EXEC`:

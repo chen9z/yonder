@@ -691,13 +691,13 @@ fn hc_bots() -> Result<HcBots, Fail> {
 }
 
 /// hc for `bot exec`, as `hc_bots` finds it; when that is `hc` from a
-/// PATH without it (an hc terminal has the core's short PATH), where the
-/// login shell finds it.
+/// PATH without it (an hc terminal has the core's short PATH), where hc
+/// is installed (`exec::installed_hc`).
 fn hc_here() -> Result<HcBots, Fail> {
     let mut hc = hc_bots()?;
     if hc.bin.as_os_str() == "hc"
         && !exec::on_path("hc", std::env::var_os("PATH").as_deref())
-        && let Some(found) = exec::login_which("hc", std::time::Duration::from_secs(10))
+        && let Some(found) = exec::installed_hc(std::env::var_os("HOME").as_deref())
     {
         hc.bin = found;
     }
