@@ -65,6 +65,13 @@ pub fn harness_of(t: &serde_json::Value) -> Option<Harness> {
     named("/report/app").or_else(|| named("/program/key"))
 }
 
+/// The folder the agent at terminal `t` runs in: its program's (a bot's
+/// `yonder bot exec` goes into the bot's own from a tab of its space's
+/// folder), else where the terminal started.
+fn folder_of(t: &serde_json::Value) -> &str {
+    t.pointer("/foreground/cwd").and_then(serde_json::Value::as_str).filter(|c| !c.is_empty()).or_else(|| t["cwd"].as_str()).unwrap_or_default()
+}
+
 /// Where the session stands.
 #[derive(Clone, Debug, PartialEq)]
 enum Found {
@@ -692,7 +699,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
     loop {
         let (label, cwd, turn, word, harness) = world.with_untracked(|v| {
             v.terminal(&address)
-                .map(|t| (t["labels"]["alma.session"].as_str().unwrap_or_default().to_owned(), t["cwd"].as_str().unwrap_or_default().to_owned(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned(), harness_of(t)))
+                .map(|t| (t["labels"]["alma.session"].as_str().unwrap_or_default().to_owned(), folder_of(t).to_owned(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned(), harness_of(t)))
                 .unwrap_or_default()
         });
         // Another harness in its terminal now: its session read afresh
@@ -705,8 +712,8 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         let harness = held.read.harness;
         let on = machine_of(&live, &address);
         // Named by its label; without one, looked for again each
-        // turn (a `/new` shows only as a newer file).
-        let key = if label.is_empty() { format!("turn {turn}") } else { label.clone() };
+        // turn (a `/new` shows only as a newer file) and in another folder.
+        let key = if label.is_empty() { format!("turn {turn} in {cwd}") } else { label.clone() };
         let now = (turn, word.clone(), again.get_untracked());
         let every = if word == "working" { WORKING } else { RESTING };
         let due = now != seen || last.elapsed() >= every;
@@ -1681,6 +1688,15 @@ mod tests {
 
     fn step(id: &str) -> Said {
         Said::Tools(vec![Call { id: id.into(), name: "bash".into(), said: "ls".into(), input: String::new(), diff: false, result: Some(String::new()), error: false }])
+    }
+
+    #[test]
+    fn the_folder_is_the_programs_else_where_the_terminal_started() {
+        let t = serde_json::json!({"cwd": "/tmp/example/space", "foreground": {"cwd": "/tmp/example/bots/nova"}});
+        assert_eq!(folder_of(&t), "/tmp/example/bots/nova");
+        let t = serde_json::json!({"cwd": "/tmp/example/space", "foreground": {"cwd": ""}});
+        assert_eq!(folder_of(&t), "/tmp/example/space");
+        assert_eq!(folder_of(&serde_json::json!({"cwd": "/tmp/example/space"})), "/tmp/example/space");
     }
 
     #[test]

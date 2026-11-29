@@ -914,7 +914,8 @@ done"#;
 
 /// An agent in a space of its own on the test core, started from
 /// another screen (as Herdr would) running `script`, its terminal
-/// labelled with its session (`alma.session`): its address.
+/// labelled with its session (`alma.session`; empty: not labelled): its
+/// address.
 fn agent_in_a_space(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<Session>, script: &str, label: &str) -> String {
     use herdc_engine::{Engine, Options as Screen};
     runtime.block_on(async {
@@ -931,7 +932,9 @@ fn agent_in_a_space(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<
         }).await.unwrap();
         let made = screen.run("space.new", serde_json::json!({"argv": ["sh", "-c", script]})).await.unwrap();
         let address = made["terminal"].as_str().unwrap().to_owned();
-        screen.client().unwrap().call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": label}})).await.unwrap();
+        if !label.is_empty() {
+            screen.client().unwrap().call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": label}})).await.unwrap();
+        }
         screen.close();
         address
     })
@@ -1100,6 +1103,48 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.press("label:Pi needs you, home / 1").unwrap();
     app.wait_for_within("id:asked", SLOW).unwrap();
     app.wait_until("the note gone", SLOW, |s| s.count("label:Pi needs you, home / 1") == Ok(0)).unwrap();
+}
+
+/// An agent whose session isn't named on its terminal is read from the
+/// folder it runs in, not the one its terminal started in: a bot's
+/// `yonder bot exec` goes into the bot's own folder from a tab of its
+/// space's. The session of that space's folder, older, isn't shown.
+#[test]
+fn an_agent_is_read_from_the_folder_it_runs_in() {
+    const BEFORE: &str = r#"o="$HOME/.pi/agent/sessions/--$(printf %s "$HOME" | sed 's#^/##; s#[/:]#-#g')--"
+mkdir -p "$o" "$HOME/bot"
+printf '%s\n' '{"type":"session","id":"o"}' '{"type":"message","id":"o1","parentId":"","timestamp":"2026-11-01T00:00:00.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"From before"}]}}' > "$o/2026-11-01T00-00-00-000Z_old.jsonl"
+cd "$HOME/bot"
+d=$(pwd -P | sed 's#^/##; s#[/:]#-#g')
+"#;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let script = format!("{BEFORE}{}", FAKE_PI.replacen("--fake--", "--$d--", 1));
+    let address = agent_in_a_space(&runtime, &session, &script, "");
+
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(MemoryStorage::new(Vec::<(String, String)>::new()));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:Connect").unwrap();
+    app.type_text("id:display name", "Studio").unwrap();
+    app.type_text("id:computer", "127.0.0.1").unwrap();
+    app.type_text("id:user", "me").unwrap();
+    app.clear("id:port").unwrap();
+    app.type_text("id:port", &served.port.to_string()).unwrap();
+    app.type_text("id:password", "open sesame").unwrap();
+    let fingerprint = Box::leak(served.fingerprint.clone().into_boxed_str());
+    answer(&mut app, "Trust", fingerprint);
+    app.press("text:Connect").unwrap();
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    assert_eq!(app.screen().count("text:From before"), Ok(0), "the older session of the folder it started in");
 }
 
 /// The lead (spec 6): a bot chosen in Settings, by its terminal's
