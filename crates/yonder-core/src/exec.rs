@@ -1,0 +1,322 @@
+//! How a bot starts: hc starts it from the template `yonder bot templates`
+//! writes for it (`~/.config/herdr-core/templates/<name>.md`, whose
+//! `command` is `yonder bot exec <name>`), from Herdr, `hc run <name>` or
+//! the app. `yonder bot exec`, inside its terminal, labels the terminal
+//! `yonder.bot=<name>` (what reminders are delivered by), writes its
+//! context (who it is, its `SOUL.md` and `MEMORY.md` as they are now, the
+//! manual) and becomes its harness with that context added to its system
+//! prompt, its env values from the keychain, `YONDER_BOT=<name>`, in its
+//! cwd. Bots on this computer only, for now.
+//!
+//! How each harness takes the context, as tried (pi, Claude Code 2.1.323,
+//! codex-cli 0.172.0): `pi --append-system-prompt <file>`,
+//! `claude --append-system-prompt-file <file>`, `codex -c
+//! developer_instructions="..."` (added to its own instructions, not
+//! instead of them). codex also needs `--no-daemon` under hc.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use yonder_model::{BotDef, BotKind};
+
+use crate::hc::{HcBots, ThereFail};
+
+/// The label on every bot's terminal: `yonder.bot=<name>`.
+pub fn label(bot: &str) -> String {
+    format!("yonder.bot={bot}")
+}
+
+/// The files a bot keeps itself, in its directory in `bots/`.
+pub const SOUL: &str = "SOUL.md";
+pub const MEMORY: &str = "MEMORY.md";
+
+/// The marker in the frontmatter of a template Yonder wrote.
+pub const MARK: &str = "generated-by: yonder";
+
+/// Where hc reads templates from: `~/.config/herdr-core/templates`
+/// (hc 0.1.22 does not look at `XDG_CONFIG_HOME`, as tried).
+pub fn templates_dir(user_home: &Path) -> PathBuf {
+    user_home.join(".config/herdr-core/templates")
+}
+
+/// `s` quoted for sh: whole, whatever it holds.
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The shell line a bot's template runs: `exec <yonder> bot exec <name>`,
+/// with Yonder's home and keychain service if they are not the defaults
+/// (a terminal has hc's environment, not this shell's).
+pub fn template_command(yonder: &Path, name: &str, home: Option<&Path>, service: Option<&str>) -> String {
+    let mut line = String::from("exec ");
+    if home.is_some() || service.is_some() {
+        line.push_str("env ");
+        if let Some(home) = home {
+            line += &format!("YONDER_HOME={} ", sh_quote(&home.display().to_string()));
+        }
+        if let Some(service) = service {
+            line += &format!("YONDER_KEYCHAIN_SERVICE={} ", sh_quote(service));
+        }
+    }
+    line += &format!("{} bot exec {name}", sh_quote(&yonder.display().to_string()));
+    line
+}
+
+/// A bot's template: frontmatter only (its context comes from
+/// `bot exec`, so a run without a task sends nothing, one with a task
+/// sends the task alone).
+pub fn template(name: &str, description: &str, command: &str) -> String {
+    let description = description.replace(['\n', '\r'], " ");
+    format!("---\nname: {name}\ndescription: {description}\n{MARK}\ncommand: {command}\n---\n")
+}
+
+/// Whether a template's text is one Yonder wrote: its frontmatter has
+/// `MARK`. Anything else there is the owner's, never written over.
+pub fn ours(text: &str) -> bool {
+    let Some(rest) = text.strip_prefix("---\n") else {
+        return false;
+    };
+    rest.lines().take_while(|l| l.trim_end() != "---").any(|l| l.trim_end() == MARK)
+}
+
+/// What a bot is told at its start, added to its system prompt: who it
+/// is, where its two files are, what they hold now, and the manual.
+pub fn context(def: &BotDef, soul: (&Path, &str), memory: (&Path, &str), manual: &str) -> String {
+    let name = &def.name;
+    let shown = |text: &str| if text.trim().is_empty() { "(empty)".to_string() } else { text.trim_end().to_string() };
+    let memory_part = match def.kind {
+        BotKind::Persistent => format!(
+            "- MEMORY.md ({}): what you have learned and want to keep: the owner's preferences, decisions and why, lessons, where things are. Keep it short, an index; details can go in other files beside it.\n",
+            memory.0.display()
+        ),
+        BotKind::Oneoff => format!(
+            "- MEMORY.md ({}): you are started for one job at a time, so you keep none; put what is worth keeping in your report instead.\n",
+            memory.0.display()
+        ),
+    };
+    format!(
+        "# You are {name}\n\n{description}\n\n\
+         You are {name}, one of the owner's agents, run by Yonder in an hc terminal. These files are yours to keep, and to change whenever you see fit, with nobody to ask:\n\n\
+         - SOUL.md ({soul_path}): who you are: your role, your character, how you work, what you will not do.\n\
+         {memory_part}\n\
+         Edit them directly with your own tools. What follows is what they held when you started; what you change is read at your next start.\n\n\
+         ## SOUL.md\n\n{soul_text}\n\n## MEMORY.md\n\n{memory_text}\n\n---\n\n{manual}",
+        description = def.description,
+        soul_path = soul.0.display(),
+        soul_text = shown(soul.1),
+        memory_text = shown(memory.1),
+        manual = manual.trim_end(),
+    )
+}
+
+/// The program name of `harness`: `pi` for `/opt/bin/pi`.
+fn program(harness: &str) -> &str {
+    Path::new(harness).file_name().and_then(|n| n.to_str()).unwrap_or(harness)
+}
+
+/// The arguments that give `harness` its `model`: `codex -m <model>`,
+/// `pi --model <model>`, `claude --model <model>`. For another harness,
+/// none and a warning to give.
+pub fn model_args(harness: &str, model: Option<&str>) -> (Vec<String>, Option<String>) {
+    let Some(model) = model.filter(|m| !m.is_empty()) else {
+        return (Vec::new(), None);
+    };
+    let flag = match program(harness) {
+        "codex" => "-m",
+        "pi" | "claude" => "--model",
+        _ => return (Vec::new(), Some(format!("harness {harness} is not known to take a model; model {model} is not passed"))),
+    };
+    (vec![flag.into(), model.into()], None)
+}
+
+/// The arguments that add the context (written at `file`, holding `text`)
+/// to `harness`'s system prompt; for another harness, none and a warning.
+pub fn context_args(harness: &str, file: &Path, text: &str) -> (Vec<String>, Option<String>) {
+    let file = file.display().to_string();
+    match program(harness) {
+        "pi" => (vec!["--append-system-prompt".into(), file], None),
+        "claude" => (vec!["--append-system-prompt-file".into(), file], None),
+        "codex" => (vec!["-c".into(), format!("developer_instructions={}", crate::bot::toml_string(text))], None),
+        _ => (Vec::new(), Some(format!("harness {harness} is not known to take a system prompt; it starts without its SOUL.md and MEMORY.md"))),
+    }
+}
+
+/// The harness, `--no-daemon` for codex (unless its args have it), its
+/// model's arguments, its context's, then its own `args`; and warnings.
+pub fn harness_argv(def: &BotDef, file: &Path, text: &str) -> (Vec<String>, Vec<String>) {
+    let (model, w1) = model_args(&def.harness, def.model.as_deref());
+    let (context, w2) = context_args(&def.harness, file, text);
+    let mut argv = vec![def.harness.clone()];
+    if program(&def.harness) == "codex" && !def.args.iter().any(|a| a == "--no-daemon") {
+        argv.push("--no-daemon".into());
+    }
+    argv.extend(model);
+    argv.extend(context);
+    argv.extend(def.args.iter().cloned());
+    (argv, w1.into_iter().chain(w2).collect())
+}
+
+/// Runs its arguments as a program in the login shell (`$SHELL`, else
+/// `/bin/sh`, with `-l -i`), so the harness is found where the user's
+/// shell finds it: hc's terminals have the core's short PATH. The
+/// program and each argument stay arguments of their own, never pasted
+/// into the script. A shell that does not take `-c '...' name args`
+/// like sh (fish) does not work.
+pub const LOGIN_EXEC: &str = r#"exec "${SHELL:-/bin/sh}" -lic 'exec "$@"' yonder-bot "$@""#;
+
+/// `argv`, run through `LOGIN_EXEC`.
+pub fn login_exec(argv: Vec<String>) -> Vec<String> {
+    let mut wrapped: Vec<String> = ["/bin/sh", "-c", LOGIN_EXEC, "yonder-bot"].map(String::from).into();
+    wrapped.extend(argv);
+    wrapped
+}
+
+/// `hc exec`'s startup check, in the same login shell as `LOGIN_EXEC`:
+/// exits 11 if its argument is not a program the login shell finds.
+const LOGIN_CHECK: &str = r#""${SHELL:-/bin/sh}" -lic 'command -v "$1" > /dev/null 2>&1' yonder-bot "$1" || exit 11"#;
+
+/// Where a persistent bot works: its `cwd`, `~/` from `home`. None for a
+/// oneoff one, which works where its terminal starts.
+pub fn cwd(def: &BotDef, home: Option<&OsString>) -> Result<Option<PathBuf>, String> {
+    let Some(cwd) = def.cwd.as_deref().filter(|_| def.kind == BotKind::Persistent) else {
+        return Ok(None);
+    };
+    match cwd.strip_prefix("~/") {
+        Some(rest) => {
+            let home = home.filter(|h| !h.is_empty()).ok_or("cwd is under ~/, and HOME is not set")?;
+            Ok(Some(Path::new(home).join(rest)))
+        }
+        None => Ok(Some(PathBuf::from(cwd))),
+    }
+}
+
+/// Why `def` cannot start here: on another machine (not yet).
+pub fn not_here(def: &BotDef) -> Option<String> {
+    (def.machine != "local").then(|| format!("{} runs on {}: Yonder starts bots on this computer only, for now", def.name, def.machine))
+}
+
+/// What starting `def` needs beyond its definition: it is on this
+/// computer, its cwd is a directory, and its harness is one the login
+/// shell finds (as `LOGIN_EXEC` will run it, in one `hc exec`). What is
+/// wrong, one a line.
+pub fn check_live(def: &BotDef, home: Option<&OsString>, hc: &HcBots) -> Vec<String> {
+    if let Some(why) = not_here(def) {
+        return vec![why];
+    }
+    let mut wrong = Vec::new();
+    if def.harness.starts_with('-') {
+        return vec![format!("harness {:?} cannot start with -", def.harness)];
+    }
+    match cwd(def, home) {
+        Ok(Some(cwd)) if !cwd.is_dir() => wrong.push(format!("cwd {} is not a directory here", cwd.display())),
+        Ok(_) => {}
+        Err(e) => wrong.push(e),
+    }
+    let argv: Vec<String> = ["/bin/sh", "-c", LOGIN_CHECK, "yonder-bot", &def.harness].map(String::from).into();
+    match hc.check_there(None, &argv) {
+        Ok(()) => {}
+        Err(ThereFail::Harness) => wrong.push(format!("harness {} is not found here (in PATH, or an executable absolute path)", def.harness)),
+        Err(ThereFail::Machine(why) | ThereFail::Other(why)) => wrong.push(format!("the check here failed: {why}")),
+        Err(ThereFail::Cwd) => wrong.push("the check here failed: no directory to run in".into()),
+    }
+    wrong
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn def(harness: &str) -> BotDef {
+        BotDef {
+            name: "ops".into(),
+            description: "homelab ops".into(),
+            kind: BotKind::Persistent,
+            machine: "local".into(),
+            cwd: Some("~/bots/ops".into()),
+            harness: harness.into(),
+            model: None,
+            args: vec!["--x".into()],
+            memory_id: None,
+            env: vec![],
+        }
+    }
+
+    #[test]
+    fn each_harness_gets_its_context_its_own_way() {
+        let file = Path::new("/tmp/example/run/ops.md");
+        let text = "say \"hi\"\nthen \\ stop";
+        assert_eq!(harness_argv(&def("pi"), file, text).0, ["pi", "--append-system-prompt", "/tmp/example/run/ops.md", "--x"]);
+        assert_eq!(harness_argv(&def("/opt/bin/claude"), file, text).0, ["/opt/bin/claude", "--append-system-prompt-file", "/tmp/example/run/ops.md", "--x"]);
+        let mut codex = def("codex");
+        codex.model = Some("m-1".into());
+        let (argv, warnings) = harness_argv(&codex, file, text);
+        assert_eq!(argv, ["codex", "--no-daemon", "-m", "m-1", "-c", "developer_instructions=\"say \\\"hi\\\"\\u000Athen \\\\ stop\"", "--x"]);
+        assert!(warnings.is_empty());
+        codex.args = vec!["--no-daemon".into()];
+        assert_eq!(harness_argv(&codex, file, text).0.iter().filter(|a| *a == "--no-daemon").count(), 1);
+        let mut other = def("/bin/sh");
+        other.model = Some("m-1".into());
+        let (argv, warnings) = harness_argv(&other, file, text);
+        assert_eq!(argv, ["/bin/sh", "--x"]);
+        assert_eq!(warnings.len(), 2);
+    }
+
+    #[test]
+    fn the_context_says_who_it_is_and_where_its_files_are() {
+        let d = def("pi");
+        let text = context(&d, (Path::new("/tmp/example/bots/ops/SOUL.md"), "I keep the homelab up.\n"), (Path::new("/tmp/example/bots/ops/MEMORY.md"), ""), "# Manual\n");
+        assert!(text.starts_with("# You are ops\n\nhomelab ops\n\n"));
+        assert!(text.contains("SOUL.md (/tmp/example/bots/ops/SOUL.md)"));
+        assert!(text.contains("MEMORY.md (/tmp/example/bots/ops/MEMORY.md): what you have learned"));
+        assert!(text.contains("## SOUL.md\n\nI keep the homelab up.\n\n## MEMORY.md\n\n(empty)\n\n---\n\n# Manual"));
+        let mut once = d.clone();
+        once.kind = BotKind::Oneoff;
+        assert!(context(&once, (Path::new("/s"), ""), (Path::new("/m"), ""), "").contains("you keep none"));
+    }
+
+    #[test]
+    fn templates_run_bot_exec_and_are_known_by_their_mark() {
+        let yonder = Path::new("/tmp/example/bin/yonder");
+        assert_eq!(template_command(yonder, "ops", None, None), "exec '/tmp/example/bin/yonder' bot exec ops");
+        assert_eq!(
+            template_command(yonder, "ops", Some(Path::new("/tmp/it's")), Some("dev.yonder.test")),
+            "exec env YONDER_HOME='/tmp/it'\\''s' YONDER_KEYCHAIN_SERVICE='dev.yonder.test' '/tmp/example/bin/yonder' bot exec ops"
+        );
+        let t = template("ops", "homelab\nops", "exec x");
+        assert_eq!(t, "---\nname: ops\ndescription: homelab ops\ngenerated-by: yonder\ncommand: exec x\n---\n");
+        assert!(ours(&t));
+        assert!(!ours("---\nname: scout\ncommand: x\n---\ngenerated-by: yonder\n"));
+        assert!(!ours("generated-by: yonder\n"));
+    }
+
+    #[test]
+    fn cwds_are_a_persistent_bots_own() {
+        let home = OsString::from("/tmp/example");
+        assert_eq!(cwd(&def("pi"), Some(&home)).unwrap(), Some(PathBuf::from("/tmp/example/bots/ops")));
+        assert!(cwd(&def("pi"), None).is_err());
+        let mut abs = def("pi");
+        abs.cwd = Some("/srv/ops".into());
+        assert_eq!(cwd(&abs, None).unwrap(), Some(PathBuf::from("/srv/ops")));
+        abs.kind = BotKind::Oneoff;
+        assert_eq!(cwd(&abs, None).unwrap(), None);
+        let mut far = def("pi");
+        far.machine = "gpu-box".into();
+        assert!(not_here(&far).unwrap().contains("this computer only"));
+    }
+
+    /// The wrapper, run for real with sh as the login shell: each argument
+    /// arrives as it was, none is read as shell.
+    #[test]
+    fn the_login_shell_gets_each_argument_whole() {
+        let dir = crate::test_dir("exec-login");
+        let out = dir.join("out");
+        let tricky = ["a b", "$HOME", "'q'", "\"d\"", "`x`; echo no", "*"];
+        let mut argv = vec!["/bin/sh".to_string(), "-c".into(), r#"for a in "$@"; do printf '[%s]' "$a"; done > "$0""#.into(), out.display().to_string()];
+        argv.extend(tricky.map(String::from));
+        let wrapped = login_exec(argv);
+        let status = std::process::Command::new(&wrapped[0]).args(&wrapped[1..]).env("SHELL", "/bin/sh").stdin(std::process::Stdio::null()).status().unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "[a b][$HOME]['q'][\"d\"][`x`; echo no][*]");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

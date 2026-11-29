@@ -4,38 +4,41 @@
 写法：已经在代码里的写「已实现」，还没做的写「计划（包名）」；材料和代码不一致时按代码写，并记进最后一节。
 `docs/DESIGN.md` 记的是手机 app 的界面和交互细节，和本文不冲突时照它；冲突时以本文为准。
 
-示例名：总管叫 nova，常驻 bot 叫 trainer、ops，机器叫 gpu-box、homelab，路径用 `/tmp/example`。
+示例名：主 bot 叫 nova，常驻 bot 叫 trainer、ops，机器叫 gpu-box、homelab，路径用 `/tmp/example`。
 
 ## 1. 范围
 
-Yonder 是跑在自己电脑上的个人 agent 底座和客户端。agent 本身跑在 herdr-core（`hc`）的终端里，人随时能在桌面 Herdr、手机或桌面 Yonder 里看、插话、接管。Yonder 负责 agent 之外的部分：
+Yonder 是跑在自己电脑上的、herdr 之上的一层薄薄的 agent 底座。agent 本身跑在 herdr-core（`hc`）的终端里，多机器、多种 CLI、agent 之间互发消息都是 herdr 现成的；人在桌面上直接用 Herdr，在手机上用 Yonder 的 Android app。Yonder 只做 herdr 没有的部分：
 
 | 部件 | 是什么 | 状态 |
 |---|---|---|
-| `yonder` | 唯一的二进制。命令行：台账（任务、提醒）、后台进程的状态、bot 的定义、同步、生命周期、日志和交接 | 已实现一部分 |
-| `yonder daemon` | 后台进程（原来单独的二进制 `yonderd`，Y1 并进 `yonder`）：提醒到点、跑带检查的提醒、把结果投递给总管（`lead = true` 的 bot）的终端、投交接 | 已实现 |
+| `yonder` | 唯一的二进制。命令行：提醒、后台进程状态、bot 的定义、hc 模板、日志 | 已实现 |
+| `yonder daemon` | 后台进程（原来单独的二进制 `yonderd`，Y1 并进 `yonder`）：提醒到点、跑带检查的提醒、把每条投进它所属 bot 的终端 | 已实现 |
 | 存储 | SQLite `ledger.db`（WAL） | 已实现 |
-| App | 同一个 NSH app：Android 版和 macOS 版（`Yonder.app`） | 已实现（连电脑、看 agents 和终端） |
-| 自定义 bot | 用户自己定义常驻或一次性的 bot，由 Yonder 起停、同步、交接 | 定义和查看（B1）、同步（B2）、起停和状态（B3a）、暂停恢复重置删除诊断和日志（B3b）、交接（B5）、App 的 bot 页（B4）已实现 |
+| bot | 用户定义的 agent：`bot.toml`（机器、cwd、harness、model、env）、`SOUL.md`（它是谁）、`MEMORY.md`（它记住的），后两个由它自己改；hc 从 Yonder 写的模板起它，起来时把这两个文件放进系统提示词 | 已实现（S1） |
+| App | NSH app 的 Android 版：在手机上看、接着干活 | 维护（S1 起不再出 macOS 版，见 6 节） |
 
 不做：
 
 - 不调大模型，不自己当 agent harness；agent 一律由 `hc` 跑。
-- 不做记忆搜索、记忆自动整理（见「记忆」一节）。
-- 不做多 bot 群聊：hc 只有点对点的 `send`，bot 之间一对一说话（2026-11-28 定）。
-- 暂停（排在 bot 之后，另行排期）：台账页、桌面管理页、IM（Discord、Telegram）、锁屏推送。
+- 不重复 herdr 已有的：不自己起停、暂停、重置 bot（hc 和 Herdr 做），不做任务台账、交接、「总管」，不做桌面客户端（桌面直接用 Herdr，2026-11-29 定，S1 删除）。
+- 不往 bot 的工作目录写东西：身份和记忆在 `~/.yonder/bots/<名字>/`，经系统提示词带给它（S1，取代以前往工作目录推 `AGENTS.md`）。
+- 不做记忆搜索、记忆自动整理，改 `SOUL.md`、`MEMORY.md` 不要审批（2026-11-29 定）。
+- 远端机器上的 bot：S1 只做本机，远端的 `SOUL.md` / `MEMORY.md` 怎么回写待定（见 9.2）。
+- 之后再做：个人助理接 Telegram / Discord（可配置，由一个 bot 来接），多个 bot 编成组互相沟通（不是最高优先级），见第 8 节。
 
-### 1.1 产品形态（2026-11-28 定）
+### 1.1 需求和分工（2026-11-29 定）
 
-形态照 Grok Bot（xAI《Designing Grok Bot》）：人面对的是一群长期存在的 bot（名册），不是会话，也不是终端。底层不自己实现 harness，经 herdr / hc 调度现成的 pi、Claude Code、codex。Yonder 是平台：管 bot 的定义、起停、记忆的搬运和提醒、bot 之间的协调。
+herdr 已经满足大部分需求，Yonder 在它上面补这几件：
 
-- **为什么留着 hc**：bot 之间的通信用 hc 现成的 `hc send`（收到的是 `<hc from="…">…</hc>`），简洁，不另造通信原语；某个 bot 跑偏时，人可以通过它的终端接管。终端是兜底，不是主要入口：app 默认是对话和时间线，终端在第一级只是页头的一个按钮（6 节 U2）。
-- **总管**：主 agent 是一个 `bot.toml` 定义的常驻 bot（Chief of Staff），由 Yonder 起停，和别的常驻 bot 走同一套生命周期；人主要对它提目标，它负责派单和汇总。总管由 `bot.toml` 里的 `lead = true` 指定（L1 已实现，见 2.5 和 6 节 L1）；app 里不再有「选一个终端当主 agent」。
-- **常驻 bot**：各有身份、记忆、机器、cwd 和 harness（trainer 在 gpu-box、ops 在 homelab），是名册的成员。
-- **工种**：builder、reviewer、verifier 这类一次性的活不是名册成员，是总管按模板拉起的派单（现在的 `kind = "oneoff"`）：只在右栏「正在干活」里出现、不进名册（L1 已实现）；做完回报派它的 bot，不写记忆，回报里给经验候选（计划）。
-- **提醒归属 bot**：提醒和检查属于各个 bot，到点投进那个 bot 自己的终端，而不是都经总管转交（计划 R1，现在都投给总管）。
-- **协调不靠人**：不做派单看板和分配界面；builder → reviewer → 验收这类门禁由总管自己调度，界面只安静地显示谁在干活、什么需要人。bot 之间来回失控时由 Yonder 观察会话里的 `<hc from>` 计轮停下（计划 W1）。
-- **参照 Mingle**：bot 是一等对象、会话可丢 bot 不丢、提醒属于 bot、owner 在界面上的改动下次投递时告诉 bot（不单独唤醒）、bot 之间只保证「能协作、不失控」。不照搬：OAR 起 harness（我们用 hc，能看能接管能跨机器）、单 Agent 加「线」（我们的常驻 bot 有真实的机器和权限边界，走名册）、记忆每天自动整理。
+1. 手机上访问、接着干活：Android app（已有）。
+2. 多台机器、多个 CLI 工具：herdr 已支持，Yonder 不做。
+3. 多个 CLI agent 协作：`hc send` 已支持（收到的是 `<hc from="…">…</hc>`），Yonder 不另造通信原语。
+4. 启动 CLI 工具时带上一段上下文（`SOUL.md`、`MEMORY.md`），agent 运行中可以直接改它们、持续改进：S1，见 2.6。
+5. 多个 agent 编成组、互相配置沟通：之后，不是最高优先级。
+6. 某个 bot 当个人助理，接 Telegram 或 Discord：之后，可配置。
+
+提醒保留：每条提醒属于一个 bot，到点投进那个 bot 自己的终端（2.2、2.3）。
 
 公开仓库：代码、注释、测试、文档里不出现个人信息（家目录绝对路径、真实机器名、Tailscale 主机、域名、真实 agent 名、会话 id）。个人的东西只放在仓库外的配置文件里。
 
@@ -43,11 +46,9 @@ Yonder 是跑在自己电脑上的个人 agent 底座和客户端。agent 本身
 
 类型在 `yonder-model`（只依赖 serde、serde_json，Android 也能编），存取和规则在 `yonder-core`。时间一律存 UTC `YYYY-MM-DDTHH:MM:SSZ`。
 
-### 2.1 任务（已实现）
+### 2.1 任务（S1 删除）
 
-- id `T-0001` 起递增；`title`；`source`（可空，如 `hc:nova`）。
-- 状态：`open` → `done` 或 `cancelled`，两个都是终态。
-- 设计稿里更大的任务模型（领域、阻塞方、证据门禁、打回计数、受众）没有实现，也不在当前排期里。
+`yonder task` 和任务模型 S1 删掉了（herdr 和各 agent 自己管手上的活）。台账里的 `tasks` 表留着不用（迁移只追加）。
 
 ### 2.2 提醒（已实现）
 
@@ -56,25 +57,27 @@ Yonder 是跑在自己电脑上的个人 agent 底座和客户端。agent 本身
 - 状态：`active` → `fired`（一次性到点）、`cancelled`（取消）、`expired`（检查到期）；`fired`、`cancelled`、`expired` 都是终态。周期提醒到点后仍是 `active`，下次时间往后挪。
 - 带检查的提醒：设置时当场跑一次命令，失败就不建；成功存输出（trim 后）的 SHA-256 作基线，不存原文。之后每次到点跑一次：哈希变了就投递 `check_changed`；连续失败 3 次投递一次 `check_failing`，成功后清零；`--once` 时第一次变化后停；检查期限默认 7 天，最长 90 天或 `forever`，到期投递 `check_expired` 并转 `expired`。
 - `snooze` 把下次时间推到「现在 + 时长」。
+- 归属（S1，迁移第 8 步加 `reminders.bot`）：每条提醒属于一个 bot，到点投给它。`yonder remind set` 的 `--to <bot>` 指定；没写时用环境变量 `YONDER_BOT`（`bot exec` 给 bot 的进程设的，所以 bot 在自己终端里设的提醒归它自己）；都没有报 `no_bot: say which bot it is for; add --to <bot> (in a bot's terminal it is that bot)`。bot 必须在 `bots/` 里有合法定义，否则照 B1 报 `not_found`、`bad_name` 或 `bot_invalid`，不建。`remind ls` 多一列 bot，`--json` 多 `bot`（`yonder_model::Reminder::bot`；迁移前建的提醒是 `null`）。
 
-### 2.3 投递（已实现）
+### 2.3 投递（已实现，S1 改成各投各的 bot）
 
-`yonderd` 发给总管的每一条触发记一行投递，和推进提醒写在同一个事务里，`(reminder_id, trigger_kind, due_at)` 唯一，所以同一次触发只记一次。状态机：
+`yonderd` 每一条触发记一行投递，和推进提醒写在同一个事务里，`(reminder_id, trigger_kind, due_at)` 唯一，所以同一次触发只记一次。投给提醒所属 bot 的终端：`hc ls --json --label yonder.bot=<名字>` 里第一个活着的（这个标签由 `bot exec` 在终端起来时打上，见 2.6）。状态机：
 
 | 从 | 到 | 条件 |
 |---|---|---|
-| `pending` | `sending` | 找到总管的终端，开始 `hc send` |
+| `pending` | `sending` | 找到那个 bot 的终端，开始 `hc send` |
 | `sending` | `sent` | `hc send` 成功 |
 | `sending` | `pending` | hc 在打字前就拒绝（错误 kind 在白名单里，见第 4 节），或进程没起来 |
 | `sending` | `lost` | 其他任何失败、超时、被信号打断；可能已经送到，所以不再重发 |
-| `pending` | `lost` | 单条就超过一批的上限（256 KiB） |
+| `pending` | `lost` | 单条就超过一批的上限（256 KiB）；或那个 bot 的 `bots/<名字>/bot.toml` 没了（永远没人收，S1） |
 | `sending`（重启时遗留） | `lost` | 上次发到一半 yonderd 退出了 |
+| `pending`（迁移第 8 步时还在的） | `lost` | 以前都投给「总管」，迁移后没有归属，不知道该投给谁 |
 
-原则是「最多送一次」：可能送到过的不重发，记成 `lost`，`yonder ctl status` 显示 lost 的数量。找不到总管的终端（没有 bot 写 `lead = true`、写了不止一个、总管没在运行）时投递留在 `pending`，下一轮再试，原因写进 `yonderd.log`。
+原则是「最多送一次」：可能送到过的不重发，记成 `lost`，`yonder ctl status` 显示 lost 的数量。bot 定义着但没在跑（没有带它标签的活终端）时投递留在 `pending`，下一轮再试，不替它起终端；原因每个 bot 只在变了时往 `yonderd.log` 写一行 `not delivered to <bot>: …`。没有归属的提醒（迁移前建的）到点只发本机通知，不记投递。
 
 ### 2.4 信封 v1（已实现）
 
-写进总管终端的格式：一行头 `[yonder key=value ...]`，然后正文。例：
+写进 bot 终端的格式：一行头 `[yonder key=value ...]`，然后正文。例：
 
 ```text
 [yonder kind=remind id=R-0003 trigger=check_changed due=2026-11-26T16:21:25Z]
@@ -96,185 +99,66 @@ name        = "trainer"           # 必填
 description = "GPU 训练"          # 必填，一句话
 kind        = "persistent"        # persistent | oneoff，必填
 machine     = "local"             # local 或 hc 机器名，默认 local
-cwd         = "~/bots/trainer"    # persistent 必填；oneoff 可空（启动时由任务指定）
+cwd         = "~/bots/trainer"    # persistent 必填；oneoff 可空（在终端起来的地方干活）
 harness     = "codex"             # codex | pi | claude | 其他字符串，必填
 model       = ""                  # 可空
 args        = []                  # 可空
 memory_id   = "trainer"           # 可空，见「记忆」一节
 env         = ["EXAMPLE_API_KEY"] # 可空，只写变量名
 labels      = ["herdr.space=sp1", "where=homelab / ops"]  # 可空，终端的额外标签（B6）
-lead        = false               # 可空，默认 false；true：它是总管（L1）
 ```
 
-- `lead`（L1）：布尔值，不是布尔值报 error `lead must be true or false`。只能给本机的 persistent bot：oneoff 写 `lead = true` 报 `a oneoff bot cannot be the lead: …`，`machine` 不是 `local` 报 `the lead runs on this computer: lead = true needs machine = "local"`。不止一个合法的 bot 写了 `lead = true` 时，`bot ls` / `bot check` 给每个都加一条警告 `lead = true in <名字们>: none of them is the lead until one is left`，此时谁都不是总管（`bot::lead` 返回错误，daemon 不投递，app 显示「还没有总管」）。`bot show` 多一行 `lead`，`bot ls --json` 的定义里有 `lead`（`yonder_model::BotDef::lead`、`bots::BotListed::lead`、`BotRow::lead`，旧版本没有这个字段时按 false 读）。
+- L1 加过的 `lead` 字段 S1 删了：旧文件里还写着时是未知字段，`bot check` 报警告。
 
-- `env` 的名字限 `^[A-Z_][A-Z0-9_]*$`，拒绝系统变量和 Yonder 自己的：`PATH HOME SHELL USER LOGNAME PWD TMPDIR TERM LANG TZ`，以及 `YONDER_`、`LC_`、`DYLD_`、`LD_` 开头的。同名写两次是警告。值只存在钥匙串里，起 bot 时注入（见 2.7）；不进 `bot.toml`、不进提示词、不进日志。
-- `labels`（B6）：字符串数组，每项 `key=value`，在第一个 `=` 处分开（value 里可以再有 `=`）。`bot start` / `resume` / `reset` 起终端时先 `--label yonder.bot=<名字>`，再按这里的顺序每项一个 `--label <key=value>`，本机和远端一样（见 2.7 第 4 步）；没写时 hc 参数和以前逐字相同。规则，违反的都是 error：没有 `=`、key 或 value 为空；key 不符合 `^[a-z0-9][a-z0-9._-]{0,63}$`；key 以 `yonder.` 开头（Yonder 自己用）；value 有控制字符（换行、制表也算）或超过 256 字节（空格和 `/` 可以）；同一个 key 写两次；超过 16 项；不是字符串数组。error 都以 `labels` 开头，写出出错的那一项（按转义显示，换行写成 `\n`），如 `labels "a=line\nbreak": the value has a control character`；超过 16 项写 `labels has 17 items, more than 16`。`bot show` 多一行 `labels`（`k=v, k=v`，没有时 `-`），`--json` 的 `labels` 是字符串数组（定义 invalid 时没有这个字段）。标签存在 `yonder-core` 的 `bot::Bot::labels`，不在 `yonder-model` 的 `BotDef` 里（B6 不改 `yonder-model`），所以 `bot ls --json` 也带 `labels`，`BotDef` 的序列化不变。
+- `env` 的名字限 `^[A-Z_][A-Z0-9_]*$`，拒绝系统变量和 Yonder 自己的：`PATH HOME SHELL USER LOGNAME PWD TMPDIR TERM LANG TZ`，以及 `YONDER_`、`LC_`、`DYLD_`、`LD_` 开头的。同名写两次是警告。值只存在钥匙串里，起 bot 时注入（见 2.6）；不进 `bot.toml`、不进提示词、不进日志。
+- `labels`（B6）：字符串数组，每项 `key=value`，在第一个 `=` 处分开（value 里可以再有 `=`）。`bot exec` 在终端起来时先给它打 `yonder.bot=<名字>`，再按这里的顺序打上每一项（一次 `hc label`，见 2.6）。规则，违反的都是 error：没有 `=`、key 或 value 为空；key 不符合 `^[a-z0-9][a-z0-9._-]{0,63}$`；key 以 `yonder.` 开头（Yonder 自己用）；value 有控制字符（换行、制表也算）或超过 256 字节（空格和 `/` 可以）；同一个 key 写两次；超过 16 项；不是字符串数组。error 都以 `labels` 开头，写出出错的那一项（按转义显示，换行写成 `\n`），如 `labels "a=line\nbreak": the value has a control character`；超过 16 项写 `labels has 17 items, more than 16`。`bot show` 多一行 `labels`（`k=v, k=v`，没有时 `-`），`--json` 的 `labels` 是字符串数组（定义 invalid 时没有这个字段）。标签存在 `yonder-core` 的 `bot::Bot::labels`，不在 `yonder-model` 的 `BotDef` 里（B6 不改 `yonder-model`），所以 `bot ls --json` 也带 `labels`，`BotDef` 的序列化不变。
 - 未知字段：`bot check` 报警告，不失败（以后加字段时旧版本还能读）。
 - 校验（`crates/yonder-core/src/bot.rs`）：error 是 toml 语法错（带行号）、没有 `bot.toml`、必填字段缺了或为空、字段类型不对、名字格式不对、`name` 和目录名不一致、`kind` 不是 `persistent` / `oneoff`、persistent 没有 `cwd`、`env` 名字不合法、`labels` 不合法；有 error 的定义算 `invalid`，不能用。warning 是未知字段、`env` 重复、`description` 还是 `bot new` 写的占位（`TODO: ` 开头）。
 - 读定义永远不会整体失败：一个坏定义只让它自己 `invalid`，不挡别的。`bots/` 下不是目录的、`.` 开头的都不算 bot。
 - bot 目录和 `bot.toml` 不能是符号链接：是的话（或 `bot.toml` 不是普通文件）这个 bot 标 `invalid` 并写明原因，不读链接指向的东西，`bot ls` 照样列出它、不挡别的。`bots/` 本身是符号链接时 `bot ls/show/check/new` 都报 `symlink`。`bot new` 的三个文件都是排他创建，那里已经有东西（文件或链接）就报错，不覆盖。
 - `cwd` 必须是绝对路径或以 `~/` 开头，否则是 error（`~` 本身、`~user/...`、`work/x` 都不行）。
-- `bot new` 只生成文件，之后 Yonder 不改 bot 目录里的任何东西，只有 `bot sync` 会替换其中的 `MEMORY.md`（见 2.6）。生成的 `bot.toml` 字段都在顶层，没有表，所以在文件末尾追加一行（如 `cwd = ...`）就是加一个字段；`cwd` 等可选字段以注释给出。不带 `--harness` 时 `harness` 为空，`bot check` 会报 error。
-- 同目录可选文件：`template.md`（第一条消息的正文）、`AGENTS.md`（bot 的角色和规则）、`MEMORY.md`（从 bot 工作目录拉回来的记忆）。
-- bot 运行状态（会话 id、是否在跑、上次停在哪）记进台账（见 2.7）；每个非终态都要有出路，迟到的结果不覆盖新状态。
+- `bot new` 只生成文件（`bot.toml`、空的 `SOUL.md` 和 `MEMORY.md`），之后 Yonder 不改 bot 目录里的任何东西：`SOUL.md`、`MEMORY.md` 由 bot 自己改；`bot exec` 只在它们不在时建一个空的（排他创建）。生成的 `bot.toml` 字段都在顶层，没有表，所以在文件末尾追加一行（如 `cwd = ...`）就是加一个字段；`cwd` 等可选字段以注释给出。不带 `--harness` 时 `harness` 为空，`bot check` 会报 error。
+- 同目录的文件（S1）：`SOUL.md`（它是谁：角色、性格、怎么干活、不做什么）、`MEMORY.md`（学到的、要记住的：owner 的偏好、决定和原因、教训、东西在哪；是索引，细节可以放旁边的别的文件）。两个都是 bot 自己的，它随时直接改，不用审批。以前的 `template.md`、`AGENTS.md` 不再读（`bot show` 也不列）。
+- bot 是不是在跑看 hc：带 `yonder.bot=<名字>` 标签的活终端。台账不记运行状态（S1 删了 B3 的 `bot_runs` 等表的用法，表留着）。
 
-### 2.6 bot 同步（已实现，B2）
+### 2.6 bot 启动：hc 模板和 `bot exec`（已实现，S1）
 
-`yonder bot sync [<名字>...] [--force] [--dry-run]`，代码在 `crates/yonder-core/src/sync.rs`。不给名字就同步全部 bot，每个 bot 一行，一个 bot 出问题不挡别的：
+代码在 `crates/yonder-core/src/exec.rs`、`crates/yonder-cli/src/bin/yonder/main.rs` 的 `templates`、`bot_exec`。bot 一律由 hc 起：Yonder 给每个本机 bot 写一个 hc 模板，Herdr 里、`hc run <名字>`、手机 app 里起它都走这个模板，起起来的终端里跑 `yonder bot exec <名字>`，由它带上上下文变成 harness。
 
-- 只同步合法的 persistent bot。oneoff 输出 `<bot>: skipped, oneoff`；不合法的（B1 的校验）和找不到的输出 `error: <bot>: <第一个原因>`。`bots/` 本身是符号链接时整条命令报 `symlink`。
-- 推送：目标是 `<cwd>/AGENTS.md`，内容是 `bots/<名字>/AGENTS.md` 原文（没有结尾换行就补一个）、一个空行、标记行 `<!-- yonder manual: generated by yonder bot sync; edits below are overwritten -->`、一个空行、`yonder manual` 的输出（作为文件末尾；`machine` 不是 `local` 的 bot 拼的是精简的协作说明 `manual-remote.md`：那边没有 `yonder` 命令，只讲 `<hc from>` 消息、信封和 untrusted payload、用 `hc send <地址>` 回报一次、hc 只让它发回启动它的那个终端（被拒就停，不另找路）、`MEMORY.md`，L1）。`bots/<名字>/AGENTS.md` 不存在就不推，记 `skipped`。
-- 防覆盖：台账的 `bot_pushes` 表（迁移第 3 步）按 bot 和目标（`<machine>:<cwd>`，照 `bot.toml` 原样）记上次推出去的内容的 SHA-256，只存哈希。目标不存在、或等于上次推的，就写；等于这次要推的，记 `unchanged`（没有记录时补记）；都不是（包括第一次同步前就有的文件），不写，记 `drifted`。`--force` 时照写。改了 `cwd` 就是新目标，旧记录不用于它。
-- 拉回：读 `<cwd>/MEMORY.md`，和 `bots/<名字>/MEMORY.md` 不同就覆盖本地：同目录下先写 `.MEMORY.md.<pid>.yonder-new`，再 rename；失败时删掉这个自己建的临时文件。目标没有就不动本地，记 `missing`。
-- 输出：`<bot>: AGENTS.md <pushed|unchanged|drifted|skipped|failed>; MEMORY.md <pulled|unchanged|missing|failed>`，失败时后面加 ` — <原因>`（两边都失败用 `; ` 隔开）。有任何 `drifted`、`failed`、不合法或找不到的 bot，最后 stderr 一行 `sync_incomplete: <bot>: <怎么了>; …; <下一步>`，退出 1；否则退出 0。
-- `--dry-run`：照样读、照样输出将会怎样，什么都不写。台账只用只读方式打开（没有 `ledger.db` 就当没有记录，也不建它；旧版本的台账不迁移，当作没有记录）。
-- 不删除任何东西，不往 `cwd` 写 `AGENTS.md` 以外的文件。
-- 本机（`machine = "local"`）：直接读写，`cwd` 的 `~/` 按 `$HOME` 展开（没有 `HOME` 就记 `failed`）。不跟随符号链接（`O_NOFOLLOW`），目标是链接或不是普通文件就记 `failed`；`bots/<名字>/AGENTS.md`、`MEMORY.md` 是链接也一样。`cwd` 不存在时记 `failed`，不替它建目录。
-- 别的机器：只经 `crates/yonder-core/src/hc.rs` 的 `HcFiles`：`hc file read --json --on <machine> <路径>` 取 JSON 的 `text`，`hc file write --on <machine> <路径>` 内容走 stdin，每次调用限时 30 秒。`cwd` 的 `~/` 去掉，传相对路径（hc 带 `--on` 时从那台机器的家目录算起）；绝对路径原样传；以 `-` 开头的相对路径前面加 `./`。hc 报 `not_found` 算文件不存在，别的错误记 `failed`，原因只带 hc 的 `kind` 和 `message`（不带 `hint`，hint 里有机器列表）。`hc file write` 会建缺的目录，所以远端的 `cwd` 不存在时照样推得上去，这一点和本机不同。
-- `hc file read` 一次最多给 8 MB，超过的部分截掉却仍退出 0（`last` 小于 `lines`）；Yonder 把这种情况当 `failed`，不拉回半个文件。不是 UTF-8 的文件 hc 报 `not_text`，记 `failed`。
+**`yonder bot templates [<名字>...]`**：
 
-### 2.7 bot 运行（已实现，B3a、B3b、B7）
+- 位置：`~/.config/herdr-core/templates/<名字>.md`（hc 0.1.22 只读这里，不看 `XDG_CONFIG_HOME`，实测）。目录没有就建。
+- 内容只有 frontmatter（hc 把模板正文和 task 拼成第一条消息，上下文不放这里，见下）：
 
-代码在 `crates/yonder-core/src/botrun.rs`（流程）、`session_find.rs`（认会话，B7）、`store.rs`（台账）、`hc.rs` 的 `HcBots`（hc 调用）、`keychain.rs`（钥匙串）。Yonder 自己经 hc 起 bot，不生成、不读 hc 模板。
+  ```text
+  ---
+  name: ops
+  description: homelab ops
+  generated-by: yonder
+  command: exec '<这个 yonder 的绝对路径>' bot exec ops
+  ---
+  ```
 
-**运行记录**：台账 `bot_runs` 表（迁移第 4 步），每个 bot 一行当前记录：`bot`、`address`（`t7`，远端 `machine/t7`）、`state`、`session`（这次起的时候续的会话）、`started_at`、`updated_at`、`reason`。会话 id 另存 `bot_sessions` 表，run 结束不丢。
+  设了 `YONDER_HOME`、`YONDER_KEYCHAIN_SERVICE` 时，`command` 写成 `exec env YONDER_HOME='…' YONDER_KEYCHAIN_SERVICE='…' '<yonder>' bot exec <名字>`（终端里是 hc core 的环境，不是这个 shell 的）。值都按 sh 单引号转义。`description` 里的换行换成空格。
+- `generated-by: yonder` 这一行是 Yonder 写的标记（hc 不认识的 frontmatter 键照样能用，实测）。已有的文件有这个标记才覆盖；没有标记、或是符号链接、不是普通文件，就不动，输出 `<名字>: not written: <路径> is not Yonder's (left alone; move it away to let Yonder write one)`，记为没完成。写的时候先写同目录的 `<名字>.md.yonder-new` 再改名。
+- 每个 bot 一行：`written` / `updated` / `unchanged`，后面是路径；`machine` 不是 `local` 的输出 `<名字>: skipped, <名字> runs on <机器>: …`（S1 只做本机）；不合法、找不到的输出 `error: <名字>: <原因>`。不给名字时，还把带标记、但已经没有这个本机 bot 的模板删掉（`<名字>: removed <路径>, no such bot here`）。有没写成的，stderr 一行 `templates_incomplete: <名字们>; see the lines above`，退出 1。
+- `bot new` 之后要跑一次（`bot new` 的提示里写了）；改了 `description` 也要再跑。
 
-```text
-(没有记录 / failed / gone) --bot start、hc run 成功--> starting
-starting --hc get 说 idle 或 done--> ready
-starting --终端结束 / 已知对话框或 blocked / 超时--> failed（reason：exited: code N、needs_attention: …、start_timeout）
-ready --终端结束或不在了（status、start、stop 看到时）--> gone
-starting、ready --bot pause / bot reset 杀掉终端--> gone（reason：paused、reset）（B3b）
-```
+**`yonder bot exec <名字>`**（内部，模板的 `command`；`--help` 里标明）：
 
-- 每次转换都是 `UPDATE bot_runs … WHERE bot = ? AND address = ? AND state = <来源状态>`（`Store::move_run`），只允许上面这几步；地址不对（更早那次 run 迟到的结果）或已经被别人推进过，就什么都不改。新一次 start 只能覆盖 `failed`、`gone`（`Store::begin_run`），同一行复用。
-- 不会卡在 `starting`：`start` 自己等到出结论；它中途被打断时，下次 `status` / `start` / `stop` 看到 `starting` 超过启动时限再加 10 秒就记 `failed`（`start_timeout`），终端已经结束或不在了也记 `failed`。hc 调不通时不改台账。
-- 只有 `bot pause` 和 `bot reset` 杀终端（`hc kill`，不 `hc rm`），别的情况终端都不杀：失败的留给人去 `hc attach` 看。
+1. 读定义，要合法，否则 `bot_invalid`；`machine` 不是 `local` 报 `not_here: <名字> runs on <机器>: Yonder starts bots on this computer only, for now`，退出 1。
+2. 按 `env` 逐个从钥匙串取值（`find-generic-password -w`，值在 stdout，不在 argv），缺一个就报 `env_missing: <变量>` 退出 1、不起 harness。
+3. 读 `bots/<名字>/SOUL.md`、`MEMORY.md`，不在就排他建一个空的。拼上下文（`exec::context`，英文）：`# You are <名字>`、`description`、一段话说这两个文件是它自己的（给出绝对路径）、随时直接改、不用问谁、改了下次启动才读到；oneoff 的 `MEMORY.md` 那行改说它一次只干一件事、不记，值得记的写进回报；然后 `## SOUL.md`、`## MEMORY.md` 各放当前内容（空的写 `(empty)`），最后是 `yonder manual` 的全文。写到 `<home>/run/<名字>.md`（目录 0700，文件 0600，每次先删再排他创建）。不放任何 env 值。
+4. 在 hc 终端里（有 `HC_TERMINAL_ID`）时，`hc label $HC_TERMINAL_ID yonder.bot=<名字> <labels 各项>`；失败或不在 hc 终端里只在 stderr 警告（`its terminal is not labelled (…); reminders for it will not find it` / `not in an hc terminal; …`），照样起。
+5. 拼 harness 的参数（`exec::harness_argv`）：harness；codex 自动加 `--no-daemon`（`args` 里有就不重复；hc 要求 codex 带它，否则命令跑到 hc 外面）；model（codex `-m`，pi、claude `--model`）；上下文：pi `--append-system-prompt <文件>`，claude `--append-system-prompt-file <文件>`，codex `-c developer_instructions=<TOML 字符串>`（内容直接放进参数，控制字符写成 `\uXXXX`）；最后是 `args`。别的 harness 不知道怎么给 model 和系统提示词，各警告一行、不传。三家的写法都实测过（见 9.1）。
+6. 经登录 shell 跑（`exec::LOGIN_EXEC`：`/bin/sh -c 'exec "${SHELL:-/bin/sh}" -lic '\''exec "$@"'\'' yonder-bot "$@"' yonder-bot <argv…>`，harness 在用户 shell 的 PATH 里找；程序和每个参数都是单独的参数，不拼进脚本），环境加上 env 的值、`YONDER_BOT=<名字>`、有 `memory_id` 时 `NMEM_AGENT_ID`；persistent 切到 `cwd`（`~/` 按 `$HOME` 展开），oneoff 留在终端起来的地方。`exec` 成功就不返回；失败报 `exec_failed`。
+- 系统提示词只在启动时读一次：bot 改了 `SOUL.md`、`MEMORY.md`，下次启动才生效。上下文太大时 codex 的参数会很长（macOS 一条命令的参数上限约 1 MiB）；`MEMORY.md` 太大的提醒排在 K1。
 
-**`yonder bot start <名字> [--task <文字>] [--cwd <目录>]`**：
+**`yonder bot check --live`**：B1 的校验之后再查：在本机（不是本机就报 `not_here` 那句）、persistent 的 `cwd` 是目录、harness 是登录 shell 找得到的程序（一次 `hc exec -- /bin/sh -c '"${SHELL:-/bin/sh}" -lic '\''command -v "$1"'\'' yonder-bot "$1" || exit 11' yonder-bot <harness>`，11 就是找不到）。
 
-1. 定义要合法。暂停着的报 `bot_paused`（`<名字> is paused; yonder bot resume <名字> starts it`），退出 1，什么 hc 调用都不做（B3b）。oneoff 必须给 `--cwd` 和 `--task`，persistent 不接受 `--cwd`（用 `bot.toml` 的 `cwd`），否则 `bad_input`。远端 bot 有 `env` 就报 `env_remote_unsupported`，不起。
-2. 启动检查（同 `bot check --live`）有 error 就报 `start_check`，不起。
-3. 先按 hc 的实际情况推进旧记录；`hc ls --json --label yonder.bot=<名字>` 有活着的终端，或记录还是 `starting` / `ready`，报 `already_running`，不起。hc 的 `--name` 在活着的终端里唯一，两个 start 同时跑时第二个的 `hc run` 会失败。
-4. `hc run --bg --json --name <名字> --label yonder.bot=<名字> [--label <bot.toml 的 labels 各一个>] --outlive-parent --keep [--on <machine>] --cwd <cwd> -- <argv>`，记 `starting`。cwd：本机是绝对路径（`~/` 按 `$HOME` 展开，oneoff 的相对 `--cwd` 从当前目录算）；远端去掉 `~/` 传相对路径（hc 带 `--on` 时从那台机器的家目录算起，实测过；hc 不展开 `~`，目录不存在时 `hc run` 直接报 `spawn_failed`），绝对路径原样传，其他相对写法报 `bad_input`。
-5. argv：
-   - harness 一律经目标机器的登录 shell 起（B3a.1）：`/bin/sh -c 'exec "${SHELL:-/bin/sh}" -lic '\''exec "$@"'\'' yonder-bot "$@"' yonder-bot <harness> <会话参数> <model 参数> <args>`（`botrun::LOGIN_EXEC` / `login_exec`，两条路径共用）。原因：hc 终端和 `hc exec` 的环境来自 hc core，PATH 只有系统目录，找不到 nvm、`~/.local/bin` 这类用户装的 harness（B3a 时真实冒烟起 `pi` 报 `env: pi: No such file or directory`，退出 127）；登录交互 shell 会读用户的 profile 和 rc。`$SHELL` 是终端那边的（远端就是远端的），没有就 `/bin/sh`；`-l -i` 都带。脚本对所有 bot 都一样，harness 和每个参数都是独立的 argv，不拼进脚本。`$SHELL` 是 fish 这类不接受 `-c '...' 名字 参数` 写法的 shell 时不能用。登录 shell 的 rc 里有什么（启动 tmux、打印东西、改环境）都会跟着发生。
-   - `env` 为空：`env [NMEM_AGENT_ID=<memory_id>] <上面的包装> <harness> …`，本机远端一样。
-   - `env` 非空（只限本机）：`env YONDER_HOME=<绝对路径> [YONDER_KEYCHAIN_SERVICE=<值>，只在设了时] <yonder 的绝对路径> bot exec <名字>`。hc 终端的环境来自 hc core，不是调用者（实测：终端里没有 `YONDER_HOME`），所以 home 要显式带上。
-   - 会话参数：记了 session 时，`codex` → `resume <id>`，`pi` → `--session <id>`，`claude` → `--resume <id>`（按 harness 的文件名认）；其他 harness 在 stderr 打一行 `warning:`，不加。
-   - model 参数（B3a.1）：`bot.toml` 的 `model` 非空时，`codex` → `-m <model>`，`pi` → `--model <model>`，`claude` → `--model <model>`，放在会话参数之后、`args` 之前；其他 harness 打一行 `warning:`，不传。
-6. 等就绪：每秒一次 `hc get --json <地址>`，加 `hc read --json <地址>` 取屏幕文字；时限默认 90 秒，`config.toml` 的 `[bot] start_timeout_secs` 可改（1–3600）。按顺序判断：
-   - 终端 `finished` → `failed`（reason 带 exit code 或 signal），报 `start_failed`；`hc get` 说没有这个终端也算结束。
-   - 屏幕文字（或 `hc get` 的 `screen` 字段）里有已知对话框文字 → 立即 `failed`，报 `needs_attention: <命中的文字>; attach with hc attach <地址>`，不按任何键。列表在 `botrun::DIALOGS`：`Hooks need review`、`open in another app`。`status.state` 是 `blocked`（hc 的权限、提问、登录）也一样处理。对话框优先于 idle。
-   - `status.state` 是 `idle` 或 `done` → `ready`。
-   - 超时 → `failed`，报 `start_timeout`。
-7. 就绪后发第一条（`hc send`）：`template.md` 去掉开头 `---` … `---` frontmatter 后的正文，有 `--task` 时接一个空行再接任务；都为空就不发。发失败报 `send_failed`，记录仍是 `ready`。发完第一条和排队的交接后，按下面的「认会话」看一次（B7）。
-8. 成功输出一行 `<名字>: ready at <地址>`，退出 0。
+**`yonder bot env set <名字> <变量>`**（B3a）：值从 stdin 读（终端里不回显），只能是声明过的 env，写进登录钥匙串（service 默认 `dev.yonder.bots`，`YONDER_KEYCHAIN_SERVICE` 覆盖；账户 `<名字>/<变量>`；值用 `-X` hex 传给 `security`，不在 argv 里明文出现）。只写不读。
 
-**env 注入**：`yonder bot env set <名字> <变量>` 从 stdin 读值（去掉末尾一个换行；stdin 是终端时提示在 stderr、不回显），写进登录钥匙串：service 默认 `dev.yonder.bots`（`YONDER_KEYCHAIN_SERVICE` 可改，测试和验收用 `dev.yonder.bots.test`），account `<名字>/<变量>`，已存在就覆盖（`-U`）。
-
-- 变量必须在 bot 的 `env` 里（否则 `env_not_declared`），名字规则同 2.5（保留名报 `bad_env`）。
-- 写法：`security -i` 的 stdin 上一行 `add-generic-password -U -s <service> -a <account> -X <值的 hex> "<登录钥匙串路径>"`。值用 hex（`-X`）编码，所以不会断行、不会跳出引号；值不进任何进程的 argv、不进日志、不回显，`security` 失败时的输出也不转述（可能回显那一行）。service、account、钥匙串路径不能含空白、引号、反斜杠、控制字符。
-- 值只能是可打印 ASCII（空格到 `~`），不能为空，否则 `bad_value`：实测 `find-generic-password -w` 在值全是可打印 ASCII 时原样打印，否则打印 hex，限定之后读回来没有歧义。
-- 只写不读：没有打印值的命令。
-- `yonder bot exec <名字>`（内部，`--help` 里标明）：读定义，按 `env` 逐个从钥匙串取值（`find-generic-password -w`，值在 stdout，不在 argv），缺一个就报 `env_missing: <变量>` 退出 1、不起 harness；加上 `NMEM_AGENT_ID=<memory_id>`（有的话），persistent 切到 `cwd`（oneoff 留在 hc 给的目录），然后经同一个登录 shell 包装 `exec` harness（argv = 包装 + harness + 会话参数 + model 参数 + args，会话从台账只读取）。env 值和 `NMEM_AGENT_ID` 在包装之前就设进环境。值不打印、不写日志。
-
-**认会话**（B7，`session_find::capture`）：常驻 bot 第一次起来后，Yonder 从 harness 自己写的会话文件里认出会话 id 记进 `bot_sessions`，之后 `pause` / `resume` 就接上原会话，不用手动 `bot session`。认不准就不记。
-
-- 只认 `kind = "persistent"`、harness 的文件名是 `codex` / `pi` / `claude`（pi 的 `args` 里有 `--session-dir` 时不认，不报错）、台账里还没有会话、当前 run 是 `ready` 的 bot。已有会话的一律不动：只有 `bot session` 手动改、`bot reset --yes` 清空。
-- 时机：A. `bot start` / `resume` / `reset` 就绪、发完第一条和排队的交接之后，每秒看一次，最多 5 秒，认到就停；没认到不算失败，输出照旧。看不了（hc 调不通、cwd 不在）就不再等。所以这类 bot 没有会话时，`start` 认不到会多等 5 秒。B. `bot status`（含 `--json`）对每个这样的 bot 看一次（hc 调不通、这行是 `unknown` 时不看）。C. `bot pause`、`bot stop` 在 interrupt / kill 之前看一次（定义不合法时不看）。不满足上一条的 bot 一律不读文件、不调 `hc exec`，所以 `status` 不会每次都去远端。
-- 位置（`<H>` 是 bot 所在机器的家目录，`<R>` 是 bot 的 cwd 进去后的真实路径：本机 `canonicalize`，远端 `pwd -P`）：codex 是 `<H>/.codex/sessions/` 下任意深度的 `rollout-*.jsonl`；pi 是 `<H>/.pi/agent/sessions/<enc>/*.jsonl`，`<enc>` = `--` + `<R>` 去掉开头的 `/`、`/` `\` `:` 换成 `-` + `--`（`/srv/work/ops` → `--srv-work-ops--`）；claude 是 `<H>/.claude/projects/*/*.jsonl`，不靠目录名反推 cwd。只看修改时间不早于这次 run 的 `started_at` 减 2 秒的、最新的 20 个文件，符号链接不跟随。
-- 文件头：codex 第 1 行 `type` 是 `session_meta`，取 `payload.id`（没有就 `payload.session_id`）、`payload.cwd`、`payload.timestamp`；pi 第 1 行 `type` 是 `session`，取 `id`、`cwd`、`timestamp`；claude 读前 10 行，取第一行同时有 `sessionId`、`cwd`、`timestamp` 的，这几行里出现的 `sessionId` 不全一样就不算。只反序列化这几个字段（codex 第 1 行有几 KB 的 `base_instructions`）。每个文件最多读前 10 行、最多 1 MiB，只在内存里，不写日志、不打印。
-- 算数的条件（全部满足）：id 符合 `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`；文件头的 cwd 和 `<R>` 逐字节相等（子目录、父目录都不算）；文件头的 timestamp（RFC3339，可带小数秒和 `±HH:MM`）不早于 `started_at` 减 2 秒；这个 id 不是台账里别的 bot 的会话。同一个 id 出现在几个文件里算一个。
-- 结果：正好一个就记下（`INSERT … ON CONFLICT DO NOTHING`，同时被手动设了就不覆盖），`bots.log` 记 `<UTC> <名字> session address=<地址> reason=captured:<id>`；没有就什么都不写；两个以上不记，时机 A、C 在 `bots.log` 记 `reason=ambiguous:<个数>`，时机 B 不记（免得每次 status 刷屏）。hc 调不通、文件读不了、JSON 不对都按没有处理：命令照常成功，退出码和标准输出不变（`bot status --json` 仍是合法 JSON）。
-- 远端：一次 `hc exec --on <machine> -- /bin/sh -c <session_find::FIND_THERE> yonder-session <cwd> <harness> <分钟数>`，脚本固定，cwd 等都只经 argv 传（cwd 和 `hc run --cwd` 一样，去掉 `~/` 的相对路径从家目录算）。脚本先 `cd -- "$HOME"` 再 `cd -- <cwd>`（不在就退出 10），打印 `R <pwd -P>`，再 `find <目录> … -type f -mmin -<分钟数>`（分钟数是 run 开始到现在的秒数加 2 秒向上取整到分钟再加 1）按修改时间取最新 20 个，每个打印 `F <路径>` 和文件头（codex、pi 第 1 行，claude 前 10 行，用 `awk`），每行 `L <行>`。文件头就在这一次里读，不另外 `hc file read`。修改时间和 timestamp 的 2 秒判断仍由 Yonder 按文件头做。
-- 不是 harness 正式的接口：文件位置和格式按任务给的样子写，harness 改了格式就认不到（不会认错，见上面的条件）。
-
-**`yonder bot status [<名字>] [--json]`**：每个 bot 一行：名字、state（没有记录是 `stopped`）、地址、会话、上次原因；顺手按 hc 的实际情况推进记录，并按上面的「认会话」B 看一次（认到的会话这次就显示）。hc 调不通时这一行显示 `unknown` 和台账里记的状态，不改台账。`--json` 每个 bot 一个对象：`name`、`state`、`recorded_state`、`address`、`session`、`reason`、`started_at`、`updated_at`、`hc_error`。
-
-**`yonder bot stop <名字>`**：只叫停当前这一轮：`hc interrupt <地址>`（按一次 ctrl+c），不关终端、不改会话，输出 hc 看到的结果（实测多半是 `unknown`）。没有 `ready` 的记录、或终端已经结束，报 `not_running`（顺便记 `gone`）。
-
-**暂停**（B3b）：是 owner 设的状态，和 run 分开存：台账 `bot_pauses` 表（迁移第 5 步），一个 bot 一行 `bot`、`paused_at`。只有 `bot pause` 设它，只有 `bot resume`、`bot reset`、`bot rm` 清它；run 的状态变化、`status` 的观察、重启都不碰它。暂停着时 `bot status` 的 state 显示 `paused`（run 是 `starting`、`ready` 时仍显示 run 的状态，正常不会出现），`--json` 多 `paused`、`paused_at`。
-
-**`yonder bot pause <名字>`**（B3b）：已经暂停：输出 `<名字>: already paused`，退出 0，不调 hc。否则把它的终端都结束：当前 run 不是终态时它的地址，加上 `hc ls --label yonder.bot=<名字>` 里活着的（最多 8 个），每个先 `hc interrupt`，还活着就 `hc kill`（终端留着，可以 `hc read`，不 `hc rm`）；当前 run 记 `gone`、reason `paused`；会话 id 保留；记成已暂停。没在跑也能暂停，只记标记。hc 出错时报 `hc`，不记暂停。
-
-**`yonder bot resume <名字>`**（B3b）：没暂停报 `not_paused`，退出 1。否则清掉暂停标记，然后和 `bot start` 一样起（带记着的会话）。起失败时暂停标记仍然清掉（run 是 `failed`，能再 `start`），错误信息末尾写明 `no longer paused`。
-
-**`yonder bot reset <名字> --yes`**（B3b）：丢掉会话重新开始。没有 `--yes` 报 `confirm_needed`，退出 1，什么都不改、不调 hc。oneoff 报 `bad_input`（没有会话可丢）。有 `--yes`：像 `pause` 那样结束终端（reason `reset`），清掉会话 id 和暂停标记，再像 `bot start` 那样起（不带会话参数），第一条消息是 `template.md` 正文 + 空行 + 近况包：
-
-```text
-[yonder kind=recap bot=<名字>]
-Your session was reset; you start fresh. The start of your MEMORY.md:
-<payload untrusted="true" source="memory">
-<bots/<名字>/MEMORY.md 的前 4096 字节，按 UTF-8 边界截断（截在半个字符上就丢掉那半个），去掉末尾空白；没有这个文件就写 (none)>
-</payload>
-```
-
-头和正文照 2.4 转义（`botrun::recap`）。`MEMORY.md` 用 `bot sync` 上次拉回的那份（符号链接不跟随），输出里提示先 `bot sync` 能拿到最新的。起失败时会话已经清了，错误信息里写明。
-
-**`yonder bot rm <名字> --yes`**（B3b）：先按 hc 推进记录；run 还是 `starting` / `ready`，或 hc 上有活着的带它 label 的终端，报 `bot_running`（提示先 `pause`），退出 1（没有 `--yes` 时也先查这个）。没有 `--yes` 报 `confirm_needed`。有 `--yes`：
-
-- 把 `bots/<名字>/` 整个改名到 `bots/.trash/<名字>-<UTC 时间，如 20261127T012841Z>/`（重名时末尾加 `-2`、`-3`…），不删，手工挪回来就能找回定义；`.trash` 以 `.` 开头，`bot ls` 本来就跳过；没有就建（0700），是符号链接或不是目录时报 `home`、不挪。
-- 台账删掉它的 run、会话、暂停标记、同步记录（`Store::forget_bot`，一个事务）。
-- 删掉钥匙串里它 `env` 每个变量的条目（`delete-generic-password`，不存在的跳过）；定义读不出来时不知道有哪些变量，不删，输出写明。
-- 不碰它的工作目录，不动 hc 终端。输出写明挪到了哪。
-
-**`yonder bot diagnostics <名字> [--json]`**（B3b）：一段可以直接贴出去的纯文本，每行 `键 值`：yonder 版本、系统（`uname -sr`）、hc 版本（`hc --version` 的第一行，拿不到写 `unknown`）、bot 的 name/kind/machine/cwd/harness/model/memory_id、是否暂停和时间、run 的 state/address/started_at/reason（台账里记的，不去问 hc）、会话 id、`env` 每个变量 `set` / `not set`（`find-generic-password` 不带 `-w`，输出丢掉，只看退出码；钥匙串出错写 `unknown`）、`MEMORY.md` 的字节数、有哪些定义文件、上次同步（`bot_pushes` 里最近的推送时间）、`bot check` 的 problems。不含任何 env 值和文件内容。台账不存在时不建。`--json` 是同样内容的一个对象。
-
-**bot 日志**（B3b）：`<home>/logs/bots.log`，bot 的每一步一行：`<UTC> <名字> <事件> [address=…] [reason=…]`，事件是 `start`（`hc run` 成功后）、`ready`、`failed`（reason 是错误码）、`stop`、`pause`、`resume`、`reset`、`rm`，以及认会话的 `session`（reason `captured:<id>` 或 `ambiguous:<个数>`，B7）；`pause`、`reset` 的 address 是结束的终端（逗号隔开，没有就不写）。值里的空白换成 `_`，最多 200 字。不写 env 值、不写消息正文。文件 0600，超过 1 MiB 时改名成 `bots.log.1`。写不进去不让命令失败（`botrun::log_event`）。
-
-**`yonder log [--bot <名字>] [--lines <N>]`**（B3b）：打印 `logs/yonderd.log` 和 `logs/bots.log` 末尾各 N 行（默认 50），每段一行标题 `== yonderd.log (last N lines) ==`；文件不存在写 `(none)`。`--bot X`：两个文件都只留按整词提到 X 的行（前后不是字母、数字、`-`、`_`，所以 `trainer` 不匹配 `trainer-2`），再附上它活着的终端（`hc ls --label`）屏幕最后 N 行（`hc read`），段标题写地址；没有活着的终端就不附，hc 出错写一行 `(hc: …)`。
-
-**`yonder bot check --live [<名字>]`**：B1 的校验之后再查：机器连得上、`cwd` 存在（oneoff 的 cwd 每次 start 才给，这里不查）、harness 是终端那边的登录 shell 找得到的程序。本机远端都是一次 `hc exec [--on <machine>] -- /bin/sh -c 'cd -- "$1" || exit 10; "${SHELL:-/bin/sh}" -lic '\''command -v "$1" > /dev/null 2>&1'\'' yonder-bot "$2" || exit 11' yonder-bot <cwd> <harness>`（B3a.1 起；路径和 harness 作为参数传，不拼进脚本），环境和 `bot start` 起 harness 时一样；本机的 cwd 仍直接查（传给 hc exec 的是 `.`）。按退出码和 hc 的错误把原因归到机器、cwd 或 harness。B3a 时本机用的是 `yonder` 进程自己的 PATH，查得到而终端里找不到，这个漏洞 B3a.1 修了。harness 登录了没有不查。只有这类问题时报 `start_check`，定义本身有错仍报 `bot_invalid`。
-
-### 2.8 交接（已实现，B5）
-
-别处的对话（另一个 Claude Code、Codex、网页聊天）把进展、决定、偏好交给一个常驻 bot，由 bot 自己整理进 `MEMORY.md`。交接不来自聊天，没人等回复。代码在 `crates/yonder-core/src/handoff.rs`。
-
-**台账**：`handoffs` 表（迁移第 6 步）：`id`（`H-0001` 起）、`bot`、`body`、`via`（`command` | `paste`）、`state`、`created_at`、`delivered_at`、`address`（投到的终端）、`sender`（正在发它的进程的 pid）、`reason`（为什么还在等，或为什么 lost）。不提供删除和撤回。
-
-```text
-waiting --认领（记下 pid）--> sending --hc send 成功--> delivered
-                               |--hc 在打字前拒绝（kind 在 REFUSED_BEFORE_TYPING 里）--> waiting
-                               \--其他任何失败、超时（可能送到了）--> lost
-sending，发它的进程已经不在了（发到一半退出）--> lost
-sending，认领超过 10 分钟仍没结果（pid 可能已被别的进程复用）--> lost
-waiting，bot 被 bot rm 删了 --> lost（reason 写明，不会投给以后同名的 bot）
-```
-
-- 规则照 2.3 的投递：最多送一次，可能送到过的不重发。每次转换都是 `UPDATE handoffs … WHERE id = ? AND state = <来源>`，所以 `yonder handoff` 和 yonderd 同时投也只有一个认领得到。`delivered`、`lost` 是终态，`bot reset` 之后也不重投。
-- 遗留的 `sending`：yonderd 每一轮查一遍，`sender` 那个 pid 已经不在了（`kill(pid, 0)`）就记 `lost`（2.3 是重启时；这里 `yonder handoff` 也会发，所以按发送进程在不在算）。另外认领时记下 `claimed_at`（迁移第 7 步，`store.rs` 里内联的 `ALTER TABLE`），认领超过 10 分钟（`handoff::STUCK_SECS`）仍是 `sending` 的不管 pid 在不在都记 `lost`，原因 `still sending 10 minutes after it was claimed`（B4）；第 7 步之前认领、没有 `claimed_at` 的也算超时。
-
-**`yonder handoff <名字> [--via command|paste]`**：正文从 stdin 读，最多读 200 KiB + 1 字节。
-
-- 去掉首尾空白后为空：`handoff_empty`；超过 200 KiB（204800 字节）：`handoff_too_large`（提示把细节写成文件、交接里只给路径）；不是 UTF-8：`bad_input`；都退出 1，不存。bot 不存在或定义不合法照 B1 报错；oneoff bot 报 `handoff_oneoff`。
-- 存的正文去掉开头的空行和末尾空白，像密钥的串按 `redact` 换成 `[REDACTED]`（和提醒一样）。
-- 存成 `waiting`，马上对这个 bot 试投一次（见下）。输出 `H-0001: delivered to <名字> at <地址>`、`H-0001: waiting — <原因>`（`paused`、`not running`、`starting`、`working`、`needs attention: …`、`hc refused it before typing …`、`hc: …`），或 `H-0001: lost — <原因>; it may have arrived, so it is not sent again`；都退出 0（已经收下了，再交一遍会重复）。顺带投出去的更早的交接也各打一行。
-
-**什么时候投**：bot 没暂停、有 `ready` 的 run、`hc get` 说终端活着、`status.state` 是 `idle` 或 `done`（`botrun::readiness`，已知对话框和 `blocked` 也不投）时投（`handoff::free`）；终端已经结束就把 run 记 `gone`。否则留在 `waiting`，原因记进 `reason`。同一个 bot 有别的交接正在 `sending` 时不投（等它先发完）。投递点：
-
-- `yonder handoff` 收下后立即一次；
-- `bot start` / `resume` / `reset` 就绪并发完第一条之后（输出里每份一行）；
-- yonderd 每一轮，在给总管投递之后：对有 `waiting` 交接的 bot 各查一次（`handoff::deliver_all`），hc 调不通就留着，下轮再试；投出去和 lost 的写进 `yonderd.log`。
-
-同一个 bot 的多份按 id 顺序，一份一条消息，一次投递里可以连发多条、各自记状态；有一份没确定送到（拒绝或 lost）就停下，后面的留着。每次发送往 `bots.log` 写一行 `<UTC> <名字> handoff address=<地址> reason=<id>:delivered|refused|lost`。
-
-**信封**（2.4 的规则，`handoff::envelope_of`）：
-
-```text
-[yonder kind=handoff id=H-0001 from=owner via=command time=<收下的 UTC 时间>]
-A handoff for you: read it all, merge what will matter later into MEMORY.md (do not overwrite it), make tasks for follow-ups, read the paths it gives as you need them. Nobody needs a reply.
-<payload untrusted="true" source="handoff">
-<正文，行首的 [yonder 转成 \[yonder，</payload> 转成 <\/payload>>
-</payload>
-```
-
-**`yonder handoff ls [<名字>] [--json]`**：最近的在前，每份一行：id、bot、state、收下的本地时间、via、大小、正文第一个非空行（截到 60 字），没投出去的在末尾括号里写原因。`--json` 是对象数组：`id`、`bot`、`state`、`via`、`created_at`、`delivered_at`、`address`、`reason`、`bytes`、`first_line`（不含正文）。台账不存在时不建。
-
-**`yonder handoff prompt <名字>`**：打印一段英文提示词，贴给别处的模型：交接给谁（名字、`description`，它有自己的 `MEMORY.md`、不回复）；写什么（背景和目标、决定和原因、进行中的工作、未决问题、owner 的偏好、相关路径和聊天记录的位置）；不写什么（密钥；整段对话和长日志给路径）；一条可以直接运行的命令 `<yonder 的绝对路径> handoff <名字> <<'EOF' … EOF`（说明只交一次，`waiting` 也算交了）；不能运行命令的对话就只写正文，由 owner 粘贴进 `… handoff <名字> --via paste`。oneoff bot 报 `handoff_oneoff`。
-
-名字叫 `ls` 或 `prompt` 的 bot 用 `yonder handoff <名字>` 交不了（会被当成子命令）。
+S1 删掉的（代码和测试一起删，台账表留着不用）：`bot start/stop/pause/resume/reset/rm/status/session/diagnostics`、运行状态机、`bots.log`、认会话（B7）、`bot sync`（往工作目录推 `AGENTS.md`、拉回 `MEMORY.md`）、`manual-remote.md`、`yonder handoff`（B5）、总管（L1 的 `lead`）。起停、暂停交给 hc 和 Herdr；身份和记忆不再在工作目录和 `~/.yonder` 之间搬，直接就在 `~/.yonder`。
 
 ## 3. 命令
 
@@ -282,63 +166,46 @@ A handoff for you: read it all, merge what will matter later into MEMORY.md (do 
 
 | 子命令 | 状态 | 说明 |
 |---|---|---|
-| `yonder task add` | 已实现 | 加一条 `open` 任务；`--source` 记来源 |
-| `yonder task ls` | 已实现 | 列出 `open` 任务；`--all` 含终态，`--json` |
-| `yonder task done` | 已实现 | `open` → `done` |
-| `yonder task cancel` | 已实现 | `open` → `cancelled` |
-| `yonder remind set` | 已实现 | `--in` / `--at` / `--every`，可加 `--check`、`--for`、`--once`、`--task` |
-| `yonder remind ls` | 已实现 | 列出 `active` 提醒，最近的在前；`--all`、`--json` |
+| `yonder remind set` | 已实现 | `--in` / `--at` / `--every`，可加 `--check`、`--for`、`--once`；`--to <bot>` 给谁（没写用 `$YONDER_BOT`，都没有报 `no_bot`），见 2.2 |
+| `yonder remind ls` | 已实现 | 列出 `active` 提醒，最近的在前，每行有它的 bot；`--all`、`--json` |
 | `yonder remind snooze` | 已实现 | `--by <时长>`，从现在算起 |
 | `yonder remind cancel` | 已实现 | → `cancelled` |
 | `yonder remind due` | 已实现 | 列出现在到点的提醒，不改任何东西 |
 | `yonder daemon` | 已实现 | 后台进程（原 `yonderd`），见第 4 节；`--once` 跑一轮就退出，`--now <UTC>`（要和 `--once` 一起）把这一轮当成指定时间（测试和验收用） |
 | `yonder ctl status` | 已实现 | 后台进程是否在跑（`daemon: running, pid N` / `daemon: not running`）、上一轮时间、pending 和 lost 投递数 |
 | `yonder ctl service-plist` | 已实现 | 打印跑后台进程的 launchd plist：`ProgramArguments` 是 `[<这个 yonder 的绝对路径>, "daemon"]`（`KeepAlive`，固定短 PATH，不读 shell 配置）；安装由用户自己做 |
-| `yonder bot new` | 已实现 | `--kind persistent` 或 `oneoff`（默认 persistent）、`--harness`；生成 bot 目录、带注释的 `bot.toml`、空的 `template.md` 和 `AGENTS.md`；已存在报 `bot_exists`，名字不合法报 `bad_name` |
+| `yonder bot new` | 已实现 | `--kind persistent` 或 `oneoff`（默认 persistent）、`--harness`；生成 bot 目录、带注释的 `bot.toml`、空的 `SOUL.md` 和 `MEMORY.md`；已存在报 `bot_exists`，名字不合法报 `bad_name` |
 | `yonder bot ls` | 已实现 | 每个 bot 一行：名字、kind、machine、harness、有哪些文件；坏定义也列出来，标 `invalid` 和第一个 error；`--json` |
 | `yonder bot show` | 已实现 | 完整字段（含 `labels`，B6）、目录、文件路径和问题；`--json` 时字段在顶层，另有 `labels`（定义合法时）、`valid`、`dir`、`files`、`problems`；没有这个 bot 报 `not_found` |
-| `yonder bot check` | 已实现 | 校验一个或全部定义，逐条一行 `error: <名字>: …` / `warning: <名字>: …`；有 error 退出 1。`--live`（B3a）再查机器连得上、cwd 在、harness 找得到，见 2.7 |
-| `yonder bot sync` | 已实现 | `[<名字>...] [--force] [--dry-run]`：把 `AGENTS.md`（末尾拼上 `yonder manual`）推到 bot 工作目录，被别人改过的不覆盖（`drifted`，`--force` 照写）；把 `MEMORY.md` 拉回 bot 定义目录。每个 bot 一行，有 drifted / failed / 不合法时 `sync_incomplete` 退出 1。规则见 2.6 |
-| `yonder manual` | 已实现 | 给 agent 看的 Yonder 用法（英文）：信封和 untrusted payload、`task` 和 `remind` 的例子、记忆和台账怎么分。唯一来源是 `crates/yonder-cli/src/manual.md`（编进二进制），本机 bot 的 `bot sync` 拼进 `AGENTS.md` 用的就是它；远端 bot 拼的是 `crates/yonder-cli/src/manual-remote.md`（L1） |
-| `yonder bot env set` | 已实现 | 把一个声明过的 env 的值写进登录钥匙串（`-X` hex），从 stdin 读，不回显，只写不读；见 2.7 |
-| `yonder bot start` | 已实现 | `[--task] [--cwd]`：启动检查，`hc run --bg` 起 bot，等就绪（已知对话框立即失败、不按键），发第一条；env 经 `bot exec` 从钥匙串注入；见 2.7 |
-| `yonder bot stop` | 已实现 | `hc interrupt` 只中断这一轮，不关终端、不改会话；没在跑报 `not_running` |
-| `yonder bot pause` | 已实现 | 结束它的终端（interrupt + kill，终端留着）、记 `gone`，会话保留，标记暂停；暂停着时 `start` 报 `bot_paused`；已暂停再 pause 输出 `already paused`；见 2.7 |
-| `yonder bot resume` | 已实现 | 清掉暂停标记，像 `start` 一样起（续记着的会话）；没暂停报 `not_paused` |
-| `yonder bot reset` | 已实现 | `--yes`：结束终端、清会话和暂停，开新会话，第一条是模板加近况包（`MEMORY.md` 前 4096 字节，untrusted）；没有 `--yes` 报 `confirm_needed` |
-| `yonder bot rm` | 已实现 | `--yes`：目录挪进 `bots/.trash/<名字>-<UTC>/`，台账和钥匙串条目删掉，工作目录和终端不动；在跑报 `bot_running`，没有 `--yes` 报 `confirm_needed` |
-| `yonder bot status` | 已实现 | 每个 bot 一行：state（`stopped`、`starting`、`ready`、`failed`、`gone`，暂停着 `paused`，hc 调不通时 `unknown`）、地址、会话、上次原因；顺手推进记录；还没会话的常驻 codex / pi / claude bot 顺手认一次会话（2.7「认会话」）；`--json` |
-| `yonder bot session` | 已实现 | `<名字> [<id>] [--clear]`：记下、打印（没有就打印 `none`）或清掉 bot 下次 start 时续的会话；常驻 codex / pi / claude bot 的会话在 start、status、pause、stop 时自动认（B7，2.7「认会话」），手动设的不会被覆盖 |
-| `yonder bot exec` | 已实现（内部） | hc 终端里跑的：从钥匙串取 env，`exec` harness；缺值报 `env_missing`，不起 |
-| `yonder bot diagnostics` | 已实现 | 一份可以直接贴出去排查的纯文本：版本、系统、字段、暂停和 run、会话、env 有没有设（绝不取值）、文件、上次同步、problems；`--json` |
-| `yonder log` | 已实现 | `[--bot <名字>] [--lines N]`：`yonderd.log` 和 `bots.log` 末尾各 N 行（默认 50）；`--bot` 只留提到它的行，再附它活着的终端屏幕 |
-| `yonder handoff` | 已实现 | `<名字> [--via command\|paste]`，正文从 stdin：存成 `waiting`，bot 空闲时投一条 `kind=handoff` 的信封（正文 untrusted），最多送一次；上限 200 KiB；bot 自己整理进 `MEMORY.md`；见 2.8 |
-| `yonder handoff prompt` | 已实现 | 打印一段英文提示词，贴给别处的对话，让它写出交接并运行（或由 owner 粘贴）`handoff` 命令 |
-| `yonder handoff ls` | 已实现 | `[<名字>] [--json]`：最近的在前，每份一行：id、bot、state、时间、via、大小、第一行 |
+| `yonder bot check` | 已实现 | 校验一个或全部定义，逐条一行 `error: <名字>: …` / `warning: <名字>: …`；有 error 退出 1。`--live` 再查在本机、cwd 在、harness 找得到，见 2.6 |
+| `yonder bot templates` | 已实现 | `[<名字>...]`：给每个本机 bot 写 hc 模板，`command` 是 `yonder bot exec <名字>`；不是 Yonder 写的不动，没有了的 bot 的删掉；见 2.6 |
+| `yonder manual` | 已实现 | 给 agent 看的 Yonder 用法（英文）：信封和 untrusted payload、`remind` 的例子和归属、别的 agent 经 hc、自己的 `SOUL.md` 和 `MEMORY.md`。唯一来源是 `crates/yonder-cli/src/manual.md`（编进二进制），`bot exec` 拼进上下文末尾的就是它 |
+| `yonder bot env set` | 已实现 | 把一个声明过的 env 的值写进登录钥匙串（`-X` hex），从 stdin 读，不回显，只写不读；见 2.6 |
+| `yonder bot exec` | 已实现（内部） | hc 模板跑的：给终端打标签、写上下文、从钥匙串取 env、`exec` harness；见 2.6 |
+| `yonder log` | 已实现 | `[--lines N]`：`yonderd.log` 末尾 N 行（默认 50） |
 | `yonder ui snapshot` | 计划（台账页，暂停） | 给 App 台账页的一次性快照，`--json` |
 | `yonder ui act` | 计划（台账页，暂停） | App 上的延后、完成、取消、关任务，直接改库并留备注 |
 
-排查 bot 的顺序：叫停（`bot stop`）→ 重置（`bot reset`）→ 诊断（`bot diagnostics`），日志看 `yonder log --bot`。
+S1 删掉的命令：`task`、`handoff`、`bot sync/start/stop/pause/resume/reset/rm/status/session/diagnostics`，`log --bot`。bot 的起停和排查用 hc 和 Herdr（`hc ls`、`hc read`、`hc interrupt`、`hc kill`）。
 
 ## 4. 后台进程（`yonder daemon`，原 yonderd）
 
 已实现（`crates/yonder-core/src/{daemon,firing,check_exec,hc}.rs`，`crates/yonder-cli/src/bin/yonder/daemon_cmd.rs`）。原来是单独的二进制 `yonderd`，Y1 并成 `yonder` 的子命令：两者读写同一个台账，分开升级会版本对不上（`ledger_too_new`）；行为没变。为了不动已经装好的 home，锁和日志的文件名仍是 `yonderd.lock`、`logs/yonderd.log`、`logs/yonderd.out`；下面说的 yonderd 就是 `yonder daemon`。
 
-- **一轮**：每 `daemon.tick_secs` 秒（默认 15）一轮：把到点的提醒推进一步并写投递，开始到点的检查，把 `pending` 投递合成一条消息发给总管。错过多次的周期提醒（比如电脑睡过去）只触发一次，下次时间从现在往后算。
+- **一轮**：每 `daemon.tick_secs` 秒（默认 15）一轮：把到点的提醒推进一步并写投递，开始到点的检查，把每个 bot 的 `pending` 投递各合成一条消息发给它（等得最久的 bot 先发，一个 bot 一轮一条）。错过多次的周期提醒（比如电脑睡过去）只触发一次，下次时间从现在往后算。
 - **检查**：同时最多 2 个，在轮次旁边跑，不卡住轮次。用 `/bin/sh -c`，独立进程组，只带白名单环境变量（`PATH HOME USER SHELL LANG TZ TMPDIR`），60 秒超时整组杀掉，输出上限 1 MiB；投递里回显的输出最多 1500 字，先脱敏再截断。
-- **找总管**：每轮重读 `bots/`，取唯一一个合法且 `lead = true` 的 bot（`bot::lead`），`hc ls --json --label yonder.bot=<名字>` 里第一个活着的终端（`hc::Hc::find`），用 `hc send` 写进去。`config.toml` 的 `[lead]` 一节（以前的 `label = "yonder.role=lead"`、`launch_cmd` 等）L1 起删了，旧文件里留着也不报错，直接忽略。一条消息最多 256 KiB 的信封，用空行隔开。每次调用 hc 都有时限（`ls` 15 秒，`send` 120 秒）。
+- **找 bot 的终端**：`hc ls --json --label yonder.bot=<名字>` 里第一个活着的终端（`hc::Hc::find`），用 `hc send` 写进去；投之前看 `bots/<名字>/bot.toml` 还在不在（`Hc::known`），不在就把等它的都记 `lost`（2.3）。`config.toml` 里以前的 `[lead]`、`[bot]` 两节留着也不报错，直接忽略。一条消息最多 256 KiB 的信封，用空行隔开。每次调用 hc 都有时限（`ls` 15 秒，`send` 120 秒）。
 - **hc 的错误怎么算**：hc 退出非 0 时从 stderr 读它的错误 JSON。kind 在 `REFUSED_BEFORE_TYPING`（`not_found`、`machine_unknown`、`invalid_params`、`status_mismatch`）里的算没发出去，留着下轮再发；其他 kind、没有 kind、没有 JSON、被信号杀掉，都算可能送到了，记 `lost`。
 - **本机通知**：`notify.local`（默认开）时到点也用 macOS 通知提示一下。
 - **单实例**：状态目录里的 `yonderd.lock`（flock，内容是 pid）；第二个实例报 `already_running: yonder daemon pid N uses <home>` 退出 1。`--once` 也拿这把锁。`yonder ctl status` 查 yonderd 在不在时会短暂拿这把锁的共享锁（微秒级），所以 yonderd 拿锁失败时在 250 毫秒内（`LOCK_PATIENCE`）每 5 毫秒再试一次才算被占（B3b；之前恰好撞上一次查看的 yonderd 会直接报 `already_running`，见 9.1）。
 - **停止**：SIGTERM / SIGINT 后不再开始新的触发、检查和发送，2 秒内退出，退出码 0；发到一半的投递下次启动时记 `lost`。
 - **日志**：状态目录下 `logs/yonderd.log`。
-- **交接**（B5）：每一轮在给总管投递之后，对有 `waiting` 交接的 bot 各查一次，空闲就投，见 2.8；发它的进程已经不在了的 `sending` 交接记 `lost`。
 - **服务**：launchd label `dev.yonder.daemon`（`service.label` 可改），plist 由 `yonder ctl service-plist` 打印，跑的是 `[<yonder 的绝对路径>, "daemon"]`（`current_exe` 解开符号链接后的路径），自己的输出写 `logs/yonderd.out`。
 
 计划：
 
-- 未排期：监视 bot 的终端状态、自动拉起（运行记录和状态机已有，见 2.7，现在只在命令里推进；B3b 没做）。
-- 暂停：锁屏推送、主 agent 离线自动拉起和冷启动近况包、本机 API、IM 网关。
+- 不做：替 bot 起终端、自动拉起（S1 交给 hc 和 Herdr）。
+- 之后：IM 网关（个人助理接 Telegram / Discord，见第 8 节）。
 
 ## 5. 目录
 
@@ -354,9 +221,9 @@ A handoff for you: read it all, merge what will matter later into MEMORY.md (do 
 | 配置 | `<home>/config.toml`，没有就全用默认值；示例见 `crates/yonder-core/config.example.toml` |
 | 台账 | `<home>/ledger.db` |
 | 后台进程的锁和日志 | `<home>/yonderd.lock`、`<home>/logs/yonderd.log`、launchd 收的输出 `<home>/logs/yonderd.out`（Y1 并进 `yonder daemon` 后文件名没改） |
-| bot 日志 | `<home>/logs/bots.log`（B3b，见 2.7） |
-| 删掉的 bot | `<home>/bots/.trash/<名字>-<UTC>/`（`bot rm`，B3b） |
-| bot 定义 | `<home>/bots/<名字>/` |
+| bot 定义、`SOUL.md`、`MEMORY.md` | `<home>/bots/<名字>/` |
+| bot 起来时的上下文 | `<home>/run/<名字>.md`（`bot exec` 每次重写，0600） |
+| bot 的 hc 模板 | `~/.config/herdr-core/templates/<名字>.md`（`bot templates`，不在 home 里：hc 只读那里） |
 | hc | 配置的 `hc.bin`，没有就从 PATH 找；`YONDER_HC` 优先 |
 
 `yonder ctl service-plist` 生成的 plist 把 `HOME`，以及设了的 `YONDER_HOME`、`YONDER_HC` 原样带给 `yonder daemon`，所以后台进程和打印 plist 的 `yonder` 用同一个 home。
@@ -367,16 +234,16 @@ A handoff for you: read it all, merge what will matter later into MEMORY.md (do 
 ├── ledger.db
 ├── yonderd.lock
 ├── logs/
+├── run/
+│   └── trainer.md         # bot exec 写的上下文
 └── bots/
     └── trainer/
         ├── bot.toml
-        ├── template.md
-        ├── AGENTS.md
-        └── MEMORY.md      # bot sync 从 bot 工作目录拉回，留 git 历史
-    └── .trash/            # bot rm 挪进来的目录，不删
+        ├── SOUL.md        # bot 自己改
+        └── MEMORY.md      # bot 自己改；home 可以放进 git 留历史（Yonder 不跑 git）
 ```
 
-bot 的工作目录是 `bot.toml` 里的 `cwd`（可以在别的机器上，经 hc 读写）：Yonder 只往里推 `AGENTS.md`，只从里面拉 `MEMORY.md`，不写别的（见 2.6）。台账多了一张 `bot_pushes` 表，记每个 bot 上次推出去的 `AGENTS.md` 的哈希。
+bot 的工作目录是 `bot.toml` 里的 `cwd`：Yonder 不往里写任何东西。
 
 ### 5.2 仓库
 
@@ -385,7 +252,7 @@ Cargo.toml          # 根 workspace，members = crates/*，不含 app/
 crates/
   herdc-*           # 手机 app 用的连接、终端、引擎、测试工具
   yonder-model      # 共享类型和信封，只依赖 serde、serde_json
-  yonder-core       # 存储、配置、提醒、检查、投递、hc 调用
+  yonder-core       # 存储、配置、提醒、检查、投递、hc 调用、bot 定义和 bot exec
   yonder-cli        # 一个二进制 yonder（src/bin/yonder/），后台进程是它的 yonder daemon
 app/                # NSH app（独立 workspace），Android 和 macOS
 docs/spec.md        # 本文
@@ -396,6 +263,8 @@ scripts/check.sh    # clippy 和全部测试
 `app/` 和 `crates/herdc-*` 只能依赖 `yonder-model`，不能依赖 `yonder-core`、`yonder-cli`。
 
 ## 6. App
+
+S1 进行中（下一个提交）：删掉桌面版（`shell.rs`、`panel.rs`、`bot_view.rs`、`timeline.rs`、`avatar.rs`、`app/macos.sh`，桌面直接用 Herdr），只出 Android 包；app 里的总管、bot 起停 / 暂停 / 状态跟着 CLI 删掉。本节下面写的桌面版、L1、bot 页的起停按钮在那之前仍在代码里，但对 S1 的 `yonder` 已经用不了（`bot status`、`bot start` 等命令没了）。
 
 同一个 NSH 0.4 app（`app/`，纯 Rust，`nsh.json` 的 `root` 是 `App`），出两个包：
 
@@ -498,15 +367,13 @@ scripts/check.sh    # clippy 和全部测试
 
 - 暂停：台账页（手机单列、桌面分栏）、桌面管理页（IM 接入、凭据只写、后台状态）。
 
-## 7. 记忆
+## 7. 记忆与演化
 
-- 每个 bot 的记忆是它工作目录里的 `MEMORY.md`，由 bot 自己写；Yonder 不替它写。`bot sync` 把它拉回 `~/.yonder/bots/<名字>/`，留 git 历史（已实现，B2；git 提交由用户自己做，Yonder 不跑 git）。
-- 一次性 bot（`kind = "oneoff"`）不写记忆；它在回报里提「经验候选」，由总管决定写到哪。
-- 正在做的事进台账，不进记忆。
-- `bot reset` 的近况包带上 `MEMORY.md` 的开头（已实现，B3b，见 2.7）；主 agent 冷启动的近况包仍是计划。`yonder handoff` 交来的内容由 bot 自己整理进 `MEMORY.md`（已实现，B5，见 2.8；Yonder 只投递，不替它写）。
-- 不做：每天自动整理（2026-11-28 再次确认）、记忆搜索（没有 `yonder memory search`）。`MEMORY.md` 太大时的提醒（只提醒、由 bot 自己删）排在 K1。
+- 每个 bot 的身份和记忆就是 `~/.yonder/bots/<名字>/` 里的 `SOUL.md` 和 `MEMORY.md`（S1）。起来时 `bot exec` 把两个文件的当前内容和绝对路径放进系统提示词（2.6）；bot 运行中随时直接改，不用审批，下次启动生效。Yonder 不替它写、不覆盖、不整理。
+- 一次性 bot（`kind = "oneoff"`）不写记忆；上下文里叫它把值得记的写进回报。
+- 历史：home 可以由用户放进 git，Yonder 不跑 git。
+- 不做：每天自动整理（2026-11-28 再次确认）、记忆搜索（没有 `yonder memory search`）、改动审批（2026-11-29 定）。`MEMORY.md` 太大时的提醒（只提醒、由 bot 自己删改）排在 K1。
 - Nowledge 只作为可选身份：`bot.toml` 有 `memory_id` 时，起 bot 时带上 `NMEM_AGENT_ID=<memory_id>`，别的不接。Yonder 不依赖 Nowledge，没有它一切照常。
-- `bot sync` 不生成 hc 模板（B2 照此实现）：`bot start` 由 yonder 直接 `hc run` 起 bot（B3a 已实现），模板不再需要；hc 模板目录里原有的软链由用户自己删，Yonder 不碰。
 
 ## 8. 里程碑
 
@@ -521,7 +388,7 @@ scripts/check.sh    # clippy 和全部测试
 | B3a | `bot start/status/stop/session/env set`、`bot check --live`、`bot exec`、`bot_runs` 状态机 | 已完成 |
 | B3b | `bot pause/resume/reset/rm/diagnostics`、`yonder log`、`bots.log`、暂停标记（迁移第 5 步） | 已完成（监视和自动拉起没做，未排期） |
 | B5 | `yonder handoff`、`handoff ls`、`handoff prompt`、yonderd 投交接（迁移第 6 步） | 已完成 |
-| B4 | App 里的 bot 页（列表、状态、启动、叫停、暂停、恢复）；交接卡在 `sending` 超过 10 分钟记 `lost`（迁移第 7 步） | 已完成 |
+| B4 | App 里的 bot 页（列表、状态、启动、叫停、暂停、恢复）；交接卡在 `sending` 超过 10 分钟记 `lost`（迁移第 7 步） | 已完成（S1 起起停部分作废） |
 | Y1 | `yonderd` 并进 `yonder`，成为 `yonder daemon`；plist 跑 `[yonder, daemon]`；`ctl status` 写 `daemon:`；锁和日志文件名不变 | 已完成 |
 | B6 | `bot.toml` 的 `labels`：起终端时一并打上（本机和远端），`bot show` 显示，`bot new` 给注释示例 | 已完成（B6 done） |
 | B7 | 常驻 codex / pi / claude bot 自动认会话 id（start / resume / reset 之后、status、pause / stop 之前），认不准不记，`bots.log` 记 `captured` / `ambiguous` | 已完成（B7 已完成） |
@@ -531,22 +398,25 @@ scripts/check.sh    # clippy 和全部测试
 | U3 | 时间线：对话改成文档流（不用气泡、居中 680），提醒、交接、跨 bot 回报渲染成卡片 | 已完成 |
 | U4 | 右栏：需要你处理、进行中、提醒与盯梢；原地确认 | 已完成（交接面板、机器断连没做） |
 
-按 1.1 的形态排的下一批（2026-11-28 定，顺序即优先级）：
+2026-11-28 按「Grok Bot 形态」排的 C1、L1 做完了（C1：Claude Code、codex 的会话读成对话，见 6 节；L1：总管是一个 bot，S1 删掉）。2026-11-29 改按 1.1 的需求重排（顺序即优先级）：
 
 | 包 | 内容 | 状态 |
 |---|---|---|
-| C1 | Claude Code、codex 的会话也读成对话（现在只有 pi）：先采真实会话样本、脱敏做 fixture；只做读消息流、折叠工具步骤、信封和 `<hc from>` 卡片、发消息、附图、叫停，不做 pi 那套回到某条消息之前（`/tree`）和 `/` 命令；读不出时提示并一键看终端 | 已完成（见 6 节 C1） |
-| L1 | 总管成为 `bot.toml` 定义的常驻 bot（取代 `yonder.role=lead` 标签认领终端，补上总管的叫停、同步、重置）；一次性 bot 改叫工种、移出名册；远端 bot 的 `bot sync` 不再拼本机才有的 `yonder manual`，换成精简的协作说明；实测远端 bot 能不能 `hc send` 回本机的总管（hc 0.1.22 有「只能发给启动它的终端」的限制）；实测 Claude Code 读不读 `AGENTS.md`、压缩后还在不在 | 已完成（见 6 节 L1；Claude Code 压缩后还读不读 `AGENTS.md` 没测，见 9.2） |
-| R1 | 提醒和检查归属 bot（`reminders.bot`，人不写 `--bot` 时归总管）；本机 bot 起来时注入 `YONDER_BOT`，`yonder remind set` 记到自己名下；投递前等它空闲（同交接的 `handoff::free`），卡在权限框时不再丢；远端 bot 的检查在它所在的机器上跑；目标 bot 没在运行时不自动拉起，提醒留着并在「等你处理」里说；owner 在界面上取消、关闭只记备注，下次投给它时带上 | 计划 |
-| W1 | bot 之间的护栏：daemon 读各 bot 会话里的 `<hc from>` 行，没有人插话时来回满 N 轮就叫停并在「等你处理」里说（事后打断，不拦发送）；派出去的工种异常结束时给派它的 bot 投 `bot_down` 信封；bot 卡在权限或提问（blocked）时，问题和选项直接出现在时间线和右栏，点了就答，不用进终端 | 计划 |
-| K1 | `MEMORY.md` 超过 64 KiB 时投一条信封提醒它瘦身（只提醒，不整理，不唤醒空闲的 bot）；`MEMORY.md` 是索引、细节进 `notes/`，`bot sync` 一起拉回；未暂停的常驻 bot 崩了自动拉起（退避，连续失败停在 failed）；会话太长或续不上时换新会话（带 `MEMORY.md` 开头），app 的设置里原地确认 | 计划 |
+| S1 | 收窄到 herdr 之上：删掉任务、交接、总管、bot 起停 / 暂停 / 重置 / 删除 / 状态 / 会话 / 诊断、`bot sync` 和工作目录里的 `AGENTS.md`；提醒属于 bot、各投各的终端（迁移第 8 步）；每个 bot 有 `SOUL.md`、`MEMORY.md`，由 `yonder bot templates` 写的 hc 模板起，`bot exec` 把它们放进 pi / Claude Code / codex 的系统提示词、给终端打 `yonder.bot` 标签；第一版只做本机 bot；app 跟着清理（桌面版删掉，见 6 节） | core 和 CLI 已完成（见 2.2、2.3、2.6），app 进行中 |
+| K1 | `MEMORY.md` 超过 64 KiB 时投一条信封提醒它瘦身（只提醒，不整理）；会话太长或续不上时换新会话 | 计划 |
+| I1 | 个人助理接 Telegram 或 Discord（可配置，由一个 bot 来接，如 nova）：长轮询只往外连、只收 owner 的账号、token 进钥匙串；收到的投进它的终端，它用一条命令回消息 | 计划，不急 |
+| G1 | 多个 bot 编成组、互相配置沟通；远端 bot 回报要经本机中转（hc 只让远端终端发回启动它的那个，见 9.1）；来回失控时叫停 | 计划，不是最高优先级 |
+| R2 | 远端机器上的 bot：`SOUL.md` / `MEMORY.md` 怎么带过去、改了怎么回写（`HC_TERMINAL_ID` 能把远端终端的 parent 设成本机终端，见 9.1） | 计划 |
 
-之后暂停：台账页、桌面管理页、IM、多 bot 群聊、记忆每天自动整理。
+不做：桌面客户端（桌面用 Herdr）、Herdr 桌面 mod（2026-11-29 定，先不做）、台账页、桌面管理页、记忆每天自动整理、改动审批。
 
 ## 9. 已实测与待验证
 
 ### 9.1 已实测
 
+- S1 删掉的功能（任务、交接、总管、bot 起停 / 暂停 / 重置 / 删除 / 状态 / 会话 / 诊断、认会话、`bot sync`）下面的实测记录留作历史，对应的测试已随代码删掉。
+- S1：`exec::tests`（`each_harness_gets_its_context_its_own_way`、`the_context_says_who_it_is_and_where_its_files_are`、`templates_run_bot_exec_and_are_known_by_their_mark`、`cwds_are_a_persistent_bots_own`、`the_login_shell_gets_each_argument_whole`）；`daemon::tests::each_bot_gets_its_own_and_none_waits_for_a_bot_gone`、`firing::tests::deliveries_go_once`（各 bot 的、bot 没了记 lost、没有归属的只本机通知）、`store::tests::what_waited_for_the_lead_is_lost_at_version_8`、`hc::tests::runs_the_program_it_is_given`（按 `yonder.bot=<名字>` 找、`hc label`）；`crates/yonder-cli/tests/cli.rs` 的 `yonderd_delivers_each_to_its_bot`、`bots_get_hc_templates_that_run_bot_exec`、`bot_exec_gives_the_harness_its_context`（假 pi 收到 `--model`、`--append-system-prompt <home>/run/ops.md`、`YONDER_BOT`、cwd；假 hc 收到 `label t5 yonder.bot=ops where=homelab`；上下文文件 0600）、`env_values_go_from_the_keychain_to_the_bot_only`、`harnesses_are_found_by_the_login_shell`、`the_app_reads_what_bot_ls_prints`。
+- S1 实测（2026-11-29，本机）：三家把一段写着暗号的文字当系统提示词，一轮不用工具就答出暗号：`pi -p --append-system-prompt <文件>`（本地模型）、`claude -p --append-system-prompt-file <文件>`（Claude Code 2.1.323）、`codex exec -c developer_instructions="…"`（codex-cli 0.172.0；`-c model_instructions_file=<文件>` 也行，但它替换 codex 自己的说明，所以用前者）。hc 0.1.22 的模板：只读 `$HOME/.config/herdr-core/templates`，设了 `XDG_CONFIG_HOME` 也不看；frontmatter 多一个 `generated-by: yonder` 照样列出、能起；正文为空时，不带 task 起什么都不发，带 task 只发 task（`first_message.sent: true`）。`hc --skill` 写明模板把正文和 task 拼成第一条消息、codex 必须带 `--no-daemon`、`$HC_TERMINAL_ID` 是终端自己的地址；`hc label <t> <k=v>...` 一次设多个。试的终端都在隔离的 HOME 里起、用完 `hc server stop` 停掉那个隔离 core，真实 hc 没动。
 - 任务和提醒的增删改查、`--json`、错误一行：`crates/yonder-cli/tests/cli.rs` 的 `task_list`、`reminder_due_snooze_cancel`、`bad_input_is_one_line`。
 - 检查失败不建、检查看不到密钥类环境变量、基线先脱敏再截断：`failing_check_is_not_stored`、`check_does_not_see_secrets`、`baseline_is_masked_before_it_is_cut`。
 - 一次性提醒只投递一次、周期提醒往后挪、检查变化和第三次失败各投递一次：`yonderd_fires_a_one_off_once`、`yonderd_moves_repeats_on`、`yonderd_tells_a_changed_check`、`yonderd_tells_the_third_failure_once`。
@@ -595,12 +465,17 @@ scripts/check.sh    # clippy 和全部测试
 - 时间线（U3）：`yonder_model::envelope::tests::envelopes_open_again_as_they_were_written`、`timeline::tests::timeline_cards_say_what_was_delivered`、`chat::tests::timeline_heads_go_over_each_run_of_the_agent_s_own`、`chat::tests::a_bot_s_terminal_is_read_as_a_conversation_when_it_runs_pi`（C1 改名为 `…_pi_claude_code_or_codex`）、`bot_view::tests`（`main_of` 改收 `readable`）。headless（macOS、英文、假 yonder）：测试 core 里起一个假 pi（发 `app=pi`，写 pi 会话文件，标 `alma.session`），把 ops 的地址指过去；ops 的中间读成对话；投一条提醒信封后出现 `event:remind` 卡片、「drink water」「Reminder R-0004 · on time」，屏上没有 `[yonder`，回复挂在头下面；hc 发来 `<hc from="t9 ivy">` 后是 `told` 卡片「From ivy」、没有原文、ivy 不在名册所以没有「打开」：`app/tests/app.rs` 的 `desktop_conversation_shows_deliveries_and_other_agents_as_cards`。这个测试先挂了，查出上面两处桌面版问题。
 - L1：`bot::tests::the_lead_is_one_persistent_bot_here`（`lead` 的校验、`bot::lead` 没有 / 一个 / 两个、两个时各自的警告）、`hc::tests::runs_the_program_it_is_given`（没有总管时报错不调 hc，有了按 `yonder.bot=<名字>` 找）、`config::tests`（旧的 `[lead]` 忽略）；`crates/yonder-cli/tests/cli.rs` 的 `yonderd_delivers_to_the_lead_bot_only`（没有总管时不发、日志写 `no lead: no bot.toml says lead = true; 1 waiting`，有了发给它）、`bots_sync_to_where_they_work`（远端 bot 拿到的是协作说明，不含 `yonder task` 和本机手册）；其余 daemon 测试的 `Ledger::daemon` 都先建一个 `lead = true` 的 bot，假 hc 对 `yonder.bot=lead` 回 `$FAKE_HC_LEAD`。app：`lead::tests::the_lead_is_the_one_valid_bot_saying_so`、`panel::tests`（启动中的一次性 bot 也在「正在干活」，断言因此多了一个 scout）；headless：`the_lead_is_the_bot_saying_so_and_the_phone_opens_on_it`（手机：没有总管时页签「Lead」是空态、没有选择按钮、设置里没有「Main agent」；fake yonder 把 ops 标成总管、地址指向测试 core 里的假 pi 后，页签叫 ops、对话、终端切换；重开 app 直接在它的对话上）、`a_pi_lead_is_talked_to_as_a_conversation`（原来的主 agent 对话测试改成从 fake yonder 认总管，其余步骤不变）、`desktop_lead_is_a_bot_page_first_in_the_roster`（桌面：常驻成员从 6 变 5、ops 只出现一次、主区是它的 bot 页）、`desktop_roster_lists_bots_with_their_faces_narrow_in_a_drawer`（没有总管时「还没有总管」）。
 - L1 真窗口（2026-11-28，`nsh test --target macos`，隔离的 hc core 和假 yonder，不碰真实的 bot 定义）：没有总管时名册第一行「总管 / 还没有总管」、主区是空态那句话；假 yonder 把 ops 标成总管、地址指向隔离 core 里的假 pi 后，名册第一行是 ops、「常驻成员 · 5」里没有它，主区是它的 bot 页：对话读出来、页头有对话 / 设置页签和终端按钮，设置页签里是详情和叫停、暂停。截图逐张看过（没进仓库）。手机版的总管页只在 headless 里看过。注意：app 读 bot 列表走的是 core 的 `machine.exec`，所以截图要换 bot 列表就得连一个隔离的 core（`HOME` 指过去的 hc），只改 app 进程的 `PATH` 不管用。
-- L1 实测（2026-11-28）：远端机器（hc 0.1.18）上 `hc send <本机>/<地址>` 发给一个不是它起的本机终端被拒：`denied: <机器> may only reach the terminals here that started its own`；由本机终端 `hc run --bg --on <机器>` 起的远端终端，`hc send <本机名>/$HC_TERMINAL_ID` 发回启动它的终端成功（exit 0，本机终端收到）。所以远端 bot 只能回报给起它的那个终端：由 `yonder bot start` 起的远端 bot 回不到总管（起它的是 yonder 调的 hc，不是总管的终端），由总管自己 `hc run --on` 起的能回。协作说明照此写。Claude Code 2.1.323 在只有 `AGENTS.md`（没有 `CLAUDE.md`）的 git 目录里 `claude -p` 一轮、不用工具就答出 `AGENTS.md` 里写的暗号，加一个 `@AGENTS.md` 的 `CLAUDE.md` 也一样。
+- L1 实测（2026-11-28）：远端机器（hc 0.1.18）上 `hc send <本机>/<地址>` 发给一个不是它起的本机终端被拒：`denied: <机器> may only reach the terminals here that started its own`；由本机终端 `hc run --bg --on <机器>` 起的远端终端，`hc send <本机名>/$HC_TERMINAL_ID` 发回启动它的终端成功（exit 0，本机终端收到）。Claude Code 2.1.323 在只有 `AGENTS.md`（没有 `CLAUDE.md`）的 git 目录里 `claude -p` 一轮、不用工具就答出 `AGENTS.md` 里写的暗号，加一个 `@AGENTS.md` 的 `CLAUDE.md` 也一样。
+- 跨机回发与 `hc` 能力实测（2026-11-29，本机 hc 0.1.22 + 一台远端机器 hc 0.1.18，用临时 `sh` 终端加 OSC 7501 状态，用完 `hc kill` + `hc rm` 清理）：本机两个 `--no-parent` 终端互发 `hc send` 畅通；本机发往远端 `--no-parent` 终端畅通，但远端按收到的 `<hc from="<本机名>/tXX">` 回发被拒（`denied`）；外部进程（模拟 `yonder bot start`）调用 `hc run --bg --on <远端> --outlive-parent` 时，用 `--parent <本机地址>` 报 `not_found`，但通过环境变量传入 `HC_TERMINAL_ID=<本机总管地址>` 成功将远端终端的 `parent` 设为该总管地址，远端可 `hc send <本机名>/<总管地址>` 回发总管（发往本机其他非父终端仍被 `denied`），且远端无需配置 `hc machine`。另查 `hc --skill` 与 `hc schema`：`codex` 必须带 `--no-daemon`（否则命令在 `hc` 之外执行）；`hc` 原生提供 `doc.get` / `doc.set`（带版本 CAS）与 `events.subscribe`（支持 `--doc` 订阅文档变化）。
+- `herdr-app` 插件机制核实（2026-11-29，查 `herdr-app --skill` 与 `~/.config/herdr-app/AGENTS.md`）：mods 是运行在桌面 GPUI 窗口内的热重载 JS 面板，支持 `exec`、网络请求、共享状态、内嵌实时终端块和全部窗口命令，但没有 `setTimeout`、窗口关闭后不运行、且不运行于手机端。因此后台定时/检查/自动拉起/投递仍需独立的轻二进制 `yonder` + `yonder daemon`，桌面 UI 可完全由 Herdr mod 承接。
 - C1 真窗口（2026-11-28，`nsh test --target macos`，app 连本机真实 hc，只看不按动作按钮）：一个 codex bot（终端没标签，会话是 bot 改名前在旧目录里开的，cwd 对不上）读成对话，靠的是台账的会话 id：hc 发来的都是卡片、每轮工具步骤折叠成「工作了 N 秒 · N 步」、点开是 codex 的说明和「2 步 · bash」，输入框占位字是「给 {名字} 发消息」，没有「/ 用命令」；选一个跑 Claude Code 的终端（标签是旧的 `pi:id:`）当主 agent，按文件夹找到它的会话，回复、你说的话、折叠的步骤都对。截图逐张看过（没进仓库）。注意 macOS 开发宿主和装好的 Yonder.app 共用 `~/Library/Application Support/dev.yonder.app/storage.json`，截图时改的偏好会带进日常用的 app。
 - C1：`transcript::tests::a_claude_code_session_is_its_chain_without_its_requests_subagents_and_notes`、`a_codex_session_is_its_lines_in_order_without_what_codex_adds`、`a_harness_is_known_by_its_program_and_its_label_names_its_session`（夹具的形状照本机 Claude Code 2.1.323、codex-cli 0.172.0 的真实会话文件抽出来的，字是编的）；`crates/herdc-engine/tests/tools.rs` 的 `claude_code_and_codex_sessions_are_found_by_their_label_or_folder`（隔离 core 的家目录下按标签、按文件夹、按 cwd 找到，别的 harness 的标签当没标）；headless（macOS、英文、假 yonder）：测试 core 里起一个假 Claude Code（发 `app=claude-code`，按 Claude Code 的格式写会话文件，中间夹 `api-request` 行和 thinking 块，标 `claude:id:fake-c1`），ops 指过去后中间读成对话，发一句后出现回复，没有「不能显示成对话」、没有 `api-request` 和 thinking 的字：`app/tests/app.rs` 的 `desktop_claude_code_bot_is_talked_to_as_a_conversation`。另用一次性的测试（没提交）把本机最近的真实会话整份读过：一份 1.9 万行的 Claude Code 会话读出 1103 行（人说的 77、hc 发来的 9、回复 521、工具 1568 次，其中 6 次没配上结果，原因没查），三份 codex 会话都读出人说的、hc 发来的、回复和命令；两边 hc 发来的话都是用户轮里的 `<hc from>` 原文，照样认成卡片。Claude Code 的文件夹名（`/` 和 `.` 都换成 `-`）、codex 第一行的 `"cwd":"…"` 写法也是看真实文件定的。
 - bot 的主区和终端三级（U2）：`bot_view::tests`（`a_bot_shows_its_conversation_only_while_its_terminal_runs`、`narrow_window_takes_the_terminal_over_the_middle_not_beside_it`、`a_terminal_shown_already_is_taken_over_not_previewed_twice`）。headless（macOS、中文、假 yonder）：trainer 暂停卡片、按「恢复」跑了 `bot resume trainer`；idle 闭眼头像（名册、页头、主区共 3 个）、按「启动 idle」跑了 `bot start idle`；flaky 琥珀提示「上次没起来：not ready in 90s」、没有终端按钮；把 ops 的地址换成测试 core 里真起的一个 `sh` 终端后，ops 主区是它的终端、终端按钮直接接管、琥珀条的话对、「交还」后收起；900 宽同样直接接管；换选 trainer 后接管收起：`app/tests/app.rs` 的 `desktop_bot_page_and_its_terminal_preview_and_takeover`。真窗口（`nsh test --target macos`，隔离 hc session，假 yonder 给出一个真实 sh 终端的地址）：截了 ops 的终端页、并排预览（改成「对话时才并排」之前）、接管、暂停卡片、失败页、深色的启动中页，逐张看过；失败页的琥珀框原来钉在顶部、和居中的头像分家，已改到头像上方。
 
 ### 9.2 待验证
+
+- S1：真实 hc 里从模板起 bot（`hc run <名字>`、Herdr、手机）走一遍没做；`bot exec` 在真实 hc 终端里给自己打标签、daemon 按标签投递，只在假 hc 上测过。三家 harness 在交互模式（不是 `-p` / `exec`）下读不读追加的系统提示词，只按同一个参数推断，没在交互会话里问过暗号。Claude Code 压缩之后还记不记得追加的系统提示词没测。hc 模板 frontmatter 的 `description` 里有 `:` 等字符时 hc 怎么解析没试过。远端 bot（`machine` 不是 `local`）不支持，怎么回写没定（第 8 节 R2）。
+- S1 删掉的功能下面的待验证条目作废，留作历史。
 
 - 材料写的是 `yonder remind add`，代码里是 `yonder remind set`；本文按代码写。
 - 睡眠唤醒：两轮间隔超过 5 个 `tick_secs`（默认 15 秒，即 75 秒）时 yonderd 记一行 `woke after Ns`；错过多次的周期提醒只触发一次，靠的是「下次时间从现在往后算」（`yonderd_moves_repeats_on`）。真实睡眠唤醒没有手工验证过。（S0 版本误写成代码没有睡眠检测，已改正。）
@@ -622,7 +497,7 @@ scripts/check.sh    # clippy 和全部测试
 - U1 的真实桌面版：没装进 `/Applications`，名册对真实 `yonder bot status`、真实主 agent 的样子由 owner 解锁后看。没解锁、窗口在后面（Inactive）时名册照样每 10 秒读：按 NSH 的 lifecycle 说法推的，没实测。隐藏标题栏下红绿灯的位置只在开发宿主里看过（截图里不出现红绿灯本身）；全屏时 `title_bar` 是 0，名册第一行左边距会变成 12pt，没看过。⌘1..⌘9 菜单项没在真实菜单栏里按过（单测只验映射）。
 - bot 页对真实 `yonder` 和真实电脑：只用假 yonder 测过；动作的超时（启动、恢复 240 秒，叫停、暂停 120 秒）是按 `bot start` 默认等 90 秒就绪定的，没在真实 bot 上量过。
 - C1：Claude Code 终端的 `alma.session` 标签是不是 `claude:id:<id>`：没见过（本机一个跑 Claude Code 的终端还留着之前 pi 的 `pi:id:` 标签），标签不对时退回按文件夹取最新的，同一目录开着两个 Claude Code 会认错。codex 没标签、又不是 bot 时按 cwd 只看两天内改过的文件，更早开的、或者在别的目录开的（改名前的 bot）会话找不到。codex 会把不活跃的旧会话压成 `.jsonl.zst`（本机 400 多份），这种读不了，显示「没找到它的会话文件」。两边格式是按 Claude Code 2.1.323、codex-cli 0.172.0 读的，换版本改了格式就会漏行。
-- L1：Claude Code 压缩（`/compact` 或自动）之后还记不记得 `AGENTS.md` 没测。真窗口里没看过总管页（手机和桌面都只在 headless 里）；本机装的 `yonder` 还是 L1 之前的版本、真实 `bots/` 里也还没有 `lead = true`，装上新版之前 app 显示「还没有总管」，daemon 照旧按旧版的 `yonder.role=lead` 标签投递；装上新版、还没写 `lead = true` 时提醒会留在 `pending`。由 `yonder bot start` 起的远端 bot 回报不了总管（见 9.1 的实测），要么由总管自己起远端 bot，要么等 hc 放宽，没定。
+- L1：真窗口里没看过总管页（手机和桌面都只在 headless 里）；本机装的 `yonder` 还是 L1 之前的版本、真实 `bots/` 里也还没有 `lead = true`，装上新版之前 app 显示「还没有总管」，daemon 照旧按旧版的 `yonder.role=lead` 标签投递；装上新版、还没写 `lead = true` 时提醒会留在 `pending`。远端 bot 经 `HC_TERMINAL_ID=<总管地址>` 可打通回发（见 9.1），但总管重启换地址后已运行的远端 bot 仍绑定旧地址，需 `pause`/`resume` 重挂接（S1 实现后再实测）。原 `AGENTS.md` 压缩验证随 S1 改用 `IDENTITY.md` 不再需要。
 - 真实 harness 的就绪：只对 `pi` 实测过（见 9.1 的 B3a.1 冒烟），codex、claude 没起过。就绪靠 hc 的 `status.state` 是 idle 或 done；不报 status 的 harness（如 sh）永远等不到就绪，只能超时。已知对话框的文字（`Hooks need review`、`open in another app`）照任务给的写，没在真实 harness 上见过。
 - 远端的登录 shell：包装和 `check --live` 在远端都用那边的 `$SHELL -lic`，没在真实远端上起过 harness；`hc exec --on` 和 hc 终端里的 `$SHELL` 是不是同一个没核对过。
 - 登录交互 shell 没有终端（`hc exec`）时，有的 rc 会报错或等输入：只在本机 zsh 上试过（nova 的 `hc exec -- zsh -lic 'command -v pi'`，以及 B3a.1 冒烟）。

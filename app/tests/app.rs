@@ -1669,8 +1669,8 @@ fn desktop_claude_code_bot_is_talked_to_as_a_conversation() {
 }
 
 const REMINDERS: &str = r#"[
- {"id":"R-0001","content":"stand up and stretch","state":"active","next_fire_at":"2099-01-01T09:00:00Z","every":"daily@09:00","snooze_until":null,"check_cmd":null,"check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":0,"check_error":null,"last_fired_at":null,"task_id":null,"created_at":"x","updated_at":"x"},
- {"id":"R-0002","content":"port 8030 back","state":"active","next_fire_at":"2099-01-01T09:05:00Z","every":"5m","snooze_until":null,"check_cmd":"curl -sf http://127.0.0.1:8030/health","check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":3,"check_error":"exit:7","last_fired_at":null,"task_id":null,"created_at":"x","updated_at":"x"}
+ {"id":"R-0001","content":"stand up and stretch","state":"active","next_fire_at":"2099-01-01T09:00:00Z","every":"daily@09:00","snooze_until":null,"check_cmd":null,"check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":0,"check_error":null,"last_fired_at":null,"bot":"nova","created_at":"x","updated_at":"x"},
+ {"id":"R-0002","content":"port 8030 back","state":"active","next_fire_at":"2099-01-01T09:05:00Z","every":"5m","snooze_until":null,"check_cmd":"curl -sf http://127.0.0.1:8030/health","check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":3,"check_error":"exit:7","last_fired_at":null,"bot":"nova","created_at":"x","updated_at":"x"}
 ]"#;
 
 /// The desktop window's right column (U4): from 1100 pt beside the

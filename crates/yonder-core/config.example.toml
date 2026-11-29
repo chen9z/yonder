@@ -1,8 +1,7 @@
 # An example ~/.yonder/config.toml ($YONDER_HOME/config.toml). Every section and key is
 # optional; what is left out takes the default shown in the comment.
 
-# The lead is a bot: lead = true in its bot.toml (bots/<name>/bot.toml), not here.
-# A [lead] section left from before is ignored.
+# [lead] and [bot] sections left from before are ignored.
 
 [state_file]
 enabled = true                          # default false
@@ -52,6 +51,3 @@ tick_secs = 30                          # default 15
 
 [service]
 label = "dev.yonder.daemon"             # the launchd label
-
-[bot]
-start_timeout_secs = 120                # default 90: how long bot start waits for ready

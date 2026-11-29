@@ -493,7 +493,7 @@ mod tests {
             check_failures: failures,
             check_error: None,
             last_fired_at: None,
-            task_id: None,
+            bot: Some("nova".into()),
             created_at: String::new(),
             updated_at: String::new(),
         }

@@ -1,40 +1,17 @@
-//! The lead's terminal, through the `hc` command: the first live terminal
-//! of the lead bot (the one bot.toml with `lead = true`, `bot::lead`),
-//! found by its label (`hc ls --json --label yonder.bot=<name>`), written
-//! to with `hc send`. Every call is bounded in time and ends when the
-//! daemon stops. A send that never started, or that hc refused before
-//! typing anything (`REFUSED_BEFORE_TYPING`), surely did not arrive; any
-//! other failure may have.
+//! hc, as Yonder calls it. The daemon delivers a reminder to the first
+//! live terminal of the bot it belongs to, found by its label
+//! (`hc ls --json --label yonder.bot=<name>`, `exec::label`), with
+//! `hc send`. Every call is bounded in time and ends when the daemon
+//! stops. A send that never started, or that hc refused before typing
+//! anything (`REFUSED_BEFORE_TYPING`), surely did not arrive; any other
+//! failure may have.
 //!
-//! Files on other machines go through `hc file read --json --on M <path>`
-//! (`{"first":1,"last":2,"lines":2,"text":"..."}` on stdout) and `hc file
-//! write --on M <path>` (the text on stdin; it makes missing folders and
-//! prints `{"bytes":N,"path":...}`). A missing file is `not_found`, exit 3.
-//! hc 0.1.22, as tried: `read` gives at most 8 MB, cutting the rest off
-//! with exit 0 and `last` short of `lines`, so that is taken as failing;
-//! a file not UTF-8 is `not_text`, a directory `invalid_params`.
-//!
-//! Bots' terminals (`HcBots`), as hc 0.1.22 was seen to do them:
-//! - `hc run --bg --json ... -- <argv>` prints `{"address":"t5c",...}`
-//!   (`machine/t3p` elsewhere). With `--on`, a relative `--cwd` is from
-//!   that machine's home, `~` is not expanded, and a missing directory
-//!   fails the run itself (`spawn_failed`).
-//! - `hc get --json <t>`: `state` is `live` or `finished` (with
-//!   `exit_code`, `signal`, `reason`), `status` is null or
-//!   `{"app","state","kind","msg",...}` with `state` one of idle, working,
-//!   done, blocked (`kind` permission, question or auth) or error. Its
-//!   `screen` is how the screen is kept (`exact`), not the text: that is
-//!   `hc read --json <t>`'s `text`.
-//! - `hc interrupt --json <t>` presses ctrl+c and prints
-//!   `{"key":"ctrl+c","outcome":"unknown"}`; a finished terminal is
-//!   `finished`, exit 11. A program that ends on it, in a terminal
-//!   started with `--keep`, is replaced by a login shell: the terminal
-//!   stays live.
-//! - `hc kill --json <t>` ends it for good, `--keep` or not:
-//!   `"state":"finished"`, `"reason":"killed"`.
-//! - `hc exec` without `--json` exits with the program's code and prints
-//!   what it wrote; hc's own failures are its error line (`--json` would
-//!   exit 0 with the code inside).
+//! `HcBots` is what `yonder bot` needs: `hc label <t> k=v...` (a bot's
+//! terminal labels itself as it starts, `yonder bot exec`), `hc exec`
+//! for `bot check --live`, `hc --version`. `hc exec` without `--json`
+//! exits with the program's code and prints what it wrote; hc's own
+//! failures are its error line (`--json` would exit 0 with the code
+//! inside).
 
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -49,16 +26,10 @@ const LS_TIMEOUT: Duration = Duration::from_secs(15);
 /// `hc send` waits while someone has a draft typed in the terminal.
 const SEND_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_REPLY: usize = 1 << 20;
-/// Each `hc file` call, and `hc run`.
-const FILE_TIMEOUT: Duration = Duration::from_secs(30);
-/// `hc get`, `hc read`, `hc ls`.
+/// `hc label`, `hc --version`.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(15);
-/// `hc interrupt` watches 10 seconds for an effect.
-const INTERRUPT_TIMEOUT: Duration = Duration::from_secs(25);
 /// `hc exec` of a bot's startup check (a login shell can be slow).
 const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
-/// 8 MB of text, escaped in JSON, with room.
-const MAX_FILE_REPLY: usize = 24 << 20;
 
 /// Error kinds of `terminal.send` (`hc schema`) raised before anything is
 /// typed: no such terminal or machine (checked on an isolated core),
@@ -67,10 +38,13 @@ const MAX_FILE_REPLY: usize = 24 << 20;
 /// come before typing, so they count as maybe arrived.
 pub const REFUSED_BEFORE_TYPING: &[&str] = &["not_found", "machine_unknown", "invalid_params", "status_mismatch"];
 
-/// Where yonderd sends envelopes to.
-pub trait Lead {
-    /// The lead agent's terminal address, if one is live.
-    fn find(&mut self) -> Result<Option<String>, String>;
+/// Where yonderd sends envelopes to: each bot's own terminal.
+pub trait Deliver {
+    /// Whether `bot` is defined (has a `bot.toml`): what is waiting for
+    /// one that is not is never delivered.
+    fn known(&self, bot: &str) -> bool;
+    /// The address of `bot`'s live terminal, if it has one.
+    fn find(&mut self, bot: &str) -> Result<Option<String>, String>;
     /// Pastes `text` into terminal `to` and submits it.
     fn send(&mut self, to: &str, text: &str) -> Result<(), SendError>;
 }
@@ -88,7 +62,7 @@ pub enum SendError {
 
 pub struct Hc {
     pub bin: PathBuf,
-    /// Yonder's `bots/`, read again each time the lead is looked for.
+    /// Yonder's `bots/`, looked at each time a bot is.
     pub bots: PathBuf,
     pub stop: &'static AtomicBool,
 }
@@ -140,12 +114,13 @@ fn outcome(verb: &str, bin: &Path, run: Result<(ExitStatus, Vec<u8>), CheckError
     }
 }
 
-impl Lead for Hc {
-    fn find(&mut self) -> Result<Option<String>, String> {
-        let Some(name) = crate::bot::lead(&self.bots)? else {
-            return Err("no lead: no bot.toml says lead = true".into());
-        };
-        let label = crate::botrun::label(&name);
+impl Deliver for Hc {
+    fn known(&self, bot: &str) -> bool {
+        crate::bot::valid_name(bot) && self.bots.join(bot).join("bot.toml").is_file()
+    }
+
+    fn find(&mut self, bot: &str) -> Result<Option<String>, String> {
+        let label = crate::exec::label(bot);
         let out = self.call(&["ls", "--json", "--label", &label], LS_TIMEOUT).map_err(|e| e.to_string())?;
         first_live(&out).map_err(|e| format!("hc ls: {e}"))
     }
@@ -153,103 +128,6 @@ impl Lead for Hc {
     fn send(&mut self, to: &str, text: &str) -> Result<(), SendError> {
         self.call(&["send", to, text], SEND_TIMEOUT).map(drop)
     }
-}
-
-/// Files in a directory on another machine, through `hc file`.
-pub struct HcFiles {
-    pub bin: PathBuf,
-    pub machine: String,
-    /// Absolute, or from that machine's home (hc's `--on` takes a relative
-    /// path from there); empty for the home itself.
-    pub dir: String,
-    pub stop: &'static AtomicBool,
-}
-
-impl HcFiles {
-    /// `name` in `dir`, never taken for an option.
-    pub fn path(&self, name: &str) -> String {
-        let path = match self.dir.trim_end_matches('/') {
-            "" if self.dir.starts_with('/') => format!("/{name}"),
-            "" => name.to_string(),
-            dir => format!("{dir}/{name}"),
-        };
-        if path.starts_with('-') { format!("./{path}") } else { path }
-    }
-
-    fn file(&self, verb: &str, args: &[&str], input: Option<Vec<u8>>) -> Result<Vec<u8>, FileError> {
-        let mut command = Command::new(&self.bin);
-        command.arg("file").arg(verb).args(args);
-        let run = capture_input(command, input, FILE_TIMEOUT, MAX_FILE_REPLY, self.stop, true);
-        file_outcome(verb, &self.bin, run)
-    }
-}
-
-impl crate::sync::Files for HcFiles {
-    fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        let path = self.path(name);
-        match self.file("read", &["--json", "--on", &self.machine, &path], None) {
-            Ok(out) => whole_text(&out).map(|t| Some(t.into_bytes())).map_err(|e| format!("hc file read {path}: {e}")),
-            Err(FileError::NotFound) => Ok(None),
-            Err(FileError::Failed(e)) => Err(e),
-        }
-    }
-
-    fn write(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
-        let path = self.path(name);
-        match self.file("write", &["--on", &self.machine, &path], Some(data.to_vec())) {
-            Ok(_) => Ok(()),
-            Err(FileError::NotFound) => Err(format!("hc file write {path}: not_found")),
-            Err(FileError::Failed(e)) => Err(e),
-        }
-    }
-}
-
-#[derive(Debug, PartialEq)]
-enum FileError {
-    NotFound,
-    Failed(String),
-}
-
-/// How a run of `hc file` went: `not_found` is told apart, anything else
-/// that is not success is a failure with what hc said.
-fn file_outcome(verb: &str, bin: &Path, run: Result<(ExitStatus, Vec<u8>), CheckError>) -> Result<Vec<u8>, FileError> {
-    let failed = |e: String| Err(FileError::Failed(format!("hc file {verb}: {e}")));
-    let (status, out) = match run {
-        Ok(done) => done,
-        Err(CheckError::Spawn(e)) => return failed(format!("cannot run {}: {e}", bin.display())),
-        Err(e) => return failed(e.to_string()),
-    };
-    if out.len() > MAX_FILE_REPLY {
-        return failed(format!("its reply is over {MAX_FILE_REPLY} bytes"));
-    }
-    if status.success() {
-        return Ok(out);
-    }
-    let Some(code) = status.code() else {
-        return failed(format!("killed by signal {}", status.signal().unwrap_or(0)));
-    };
-    match hc_error(&out) {
-        Some(HcError { kind: Some(kind), .. }) if kind == "not_found" => Err(FileError::NotFound),
-        Some(HcError { kind, message }) => failed(format!("exit:{code}: {}: {message}", kind.as_deref().unwrap_or("no kind"))),
-        None => failed(format!("exit:{code}, not saying why: {}", first_line(&out))),
-    }
-}
-
-/// The `text` of `hc file read --json`, if it is the whole file.
-fn whole_text(out: &[u8]) -> Result<String, String> {
-    let text = String::from_utf8_lossy(out);
-    let reply = text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .find(|v| v.get("text").is_some_and(|t| t.is_string()))
-        .ok_or_else(|| format!("no text in {:?}", first_line(out)))?;
-    let (last, lines) = (reply["last"].as_u64(), reply["lines"].as_u64());
-    if let (Some(last), Some(lines)) = (last, lines)
-        && last < lines
-    {
-        return Err(format!("only lines 1-{last} of {lines} came back: too large to read whole"));
-    }
-    Ok(reply["text"].as_str().unwrap_or_default().to_string())
 }
 
 /// What went wrong with an hc call: hc's own error, or anything else.
@@ -319,11 +197,6 @@ pub enum ThereFail {
     Other(String),
 }
 
-/// The JSON object on a line of its own in `out` that has `key`.
-fn json_with(out: &[u8], key: &str) -> Option<serde_json::Value> {
-    String::from_utf8_lossy(out).lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v.get(key).is_some())
-}
-
 impl HcBots {
     fn call(&self, args: &[&str], input: Option<Vec<u8>>, timeout: Duration) -> Result<Vec<u8>, HcFail> {
         let mut command = Command::new(&self.bin);
@@ -332,93 +205,17 @@ impl HcBots {
         said(args[0], &self.bin, run, MAX_REPLY)
     }
 
-    /// Starts `argv` in a new terminal named `name`, carrying `labels` (in
-    /// order, a `--label` each), on `machine` (None: here), in `cwd`; kept
-    /// when its parent ends, and its program replaced by a shell if lost.
-    /// Its address.
-    pub fn run(&self, name: &str, labels: &[String], machine: Option<&str>, cwd: &str, argv: &[String]) -> Result<String, HcFail> {
-        let mut args = vec!["run", "--bg", "--json", "--name", name];
-        for label in labels {
-            args.extend(["--label", label.as_str()]);
-        }
-        args.extend(["--outlive-parent", "--keep"]);
-        if let Some(machine) = machine {
-            args.extend(["--on", machine]);
-        }
-        args.extend(["--cwd", cwd, "--"]);
-        args.extend(argv.iter().map(String::as_str));
-        let out = self.call(&args, None, FILE_TIMEOUT)?;
-        let reply = json_with(&out, "address").ok_or_else(|| HcFail::Other(format!("hc run: no address in {:?}", first_line(&out))))?;
-        Ok(reply["address"].as_str().unwrap_or_default().to_string())
-    }
-
-    /// `hc get --json`, or None if there is no such terminal.
-    pub fn get(&self, address: &str) -> Result<Option<serde_json::Value>, HcFail> {
-        match self.call(&["get", "--json", address], None, LOOK_TIMEOUT) {
-            Ok(out) => json_with(&out, "state").map(Some).ok_or_else(|| HcFail::Other(format!("hc get: no state in {:?}", first_line(&out)))),
-            Err(e) if e.kind() == Some("not_found") => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// The text on its screen, if hc gives it.
-    pub fn screen(&self, address: &str) -> Option<String> {
-        let out = self.call(&["read", "--json", address], None, LOOK_TIMEOUT).ok()?;
-        json_with(&out, "text")?["text"].as_str().map(String::from)
-    }
-
-    /// The first live terminal carrying `label`, if any.
-    pub fn live_labelled(&self, label: &str) -> Result<Option<String>, HcFail> {
-        let out = self.call(&["ls", "--json", "--label", label], None, LOOK_TIMEOUT)?;
-        first_live(&out).map_err(|e| HcFail::Other(format!("hc ls: {e}")))
-    }
-
-    /// Presses its stop key: what hc saw happen, or None if it has
-    /// finished or is not there.
-    pub fn interrupt(&self, address: &str) -> Result<Option<String>, HcFail> {
-        match self.call(&["interrupt", "--json", address], None, INTERRUPT_TIMEOUT) {
-            Ok(out) => Ok(Some(json_with(&out, "outcome").and_then(|v| v["outcome"].as_str().map(String::from)).unwrap_or_else(|| "done".into()))),
-            Err(e) if matches!(e.kind(), Some("finished" | "not_found")) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Ends its program (hc hangs up, then escalates; with `--keep` too):
-    /// false if it had finished or is not there.
-    pub fn kill(&self, address: &str) -> Result<bool, HcFail> {
-        match self.call(&["kill", "--json", address], None, INTERRUPT_TIMEOUT) {
-            Ok(_) => Ok(true),
-            Err(e) if matches!(e.kind(), Some("finished" | "not_found")) => Ok(false),
-            Err(e) => Err(e),
-        }
+    /// Sets `labels` (`key=value` each) on terminal `address`.
+    pub fn label(&self, address: &str, labels: &[String]) -> Result<(), HcFail> {
+        let mut args = vec!["label", address];
+        args.extend(labels.iter().map(String::as_str));
+        self.call(&args, None, LOOK_TIMEOUT).map(drop)
     }
 
     /// `hc --version`'s first line.
     pub fn version(&self) -> Result<String, HcFail> {
         let out = self.call(&["--version"], None, LOOK_TIMEOUT)?;
         Ok(first_line(&out))
-    }
-
-    /// Sends `text`, telling (as the lead's sends do) whether it surely
-    /// did not arrive (`NotSent`: hc refused before typing) or may have.
-    pub fn send_once(&self, address: &str, text: &str) -> Result<(), SendError> {
-        let mut command = Command::new(&self.bin);
-        command.args(["send", address, text]);
-        let run = capture(command, SEND_TIMEOUT, MAX_REPLY, self.stop, true);
-        outcome("send", &self.bin, run).map(drop)
-    }
-
-    pub fn send(&self, address: &str, text: &str) -> Result<(), HcFail> {
-        self.call(&["send", address, text], None, SEND_TIMEOUT).map(drop)
-    }
-
-    /// What `argv` printed run with `hc exec --on <machine>`, its stderr
-    /// dropped; failing unless it exited 0.
-    pub fn exec_on(&self, machine: &str, argv: &[String]) -> Result<Vec<u8>, HcFail> {
-        let mut command = Command::new(&self.bin);
-        command.args(["exec", "--on", machine, "--"]).args(argv).stderr(std::process::Stdio::null());
-        let run = capture_input(command, None, EXEC_TIMEOUT, MAX_REPLY, self.stop, false);
-        said("exec", &self.bin, run, MAX_REPLY)
     }
 
     /// Runs a startup check, `argv`, with `hc exec` (`--on` `machine`, or
@@ -524,52 +321,26 @@ mod tests {
     }
 
     #[test]
-    fn reads_files_whole_or_not_at_all() {
-        let read = br#"{"first":1,"last":2,"lines":2,"text":"line one\nline \"two\"\n"}"#;
-        assert_eq!(whole_text(read), Ok("line one\nline \"two\"\n".into()));
-        assert_eq!(whole_text(br#"{"first":1,"last":0,"lines":0,"text":""}"#), Ok(String::new()));
-        let cut = br#"{"first":1,"last":79137,"lines":90000,"text":"..."}"#;
-        assert!(whole_text(cut).unwrap_err().contains("too large"));
-        assert!(whole_text(b"{\"bytes\":3}").is_err());
-        let exit = |code: i32| ExitStatus::from_raw(code << 8);
-        let o = |run| file_outcome("read", Path::new("/tmp/example/hc"), run);
-        let missing = br#"{"error":{"hint":"check the path","kind":"not_found","message":"no file /tmp/example/x"}}"#.to_vec();
-        assert_eq!(o(Ok((exit(3), missing))), Err(FileError::NotFound));
-        let unknown = br#"{"error":{"hint":"machines: a, b","kind":"machine_unknown","message":"unknown machine \"x\""}}"#.to_vec();
-        // What hc hints (the machines it knows) is left out.
-        assert_eq!(o(Ok((exit(4), unknown))), Err(FileError::Failed("hc file read: exit:4: machine_unknown: unknown machine \"x\"".into())));
-        assert!(matches!(o(Err(CheckError::Timeout)), Err(FileError::Failed(e)) if e.ends_with("timeout")));
-        assert!(matches!(o(Ok((exit(1), b"panicked".to_vec()))), Err(FileError::Failed(_))));
-    }
-
-    #[test]
-    fn paths_on_another_machine() {
-        let files = |dir: &str| HcFiles { bin: "hc".into(), machine: "gpu-box".into(), dir: dir.into(), stop: &NEVER };
-        assert_eq!(files("bots/trainer").path("AGENTS.md"), "bots/trainer/AGENTS.md");
-        assert_eq!(files("/srv/ops/").path("AGENTS.md"), "/srv/ops/AGENTS.md");
-        assert_eq!(files("").path("MEMORY.md"), "MEMORY.md");
-        assert_eq!(files("/").path("MEMORY.md"), "/MEMORY.md");
-        assert_eq!(files("-x").path("MEMORY.md"), "./-x/MEMORY.md");
-    }
-
-    #[test]
     fn runs_the_program_it_is_given() {
         let dir = crate::test_dir("runs_the_program_it_is_given");
         let bin = dir.join("hc");
         // Errors on stderr, as hc prints them.
-        let script = "#!/bin/sh\ncase $1 in\n ls) echo \"$@\" > \"$(dirname \"$0\")/args\"; echo '{\"terminals\":[{\"address\":\"t9\",\"state\":\"live\"}]}' ;;\n send) printf '%s|%s' \"$2\" \"$3\" > \"$(dirname \"$0\")/sent\" ;;\n *) echo '{\"error\":{\"kind\":\"not_found\",\"message\":\"no\"}}' >&2; exit 3 ;;\nesac\n";
+        let script = "#!/bin/sh\ncase $1 in\n ls) echo \"$@\" > \"$(dirname \"$0\")/args\"; echo '{\"terminals\":[{\"address\":\"t9\",\"state\":\"live\"}]}' ;;\n label) echo \"$@\" > \"$(dirname \"$0\")/labelled\" ;;\n send) printf '%s|%s' \"$2\" \"$3\" > \"$(dirname \"$0\")/sent\" ;;\n *) echo '{\"error\":{\"kind\":\"not_found\",\"message\":\"no\"}}' >&2; exit 3 ;;\nesac\n";
         std::fs::write(&bin, script).unwrap();
         std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let bots = dir.join("bots");
         let mut hc = Hc { bin: bin.clone(), bots: bots.clone(), stop: &NEVER };
-        assert_eq!(hc.find(), Err("no lead: no bot.toml says lead = true".into()));
+        assert!(!hc.known("nova") && !hc.known("../nova"));
         std::fs::create_dir_all(bots.join("nova")).unwrap();
-        std::fs::write(bots.join("nova/bot.toml"), "name = \"nova\"\ndescription = \"lead\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\nlead = true\n").unwrap();
-        assert_eq!(hc.find(), Ok(Some("t9".into())));
-        assert!(std::fs::read_to_string(dir.join("args")).unwrap().contains("yonder.bot=nova"));
+        std::fs::write(bots.join("nova/bot.toml"), "name = \"nova\"\n").unwrap();
+        assert!(hc.known("nova"));
+        assert_eq!(hc.find("nova"), Ok(Some("t9".into())));
+        assert!(std::fs::read_to_string(dir.join("args")).unwrap().contains("--label yonder.bot=nova"));
         hc.send("t9", "[yonder kind=remind]\nwater").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("sent")).unwrap(), "t9|[yonder kind=remind]\nwater");
         assert_eq!(hc.call(&["rm"], LS_TIMEOUT), Err(SendError::NotSent("hc rm: exit:3: not_found: no".into())));
+        HcBots { bin: bin.clone(), stop: &NEVER }.label("t9", &["yonder.bot=nova".into(), "where=homelab".into()]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("labelled")).unwrap(), "label t9 yonder.bot=nova where=homelab\n");
         let missing = Hc { bin: dir.join("nope"), ..hc };
         assert!(matches!(missing.call(&["ls"], LS_TIMEOUT), Err(SendError::NotSent(e)) if e.contains("cannot run")));
         std::fs::remove_dir_all(dir).unwrap();

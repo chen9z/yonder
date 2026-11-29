@@ -1,6 +1,6 @@
-//! The ledger's records as every Yonder program sees them: tasks,
-//! reminders, bot definitions and bot runs, and the words their states are stored
-//! and shown as. Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`, so they sort as text.
+//! The ledger's records as every Yonder program sees them: reminders
+//! and bot definitions, and the words their states are stored and shown
+//! as. Times are UTC, `YYYY-MM-DDTHH:MM:SSZ`, so they sort as text.
 
 use serde::{Deserialize, Serialize};
 
@@ -36,10 +36,6 @@ macro_rules! words {
 }
 
 words! {
-    TaskState { Open = "open", Done = "done", Cancelled = "cancelled" }
-}
-
-words! {
     /// `fired`: a one-off reminder that went off, or a `check_once` one
     /// whose output changed. `expired`: a check past its `check_until`.
     ReminderState { Active = "active", Fired = "fired", Cancelled = "cancelled", Expired = "expired" }
@@ -49,37 +45,6 @@ words! {
     /// `persistent`: runs on, in its own working directory, and keeps a
     /// `MEMORY.md`. `oneoff`: started for one task, which says where.
     BotKind { Persistent = "persistent", Oneoff = "oneoff" }
-}
-
-words! {
-    /// Where a bot's current run is. `starting`: its terminal is up, not
-    /// yet ready; then `ready`, or `failed` (did not get ready: ended, a
-    /// dialog in the way, or out of time). `gone`: a ready one's terminal
-    /// ended or went away. `failed` and `gone` are final; a new start
-    /// replaces them.
-    BotRunState { Starting = "starting", Ready = "ready", Failed = "failed", Gone = "gone" }
-}
-
-impl BotRunState {
-    /// Nothing more happens to a run in this state.
-    pub fn is_final(self) -> bool {
-        matches!(self, BotRunState::Failed | BotRunState::Gone)
-    }
-}
-
-/// A bot's current run: one a bot, in the ledger's `bot_runs`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct BotRun {
-    pub bot: String,
-    /// Its terminal: `t7`, or `machine/t7` elsewhere.
-    pub address: String,
-    pub state: BotRunState,
-    /// The session it was started to resume, if any.
-    pub session: Option<String>,
-    pub started_at: String,
-    pub updated_at: String,
-    /// Why it failed or went: `start_timeout`, `needs_attention: ...`, ...
-    pub reason: Option<String>,
 }
 
 /// A bot as its `bot.toml` defines it, in `<home>/bots/<name>/`.
@@ -102,22 +67,6 @@ pub struct BotDef {
     pub memory_id: Option<String>,
     /// Names of the environment variables it gets; their values are never here.
     pub env: Vec<String>,
-    /// The lead (chief of staff): what is delivered goes to it, the app
-    /// shows it first. One persistent bot on this computer at most.
-    #[serde(default)]
-    pub lead: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Task {
-    /// `T-0001`.
-    pub id: String,
-    pub title: String,
-    pub state: TaskState,
-    /// Where it came from, such as `hc:nova`.
-    pub source: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -145,7 +94,11 @@ pub struct Reminder {
     /// Why the last check failed: `exit:N`, `timeout` and so on.
     pub check_error: Option<String>,
     pub last_fired_at: Option<String>,
-    pub task_id: Option<String>,
+    /// The bot it is delivered to: who set it, or `--to`. None only for
+    /// one older than ledger version 8, which is told on this computer
+    /// and delivered to nobody.
+    #[serde(default)]
+    pub bot: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -166,15 +119,12 @@ mod tests {
 
     #[test]
     fn words_round_trip() {
-        for s in TaskState::ALL {
-            assert_eq!(TaskState::parse(s.as_str()), Some(*s));
+        for s in ReminderState::ALL {
+            assert_eq!(ReminderState::parse(s.as_str()), Some(*s));
             let json = serde_json::to_string(s).unwrap();
             assert_eq!(json, format!("\"{s}\""));
         }
-        for s in ReminderState::ALL {
-            assert_eq!(ReminderState::parse(s.as_str()), Some(*s));
-        }
-        assert_eq!(TaskState::parse("closed"), None);
+        assert_eq!(ReminderState::parse("closed"), None);
         assert_eq!(BotKind::parse("oneoff"), Some(BotKind::Oneoff));
         assert_eq!(BotKind::parse("daemon"), None);
     }
@@ -196,7 +146,7 @@ mod tests {
             check_failures: 0,
             check_error: None,
             last_fired_at: None,
-            task_id: None,
+            bot: Some("nova".into()),
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         };

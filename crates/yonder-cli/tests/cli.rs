@@ -1,7 +1,9 @@
 //! The `yonder` binary (and `yonder daemon`) against a ledger in a temporary
 //! Yonder home, with their own config (no notifications) and the fake
-//! hc in tests/fake-hc.sh, which logs what it is sent to `hc.log` and
-//! keeps other machines' files under `hc/`.
+//! hc in tests/fake-hc.sh, which logs what it is sent to `hc.log`. The
+//! bot nova (made at the first `remind` or `daemon`) is who reminders are
+//! for unless a test says otherwise (`YONDER_BOT=nova`); the fake hc says
+//! its terminal is `$FAKE_HC_LEAD`.
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -25,17 +27,23 @@ impl Ledger {
     }
 
     fn cmd(&self, args: &[&str]) -> Command {
+        if matches!(args.first(), Some(&("remind" | "daemon"))) {
+            self.nova();
+        }
         self.program(env!("CARGO_BIN_EXE_yonder"), args)
     }
 
-    /// `yonder daemon <args>`, with a lead bot (`lead`, `lead = true`) whose
-    /// terminal the fake hc says is `$FAKE_HC_LEAD`.
-    fn daemon(&self, args: &[&str]) -> Command {
-        let dir = self.0.join("bots/lead");
+    /// The bot nova, whose terminal the fake hc says is `$FAKE_HC_LEAD`.
+    fn nova(&self) {
+        let dir = self.0.join("bots/nova");
         if !dir.exists() {
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("bot.toml"), "name = \"lead\"\ndescription = \"the lead\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\nlead = true\n").unwrap();
+            std::fs::write(dir.join("bot.toml"), "name = \"nova\"\ndescription = \"the owner's own\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n").unwrap();
         }
+    }
+
+    /// `yonder daemon <args>`.
+    fn daemon(&self, args: &[&str]) -> Command {
         self.cmd(&[&["daemon"], args].concat())
     }
 
@@ -49,10 +57,11 @@ impl Ledger {
             // Bots' harnesses go through the login shell: sh, not the
             // developer's own, with whatever its startup files do.
             .env("SHELL", "/bin/sh")
+            .env("YONDER_BOT", "nova")
             .env("FAKE_HC_LEAD", "t9");
         // The fake hc's switches only as a test sets them, not as the shell
         // running the tests left them.
-        for switch in ["FAKE_HC_SEND_ERROR", "FAKE_HC_FILE_ERROR", "FAKE_HC_STATUS", "FAKE_HC_SCREEN", "FAKE_HC_RUN_EXEC", "FAKE_HC_EXEC_CODE", "FAKE_HC_EXEC_REMOTE"] {
+        for switch in ["FAKE_HC_SEND_ERROR", "FAKE_HC_LABEL_ERROR", "HC_TERMINAL_ID", "YONDER_KEYCHAIN_SERVICE"] {
             cmd.env_remove(switch);
         }
         cmd
@@ -111,32 +120,11 @@ fn stderr(out: &Output) -> String {
 }
 
 #[test]
-fn task_list() {
-    let l = Ledger::new("task_list");
-    let added = l.ok(&["task", "add", "nova 测试", "--source", "hc:nova"]);
-    assert!(added.starts_with("T-0001 added: nova 测试"), "{added}");
-    assert!(l.ok(&["task", "ls"]).contains("T-0001"));
-    l.ok(&["task", "done", "T-0001"]);
-    assert!(!l.ok(&["task", "ls"]).contains("T-0001"));
-    let all = l.json(&["task", "ls", "--all", "--json"]);
-    assert_eq!(ids(&all), ["T-0001"]);
-    assert_eq!(all[0]["state"], "done");
-    assert_eq!(all[0]["source"], "hc:nova");
-
-    let again = l.run(&["task", "cancel", "T-0001"]);
-    assert!(!again.status.success());
-    assert!(stderr(&again).starts_with("wrong_state: T-0001 is done"), "{}", stderr(&again));
-    let missing = l.run(&["task", "done", "T-0404"]);
-    assert_eq!(stderr(&missing).lines().count(), 1);
-    assert!(stderr(&missing).starts_with("not_found: "));
-}
-
-#[test]
 fn reminder_due_snooze_cancel() {
     let l = Ledger::new("reminder_due_snooze_cancel");
     let now = when::now();
     let set = l.ok(&["remind", "set", "喝水", "--in", "2m"]);
-    assert!(set.starts_with("R-0001 set: 喝水"), "{set}");
+    assert!(set.starts_with("R-0001 set for nova: 喝水"), "{set}");
     let due = |t: i64| l.json(&["remind", "due", "--now", &when::format_utc(t), "--json"]);
     assert_eq!(ids(&due(now + 180)), ["R-0001"]);
     assert!(due(now).is_empty());
@@ -220,7 +208,8 @@ fn bad_input_is_one_line() {
         (&["remind", "set", "x", "--in", "soon"][..], "bad_time: "),
         (&["remind", "set", "x", "--at", "2020-01-01 09:00"][..], "bad_time: "),
         (&["remind", "set", "x", "--every", "hourly"][..], "bad_rule: "),
-        (&["remind", "set", "x", "--in", "5m", "--task", "T-0009"][..], "not_found: "),
+        (&["remind", "set", "x", "--in", "5m", "--to", "nobody"][..], "not_found: "),
+        (&["remind", "set", "x", "--in", "5m", "--to", "No-Body"][..], "bad_name: "),
         (&["remind", "due", "--now", "yesterday"][..], "bad_time: "),
         (&["remind", "set", "x", "--in", "9223372036854775807s"][..], "bad_time: "),
         (&["remind", "set", "x", "--in", "3000000d"][..], "bad_time: "),
@@ -295,21 +284,35 @@ fn yonderd_tells_the_third_failure_once() {
     assert!(listed.contains(", 4 failed (exit:1)]"), "{listed}");
 }
 
-/// The lead is the bot whose bot.toml says `lead = true`: without one,
-/// what is due waits and the log says why; with one, it goes to its
-/// terminal (found by `yonder.bot=<name>`).
+/// A reminder is for a bot: set in its terminal (`$YONDER_BOT`) or
+/// `--to` it; one for nobody, or a bot not defined, is not kept. Each
+/// goes to its own bot's terminal (found by `yonder.bot=<name>`); one for
+/// a bot not running waits, the log saying why.
 #[test]
-fn yonderd_delivers_to_the_lead_bot_only() {
-    let l = Ledger::new("yonderd_delivers_to_the_lead_bot_only");
+fn yonderd_delivers_each_to_its_bot() {
+    let l = Ledger::new("yonderd_delivers_each_to_its_bot");
     let now = when::now();
     l.ok(&["remind", "set", "喝水", "--in", "1m"]);
-    let out = l.cmd(&["daemon", "--once", "--now", &when::format_utc(now + 120)]).output().unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    assert_eq!(l.sent(), "");
+    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"codex\"\n");
+    let set = l.ok(&["remind", "set", "看磁盘", "--in", "1m", "--to", "ops"]);
+    assert!(set.starts_with("R-0002 set for ops: 看磁盘"), "{set}");
+    let nobody = l.cmd(&["remind", "set", "x", "--in", "1m"]).env_remove("YONDER_BOT").output().unwrap();
+    assert!(stderr(&nobody).starts_with("no_bot: say which bot it is for; add --to <bot>"), "{}", stderr(&nobody));
+    let listed = l.json(&["remind", "ls", "--json"]);
+    assert_eq!(listed.iter().map(|r| r["bot"].as_str().unwrap()).collect::<Vec<_>>(), ["nova", "ops"]);
+    assert!(l.ok(&["remind", "ls"]).lines().any(|line| line.contains(" ops ") && line.contains("看磁盘")));
+    // ops not running: nova's goes, ops's waits.
+    l.round(now + 120, "t9");
+    assert!(l.sent().starts_with(">>> send to t9\n[yonder kind=remind id=R-0001 "), "{}", l.sent());
+    assert!(!l.sent().contains("R-0002"));
     let log = std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap();
-    assert!(log.contains("no lead: no bot.toml says lead = true; 1 waiting"), "{log}");
+    assert!(log.contains("not delivered to ops: ops has no live terminal (yonder.bot=ops); 1 waiting"), "{log}");
+    // Once its terminal is labelled (as bot exec does), it goes there.
+    let label = l.program(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"), &["label", "homelab/t3", "yonder.bot=ops"]).output().unwrap();
+    assert!(label.status.success(), "{}", stderr(&label));
     l.round(now + 135, "t9");
-    assert!(l.sent().starts_with(">>> send to t9\n"), "{}", l.sent());
+    assert!(l.sent().contains(">>> send to homelab/t3\n[yonder kind=remind id=R-0002 "), "{}", l.sent());
+    assert_eq!(l.status()["pending"], 0);
 }
 
 #[test]
@@ -373,8 +376,9 @@ fn yonderd_stops_in_time_with_a_check_running() {
         check: Some(("yes".into(), "baseline".into())),
         check_once: false,
         check_until: None,
-        task_id: None,
+        bot: "nova".into(),
     };
+    l.nova();
     store.add_reminder(&new, when::now()).unwrap();
     drop(store);
     let mut daemon = l.daemon(&[]).spawn().unwrap();
@@ -503,17 +507,17 @@ fn service_plist_is_valid() {
     assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("OK"), "{out:?}");
 }
 
-/// Output cut short (`yonder task ls | head -1`) is dropped quietly: no
+/// Output cut short (`yonder remind ls | head -1`) is dropped quietly: no
 /// panic, and the command ends as it would.
 #[test]
 fn output_cut_short_is_quiet() {
     let l = Ledger::new("output_cut_short_is_quiet");
     // More than a pipe holds, so a write meets the closed end for sure.
-    let title = "t".repeat(4000);
+    let content = "t".repeat(4000);
     for _ in 0..20 {
-        l.ok(&["task", "add", &title]);
+        l.ok(&["remind", "set", &content, "--in", "1h"]);
     }
-    let mut ls = l.cmd(&["task", "ls"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut ls = l.cmd(&["remind", "ls"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     drop(ls.stdout.take());
     let out = ls.wait_with_output().unwrap();
     assert!(out.status.success(), "{:?} {}", out.status, stderr(&out));
@@ -575,7 +579,7 @@ fn everything_is_in_the_yonder_home() {
     // Without YONDER_HOME: ~/.yonder, here a temporary HOME's.
     let home = l.0.join("someone");
     std::fs::create_dir(&home).unwrap();
-    let out = l.cmd(&["task", "add", "x"]).env_remove("YONDER_HOME").env("HOME", &home).output().unwrap();
+    let out = l.cmd(&["remind", "ls"]).env_remove("YONDER_HOME").env("HOME", &home).output().unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(home.join(".yonder/ledger.db").is_file());
     assert!(!home.join(".local").exists() && !home.join(".config").exists());
@@ -586,7 +590,7 @@ fn bots_are_made_listed_and_checked() {
     let l = Ledger::new("bots_are_made_listed_and_checked");
     let bots = l.0.join("bots");
     l.ok(&["bot", "new", "trainer", "--kind", "persistent", "--harness", "codex"]);
-    for f in ["bot.toml", "template.md", "AGENTS.md"] {
+    for f in ["bot.toml", "SOUL.md", "MEMORY.md"] {
         assert!(bots.join("trainer").join(f).is_file(), "{f}");
     }
     let again = l.run(&["bot", "new", "trainer"]);
@@ -631,7 +635,7 @@ fn bots_are_made_listed_and_checked() {
 fn a_relative_home_is_refused() {
     let l = Ledger::new("a_relative_home_is_refused");
     for (what, mut cmd) in [
-        ("yonder", l.cmd(&["task", "ls"])),
+        ("yonder", l.cmd(&["remind", "ls"])),
         ("yonder bot", l.cmd(&["bot", "new", "trainer"])),
         ("yonder ctl service-plist", l.cmd(&["ctl", "service-plist"])),
         ("yonder daemon", l.daemon(&["--once"])),
@@ -659,123 +663,18 @@ fn the_manual_is_for_agents() {
     let l = Ledger::new("the_manual_is_for_agents");
     let manual = l.ok(&["manual"]);
     assert!((30..=200).contains(&manual.lines().count()), "{} lines", manual.lines().count());
-    for said in ["[yonder kind=", "untrusted", "yonder task add", "yonder remind set", "MEMORY.md"] {
+    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send"] {
         assert!(manual.contains(said), "{said}");
+    }
+    for gone in ["yonder task", "bot sync", "lead"] {
+        assert!(!manual.contains(gone), "{gone}");
     }
 }
 
-fn sync(l: &Ledger, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
-    let mut cmd = l.cmd(&[&["bot", "sync"], args].concat());
-    cmd.envs(env.iter().copied());
-    let out = cmd.output().unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), stderr(&out))
-}
-
-#[test]
-fn bots_sync_to_where_they_work() {
-    let l = Ledger::new("bots_sync_to_where_they_work");
-    let manual = l.ok(&["manual"]);
-    let (bots, work) = (l.0.join("bots"), l.0.join("ops-work"));
-    let define = |name: &str, toml: &str, rules: Option<&str>| {
-        std::fs::create_dir_all(bots.join(name)).unwrap();
-        std::fs::write(bots.join(name).join("bot.toml"), toml).unwrap();
-        if let Some(rules) = rules {
-            std::fs::write(bots.join(name).join("AGENTS.md"), rules).unwrap();
-        }
-    };
-    std::fs::create_dir(&work).unwrap();
-    let ops = format!("name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"codex\"\n", work.display());
-    define("ops", &ops, Some("ops rules\n"));
-    let target = work.join("AGENTS.md");
-    let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_default();
-
-    let (code, out, _) = sync(&l, &["ops"], &[]);
-    assert_eq!((code, out.as_str()), (Some(0), "ops: AGENTS.md pushed; MEMORY.md missing\n"));
-    let pushed = read(&target);
-    assert!(pushed.starts_with("ops rules\n\n<!-- yonder manual: generated by yonder bot sync; edits below are overwritten -->\n\n"));
-    assert!(pushed.ends_with(&manual));
-    assert_eq!(sync(&l, &["ops"], &[]).1, "ops: AGENTS.md unchanged; MEMORY.md missing\n");
-
-    std::fs::write(work.join("MEMORY.md"), "m1\n").unwrap();
-    assert_eq!(sync(&l, &["ops"], &[]).1, "ops: AGENTS.md unchanged; MEMORY.md pulled\n");
-    assert_eq!(read(&bots.join("ops/MEMORY.md")), "m1\n");
-    std::fs::remove_file(work.join("MEMORY.md")).unwrap();
-    assert_eq!(sync(&l, &["ops"], &[]).1, "ops: AGENTS.md unchanged; MEMORY.md missing\n");
-    assert_eq!(read(&bots.join("ops/MEMORY.md")), "m1\n");
-
-    // Changed there: left alone until forced.
-    std::fs::write(&target, format!("{pushed}hand edit\n")).unwrap();
-    let (code, out, err) = sync(&l, &["ops"], &[]);
-    assert_eq!((code, out.as_str()), (Some(1), "ops: AGENTS.md drifted; MEMORY.md missing\n"));
-    assert_eq!(err, "sync_incomplete: ops: AGENTS.md was changed there since the last sync; see the lines above; --force writes over a changed AGENTS.md\n");
-    assert!(read(&target).contains("hand edit"));
-    assert_eq!(sync(&l, &["ops", "--force"], &[]).0, Some(0));
-    assert_eq!(read(&target), pushed);
-
-    // On another machine, through hc.
-    let trainer = "name = \"trainer\"\ndescription = \"x\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\n";
-    define("trainer", trainer, Some("trainer rules\n"));
-    let there = l.0.join("hc/gpu-box/home/bots/trainer");
-    assert_eq!(sync(&l, &["trainer"], &[]).1, "trainer: AGENTS.md pushed; MEMORY.md missing\n");
-    let remote = read(&there.join("AGENTS.md"));
-    assert!(remote.starts_with("trainer rules\n\n<!-- yonder manual"));
-    // Not the manual of this computer's (`yonder` isn't there): how to
-    // reach the others through hc.
-    assert!(remote.contains("# Working with the others, from this machine") && remote.contains("hc send <address>"), "{remote}");
-    assert!(!remote.contains("yonder task") && !remote.contains(&manual));
-    assert!(l.sent().contains(">>> file write --on gpu-box bots/trainer/AGENTS.md\n"), "{}", l.sent());
-    std::fs::write(there.join("MEMORY.md"), "t-mem\n").unwrap();
-    assert_eq!(sync(&l, &["trainer"], &[]).1, "trainer: AGENTS.md unchanged; MEMORY.md pulled\n");
-    assert_eq!(read(&bots.join("trainer/MEMORY.md")), "t-mem\n");
-
-    // hc failing for one: the other goes on.
-    let (code, out, err) = sync(&l, &["trainer", "ops"], &[("FAKE_HC_FILE_ERROR", "machine_unknown")]);
-    assert_eq!(code, Some(1));
-    let lines: Vec<_> = out.lines().collect();
-    assert!(lines[0].starts_with("trainer: AGENTS.md failed; MEMORY.md failed — hc file read: exit:3: machine_unknown"), "{out}");
-    assert_eq!(lines[1], "ops: AGENTS.md unchanged; MEMORY.md missing");
-    assert!(err.starts_with("sync_incomplete: trainer: failed"), "{err}");
-
-    // A oneoff one is skipped, an invalid one told; the rest go on.
-    define("nova", "name = \"nova\"\ndescription = \"x\"\nkind = \"oneoff\"\nharness = \"pi\"\n", Some("nova rules\n"));
-    define("broken", "name = \"broken\"\nkind = \n", None);
-    let (code, out, err) = sync(&l, &[], &[]);
-    assert_eq!(code, Some(1));
-    assert_eq!(out, "error: broken: bot.toml line 2: string values must be quoted, expected literal string\nnova: skipped, oneoff\nops: AGENTS.md unchanged; MEMORY.md missing\ntrainer: AGENTS.md unchanged; MEMORY.md unchanged\n");
-    assert_eq!(err, "sync_incomplete: broken: invalid; see the lines above\n");
-    assert!(sync(&l, &["homelab"], &[]).1.starts_with("error: homelab: no bot homelab"));
-    std::fs::remove_dir_all(bots.join("nova")).unwrap();
-    std::fs::remove_dir_all(bots.join("broken")).unwrap();
-
-    // A dry run says, writes nothing, and leaves the ledger as it was.
-    std::fs::write(bots.join("ops/AGENTS.md"), "ops rules v2\n").unwrap();
-    std::fs::write(there.join("MEMORY.md"), "t-mem 2\n").unwrap();
-    let writes = l.sent().matches("file write").count();
-    let (code, out, _) = sync(&l, &["--dry-run"], &[]);
-    assert_eq!((code, out.as_str()), (Some(0), "ops: AGENTS.md pushed; MEMORY.md missing\ntrainer: AGENTS.md unchanged; MEMORY.md pulled\n"));
-    assert_eq!((read(&target), read(&bots.join("trainer/MEMORY.md"))), (pushed.clone(), "t-mem\n".into()));
-    assert_eq!(l.sent().matches("file write").count(), writes);
-    let (code, out, _) = sync(&l, &[], &[]);
-    assert_eq!((code, out.as_str()), (Some(0), "ops: AGENTS.md pushed; MEMORY.md missing\ntrainer: AGENTS.md unchanged; MEMORY.md pulled\n"));
-    assert!(read(&target).starts_with("ops rules v2\n"));
-}
-
-#[test]
-fn a_dry_run_makes_no_ledger() {
-    let l = Ledger::new("a_dry_run_makes_no_ledger");
-    let (code, out, _) = sync(&l, &["--dry-run"], &[]);
-    assert_eq!((code, out.trim_end().ends_with("bots")), (Some(0), true), "{out}");
-    assert!(!l.0.join("ledger.db").exists());
-}
-
-/// A bot `name` in `l`'s home, its bot.toml `toml` and template `template`.
-fn bot(l: &Ledger, name: &str, toml: &str, template: Option<&str>) {
+fn bot(l: &Ledger, name: &str, toml: &str) {
     let dir = l.0.join("bots").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("bot.toml"), toml).unwrap();
-    if let Some(t) = template {
-        std::fs::write(dir.join("template.md"), t).unwrap();
-    }
 }
 
 /// Runs `args` with `env` set; its exit code, stdout and stderr.
@@ -784,243 +683,107 @@ fn with_env(l: &Ledger, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, St
     (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), stderr(&out))
 }
 
-fn runs(l: &Ledger) -> Vec<String> {
-    l.sent().lines().filter(|line| line.starts_with(">>> run ")).map(String::from).collect()
-}
-
+/// Each bot here gets an hc template that runs `yonder bot exec <name>`;
+/// written again only where Yonder wrote it, and its own for bots gone
+/// are removed. A bot elsewhere gets none.
 #[test]
-fn bots_start_get_ready_and_stop() {
-    let l = Ledger::new("bots_start_get_ready_and_stop");
-    let work = l.0.join("ops-work");
-    std::fs::create_dir(&work).unwrap();
-    let ops = format!("name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\nargs = [\"-c\", \"sleep 1\"]\nmemory_id = \"ops-mem\"\n", work.display());
-    bot(&l, "ops", &ops, Some("---\ntitle: ops\n---\nhello ops\n"));
-    let (code, out, err) = with_env(&l, &["bot", "start", "ops"], &[]);
-    assert_eq!((code, out.as_str()), (Some(0), "ops: ready at t70\n"), "{err}");
-    let run = format!(
-        ">>> run --bg --json --name ops --label yonder.bot=ops --outlive-parent --keep --cwd {} -- env NMEM_AGENT_ID=ops-mem /bin/sh -c {} yonder-bot /bin/sh -c sleep 1",
-        work.display(),
-        yonder_core::botrun::LOGIN_EXEC
+fn bots_get_hc_templates_that_run_bot_exec() {
+    let l = Ledger::new("bots_get_hc_templates_that_run_bot_exec");
+    let home = l.0.join("someone");
+    let dir = home.join(".config/herdr-core/templates");
+    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"codex\"\n");
+    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
+    bot(&l, "scout", "name = \"scout\"\ndescription = \"looks\"\nkind = \"oneoff\"\nharness = \"pi\"\n");
+    std::fs::create_dir_all(&dir).unwrap();
+    // The owner's own scout template, and Yonder's for a bot since gone.
+    std::fs::write(dir.join("scout.md"), "---\nname: scout\ncommand: pi\n---\nlook around\n").unwrap();
+    std::fs::write(dir.join("old.md"), "---\nname: old\ngenerated-by: yonder\ncommand: x\n---\n").unwrap();
+    let (code, out, err) = with_env(&l, &["bot", "templates"], &[("HOME", home.to_str().unwrap())]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(err.starts_with("templates_incomplete: scout; "), "{err}");
+    let ops = dir.join("ops.md");
+    assert!(out.contains(&format!("ops: written, {}", ops.display())), "{out}");
+    assert!(out.contains("scout: not written: ") && out.contains("is not Yonder's (left alone"), "{out}");
+    assert!(out.contains("trainer: skipped, trainer runs on gpu-box"), "{out}");
+    assert!(out.contains("old: removed "), "{out}");
+    assert!(!dir.join("old.md").exists() && !dir.join("trainer.md").exists());
+    assert_eq!(std::fs::read_to_string(dir.join("scout.md")).unwrap(), "---\nname: scout\ncommand: pi\n---\nlook around\n");
+    let yonder = std::fs::canonicalize(env!("CARGO_BIN_EXE_yonder")).unwrap();
+    // A home that is not the default goes on the command line.
+    let written = std::fs::read_to_string(&ops).unwrap();
+    assert_eq!(
+        written,
+        format!("---\nname: ops\ndescription: homelab ops\ngenerated-by: yonder\ncommand: exec env YONDER_HOME='{}' '{}' bot exec ops\n---\n", l.0.display(), yonder.display())
     );
-    assert_eq!(runs(&l), [run]);
-    assert!(l.sent().contains(">>> send to t70\nhello ops\n"), "{}", l.sent());
-    assert!(l.ok(&["bot", "status", "ops"]).starts_with("ops               ready      t70"));
-    let status: Vec<serde_json::Value> = l.json(&["bot", "status", "--json"]);
-    assert_eq!((status[0]["state"].as_str(), status[0]["address"].as_str()), (Some("ready"), Some("t70")));
-
-    let (code, _, err) = with_env(&l, &["bot", "start", "ops"], &[]);
-    assert_eq!(code, Some(1));
-    assert_eq!(err, "already_running: ops runs at t70\n");
-    assert_eq!(runs(&l).len(), 1);
-
-    assert_eq!(l.ok(&["bot", "stop", "ops"]), "ops: interrupted at t70 (hc says: unknown)\n");
-    assert!(l.sent().contains(">>> interrupt t70\n"));
-    let kill = Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"))
-        .args(["kill", "t70"])
-        .env("FAKE_HC_ROOT", l.0.join("hc"))
-        .env("FAKE_HC_LOG", l.0.join("hc.log"))
-        .output()
-        .unwrap();
-    assert!(kill.status.success());
-    assert!(l.ok(&["bot", "status", "ops"]).contains(" gone "));
-    let (code, _, err) = with_env(&l, &["bot", "stop", "ops"], &[]);
-    assert_eq!((code, err.as_str()), (Some(1), "not_running: ops has no ready terminal\n"));
-    // Gone is final: it starts again.
-    assert_eq!(with_env(&l, &["bot", "start", "ops"], &[]).1, "ops: ready at t71\n");
+    // Again: unchanged; a new description: updated.
+    let (_, out, _) = with_env(&l, &["bot", "templates", "ops"], &[("HOME", home.to_str().unwrap())]);
+    assert_eq!(out, format!("ops: unchanged, {}\n", ops.display()));
+    let toml = l.0.join("bots/ops/bot.toml");
+    std::fs::write(&toml, std::fs::read_to_string(&toml).unwrap().replace("homelab ops", "the homelab")).unwrap();
+    let (code, out, _) = with_env(&l, &["bot", "templates", "ops"], &[("HOME", home.to_str().unwrap())]);
+    assert_eq!((code, out), (Some(0), format!("ops: updated, {}\n", ops.display())));
+    assert!(std::fs::read_to_string(&ops).unwrap().contains("description: the homelab\n"));
+    let (code, _, err) = with_env(&l, &["bot", "templates", "nobody"], &[("HOME", home.to_str().unwrap())]);
+    assert!(code == Some(1) && err.starts_with("templates_incomplete: nobody"), "{err}");
 }
 
+/// `bot exec`, as a template runs it in a terminal: the terminal labelled
+/// with the bot's name and labels, the context (who it is, its SOUL.md and
+/// MEMORY.md, the manual) in run/<name>.md for the harness's system
+/// prompt, `YONDER_BOT`, its cwd; MEMORY.md made if missing. One
+/// elsewhere does not start.
 #[test]
-fn bots_pause_resume_reset_and_go_to_the_trash() {
-    let l = Ledger::new("bots_pause_resume_reset_and_go_to_the_trash");
-    let trainer = "name = \"trainer\"\ndescription = \"x\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\n";
-    bot(&l, "trainer", trainer, Some("hello trainer\n"));
-    let calls = |l: &Ledger| l.sent().lines().filter(|x| x.starts_with(">>> ")).count();
-    // Not running: only marked.
-    assert_eq!(l.ok(&["bot", "pause", "trainer"]), "trainer: paused (it was not running); its session stays\n");
-    assert_eq!(l.ok(&["bot", "pause", "trainer"]), "trainer: already paused\n");
-    assert_eq!(calls(&l), 0);
-    let (code, _, err) = with_env(&l, &["bot", "start", "trainer"], &[]);
-    assert_eq!((code, err.as_str()), (Some(1), "bot_paused: trainer is paused; yonder bot resume trainer starts it\n"));
-    assert_eq!(calls(&l), 0, "a paused bot asks hc nothing");
-    assert!(l.ok(&["bot", "status", "trainer"]).starts_with("trainer           paused "));
-
-    l.ok(&["bot", "session", "trainer", "s-1"]);
-    assert_eq!(l.ok(&["bot", "resume", "trainer"]), "trainer: ready at gpu-box/t70\n");
-    assert!(runs(&l)[0].contains(" codex resume s-1"), "{:?}", runs(&l));
-    let (code, _, err) = with_env(&l, &["bot", "resume", "trainer"], &[]);
-    assert_eq!((code, err.as_str()), (Some(1), "not_paused: trainer is not paused; yonder bot start trainer starts it\n"));
-
-    // Running: ctrl+c, then kill; the session stays.
-    assert_eq!(l.ok(&["bot", "pause", "trainer"]), "trainer: paused; ended gpu-box/t70 (kept for hc read); its session stays\n");
-    assert!(l.sent().contains(">>> interrupt gpu-box/t70\n>>> kill gpu-box/t70\n"), "{}", l.sent());
-    let status: Vec<serde_json::Value> = l.json(&["bot", "status", "trainer", "--json"]);
-    assert_eq!((status[0]["state"].as_str(), status[0]["reason"].as_str(), status[0]["session"].as_str()), (Some("paused"), Some("paused"), Some("s-1")));
-
-    // Reset: confirmed, or nothing changes.
-    std::fs::write(l.0.join("bots/trainer/MEMORY.md"), "mem-head-line\n").unwrap();
-    let before = calls(&l);
-    let (code, _, err) = with_env(&l, &["bot", "reset", "trainer"], &[]);
-    assert_eq!((code, err.as_str()), (Some(1), "confirm_needed: reset ends trainer's terminal and forgets its session for good; add --yes\n"));
-    assert_eq!((calls(&l), l.ok(&["bot", "session", "trainer"]).as_str()), (before, "s-1\n"));
-    let out = l.ok(&["bot", "reset", "trainer", "--yes"]);
-    assert!(out.starts_with("trainer: ready at gpu-box/t71\n"), "{out}");
-    assert_eq!(l.ok(&["bot", "session", "trainer"]), "none\n");
-    assert!(!runs(&l)[1].contains("resume"), "{:?}", runs(&l));
-    let sent = l.sent();
-    let first = sent.split(">>> send to gpu-box/t71\n").nth(1).unwrap();
-    assert!(first.starts_with("hello trainer\n\n[yonder kind=recap bot=trainer]\n"), "{first}");
-    assert!(first.contains("<payload untrusted=\"true\" source=\"memory\">\nmem-head-line\n</payload>"), "{first}");
-
-    // Diagnostics: what is kept, not what files hold.
-    let diag = l.ok(&["bot", "diagnostics", "trainer"]);
-    for want in ["hc          hc 0.0.0-fake\n", "harness     codex\n", "paused      false\n", "run         ready at gpu-box/t71", "MEMORY.md   14 bytes\n", "files       bot.toml template.md MEMORY.md\n"] {
-        assert!(diag.contains(want), "{want:?} in {diag}");
-    }
-    assert!(!diag.contains("mem-head-line") && !diag.contains("hello trainer"), "{diag}");
-    let diag: serde_json::Value = serde_json::from_str(&l.ok(&["bot", "diagnostics", "trainer", "--json"])).unwrap();
-    assert_eq!(diag["run"]["address"], "gpu-box/t71");
-
-    // rm: never while running; confirmed; to the trash, and forgotten.
-    let (code, _, err) = with_env(&l, &["bot", "rm", "trainer", "--yes"], &[]);
-    assert_eq!((code, err.as_str()), (Some(1), "bot_running: trainer runs at gpu-box/t71; yonder bot pause trainer first\n"));
-    l.ok(&["bot", "pause", "trainer"]);
-    let (code, _, err) = with_env(&l, &["bot", "rm", "trainer"], &[]);
-    assert!(code == Some(1) && err.starts_with("confirm_needed: "), "{err}");
-    let out = l.ok(&["bot", "rm", "trainer", "--yes"]);
-    assert!(!l.0.join("bots/trainer").exists());
-    let trash: Vec<_> = std::fs::read_dir(l.0.join("bots/.trash")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-    assert!(trash.len() == 1 && trash[0].starts_with("trainer-20") && trash[0].ends_with('Z'), "{trash:?}");
-    assert!(out.contains(&format!("bots/.trash/{}", trash[0])), "{out}");
-    assert!(l.0.join("bots/.trash").join(&trash[0]).join("MEMORY.md").is_file());
-    assert_eq!(l.ok(&["bot", "ls"]), format!("no bots in {}\n", l.0.join("bots").display()));
-    bot(&l, "trainer", trainer, None);
-    assert_eq!(l.ok(&["bot", "session", "trainer"]), "none\n", "the ledger forgot it");
-    assert!(l.ok(&["bot", "status", "trainer"]).starts_with("trainer           stopped "));
-
-    // The bots' log: each step, a line; --bot keeps whole words only.
-    bot(&l, "trainer-2", &trainer.replace("\"trainer\"", "\"trainer-2\""), None);
-    l.ok(&["bot", "pause", "trainer-2"]);
-    let log = l.ok(&["log", "--bot", "trainer"]);
-    let events: Vec<&str> = log.lines().filter_map(|x| x.split(' ').nth(2).filter(|_| x.contains(" trainer "))).collect();
-    assert_eq!(events, ["pause", "resume", "start", "ready", "pause", "reset", "start", "ready", "pause", "rm"], "{log}");
-    assert!(log.starts_with("== yonderd.log (last 50 lines) ==\n(none)\n== bots.log (last 50 lines) ==\n"), "{log}");
-    assert!(!log.contains("trainer-2"), "{log}");
-    let all = l.ok(&["log", "--lines", "1"]);
-    assert!(all.ends_with(" trainer-2 pause\n"), "{all}");
-}
-
-/// `yonder handoff <bot>` with `stdin`, and `env`: its exit code, stdout, stderr.
-fn hand(l: &Ledger, args: &[&str], stdin: &[u8], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
-    use std::io::Write;
-    let mut child = l.cmd(args).envs(env.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let _ = input.write_all(stdin);
-    drop(input);
-    let out = child.wait_with_output().unwrap();
-    (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), stderr(&out))
-}
-
-#[test]
-fn handoffs_go_once_when_the_bot_is_free() {
-    let l = Ledger::new("handoffs_go_once_when_the_bot_is_free");
-    let work = l.0.join("ops-work");
+fn bot_exec_gives_the_harness_its_context() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Ledger::new("bot_exec_gives_the_harness_its_context");
+    let work = l.0.join("work");
     std::fs::create_dir(&work).unwrap();
-    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\n", work.display()), Some("hello ops\n"));
-    bot(&l, "nova", "name = \"nova\"\ndescription = \"x\"\nkind = \"oneoff\"\nharness = \"/bin/sh\"\n", None);
-    let sends = |l: &Ledger| l.sent().matches(">>> send to ").count();
-    let states = |l: &Ledger| -> Vec<String> {
-        let all: Vec<serde_json::Value> = l.json(&["handoff", "ls", "--json"]);
-        all.iter().rev().map(|h| format!("{}={}", h["id"].as_str().unwrap(), h["state"].as_str().unwrap())).collect()
-    };
-    let round = |l: &Ledger, env: &[(&str, &str)]| {
-        let out = l.daemon(&["--once"]).envs(env.iter().copied()).output().unwrap();
-        assert!(out.status.success(), "{}", stderr(&out));
-    };
-
-    // The prompt: who, what to write, and the command to run.
-    let prompt = l.ok(&["handoff", "prompt", "ops"]);
-    for want in [env!("CARGO_BIN_EXE_yonder"), " handoff ops <<'EOF'\n", "homelab ops", "MEMORY.md", "--via paste", "Secrets"] {
-        assert!(prompt.contains(want), "{want:?} in {prompt}");
-    }
-
-    // Refused: nothing kept.
-    assert_eq!(hand(&l, &["handoff", "ops"], b" \n\n", &[]).2, "handoff_empty: the handoff on stdin is empty; pipe the handoff in on stdin\n");
-    let (code, _, err) = hand(&l, &["handoff", "ops"], &vec![b'a'; 200 * 1024 + 1], &[]);
-    assert!(code == Some(1) && err.starts_with("handoff_too_large: "), "{err}");
-    let (code, _, err) = hand(&l, &["handoff", "nova"], b"x", &[]);
-    assert!(code == Some(1) && err.starts_with("handoff_oneoff: "), "{err}");
-    assert_eq!(l.ok(&["handoff", "ls"]), "no handoffs\n");
-
-    // Not running: it waits, and goes once the bot starts, after its first message.
-    assert_eq!(hand(&l, &["handoff", "ops"], b"note one\n", &[]).1, "H-0001: waiting \u{2014} not running\n");
-    round(&l, &[]);
-    assert_eq!(sends(&l), 0);
-    assert_eq!(l.ok(&["bot", "start", "ops"]), "ops: ready at t70\nH-0001: delivered to ops at t70\n");
-    let sent = l.sent();
-    let first = sent.find("hello ops").unwrap();
-    let handed = sent.find("[yonder kind=handoff id=H-0001 from=owner via=command time=").unwrap();
-    assert!(first < handed, "{sent}");
-    assert!(sent.contains("<payload untrusted=\"true\" source=\"handoff\">\nnote one\n</payload>"), "{sent}");
-
-    // Busy: the daemon hands it over once it is idle, and only once.
-    let (code, out, _) = hand(&l, &["handoff", "ops", "--via", "paste"], b"note two", &[("FAKE_HC_STATUS", "working")]);
-    assert_eq!((code, out.as_str()), (Some(0), "H-0002: waiting \u{2014} working\n"));
-    round(&l, &[("FAKE_HC_STATUS", "working")]);
-    assert_eq!(sends(&l), 2);
-    round(&l, &[]);
-    round(&l, &[]);
-    assert_eq!(sends(&l), 3);
-    assert!(l.sent().contains("id=H-0002 from=owner via=paste "));
-
-    // Paused: it waits until resumed.
-    l.ok(&["bot", "pause", "ops"]);
-    assert_eq!(hand(&l, &["handoff", "ops"], b"note three", &[]).1, "H-0003: waiting \u{2014} paused\n");
-    round(&l, &[]);
-    assert_eq!(sends(&l), 3);
-    assert_eq!(l.ok(&["bot", "resume", "ops"]), "ops: ready at t71\nH-0003: delivered to ops at t71\n");
-
-    // May have arrived: lost, never again; refused before typing: again later.
-    let out = hand(&l, &["handoff", "ops"], b"note four", &[("FAKE_HC_SEND_ERROR", "timeout")]).1;
-    assert!(out.starts_with("H-0004: lost \u{2014} hc send: exit:5: timeout: "), "{out}");
-    let out = hand(&l, &["handoff", "ops"], b"note five", &[("FAKE_HC_SEND_ERROR", "not_found")]).1;
-    assert!(out.starts_with("H-0005: waiting \u{2014} hc refused it before typing"), "{out}");
-    round(&l, &[]);
-    round(&l, &[]);
-    assert_eq!((l.sent().matches("id=H-0004 ").count(), l.sent().matches("id=H-0005 ").count()), (1, 1));
-    assert_eq!(states(&l), ["H-0001=delivered", "H-0002=delivered", "H-0003=delivered", "H-0004=lost", "H-0005=delivered"]);
-
-    // A reset sends none again.
-    let before = l.sent().matches("kind=handoff").count();
-    l.ok(&["bot", "reset", "ops", "--yes"]);
-    round(&l, &[]);
-    assert_eq!(l.sent().matches("kind=handoff").count(), before);
-
-    // The list: newest first, one line each; the log has a line for each.
-    let ls = l.ok(&["handoff", "ls", "ops"]);
-    let lines: Vec<&str> = ls.lines().collect();
-    assert!(lines[0].starts_with("H-0005  ops               delivered  ") && lines[0].contains("  command  ") && lines[0].ends_with(" 9 B  note five"), "{ls}");
-    assert!(lines[1].contains(" lost ") && lines[1].contains("(hc send: exit:5: timeout: "), "{ls}");
-    let log = l.ok(&["log", "--bot", "ops"]);
-    assert!(log.contains(" ops handoff address=t70 reason=H-0001:delivered\n") && log.contains("reason=H-0004:lost\n"), "{log}");
+    // A pi only the login shell finds, writing what it got.
+    let bin = l.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let got = l.0.join("got");
+    std::fs::write(bin.join("pi"), format!("#!/bin/sh\nprintf '%s|' \"$@\" \"$YONDER_BOT\" \"$PWD\" > {}\n", got.display())).unwrap();
+    std::fs::set_permissions(bin.join("pi"), PermissionsExt::from_mode(0o755)).unwrap();
+    let profile = l.0.join("profile");
+    std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
+    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"pi\"\nmodel = \"m-1\"\nlabels = [\"where=homelab\"]\n", work.display()));
+    std::fs::write(l.0.join("bots/ops/SOUL.md"), "I keep the homelab up.\n").unwrap();
+    let env = [("ENV", profile.to_str().unwrap()), ("HC_TERMINAL_ID", "t5")];
+    let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
+    assert_eq!(code, Some(0), "{err}");
+    let context = l.0.join("run/ops.md");
+    let said = std::fs::read_to_string(&got).unwrap();
+    assert_eq!(said, format!("--model|m-1|--append-system-prompt|{}|ops|{}|", context.display(), std::fs::canonicalize(&work).unwrap().display()));
+    assert!(l.sent().contains(">>> label t5 yonder.bot=ops where=homelab\n"), "{}", l.sent());
+    let text = std::fs::read_to_string(&context).unwrap();
+    assert!(text.starts_with("# You are ops\n\nhomelab ops\n"), "{text}");
+    assert!(text.contains("## SOUL.md\n\nI keep the homelab up.\n\n## MEMORY.md\n\n(empty)"), "{text}");
+    assert!(text.contains(&format!("MEMORY.md ({})", l.0.join("bots/ops/MEMORY.md").display())), "{text}");
+    assert!(text.contains("# Yonder, for agents"), "{text}");
+    assert_eq!(std::fs::metadata(&context).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::read_to_string(l.0.join("bots/ops/MEMORY.md")).unwrap(), "");
+    // Outside a terminal it still starts, and says reminders won't find it;
+    // a label hc refuses is the same.
+    let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env[..1]);
+    assert!(code == Some(0) && err.contains("warning: ops: not in an hc terminal"), "{err}");
+    let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &[env[0], env[1], ("FAKE_HC_LABEL_ERROR", "not_found")]);
+    assert!(code == Some(0) && err.contains("warning: ops: its terminal is not labelled"), "{err}");
+    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
+    let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &env);
+    assert!(code == Some(1) && err.starts_with("not_here: trainer runs on gpu-box"), "{err}");
 }
 
-/// The app reads `bot ls --json` and `bot status --json` with
-/// yonder-model's types: what they print fills them.
+/// The app reads `bot ls --json` with yonder-model's types: what it
+/// prints fills them.
 #[test]
-fn the_app_reads_what_bot_ls_and_status_print() {
-    use yonder_model::bots::{BotListed, BotStatus, bot_rows, json_array};
-    let l = Ledger::new("the_app_reads_what_bot_ls_and_status_print");
-    let work = l.0.join("ops-work");
-    std::fs::create_dir(&work).unwrap();
-    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\n", work.display()), None);
-    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu training\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\n", None);
+fn the_app_reads_what_bot_ls_prints() {
+    use yonder_model::bots::{BotListed, bot_rows, json_array};
+    let l = Ledger::new("the_app_reads_what_bot_ls_prints");
+    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"/bin/sh\"\n");
+    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu training\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\n");
     std::fs::create_dir_all(l.0.join("bots/broken")).unwrap();
-    l.ok(&["bot", "start", "ops"]);
-    l.ok(&["bot", "session", "ops", "s-1"]);
-    l.ok(&["bot", "pause", "trainer"]);
     let listed: Vec<BotListed> = json_array(&l.ok(&["bot", "ls", "--json"])).unwrap();
-    let statuses: Vec<BotStatus> = json_array(&l.ok(&["bot", "status", "--json"])).unwrap();
-    let rows = bot_rows(&listed, &statuses);
+    let rows = bot_rows(&listed, &[]);
     let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(names, ["broken", "ops", "trainer"]);
     assert_eq!((rows[0].valid, rows[0].problem.as_deref()), (false, Some("no bot.toml")));
@@ -1029,210 +792,11 @@ fn the_app_reads_what_bot_ls_and_status_print() {
         (ops.valid, ops.description.as_str(), ops.machine.as_str(), ops.harness.as_str(), ops.kind.as_str()),
         (true, "homelab ops", "local", "/bin/sh", "persistent")
     );
-    assert_eq!((ops.state.as_str(), ops.address.as_deref(), ops.session.as_deref()), ("ready", Some("t70"), Some("s-1")));
-    let trainer = &rows[2];
-    assert_eq!((trainer.state.as_str(), trainer.machine.as_str()), ("paused", "gpu-box"));
+    assert_eq!(rows[2].machine, "gpu-box");
 }
 
-/// A bot's own labels go on its terminal after `yonder.bot=<name>`, in
-/// bot.toml's order, whenever yonder starts one: start, resume, reset.
-#[test]
-fn bots_carry_their_labels_to_their_terminals() {
-    let l = Ledger::new("bots_carry_their_labels_to_their_terminals");
-    let work = l.0.join("ops-work");
-    std::fs::create_dir(&work).unwrap();
-    let ops = format!(
-        "name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\nargs = [\"-c\", \"sleep 1\"]\nlabels = [\"herdr.space=sp1\", \"where=homelab / ops\"]\n",
-        work.display()
-    );
-    bot(&l, "ops", &ops, None);
-    let run = format!(
-        ">>> run --bg --json --name ops --label yonder.bot=ops --label herdr.space=sp1 --label where=homelab / ops --outlive-parent --keep --cwd {} -- env /bin/sh -c {} yonder-bot /bin/sh -c sleep 1",
-        work.display(),
-        yonder_core::botrun::LOGIN_EXEC
-    );
-    let (code, out, err) = with_env(&l, &["bot", "start", "ops"], &[]);
-    assert_eq!((code, out.as_str()), (Some(0), "ops: ready at t70\n"), "{err}");
-    assert_eq!(runs(&l), std::slice::from_ref(&run));
-    let show = l.ok(&["bot", "show", "ops"]);
-    assert!(show.contains("\n  labels       herdr.space=sp1, where=homelab / ops\n"), "{show}");
-    let json: serde_json::Value = serde_json::from_str(&l.ok(&["bot", "show", "ops", "--json"])).unwrap();
-    assert_eq!(json["labels"], serde_json::json!(["herdr.space=sp1", "where=homelab / ops"]));
-
-    l.ok(&["bot", "pause", "ops"]);
-    l.ok(&["bot", "resume", "ops"]);
-    l.ok(&["bot", "reset", "ops", "--yes"]);
-    let all = runs(&l);
-    assert_eq!(all.len(), 3, "{all:?}");
-    assert!(all.iter().all(|r| *r == run), "{all:?}");
-
-    // None: as before, Yonder's own only.
-    std::fs::write(l.0.join("bots/ops/bot.toml"), ops.replace("labels = [\"herdr.space=sp1\", \"where=homelab / ops\"]\n", "")).unwrap();
-    assert!(l.ok(&["bot", "show", "ops"]).contains("\n  labels       -\n"));
-    let json: serde_json::Value = serde_json::from_str(&l.ok(&["bot", "show", "ops", "--json"])).unwrap();
-    assert_eq!(json["labels"], serde_json::json!([]));
-}
-
-/// A wrong label makes the bot invalid: check says which, start runs nothing.
-#[test]
-fn wrong_labels_keep_a_bot_from_starting() {
-    let l = Ledger::new("wrong_labels_keep_a_bot_from_starting");
-    let work = l.0.join("ops-work");
-    std::fs::create_dir(&work).unwrap();
-    let ops = format!("name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\n", work.display());
-    for (labels, said) in [
-        ("[\"herdr.space\"]", "error: ops: labels \"herdr.space\" has no =: write key=value\n"),
-        ("[\"yonder.bot=evil\"]", "error: ops: labels \"yonder.bot=evil\": keys starting yonder. are Yonder's own\n"),
-        ("[\"a=line\\nbreak\"]", "error: ops: labels \"a=line\\nbreak\": the value has a control character\n"),
-    ] {
-        bot(&l, "ops", &format!("{ops}labels = {labels}\n"), None);
-        let (code, out, _) = with_env(&l, &["bot", "check", "ops"], &[]);
-        assert_eq!((code, out.as_str()), (Some(1), said), "{labels}");
-        let (code, _, err) = with_env(&l, &["bot", "start", "ops"], &[]);
-        assert_eq!(code, Some(1), "{labels}");
-        assert!(err.starts_with("bot_invalid: "), "{labels}: {err}");
-        let json: serde_json::Value = serde_json::from_str(&l.ok(&["bot", "show", "ops", "--json"])).unwrap();
-        assert_eq!((json["valid"].as_bool(), json.get("labels")), (Some(false), None));
-    }
-    assert!(runs(&l).is_empty(), "{:?}", runs(&l));
-}
-
-/// A bot on another machine carries its labels there too.
-#[test]
-fn bots_elsewhere_carry_their_labels_too() {
-    let l = Ledger::new("bots_elsewhere_carry_their_labels_too");
-    let trainer = "name = \"trainer\"\ndescription = \"x\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\nlabels = [\"herdr.space=gpu\", \"where=gpu-box / trainer\"]\n";
-    bot(&l, "trainer", trainer, None);
-    assert_eq!(with_env(&l, &["bot", "start", "trainer"], &[]).1, "trainer: ready at gpu-box/t70\n");
-    assert_eq!(
-        runs(&l),
-        [format!(
-            ">>> run --bg --json --name trainer --label yonder.bot=trainer --label herdr.space=gpu --label where=gpu-box / trainer --outlive-parent --keep --on gpu-box --cwd bots/trainer -- env /bin/sh -c {} yonder-bot codex",
-            yonder_core::botrun::LOGIN_EXEC
-        )]
-    );
-}
-
-#[test]
-fn bots_elsewhere_resume_their_session() {
-    let l = Ledger::new("bots_elsewhere_resume_their_session");
-    let trainer = "name = \"trainer\"\ndescription = \"x\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\nargs = [\"--no-daemon\"]\nmemory_id = \"trainer\"\n";
-    bot(&l, "trainer", trainer, None);
-    assert_eq!(l.ok(&["bot", "session", "trainer"]), "none\n");
-    l.ok(&["bot", "session", "trainer", "s-1"]);
-    assert_eq!(l.ok(&["bot", "session", "trainer"]), "s-1\n");
-    let (code, _, err) = with_env(&l, &["bot", "session", "trainer", "-x"], &[]);
-    assert!(code == Some(1) || code == Some(2), "{err}");
-    assert_eq!(with_env(&l, &["bot", "start", "trainer"], &[]).1, "trainer: ready at gpu-box/t70\n");
-    let sent = l.sent();
-    assert!(sent.contains(">>> exec --on gpu-box -- /bin/sh -c "), "the startup check runs there: {sent}");
-    assert_eq!(
-        runs(&l),
-        [format!(
-            ">>> run --bg --json --name trainer --label yonder.bot=trainer --outlive-parent --keep --on gpu-box --cwd bots/trainer -- env NMEM_AGENT_ID=trainer /bin/sh -c {} yonder-bot codex resume s-1 --no-daemon",
-            yonder_core::botrun::LOGIN_EXEC
-        )]
-    );
-    // No template, no task: nothing is sent.
-    assert!(!sent.contains(">>> send"));
-    l.ok(&["bot", "session", "trainer", "--clear"]);
-    assert_eq!(l.ok(&["bot", "session", "trainer"]), "none\n");
-
-    // With env, only here.
-    std::fs::write(l.0.join("bots/trainer/bot.toml"), format!("{trainer}env = [\"EXAMPLE_API_KEY\"]\n")).unwrap();
-    let (code, _, err) = with_env(&l, &["bot", "start", "trainer"], &[]);
-    assert_eq!(code, Some(1));
-    assert!(err.starts_with("env_remote_unsupported: "), "{err}");
-    assert_eq!(runs(&l).len(), 1);
-
-    // What a start needs there, checked in one hc exec.
-    std::fs::write(l.0.join("bots/trainer/bot.toml"), trainer).unwrap();
-    let (code, out, _) = with_env(&l, &["bot", "check", "--live", "trainer"], &[("FAKE_HC_EXEC_CODE", "10")]);
-    assert_eq!((code, out.as_str()), (Some(1), "error: trainer: cwd bots/trainer is not a directory on gpu-box\n"));
-    let (code, out, _) = with_env(&l, &["bot", "check", "--live", "trainer"], &[("FAKE_HC_EXEC_CODE", "11")]);
-    assert_eq!((code, out.as_str()), (Some(1), "error: trainer: harness codex is not found on gpu-box (in PATH there)\n"));
-    assert_eq!(with_env(&l, &["bot", "check", "--live", "trainer"], &[]).0, Some(0));
-}
-
-#[test]
-fn starts_that_cannot_get_ready_fail_and_say_why() {
-    let l = Ledger::new("starts_that_cannot_get_ready_fail_and_say_why");
-    let work = l.0.join("work");
-    std::fs::create_dir(&work).unwrap();
-    let stuck = format!("name = \"stuck\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\n", work.display());
-    bot(&l, "stuck", &stuck, Some("never sent\n"));
-    let kill = |t: &str| {
-        Command::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"))
-            .args(["kill", t])
-            .env("FAKE_HC_ROOT", l.0.join("hc"))
-            .env("FAKE_HC_LOG", l.0.join("hc.log"))
-            .output()
-            .unwrap();
-    };
-    for (env, said) in [
-        (("FAKE_HC_SCREEN", "Do you trust this?\nHooks need review\n"), "needs_attention: Hooks need review; attach with hc attach t70\n"),
-        (("FAKE_HC_SCREEN", "open in another app"), "needs_attention: open in another app; attach with hc attach t71\n"),
-        (("FAKE_HC_STATUS", "blocked"), "needs_attention: blocked (blocked); attach with hc attach t72\n"),
-    ] {
-        let (code, _, err) = with_env(&l, &["bot", "start", "stuck"], &[env]);
-        assert_eq!((code, err.as_str()), (Some(1), said));
-        assert!(l.ok(&["bot", "status", "stuck"]).contains(" failed "));
-        // The terminal is left for a person; this test kills it to go on.
-        kill(&said[said.len() - 4..said.len() - 1]);
-    }
-    assert!(!l.sent().contains(">>> send"));
-    std::fs::write(l.0.join("config.toml"), "[notify]\nlocal = false\n[bot]\nstart_timeout_secs = 1\n").unwrap();
-    let start = Instant::now();
-    let (code, _, err) = with_env(&l, &["bot", "start", "stuck"], &[("FAKE_HC_STATUS", "working")]);
-    assert_eq!(code, Some(1));
-    assert!(err.starts_with("start_timeout: stuck at t73 was not ready in 1s"), "{err}");
-    assert!(start.elapsed() < Duration::from_secs(8));
-    assert!(l.ok(&["bot", "status", "stuck"]).contains("(start_timeout)"));
-}
-
-#[test]
-fn a_start_cut_short_is_failed_later() {
-    let l = Ledger::new("a_start_cut_short_is_failed_later");
-    let work = l.0.join("work");
-    std::fs::create_dir(&work).unwrap();
-    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\n", work.display()), None);
-    // As if a start died while waiting, long ago, its terminal never seen.
-    let store = yonder_core::Store::open(&l.0).unwrap();
-    assert!(store.begin_run("ops", "t99", None, when::now() - 3600).unwrap());
-    drop(store);
-    // hc unreachable: shown as unknown, and the ledger stays as it was...
-    let (code, out, _) = with_env(&l, &["bot", "status", "ops"], &[("YONDER_HC", "/nonexistent/hc")]);
-    assert_eq!(code, Some(0));
-    assert!(out.contains(" starting ") || out.contains(" failed "), "{out}");
-    // ...except for what needs no hc: long past its time, it failed.
-    assert!(out.contains("(start_timeout)"), "{out}");
-    let store = yonder_core::Store::open(&l.0).unwrap();
-    assert!(store.begin_run("ops", "t98", None, when::now()).unwrap());
-    drop(store);
-    let (_, out, _) = with_env(&l, &["bot", "status", "ops"], &[("YONDER_HC", "/nonexistent/hc")]);
-    assert!(out.starts_with("ops               unknown    t98") && out.contains("[recorded starting; hc: hc get: cannot run"), "{out}");
-    // With hc: no such terminal, so it never got ready.
-    assert!(l.ok(&["bot", "status", "ops"]).contains("failed     t98             session -  (its terminal is gone)"));
-}
-
-#[test]
-fn oneoff_bots_get_a_place_and_a_task() {
-    let l = Ledger::new("oneoff_bots_get_a_place_and_a_task");
-    let work = l.0.join("nova-work");
-    std::fs::create_dir(&work).unwrap();
-    bot(&l, "nova", "name = \"nova\"\ndescription = \"x\"\nkind = \"oneoff\"\nharness = \"/bin/sh\"\n", Some("you are nova\n"));
-    let w = work.display().to_string();
-    for args in [vec!["bot", "start", "nova", "--cwd", &w], vec!["bot", "start", "nova", "--task", "do x"]] {
-        let (code, _, err) = with_env(&l, &args, &[]);
-        assert_eq!(code, Some(1));
-        assert!(err.starts_with("bad_input: nova is oneoff"), "{err}");
-    }
-    assert_eq!(with_env(&l, &["bot", "start", "nova", "--cwd", &w, "--task", "do x"], &[]).1, "nova: ready at t70\n");
-    assert!(l.sent().contains(">>> send to t70\nyou are nova\n\ndo x\n"), "{}", l.sent());
-    assert!(runs(&l)[0].contains(&format!("--cwd {w} -- env /bin/sh")));
-}
-
-/// The person's keychain, under the test service, with this test's own
+/// Env values go from the keychain to the bot's harness, never to an argv
+/// or a log. Uses the login keychain under a test service and a one-off
 /// bot name; deleted after.
 #[cfg(target_os = "macos")]
 #[test]
@@ -1252,7 +816,7 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
         work.display(),
         got.display()
     );
-    bot(&l, &name, &toml, None);
+    bot(&l, &name, &toml);
     let service = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test")];
     let set = |var: &str, value: &str| {
         let mut child = l.cmd(&["bot", "env", "set", &name, var]).envs(service).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -1271,26 +835,19 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
     let (code, err) = set("EXAMPLE_API_KEY", "two\nlines\n");
     assert!(code == Some(1) && err.starts_with("bad_value: "), "{err}");
     assert_eq!(set("EXAMPLE_API_KEY", "synthetic \"v1\"\n").0, Some(0));
-
-    let (code, out, err) = with_env(&l, &["bot", "start", &name], &[service[0], ("FAKE_HC_RUN_EXEC", "1")]);
-    assert_eq!((code, out.as_str()), (Some(0), format!("{name}: ready at t70\n").as_str()), "{err}");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while std::fs::read_to_string(&got).unwrap_or_default().is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    let (code, _, err) = with_env(&l, &["bot", "exec", &name], &[service[0], ("HC_TERMINAL_ID", "t5")]);
+    assert_eq!(code, Some(0), "{err}");
     // The value, the memory id, and its cwd (bot exec goes there).
     let said = std::fs::read_to_string(&got).unwrap();
     assert!(said.starts_with("synthetic \"v1\"|m-1|/") && said.ends_with("/work"), "{said}");
-    let log = l.sent();
-    assert!(!log.contains("synthetic"), "{log}");
-    let run = &runs(&l)[0];
-    assert!(run.contains(&format!("-- env YONDER_HOME={} YONDER_KEYCHAIN_SERVICE=dev.yonder.bots.test ", l.0.display())) && run.ends_with(&format!(" bot exec {name}")), "{run}");
+    assert!(!l.sent().contains("synthetic"), "{}", l.sent());
+    assert!(!std::fs::read_to_string(l.0.join(format!("run/{name}.md"))).unwrap().contains("synthetic"));
     forget();
 }
 
 #[test]
-fn harnesses_are_found_and_run_by_the_login_shell() {
-    let l = Ledger::new("harnesses_are_found_and_run_by_the_login_shell");
+fn harnesses_are_found_by_the_login_shell() {
+    let l = Ledger::new("harnesses_are_found_by_the_login_shell");
     let work = l.0.join("work");
     std::fs::create_dir(&work).unwrap();
     // A harness only the login shell finds: on the PATH its profile sets.
@@ -1302,197 +859,20 @@ fn harnesses_are_found_and_run_by_the_login_shell() {
     let profile = l.0.join("profile");
     std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
     let toml = format!("name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"harness-x\"\nmodel = \"m-1\"\nargs = [\"a b\", \"$HOME\"]\n", work.display());
-    bot(&l, "ops", &toml, None);
+    bot(&l, "ops", &toml);
     // sh as a login shell reads $ENV when interactive.
-    let env = [("ENV", profile.to_str().unwrap()), ("FAKE_HC_RUN_EXEC", "1")];
+    let env = [("ENV", profile.to_str().unwrap()), ("HC_TERMINAL_ID", "t5")];
     let (code, out, err) = with_env(&l, &["bot", "check", "--live", "ops"], &env[..1]);
     assert_eq!((code, out.as_str()), (Some(0), "ops: ok\n"), "{err}");
     assert!(l.sent().contains(">>> exec --on local -- /bin/sh -c "));
     // Not found where the login shell looks: an error.
     let (code, out, _) = with_env(&l, &["bot", "check", "--live", "ops"], &[]);
     assert_eq!((code, out.as_str()), (Some(1), "error: ops: harness harness-x is not found here (in PATH, or an executable absolute path)\n"));
-    // Started for real: found, and its arguments arrive whole. Its model
-    // is for codex, pi and claude only: a warning, not an argument.
-    let (code, out, err) = with_env(&l, &["bot", "start", "ops"], &env);
-    assert_eq!((code, out.as_str()), (Some(0), "ops: ready at t70\n"), "{err}");
-    assert_eq!(err, "warning: ops: harness harness-x is not known to take a model; model m-1 is not passed\n");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !got.exists() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    // Run for real: found, and its arguments arrive whole. It is not known
+    // to take a model or a system prompt: warnings, not arguments.
+    let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(err.contains("warning: ops: harness harness-x is not known to take a model; model m-1 is not passed\n"), "{err}");
+    assert!(err.contains("warning: ops: harness harness-x is not known to take a system prompt"), "{err}");
     assert_eq!(std::fs::read_to_string(&got).unwrap_or_default(), "a b|$HOME|");
-}
-
-/// A session file as `harness` (codex, pi or claude) writes it, under
-/// `home`, for a bot in `real` (its real path), dated `ago` seconds back.
-fn session_file(home: &std::path::Path, harness: &str, real: &std::path::Path, id: &str, ago: i64) {
-    let (cwd, ts) = (real.display().to_string(), when::format_utc(when::now() - ago));
-    let (path, text) = match harness {
-        "codex" => (
-            home.join(format!(".codex/sessions/2026/11/27/rollout-2026-11-27T10-00-00-{id}.jsonl")),
-            format!(
-                "{{\"type\":\"session_meta\",\"timestamp\":\"{ts}\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"{cwd}\",\"timestamp\":\"{ts}\",\"base_instructions\":{{\"text\":\"{}\"}}}}}}\n{{\"type\":\"event_msg\",\"payload\":{{\"message\":\"hello\"}}}}\n",
-                "x".repeat(3000)
-            ),
-        ),
-        "pi" => {
-            let dir = format!("--{}--", cwd.trim_start_matches('/').replace('/', "-"));
-            (home.join(".pi/agent/sessions").join(dir).join(format!("s_{id}.jsonl")), format!("{{\"type\":\"session\",\"version\":3,\"id\":\"{id}\",\"timestamp\":\"{ts}\",\"cwd\":\"{cwd}\"}}\n"))
-        }
-        _ => (
-            home.join(".claude/projects").join(cwd.replace(['/', '.'], "-")).join(format!("{id}.jsonl")),
-            format!(
-                "{{\"type\":\"mode\",\"sessionId\":\"{id}\"}}\n{{\"type\":\"file-history-snapshot\"}}\n{{\"type\":\"summary\"}}\n{{\"type\":\"system\",\"sessionId\":\"{id}\",\"cwd\":\"{cwd}\",\"timestamp\":\"{ts}\"}}\n"
-            ),
-        ),
-    };
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, text).unwrap();
-    if ago > 0 {
-        let old = std::time::SystemTime::now() - Duration::from_secs(ago as u64);
-        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
-    }
-}
-
-/// Harnesses named codex, pi and claude in `l`'s bin/, doing nothing, and
-/// a persistent bot `name` of `harness` working in `cwd` (made, if not ~/).
-fn session_bot(l: &Ledger, name: &str, harness: &str, machine: &str, cwd: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let bin = l.0.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    for h in ["codex", "pi", "claude"] {
-        std::fs::write(bin.join(h), "#!/bin/sh\nsleep 30\n").unwrap();
-        std::fs::set_permissions(bin.join(h), std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    if !cwd.starts_with('~') {
-        std::fs::create_dir_all(cwd).unwrap();
-    }
-    let toml = format!("name = \"{name}\"\ndescription = \"x\"\nkind = \"persistent\"\nmachine = \"{machine}\"\ncwd = \"{cwd}\"\nharness = \"{}\"\n", bin.join(harness).display());
-    bot(l, name, &toml, Some(&format!("hello {name}\n")));
-}
-
-#[test]
-fn bots_here_find_their_sessions() {
-    let l = Ledger::new("bots_here_find_their_sessions");
-    let home = l.0.join("uh");
-    std::fs::create_dir_all(&home).unwrap();
-    let env = [("HOME", home.to_str().unwrap())];
-    let y = |args: &[&str]| {
-        let (code, out, err) = with_env(&l, args, &env);
-        assert_eq!(code, Some(0), "{args:?}: {err}");
-        out
-    };
-    let real = |name: &str| std::fs::canonicalize(l.0.join(name)).unwrap();
-    let log = || std::fs::read_to_string(l.0.join("logs/bots.log")).unwrap_or_default();
-    let ids = ["019a0000-0000-7000-8000-000000000001", "019a0000-0000-7000-8000-000000000002", "019a0000-0000-7000-8000-000000000003"];
-
-    // codex: its file comes while it starts; found before start is done.
-    session_bot(&l, "ops", "codex", "local", &l.0.join("w-ops").display().to_string());
-    let (h, r) = (home.clone(), real("w-ops"));
-    let late = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1500));
-        session_file(&h, "codex", &r, "019a0000-0000-7000-8000-000000000001", 0);
-    });
-    assert_eq!(y(&["bot", "start", "ops"]), "ops: ready at t70\n");
-    late.join().unwrap();
-    assert_eq!(y(&["bot", "session", "ops"]), format!("{}\n", ids[0]));
-    assert!(log().contains(&format!(" ops session address=t70 reason=captured:{}\n", ids[0])), "{}", log());
-    y(&["bot", "pause", "ops"]);
-    y(&["bot", "resume", "ops"]);
-    assert!(runs(&l).last().unwrap().ends_with(&format!("/codex resume {}", ids[0])), "{:?}", runs(&l));
-
-    // pi: its file comes later; found by bot status, its JSON still JSON.
-    session_bot(&l, "homelab", "pi", "local", &l.0.join("w-homelab").display().to_string());
-    y(&["bot", "start", "homelab"]);
-    assert_eq!(y(&["bot", "session", "homelab"]), "none\n");
-    session_file(&home, "pi", &real("w-homelab"), ids[1], 0);
-    let status: Vec<serde_json::Value> = serde_json::from_str(&y(&["bot", "status", "homelab", "--json"])).unwrap();
-    assert_eq!(status[0]["session"].as_str(), Some(ids[1]));
-    y(&["bot", "pause", "homelab"]);
-    y(&["bot", "resume", "homelab"]);
-    assert!(runs(&l).last().unwrap().ends_with(&format!("/pi --session {}", ids[1])), "{:?}", runs(&l));
-
-    // claude (its cwd only on line 4): found by bot pause.
-    session_bot(&l, "nova", "claude", "local", &l.0.join("w-nova").display().to_string());
-    y(&["bot", "start", "nova"]);
-    session_file(&home, "claude", &real("w-nova"), ids[2], 0);
-    y(&["bot", "pause", "nova"]);
-    assert_eq!(y(&["bot", "session", "nova"]), format!("{}\n", ids[2]));
-    y(&["bot", "resume", "nova"]);
-    assert!(runs(&l).last().unwrap().ends_with(&format!("/claude --resume {}", ids[2])), "{:?}", runs(&l));
-    assert!(!l.sent().contains("/bin/sh -c cd -- \"$HOME\""), "bots here are looked for here: {}", l.sent());
-
-    // Not taken: a file from before the start, or one for a folder in its cwd.
-    session_bot(&l, "trainer", "codex", "local", &l.0.join("w-trainer").display().to_string());
-    std::fs::create_dir(l.0.join("w-trainer/sub")).unwrap();
-    session_file(&home, "codex", &real("w-trainer"), "old-1", 3600);
-    y(&["bot", "start", "trainer"]);
-    session_file(&home, "codex", &real("w-trainer/sub"), "sub-1", 0);
-    y(&["bot", "status", "trainer"]);
-    assert_eq!(y(&["bot", "session", "trainer"]), "none\n");
-}
-
-#[test]
-fn bots_elsewhere_find_their_sessions_and_none_is_written_over() {
-    let l = Ledger::new("bots_elsewhere_find_their_sessions_and_none_is_written_over");
-    let home = l.0.join("uh");
-    std::fs::create_dir_all(&home).unwrap();
-    let there = l.0.join("hc/gpu-box/home");
-    std::fs::create_dir_all(there.join("bots/trainer")).unwrap();
-    std::fs::create_dir_all(there.join("bots/nova")).unwrap();
-    let y = |args: &[&str], more: &[(&str, &str)]| {
-        let env = [&[("HOME", home.to_str().unwrap()), ("FAKE_HC_EXEC_REMOTE", "1")], more].concat();
-        let (code, out, err) = with_env(&l, args, &env);
-        assert_eq!(code, Some(0), "{args:?}: {err}");
-        out
-    };
-    let execs = || l.sent().lines().filter(|x| x.starts_with(">>> exec --on gpu-box -- /bin/sh -c cd -- \"$HOME\"")).count();
-    let log = || std::fs::read_to_string(l.0.join("logs/bots.log")).unwrap_or_default();
-    let id = "019a0000-0000-7000-8000-000000000004";
-
-    // On gpu-box: what is there is looked at through hc exec.
-    session_bot(&l, "trainer", "codex", "gpu-box", "~/bots/trainer");
-    y(&["bot", "start", "trainer"], &[]);
-    assert_eq!(y(&["bot", "session", "trainer"], &[]), "none\n");
-    assert!(execs() > 0);
-    session_file(&there, "codex", &std::fs::canonicalize(there.join("bots/trainer")).unwrap(), id, 0);
-    assert!(y(&["bot", "status", "trainer"], &[]).contains(&format!(" session {id}")));
-    // Found: not looked for again.
-    let before = execs();
-    y(&["bot", "status", "trainer"], &[]);
-    y(&["bot", "status", "--json"], &[]);
-    assert_eq!(execs(), before);
-    y(&["bot", "pause", "trainer"], &[]);
-    y(&["bot", "resume", "trainer"], &[]);
-    assert!(runs(&l).last().unwrap().ends_with(&format!("/codex resume {id}")), "{:?}", runs(&l));
-
-    // hc exec failing: as if none were found.
-    session_bot(&l, "nova", "codex", "gpu-box", "~/bots/nova");
-    y(&["bot", "start", "nova"], &[]);
-    let status: Vec<serde_json::Value> = serde_json::from_str(&y(&["bot", "status", "nova", "--json"], &[("FAKE_HC_EXEC_CODE", "7")])).unwrap();
-    assert_eq!((status[0]["state"].as_str(), status[0]["session"].as_str()), (Some("ready"), None));
-
-    // Two that would do: neither, said in bots.log by pause, not by status.
-    let work = l.0.join("w-homelab");
-    session_bot(&l, "homelab", "codex", "local", &work.display().to_string());
-    y(&["bot", "start", "homelab"], &[]);
-    let real = std::fs::canonicalize(&work).unwrap();
-    session_file(&home, "codex", &real, "a-1", 0);
-    session_file(&home, "codex", &real, "a-2", 0);
-    y(&["bot", "status", "homelab"], &[]);
-    assert!(!log().contains("ambiguous"), "{}", log());
-    y(&["bot", "pause", "homelab"], &[]);
-    assert!(log().contains(" homelab session address=t73 reason=ambiguous:2\n"), "{}", log());
-    assert_eq!(y(&["bot", "session", "homelab"], &[]), "none\n");
-
-    // One set by hand stays: start, status and pause leave it.
-    let work = l.0.join("w-ops");
-    session_bot(&l, "ops", "codex", "local", &work.display().to_string());
-    y(&["bot", "session", "ops", "s-by-hand"], &[]);
-    y(&["bot", "start", "ops"], &[]);
-    session_file(&home, "codex", &std::fs::canonicalize(&work).unwrap(), "new-1", 0);
-    y(&["bot", "status", "ops"], &[]);
-    y(&["bot", "pause", "ops"], &[]);
-    assert_eq!(y(&["bot", "session", "ops"], &[]), "s-by-hand\n");
-    assert!(!log().contains("new-1"), "{}", log());
 }

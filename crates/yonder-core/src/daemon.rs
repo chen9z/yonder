@@ -1,10 +1,12 @@
 //! yonderd's rounds: fire what is due, run checks (two at a time, beside
-//! the round, never holding it up), and send what waits to the lead agent
-//! in one message of at most `BATCH_BYTES`. Once `stop` is set nothing new
+//! the round, never holding it up), and send what waits for each bot to
+//! its own terminal, in one message of at most `BATCH_BYTES` a bot a
+//! round. What waits for a bot not running waits on (no bot is started
+//! for it); what waits for one no longer defined is lost. Once `stop` is set nothing new
 //! starts, and no step waits long, so yonderd ends within two seconds.
 //! Also the lock that keeps yonderd to one instance.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
@@ -15,7 +17,7 @@ use std::time::Duration;
 
 use crate::check_exec::{self, CheckError, CheckOutput};
 use crate::firing::{BATCH_BYTES, CheckJob, Fired, Outcome, SEPARATOR, Step, Trigger};
-use crate::hc::{Lead, SendError};
+use crate::hc::{Deliver, SendError};
 use crate::store::{Store, StoreError};
 use crate::when::format_utc;
 
@@ -56,9 +58,9 @@ impl Notifier for LocalNotifier {
 
 type Done = (CheckJob, Result<CheckOutput, CheckError>);
 
-pub struct Daemon<L: Lead, N: Notifier> {
+pub struct Daemon<D: Deliver, N: Notifier> {
     pub store: Store,
-    lead: L,
+    to: D,
     notifier: N,
     log: Box<dyn FnMut(&str)>,
     stop: &'static AtomicBool,
@@ -66,14 +68,15 @@ pub struct Daemon<L: Lead, N: Notifier> {
     running: HashSet<String>,
     done_tx: Sender<Done>,
     done_rx: Receiver<Done>,
-    /// Why the last delivery could not go, logged once until it changes.
-    trouble: Option<String>,
+    /// Why the last delivery to each bot could not go, logged once until
+    /// it changes.
+    trouble: HashMap<String, String>,
     /// The most bytes in one message.
     batch_bytes: usize,
 }
 
-impl<L: Lead, N: Notifier> Daemon<L, N> {
-    pub fn new(mut store: Store, lead: L, notifier: N, stop: &'static AtomicBool, mut log: Box<dyn FnMut(&str)>) -> Result<Self, StoreError> {
+impl<D: Deliver, N: Notifier> Daemon<D, N> {
+    pub fn new(mut store: Store, to: D, notifier: N, stop: &'static AtomicBool, mut log: Box<dyn FnMut(&str)>) -> Result<Self, StoreError> {
         store.set_busy_timeout(LEDGER_WAIT)?;
         let lost = store.lose_sending()?;
         if lost > 0 {
@@ -81,7 +84,7 @@ impl<L: Lead, N: Notifier> Daemon<L, N> {
         }
         let (done_tx, done_rx) = channel();
         let batch_bytes = BATCH_BYTES;
-        Ok(Daemon { store, lead, notifier, log, stop, running: HashSet::new(), done_tx, done_rx, trouble: None, batch_bytes })
+        Ok(Daemon { store, to, notifier, log, stop, running: HashSet::new(), done_tx, done_rx, trouble: HashMap::new(), batch_bytes })
     }
 
     fn stopping(&self) -> bool {
@@ -202,28 +205,41 @@ impl<L: Lead, N: Notifier> Daemon<L, N> {
         self.notifier.notify(&format!("Yonder {}", f.reminder_id), &format!("{what}{}", f.content));
     }
 
-    /// What is pending, oldest first, in one `hc send` of at most
-    /// `batch_bytes`; the rest goes in later rounds.
+    /// What is pending, each bot's in one `hc send` of at most
+    /// `batch_bytes`, the bot waited for longest first; the rest goes in
+    /// later rounds.
     fn deliver(&mut self, now: i64) -> Result<(), StoreError> {
-        let waiting = self.store.pending()?;
-        if waiting == 0 {
+        for (bot, waiting) in self.store.pending_bots()? {
+            if self.stopping() {
+                break;
+            }
+            self.deliver_to(&bot, waiting, now)?;
+        }
+        Ok(())
+    }
+
+    fn deliver_to(&mut self, bot: &str, waiting: usize, now: i64) -> Result<(), StoreError> {
+        if !self.to.known(bot) {
+            let lost = self.store.lose_pending(bot, &format!("no bot {bot}: it is not defined in bots/"))?;
+            (self.log)(&format!("lost {lost} for {bot}: no such bot in bots/, so nothing would ever take them"));
+            self.trouble.remove(bot);
             return Ok(());
         }
-        let to = match self.lead.find() {
+        let to = match self.to.find(bot) {
             Ok(Some(to)) => to,
             Ok(None) => {
-                self.trouble(format!("no live lead agent terminal; {waiting} waiting"));
+                self.trouble(bot, format!("{bot} has no live terminal ({}); {waiting} waiting", crate::exec::label(bot)));
                 return Ok(());
             }
             Err(e) => {
-                self.trouble(format!("{e}; {waiting} waiting"));
+                self.trouble(bot, format!("{e}; {waiting} waiting"));
                 return Ok(());
             }
         };
         if self.stopping() {
             return Ok(());
         }
-        let (claimed, too_big) = self.store.claim_pending(self.batch_bytes)?;
+        let (claimed, too_big) = self.store.claim_pending(bot, self.batch_bytes)?;
         for d in &too_big {
             (self.log)(&format!("lost {}: {} bytes, more than a message holds; not sending it", d.reminder_id, d.body.len()));
         }
@@ -232,15 +248,15 @@ impl<L: Lead, N: Notifier> Daemon<L, N> {
         }
         let text = claimed.iter().map(|d| d.body.as_str()).collect::<Vec<_>>().join(SEPARATOR);
         let ids = claimed.iter().map(|d| d.reminder_id.as_str()).collect::<Vec<_>>().join(", ");
-        match self.lead.send(&to, &text) {
+        match self.to.send(&to, &text) {
             Ok(()) => {
                 self.store.settle(&claimed, Outcome::Sent(&to), now)?;
-                self.trouble = None;
-                (self.log)(&format!("sent {ids} to {to}"));
+                self.trouble.remove(bot);
+                (self.log)(&format!("sent {ids} to {bot} at {to}"));
             }
             Err(SendError::NotSent(e)) => {
                 self.store.settle(&claimed, Outcome::Retry(&e), now)?;
-                self.trouble(format!("{e}; {} waiting", claimed.len()));
+                self.trouble(bot, format!("{e}; {} waiting", claimed.len()));
             }
             Err(SendError::Unknown(e)) => {
                 self.store.settle(&claimed, Outcome::Lost(&e), now)?;
@@ -250,10 +266,10 @@ impl<L: Lead, N: Notifier> Daemon<L, N> {
         Ok(())
     }
 
-    fn trouble(&mut self, why: String) {
-        if self.trouble.as_ref() != Some(&why) {
-            (self.log)(&format!("not delivered: {why}"));
-            self.trouble = Some(why);
+    fn trouble(&mut self, bot: &str, why: String) {
+        if self.trouble.get(bot) != Some(&why) {
+            (self.log)(&format!("not delivered to {bot}: {why}"));
+            self.trouble.insert(bot.to_string(), why);
         }
     }
 }
@@ -345,15 +361,28 @@ mod tests {
 
     #[derive(Clone, Default)]
     struct FakeLead {
-        to: Rc<RefCell<Option<String>>>,
+        /// Each bot's live terminal.
+        to: Rc<RefCell<HashMap<String, String>>>,
+        /// Bots no longer defined.
+        gone: Rc<RefCell<Vec<String>>>,
         /// What reached the terminal.
         sent: Rc<RefCell<Vec<(String, String)>>>,
         how: Rc<RefCell<Send>>,
     }
 
-    impl Lead for FakeLead {
-        fn find(&mut self) -> Result<Option<String>, String> {
-            Ok(self.to.borrow().clone())
+    impl FakeLead {
+        /// nova's terminal is `to`.
+        fn at(&self, to: &str) {
+            self.to.borrow_mut().insert("nova".into(), to.into());
+        }
+    }
+
+    impl Deliver for FakeLead {
+        fn known(&self, bot: &str) -> bool {
+            !self.gone.borrow().iter().any(|b| b == bot)
+        }
+        fn find(&mut self, bot: &str) -> Result<Option<String>, String> {
+            Ok(self.to.borrow().get(bot).cloned())
         }
         fn send(&mut self, to: &str, text: &str) -> Result<(), SendError> {
             let how = *self.how.borrow();
@@ -392,7 +421,7 @@ mod tests {
             check: check.map(|(c, h)| (c.to_string(), h.to_string())),
             check_once: false,
             check_until: None,
-            task_id: None,
+            bot: "nova".into(),
         };
         d.store.add_reminder(&new, T0).unwrap();
     }
@@ -400,7 +429,7 @@ mod tests {
     #[test]
     fn sends_what_is_due_in_one_message() {
         let (mut d, lead, notes, dir) = daemon("sends_what_is_due_in_one_message");
-        *lead.to.borrow_mut() = Some("t9".into());
+        lead.at("t9");
         remind(&mut d, "drink water", None, None);
         remind(&mut d, "stand-up", Some("5m"), None);
         d.tick(T0, true).unwrap();
@@ -420,14 +449,14 @@ mod tests {
     }
 
     #[test]
-    fn waits_for_the_lead_and_sends_once() {
-        let (mut d, lead, notes, dir) = daemon("waits_for_the_lead_and_sends_once");
+    fn waits_for_its_bot_and_sends_once() {
+        let (mut d, lead, notes, dir) = daemon("waits_for_its_bot_and_sends_once");
         remind(&mut d, "drink water", None, None);
         d.tick(T0 + 60, true).unwrap();
-        // Told here even with no lead agent.
+        // Told here even with no terminal to deliver to.
         assert_eq!(notes.0.borrow().len(), 1);
         assert_eq!(d.store.pending().unwrap(), 1);
-        *lead.to.borrow_mut() = Some("t9".into());
+        lead.at("t9");
         *lead.how.borrow_mut() = Send::Refused;
         d.tick(T0 + 75, true).unwrap();
         assert_eq!(d.store.pending().unwrap(), 1);
@@ -443,7 +472,7 @@ mod tests {
     #[test]
     fn what_may_have_arrived_is_not_sent_again() {
         let (mut d, lead, _, dir) = daemon("what_may_have_arrived_is_not_sent_again");
-        *lead.to.borrow_mut() = Some("t9".into());
+        lead.at("t9");
         *lead.how.borrow_mut() = Send::PastedThenTimedOut;
         remind(&mut d, "drink water", None, None);
         d.tick(T0 + 60, true).unwrap();
@@ -471,7 +500,7 @@ mod tests {
         let mut rounds = 1;
         while d.store.pending().unwrap() > 0 {
             let before = lead.sent.borrow().len();
-            *lead.to.borrow_mut() = Some("t9".into());
+            lead.at("t9");
             d.tick(T0 + 60 + 15 * rounds, true).unwrap();
             assert_eq!(lead.sent.borrow().len(), before + 1, "one send a round");
             rounds += 1;
@@ -491,11 +520,49 @@ mod tests {
     }
 
     #[test]
+    fn each_bot_gets_its_own_and_none_waits_for_a_bot_gone() {
+        let logged = Rc::new(RefCell::new(Vec::<String>::new()));
+        let dir = crate::test_dir("each_bot_gets_its_own");
+        let lead = FakeLead::default();
+        let log = logged.clone();
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), lead.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| log.borrow_mut().push(l.into()))).unwrap();
+        let add = |d: &mut Daemon<FakeLead, FakeNotifier>, content: &str, bot: &str| {
+            let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: None, check: None, check_once: false, check_until: None, bot: bot.into() };
+            d.store.add_reminder(&new, T0).unwrap();
+        };
+        add(&mut d, "water", "nova");
+        add(&mut d, "disk", "ops");
+        add(&mut d, "old", "trainer");
+        lead.at("t9");
+        lead.to.borrow_mut().insert("ops".into(), "homelab/t3".into());
+        lead.gone.borrow_mut().push("trainer".into());
+        d.tick(T0 + 60, true).unwrap();
+        let sent = lead.sent.borrow().clone();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].0 == "t9" && sent[0].1.contains("water") && !sent[0].1.contains("disk"));
+        assert!(sent[1].0 == "homelab/t3" && sent[1].1.contains("disk"));
+        assert_eq!((d.store.pending().unwrap(), d.store.lost().unwrap()), (0, 1));
+        assert!(logged.borrow().iter().any(|l| l.starts_with("lost 1 for trainer: no such bot")), "{:?}", logged.borrow());
+        // One not running: what is its waits, told once in the log.
+        add(&mut d, "later", "ops");
+        lead.to.borrow_mut().remove("ops");
+        d.tick(T0 + 120, true).unwrap();
+        d.tick(T0 + 135, true).unwrap();
+        assert_eq!(d.store.pending().unwrap(), 1);
+        let told: Vec<_> = logged.borrow().iter().filter(|l| l.starts_with("not delivered to ops")).cloned().collect();
+        assert_eq!(told, ["not delivered to ops: ops has no live terminal (yonder.bot=ops); 1 waiting"]);
+        lead.to.borrow_mut().insert("ops".into(), "homelab/t4".into());
+        d.tick(T0 + 150, true).unwrap();
+        assert_eq!(lead.sent.borrow().last().unwrap().0, "homelab/t4");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_stopped_daemon_starts_nothing() {
         static STOPPED: AtomicBool = AtomicBool::new(true);
         let dir = crate::test_dir("a_stopped_daemon_starts_nothing");
         let lead = FakeLead::default();
-        *lead.to.borrow_mut() = Some("t9".into());
+        lead.at("t9");
         let mut d = Daemon::new(Store::open(&dir).unwrap(), lead.clone(), FakeNotifier::default(), &STOPPED, Box::new(|_| {})).unwrap();
         remind(&mut d, "drink water", None, None);
         remind(&mut d, "port up", Some("1m"), Some(("true", "x")));
@@ -523,7 +590,7 @@ mod tests {
     #[test]
     fn runs_checks_two_at_a_time() {
         let (mut d, lead, _, dir) = daemon("runs_checks_two_at_a_time");
-        *lead.to.borrow_mut() = Some("t9".into());
+        lead.at("t9");
         for i in 0..3 {
             remind(&mut d, &format!("check {i}"), Some("1m"), Some(("sleep 0.3; echo new", "old")));
         }
