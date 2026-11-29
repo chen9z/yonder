@@ -605,6 +605,7 @@ fn agent_row(live: Live, l: ReadSignal<Line>, now: Signal<u64>, inline: bool, fo
                 .active(|s| s.bg(theme::HOVER))
                 .role(AccessibilityRole::Button)
                 .label(said)
+                .test_id(&format!("agent:{}", address().unwrap_or_default()))
                 // What a swipe does, for those who can't swipe it.
                 .accessibility_actions(vec![
                     nsh_core::AccessibilityActionDef { name: "pin".into(), label: Some(t!("Pin or unpin").into()) },
@@ -676,6 +677,12 @@ fn agent_row(live: Live, l: ReadSignal<Line>, now: Signal<u64>, inline: bool, fo
                         return;
                     }
                     if let Some(a) = agent() {
+                        // Read as a conversation (Pi, Claude Code, codex): that,
+                        // over the list; else its pane in the workspace.
+                        if !inline && readable(&press, &a.address) {
+                            nav::push(Route::Talk(a.address));
+                            return;
+                        }
                         press.run("agent.focus", json!({ "terminal": a.address }));
                         if !inline {
                             nav::workspace();
@@ -837,20 +844,61 @@ fn sub_row(live: Live, l: ReadSignal<Line>, inline: bool) -> impl IntoElement {
         .child(ui::status_mark(move || sub.with(|s| s.as_ref().and_then(|s| s.0.status)), move || sub.with(|s| s.as_ref().is_some_and(|s| s.2)))))
 }
 
+/// Whether the agent in terminal `address` reads as a conversation now.
+pub(crate) fn readable(live: &Live, address: &str) -> bool {
+    live.view.with_untracked(|v| v.terminal(address).is_some_and(crate::chat::readable_record))
+}
+
+/// A terminal's name as the core has it: its name, its template, its
+/// program's; else its address.
+fn name_of(world: Signal<std::sync::Arc<herdc_engine::View>>, address: String) -> impl Fn() -> String + Clone + 'static {
+    move || {
+        world.with(|v| {
+            v.terminal(&address)
+                .and_then(|t| ["name", "template"].iter().find_map(|k| t[*k].as_str()).or(t["program"]["name"].as_str()).map(str::to_owned))
+                .unwrap_or_else(|| address.clone())
+        })
+    }
+}
+
+/// An agent as a conversation ([`crate::chat`]): what it said and did,
+/// and a field to write to it; the header's one button turns it to its
+/// terminal (still written to under it) and back.
+pub fn talk_page(live: Live, address: String) -> nsh_core::element::Screen {
+    let name = name_of(live.view, address.clone());
+    let talking = computed(|| crate::chat::talking().get().0);
+    let shown = name.clone();
+    ui::page(name)
+        .header_right(
+            view()
+                .px(px(12.0))
+                .h(px(40.0))
+                .justify_center()
+                .role(AccessibilityRole::Button)
+                .label(move || if talking.get() { t!("Show the terminal") } else { t!("Show the conversation") })
+                .test_id("turn")
+                .on_press(move || {
+                    ui::smoothly();
+                    crate::chat::talking().update(|t| t.0 = !t.0);
+                })
+                .child(text(move || if talking.get() { t!("Terminal") } else { t!("Conversation") }).text_size(theme::BODY).text_color(theme::ACCENT)),
+        )
+        // Made again only when turned: its name read once, not followed.
+        .child(dynamic(move || {
+            let (live, address, name) = (live.clone(), address.clone(), untracked(&shown));
+            if talking.get() {
+                crate::chat::chat(live, address, name).into_element()
+            } else {
+                crate::terminal::talk(live.engine.clone(), address, name).into_element()
+            }
+        }))
+}
+
 /// A terminal without a pane, shown as it is: keep it (a pane of its own,
 /// in a new tab) or go to the pane that shows it.
 pub fn peek_page(live: Live, address: String) -> nsh_core::element::Screen {
     let world = live.view;
-    let name = {
-        let address = address.clone();
-        move || {
-            world.with(|v| {
-                v.terminal(&address)
-                    .and_then(|t| ["name", "template"].iter().find_map(|k| t[*k].as_str()).or(t["program"]["name"].as_str()).map(str::to_owned))
-                    .unwrap_or_else(|| address.clone())
-            })
-        }
-    };
+    let name = name_of(world, address.clone());
     let in_pane = {
         let address = address.clone();
         computed(move || world.with(|v| v.spaces.iter().flat_map(|s| &s.tabs).flat_map(|t| &t.panes).any(|p| p.terminal.as_deref() == Some(&address))))
@@ -904,7 +952,7 @@ mod tests {
         ];
         let view = herdc_engine::View { agents: vec![lead, kept, done], terminals, ..Default::default() };
         assert_eq!(super::waiting(&view, |_| false), (3, "blocked"));
-        // The main agent's page: it and its team shown there.
+        // A page showing t1 and its sub-agents.
         assert_eq!(super::waiting(&view, |a| ["t1", "t2", "t4"].contains(&a)), (1, "done"));
         // A space's page: its panes shown, a sub-agent without one not.
         assert_eq!(super::waiting(&view, |a| a == "t1"), (2, "blocked"));

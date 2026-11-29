@@ -773,28 +773,6 @@ fn bot_exec_gives_the_harness_its_context() {
     assert!(code == Some(1) && err.starts_with("not_here: trainer runs on gpu-box"), "{err}");
 }
 
-/// The app reads `bot ls --json` with yonder-model's types: what it
-/// prints fills them.
-#[test]
-fn the_app_reads_what_bot_ls_prints() {
-    use yonder_model::bots::{BotListed, bot_rows, json_array};
-    let l = Ledger::new("the_app_reads_what_bot_ls_prints");
-    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"/bin/sh\"\n");
-    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu training\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\n");
-    std::fs::create_dir_all(l.0.join("bots/broken")).unwrap();
-    let listed: Vec<BotListed> = json_array(&l.ok(&["bot", "ls", "--json"])).unwrap();
-    let rows = bot_rows(&listed, &[]);
-    let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["broken", "ops", "trainer"]);
-    assert_eq!((rows[0].valid, rows[0].problem.as_deref()), (false, Some("no bot.toml")));
-    let ops = &rows[1];
-    assert_eq!(
-        (ops.valid, ops.description.as_str(), ops.machine.as_str(), ops.harness.as_str(), ops.kind.as_str()),
-        (true, "homelab ops", "local", "/bin/sh", "persistent")
-    );
-    assert_eq!(rows[2].machine, "gpu-box");
-}
-
 /// Env values go from the keychain to the bot's harness, never to an argv
 /// or a log. Uses the login keychain under a test service and a one-off
 /// bot name; deleted after.

@@ -4,7 +4,6 @@
 //! puts it away. A waiting agent's stays until it is shown or no longer
 //! blocked.
 
-use crate::home::{self, Home};
 use crate::live::{waits_on, Live};
 use crate::prefs::Prefs;
 use crate::{nav, theme, ui};
@@ -21,7 +20,7 @@ const PUT_AWAY: f32 = 28.0;
 /// with something the person did always shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notify {
-    /// An agent waiting for the person, and the main agent done.
+    /// An agent waiting for the person.
     #[default]
     Important,
     /// Every agent waiting or done too.
@@ -31,39 +30,29 @@ pub enum Notify {
 }
 
 impl Notify {
-    /// Whether `note` comes over the page; `lead`: the main agent's
-    /// terminal.
-    pub fn shows(self, note: &Note, lead: Option<&str>) -> bool {
+    /// Whether `note` comes over the page.
+    pub fn shows(self, note: &Note) -> bool {
         match (note.alert, self) {
             (None, _) => true,
             (Some(_), Notify::Off) => false,
             (Some(_), Notify::All) | (Some("blocked"), _) => true,
-            (Some(_), Notify::Important) => lead.is_some_and(|l| about(note).as_deref() == Some(l)),
+            (Some(_), Notify::Important) => false,
         }
     }
 }
 
 pub fn notes(live: Live) -> impl IntoElement {
     let (all, world, routes) = (live.notes, live.view, nav::routes());
-    let lead = crate::lead::found(&live);
     // Newest first; a waiting agent's only while it waits and isn't shown
-    // (in the workspace, or the main agent on its tab).
+    // (in the workspace).
     let prefs = use_context::<Prefs>().unwrap();
     let notes = computed(move || {
         let wanted = prefs.notify.get();
-        let lead = lead.with(|l| l.as_ref().map(|l| l.address.clone()));
-        let on_lead = routes.with(|r| r.0.is_empty()) && home::shown().get() == Home::Lead;
         let on_workspace = routes.with(|r| r.0.last() == Some(&nav::Route::Workspace));
         world.with(|v| {
-            let shown = if on_workspace {
-                v.focused.as_ref().and_then(|f| f.terminal.clone())
-            } else if on_lead {
-                lead.clone()
-            } else {
-                None
-            };
+            let shown = if on_workspace { v.focused.as_ref().and_then(|f| f.terminal.clone()) } else { None };
             let waiting = |a: &String| v.terminals.iter().any(|t| t["address"] == a.as_str() && matches!(t["status"].as_str(), Some("blocked" | "error")));
-            all.with(|all| all.iter().rev().filter(|(_, n)| wanted.shows(n, lead.as_deref()))
+            all.with(|all| all.iter().rev().filter(|(_, n)| wanted.shows(n))
                 .filter(|(_, n)| waits_on(n).is_none_or(|a| waiting(&a) && shown.as_ref() != Some(&a))).cloned().collect::<Vec<_>>())
         })
     });
@@ -138,19 +127,22 @@ fn put_away(live: &Live, id: u64) {
     live.notes.update(|all| all.retain(|(i, _)| *i != id));
 }
 
-/// Goes where a note says: the lead on its own tab, another agent
-/// in the workspace, else what it offers run.
+/// Goes where a note says: an agent read as a conversation, that (as
+/// its row in the agents' list does); another in the workspace; else
+/// what it offers run.
 fn go(live: &Live, note: Note) {
     let Some(action) = note.action else { return };
-    let Some(address) = about_action(&action.name, &action.args) else { return live.run(&action.name, action.args) };
-    let lead = crate::lead::address_now(live);
-    if lead.as_deref() == Some(address.as_str()) {
-        nav::truncate(0);
-        ui::smoothly();
-        home::shown().set(Home::Lead);
-    } else {
-        live.run(&action.name, action.args);
-        nav::workspace();
+    match about_action(&action.name, &action.args) {
+        Some(address) if crate::agents::readable(live, &address) => {
+            ui::smoothly();
+            nav::truncate(0);
+            nav::push(nav::Route::Talk(address));
+        }
+        Some(_) => {
+            live.run(&action.name, action.args);
+            nav::workspace();
+        }
+        None => live.run(&action.name, action.args),
     }
 }
 
@@ -265,15 +257,12 @@ mod tests {
 
     #[test]
     fn only_what_matters_comes_over_the_page() {
-        let lead = Some("t1");
-        // Waiting, anyone; done, only the main agent.
-        assert!(Notify::Important.shows(&of(Some("blocked"), "t9"), lead));
-        assert!(Notify::Important.shows(&of(Some("done"), "t1"), lead));
-        assert!(!Notify::Important.shows(&of(Some("done"), "t9"), lead));
-        assert!(!Notify::Important.shows(&of(Some("done"), "t9"), None));
-        assert!(Notify::All.shows(&of(Some("done"), "t9"), lead));
+        // Waiting, anyone; done, only with All.
+        assert!(Notify::Important.shows(&of(Some("blocked"), "t9")));
+        assert!(!Notify::Important.shows(&of(Some("done"), "t1")));
+        assert!(Notify::All.shows(&of(Some("done"), "t9")));
         // Off: no agent's; what went wrong still.
-        assert!(!Notify::Off.shows(&of(Some("blocked"), "t1"), lead));
-        assert!(Notify::Off.shows(&Note::error("Split failed", "no room"), lead));
+        assert!(!Notify::Off.shows(&of(Some("blocked"), "t1")));
+        assert!(Notify::Off.shows(&Note::error("Split failed", "no room")));
     }
 }

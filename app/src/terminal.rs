@@ -140,7 +140,7 @@ pub fn terminal(engine: Engine, address: String, swipes: Swipes) -> impl IntoEle
     shown(engine, address, swipes, None)
 }
 
-/// The terminal as a conversation (the main agent's): a field to write
+/// The terminal of an agent talked to (its conversation page): a field to write
 /// to it always under it, saying to whom (`name`); a tap on the terminal
 /// still types into it, key by key.
 pub fn talk(engine: Engine, address: String, name: String) -> impl IntoElement {
@@ -428,7 +428,7 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
         })
 }
 
-/// What is written to the main agent and not sent yet: kept while its
+/// What is written to an agent and not sent yet: kept while its
 /// tab is left.
 #[derive(Clone, Default, PartialEq)]
 struct Unsent(String);
@@ -488,7 +488,7 @@ struct ToEnd(u64);
 /// Something a button does.
 pub type Act = Rc<dyn Fn()>;
 
-/// What the field under the main agent offers besides sending.
+/// What the field under an agent talked to offers besides sending.
 #[derive(Clone, Default)]
 pub struct Offers {
     /// While the first says it works and nothing is written, its button
@@ -498,7 +498,7 @@ pub struct Offers {
     pub attach: Option<(Signal<bool>, Act)>,
 }
 
-/// The field under the main agent (its terminal or its conversation):
+/// The field under an agent talked to (its terminal or its conversation):
 /// what is written goes to `send` as a message does, and the keyboard
 /// stays for the next.
 pub fn talk_bar(placeholder: impl Fn() -> String + 'static, send: impl Fn(String) + 'static, offers: Offers) -> impl IntoElement {

@@ -116,10 +116,6 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
     // page is made, which would give its spaces new colors meanwhile.
     if let (Some(was), Some(prefs)) = (&was, use_context::<crate::prefs::Prefs>()) {
         prefs.saved_again(was, &computer);
-        // Another computer, without a lead: its page would be empty.
-        if !crate::bots::kept_lead(&computer.id()) && crate::home::shown().get_untracked() == crate::home::Home::Lead {
-            crate::home::shown().set(crate::home::Home::Agents);
-        }
     }
     if let Some(previous) = previous {
         previous.engine.close();
@@ -193,10 +189,6 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         // would wait up to 10 s).
         let (lost, again, computer) = (live.view, engine.clone(), live.computer.clone());
         spawn(async move {
-            // This Mac has no network between: the engine's own backoff.
-            if computer.local {
-                return;
-            }
             loop {
                 off(tokio::time::sleep(std::time::Duration::from_secs(1))).await;
                 let network = lost.with_untracked(|v| matches!(&v.link, herdc_engine::Link::Lost { error } if link::Lost::of(error).network()));
@@ -224,14 +216,11 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         live
     }));
     debug_assert_eq!(owner, live.owner);
-    // Opened afresh, it shows the lead, when its bots had one.
-    let lead = replacing.is_none() && crate::bots::kept_lead(&live.computer.id());
+    // Opened afresh, the agents; reopened, its terminals.
     if replacing.is_none() {
-        crate::home::shown().set(if lead { crate::home::Home::Lead } else { crate::home::Home::Agents });
+        crate::home::shown().set(crate::home::Home::Agents);
     }
-    // Reopened without a lead, the phone shows its terminals; the
-    // desktop has them in its roster, and its window stays uncovered.
-    crate::nav::routes().set(crate::nav::Routes(if reopened && !lead && !crate::desktop() { vec![crate::nav::Route::Workspace] } else { Vec::new() }));
+    crate::nav::routes().set(crate::nav::Routes(if reopened { vec![crate::nav::Route::Workspace] } else { Vec::new() }));
     current().set(Current(Some(live)));
     Ok(())
 }
@@ -291,12 +280,6 @@ impl Live {
     /// A machine (None: the core's own) through the core, while connected.
     pub fn there(&self, on: Option<String>) -> Result<There, String> {
         self.engine.client().map(|core| There::new(core, on)).ok_or_else(|| "Not connected".to_owned())
-    }
-
-    /// Runs `work` as the connection's, not the page's: what started it
-    /// (a button, redrawn as the work goes) may be gone before it ends.
-    pub fn spawn(&self, work: impl std::future::Future<Output = ()> + 'static) {
-        self.owner.run(|| spawn(work));
     }
 
     /// Runs a command; questions are asked, failures said. It is the

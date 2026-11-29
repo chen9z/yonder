@@ -23,66 +23,8 @@ pub fn chosen() -> Signal<Language> {
 /// follows the setting and the system's language.
 pub fn chinese() -> bool {
     match chosen().get() {
-        Language::System => speaks_chinese(locale().as_str(), crate::desktop().then(first_language).flatten().as_deref()),
+        Language::System => locale().as_str().starts_with("zh"),
         language => language == Language::Chinese,
-    }
-}
-
-/// The system's language is Chinese: on a Mac its first preferred
-/// language (`preferred`), else the locale. On a Mac the locale is not
-/// the language: an app bundle that has only English (`nsh package`
-/// writes `CFBundleDevelopmentRegion` `en` and no localizations) gets
-/// `NSLocale.currentLocale` `en_CN` with Chinese preferred, and NSH's
-/// `locale()` is that (`en-CN`).
-fn speaks_chinese(locale: &str, preferred: Option<&str>) -> bool {
-    preferred.unwrap_or(locale).starts_with("zh")
-}
-
-/// The first of the person's preferred languages (`zh-Hans-CN`), as the
-/// system settings order them: CoreFoundation's, read once.
-#[cfg(target_os = "macos")]
-fn first_language() -> Option<String> {
-    static FIRST: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    FIRST.get_or_init(mac::first_language).clone()
-}
-
-#[cfg(not(target_os = "macos"))]
-fn first_language() -> Option<String> {
-    None
-}
-
-#[cfg(target_os = "macos")]
-mod mac {
-    use std::ffi::{c_char, c_void, CStr};
-
-    type CFTypeRef = *const c_void;
-    const UTF8: u32 = 0x0800_0100;
-
-    #[link(name = "CoreFoundation", kind = "framework")]
-    unsafe extern "C" {
-        fn CFLocaleCopyPreferredLanguages() -> CFTypeRef;
-        fn CFArrayGetCount(array: CFTypeRef) -> isize;
-        fn CFArrayGetValueAtIndex(array: CFTypeRef, index: isize) -> CFTypeRef;
-        fn CFStringGetCString(string: CFTypeRef, buffer: *mut c_char, size: isize, encoding: u32) -> u8;
-        fn CFRelease(object: CFTypeRef);
-    }
-
-    pub fn first_language() -> Option<String> {
-        // SAFETY: the array is ours (Copy) and released once; its first
-        // value is a CFString it holds while we read it into our buffer.
-        unsafe {
-            let languages = CFLocaleCopyPreferredLanguages();
-            if languages.is_null() {
-                return None;
-            }
-            let mut buffer = [0 as c_char; 64];
-            let first = (CFArrayGetCount(languages) > 0)
-                .then(|| CFArrayGetValueAtIndex(languages, 0))
-                .filter(|s| !s.is_null() && CFStringGetCString(*s, buffer.as_mut_ptr(), buffer.len() as isize, UTF8) != 0)
-                .map(|_| CStr::from_ptr(buffer.as_ptr()).to_string_lossy().into_owned());
-            CFRelease(languages);
-            first
-        }
     }
 }
 
@@ -176,16 +118,6 @@ fn zh(en: &str) -> Option<&'static str> {
         "COMPUTERS" => "电脑",
         "Add a computer" => "添加电脑",
         // The desktop app's own computer, reached without SSH.
-        "This Mac" => "这台 Mac",
-        "hc isn't on this Mac. Install Herdr (hc on your PATH or in ~/.local/bin); Yonder connects once it's there." => {
-            "这台 Mac 上没有找到 hc。请先安装 Herdr（让 hc 在 PATH 里，或放在 ~/.local/bin）；装好后 Yonder 会自动连上。"
-        }
-        "Kept on this computer, sealed: nothing is left on the other one." => "加密保存在这台电脑上，对方电脑上不留任何东西。",
-        "Cannot load this computer's key: {}" => "读不到这台电脑的密钥：{}",
-        "Fit terminals to the window" => "终端按窗口尺寸排版",
-        "Fitted, the terminal you look at takes the window's rows and columns; else it keeps its size elsewhere, drawn smaller." => "打开时，正在看的终端按窗口的行列排版；关掉则保持它原来的尺寸，缩小显示。",
-        "THIS COMPUTER'S KEY" => "这台电脑的密钥",
-        "On another computer, in ~/.ssh/authorized_keys, it logs this one in without the password." => "放进别的电脑的 ~/.ssh/authorized_keys，这台电脑就不用密码登录它。",
         "Machine" => "机器",
         "Display name" => "显示名称",
         "Edit connection" => "编辑连接",
@@ -269,14 +201,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "Grouped by space" => "按空间分组",
         "Sort agents" => "Agents 排序",
         "GENERAL" => "通用",
-        // The lead (a bot with lead = true).
-        "Lead: {}" => "总管：{}",
-        "No lead yet" => "还没有总管",
-        "Write lead = true in the bot.toml of one persistent bot on this computer: it is the lead, and shows here." => "在这台电脑上某个常驻 bot 的 bot.toml 里写 lead = true，它就是总管，会显示在这里。",
-        "{} isn't running" => "{} 没有在运行",
-        "It didn't start last time." => "上次没起来。",
-        "Didn't start last time: {}" => "上次没起来：{}",
-        "Working on it…" => "正在处理…",
+        // An agent as a conversation.
         "Message {}" => "给 {} 发消息",
         "Message {} · / for commands" => "给 {} 发消息，/ 用命令",
         "Show the terminal" => "显示终端",
@@ -494,6 +419,7 @@ fn zh(en: &str) -> Option<&'static str> {
         // Commands and the new-menu.
         "New" => "新建",
         "Terminal" => "终端",
+        "Conversation" => "对话",
         "New worktree…" => "新建工作树…",
         "Open worktree…" => "打开工作树…",
         "Remove worktree…" => "删除工作树…",
@@ -618,98 +544,6 @@ fn zh(en: &str) -> Option<&'static str> {
         "This file is no longer available" => "这个文件已经不在了",
         "Binary file · no text preview" => "二进制文件 · 无法预览文本",
         "Cannot list this folder" => "无法列出这个文件夹",
-        // The bots (Yonder's own, from the computer's yonder).
-        "Bots" => "Bot",
-        "BOTS" => "Bot 列表",
-        "BOT" => "基本信息",
-        "Not running" => "没在运行",
-        "ACTIONS" => "操作",
-        "Starting" => "启动中",
-        "Ready" => "就绪",
-        "Failed" => "失败",
-        "Gone" => "已结束",
-        "Paused" => "已暂停",
-        "Unknown" => "不确定",
-        "Definition has errors" => "定义有误",
-        "Problem" => "问题",
-        "State" => "状态",
-        "Description" => "说明",
-        "Harness" => "Harness",
-        "Last reason" => "上次原因",
-        "Start" => "启动",
-        "Starting…" => "正在启动…",
-        "Stop this turn" => "叫停这一轮",
-        "Stopping…" => "正在叫停…",
-        "Pause" => "暂停",
-        "Pausing…" => "正在暂停…",
-        "Resume" => "恢复",
-        "Resuming…" => "正在恢复…",
-        "Loading bots…" => "正在读取 bot…",
-        "No bots yet." => "还没有 bot。",
-        "Make one on the computer: yonder bot new <name>" => "在电脑上新建一个：yonder bot new <名字>",
-        "Not up to date: the computer is not connected." => "不是最新的：电脑没有连上。",
-        "There is no yonder on this computer." => "这台电脑上没有 yonder。",
-        "Install it there (in the Yonder repository: cargo install --path crates/yonder-cli), so that a login shell finds yonder; then pull down to look again." => "先在电脑上装好（在 Yonder 仓库里运行 cargo install --path crates/yonder-cli），让登录 shell 找得到 yonder；然后下拉再看一次。",
-        "This bot is not on the computer's list." => "电脑上的列表里没有这个 bot。",
-        // The desktop window's roster.
-        "Lead" => "总管",
-        "Members" => "常驻成员",
-        "Terminals" => "终端工作台",
-        "Roster" => "名册",
-        "Conversation" => "对话",
-        "{} is starting" => "{} 正在启动",
-        "Waiting until it is ready (90 s at most)." => "等它就绪，最多 90 秒。",
-        "{} is paused" => "{} 已暂停",
-        "Its session is kept on its computer; resumed, it carries on." => "会话保留在它的电脑上，恢复后接着做。",
-        "Start {}" => "启动 {}",
-        "It didn't come up last time: {}" => "上次没起来：{}",
-        "Its last session is kept; started, it carries on." => "上次的会话保存着，启动后接着做。",
-        "Open its settings" => "看它的设置",
-        "Can't see {}'s terminal" => "看不到 {} 的终端",
-        "yonder says it runs, but this computer's core has no such terminal. Its settings say more." => "yonder 说它在运行，但这台电脑的 core 里没有它的终端。设置里有详情。",
-        "{}'s definition has errors" => "{} 的定义有误",
-        "Fix it on the computer (yonder bot check). Its settings say what is wrong." => "在电脑上改好（yonder bot check）。设置里写了哪里不对。",
-        "Take over" => "接管",
-        "You have {}'s terminal: what you type goes to it." => "正在接管 {} 的终端：你打的字会直接进它的终端。",
-        "Give it back" => "交还",
-        "Interrupt" => "叫停",
-        "{} need you" => "{} 件等你处理",
-        "Needs you and reminders" => "待处理和提醒",
-        "Daily {}" => "每天 {}",
-        "Monday" => "周一",
-        "Tuesday" => "周二",
-        "Wednesday" => "周三",
-        "Thursday" => "周四",
-        "Friday" => "周五",
-        "Saturday" => "周六",
-        "Sunday" => "周日",
-        "Every {} {}" => "每{} {}",
-        "Every {}" => "每 {}",
-        "Snoozed until {}" => "推迟到 {}",
-        "Next {}" => "下次 {}",
-        "Working now" => "正在干活",
-        "Reminders" => "提醒",
-        "No reminders" => "没有提醒",
-        "Loading reminders…" => "正在读提醒…",
-        "{} is waiting for you" => "{} 在等你",
-        "It asked something in its terminal." => "它在终端里问了个问题。",
-        "{} didn't start" => "{} 没起来",
-        "Take over its terminal" => "接管终端",
-        "Retry" => "重试启动",
-        "Check failing" => "检查失败",
-        "Cancelling…" => "正在取消…",
-        "Snoozing…" => "正在推迟…",
-        "Cancel this reminder?" => "取消这条提醒？",
-        "Cancel it" => "确认取消",
-        "Snooze 1 hour" => "推迟 1 小时",
-        "its check's output changed" => "检查输出变了",
-        "its check keeps failing" => "检查一直失败",
-        "its check ran out" => "检查到期了",
-        "on time" => "到点",
-        "Reminder {} · {}" => "提醒 {} · {}",
-        "Handoff {} · from {}" => "交接 {} · 来自 {}",
-        "Session reset for {}, with the start of its MEMORY.md" => "{} 的会话已重置，带上了 MEMORY.md 的开头",
-        "Show what it carries" => "展开内容",
         _ => return None,
     })
 }
@@ -717,18 +551,6 @@ fn zh(en: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_system_s_language_is_its_first_preferred_on_a_mac() {
-        // A Mac in Chinese: the bundle's locale says en-CN.
-        assert!(speaks_chinese("en-CN", Some("zh-Hans-CN")));
-        assert!(!speaks_chinese("zh-CN", Some("en-US")));
-        // A phone: its locale.
-        assert!(speaks_chinese("zh-Hans-CN", None));
-        assert!(!speaks_chinese("en-US", None));
-        #[cfg(target_os = "macos")]
-        assert!(first_language().is_some_and(|l| !l.is_empty()));
-    }
 
     #[test]
     fn templates_fill_in_order() {

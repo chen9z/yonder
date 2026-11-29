@@ -26,23 +26,19 @@ pub enum Route {
     Worktrees(Place),
     /// A terminal without a pane (a sub-agent), looked at.
     Peek(String),
+    /// An agent (Pi, Claude Code, codex) as a conversation, by its
+    /// terminal's address; its terminal a tap away.
+    Talk(String),
     /// Another machine for the computer to reach.
     AddMachine,
-    /// Another computer for the app to reach over SSH (the desktop app's
-    /// way to the connection form).
-    AddComputer,
     /// A terminal's text, to select from.
     Text(Arc<String>),
-    /// One step the main agent took (a tool it used), whole.
+    /// One step an agent took (a tool it used), whole.
     Step(Arc<herdc_engine::tools::transcript::Call>),
     /// The key bar's keys, to choose.
     KeyBar,
     /// Every terminal on every machine, found by typing.
     Search,
-    /// The bots Yonder runs on the computer.
-    Bots,
-    /// One of them, by name.
-    Bot(String),
 }
 
 impl Route {

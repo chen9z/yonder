@@ -845,46 +845,6 @@ fn an_agent_s_row_pulled_left_shows_its_buttons_and_stopping_is_asked() {
     app.wait_for("text:Fix the build").unwrap();
 }
 
-/// The lead on the phone (L1): no bot says `lead = true`, its tab says
-/// how to make one, and nothing in the app picks a terminal for it; one
-/// does (a real Pi of the test core), its tab is named for it and shows
-/// its conversation, its terminal a press away; opened again, the app
-/// shows it first.
-#[test]
-fn the_lead_is_the_bot_saying_so_and_the_phone_opens_on_it() {
-    let mut b = Bots::start(true, "English", false);
-    // None yet: what to write, and no way to pick one here.
-    b.app.wait_for_within("label:Lead", SLOW).unwrap();
-    b.app.press("label:Lead").unwrap();
-    b.app.wait_for_within("text:No lead yet", SLOW).unwrap();
-    assert_eq!(b.app.screen().count("id:choose-lead"), Ok(0));
-    b.app.back().unwrap();
-    b.app.wait_for_within("text:Bots", SLOW).ok();
-    b.app.press("label:Settings").unwrap();
-    b.app.wait_for_within("text:Language", SLOW).unwrap();
-    assert_eq!(b.app.screen().count("text:Main agent"), Ok(0), "no lead picked in settings");
-    b.app.back().unwrap();
-
-    // ops says it is the lead, and runs: a Pi in the test core.
-    let address = b.session.json(&["run", "--bg", "--json", "--name", "ops", "--keep", "--", "sh", "-c", FAKE_PI])["address"].as_str().unwrap().to_owned();
-    b.label(&address, "pi:id:fake");
-    std::fs::write(b.session.path("fake/ls.json"), BOTS_LS.replace(r#""name":"ops","valid":true,"#, r#""name":"ops","valid":true,"lead":true,"#)).unwrap();
-    std::fs::write(b.session.path("fake/status.json"), BOTS_STATUS.replace(r#""address":"t70""#, &format!(r#""address":"{address}""#))).unwrap();
-    b.app.wait_for_within("label:ops", Duration::from_secs(45)).unwrap();
-    b.app.press("label:ops").unwrap();
-    b.app.wait_for_within("id:talk", SLOW).unwrap();
-    b.app.wait_for("label:Lead: ops").unwrap();
-    b.app.press("label:Show the terminal").unwrap();
-    b.app.wait_for_within("id:terminal", SLOW).unwrap();
-    b.app.press("label:Show the conversation").unwrap();
-    b.app.wait_until("the conversation again", SLOW, |s| s.count("id:terminal") == Ok(0)).unwrap();
-
-    // Opened again: on its tab.
-    b.reopen();
-    b.app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
-    assert!(b.app.shows("ops"));
-}
-
 /// A Pi as far as a phone can tell: it says it is Pi and how it is, and
 /// keeps its session in a file as Pi does. A line said to it is a turn
 /// (a step, then words); `ask` asks in its terminal until answered; `slow`
@@ -952,14 +912,12 @@ while IFS= read -r m; do
   field
 done"#;
 
-#[test]
-fn a_pi_lead_is_talked_to_as_a_conversation() {
+/// An agent in a space of its own on the test core, started from
+/// another screen (as Herdr would) running `script`, its terminal
+/// labelled with its session (`alma.session`): its address.
+fn agent_in_a_space(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<Session>, script: &str, label: &str) -> String {
     use herdc_engine::{Engine, Options as Screen};
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let session = std::sync::Arc::new(Session::new());
-    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    // The agent, in a space of its own, started from another screen.
-    let address = runtime.block_on(async {
+    runtime.block_on(async {
         let made = session.clone();
         let screen = Engine::start(std::sync::Arc::new(move || {
             let session = made.clone();
@@ -971,16 +929,25 @@ fn a_pi_lead_is_talked_to_as_a_conversation() {
                 watch.changed().await.unwrap();
             }
         }).await.unwrap();
-        let made = screen.run("space.new", serde_json::json!({"argv": ["sh", "-c", FAKE_PI]})).await.unwrap();
+        let made = screen.run("space.new", serde_json::json!({"argv": ["sh", "-c", script]})).await.unwrap();
         let address = made["terminal"].as_str().unwrap().to_owned();
-        screen.client().unwrap().call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": "pi:id:fake"}})).await.unwrap();
+        screen.client().unwrap().call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": label}})).await.unwrap();
         screen.close();
         address
-    });
-    // The lead: a bot whose bot.toml says so, running there (L1).
-    let ls = r#"[{"name":"nova","valid":true,"lead":true,"description":"the lead","kind":"persistent","machine":"local","harness":"pi","problems":[]}]"#;
-    let status = format!(r#"[{{"name":"nova","state":"ready","paused":false,"address":"{address}","session":null,"reason":null,"hc_error":null}}]"#);
-    fake_yonder(&session, ls, &status);
+    })
+}
+
+/// A Pi agent, tapped in the Agents list, opens as a conversation (S1:
+/// the phone's way to it, now that there is no lead tab): what was said
+/// and done, its step, its question, stopping it, a picture, editing,
+/// Pi's commands, another agent's words; its terminal a press away; a
+/// note that it needs the person, tapped, is its conversation again.
+#[test]
+fn a_pi_agent_is_talked_to_as_a_conversation() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
 
     let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
     config.storage = Some(MemoryStorage::new(Vec::<(String, String)>::new()));
@@ -995,8 +962,9 @@ fn a_pi_lead_is_talked_to_as_a_conversation() {
     let fingerprint = Box::leak(served.fingerprint.clone().into_boxed_str());
     answer(&mut app, "Trust", fingerprint);
     app.press("text:Connect").unwrap();
-    app.wait_for_within("label:nova", Duration::from_secs(45)).unwrap();
-    app.press("label:nova").unwrap();
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
 
     // Its session, read: empty yet. Said to, the words wait, then show
     // as it wrote them down, with the step it took and the time.
@@ -1012,6 +980,11 @@ fn a_pi_lead_is_talked_to_as_a_conversation() {
     // Pi's status line over the field: model, thinking, context used.
     app.wait_for_within("text:model-x · high", SLOW).unwrap();
     app.wait_for("text:Context 13%").unwrap();
+    // Its terminal, a press away, and back.
+    app.press("label:Show the terminal").unwrap();
+    app.wait_for_within("id:terminal", SLOW).unwrap();
+    app.press("label:Show the conversation").unwrap();
+    app.wait_until("the conversation again", SLOW, |s| s.count("id:terminal") == Ok(0)).unwrap();
     // The turn done: its last words, the way there folded; opened, its
     // step, whole, on a page of its own.
     assert_eq!(app.screen().count("label:bash echo hi"), Ok(0), "folded");
@@ -1096,7 +1069,8 @@ fn a_pi_lead_is_talked_to_as_a_conversation() {
 
     // Asking while the person is elsewhere: a note at the top says so,
     // and a tap on it is its conversation again.
-    app.press("label:Agents").unwrap();
+    app.back().unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
     app.wait(Duration::from_millis(800)).unwrap();
     runtime.block_on(async {
         let core = session.connect().await;
@@ -1106,518 +1080,6 @@ fn a_pi_lead_is_talked_to_as_a_conversation() {
     app.press("label:Pi needs you, home / 1").unwrap();
     app.wait_for_within("id:asked", SLOW).unwrap();
     app.wait_until("the note gone", SLOW, |s| s.count("label:Pi needs you, home / 1") == Ok(0)).unwrap();
-}
-
-/// A computer for the bots page: its login shell finds a fake `yonder`
-/// (when `there`; else none at all) that prints `$HOME/fake/ls.json` and
-/// `$HOME/fake/status.json`, writes each argv as a line of
-/// `$HOME/yonder.argv`, and fails an action while `$HOME/fake/fail` is
-/// there. The app opens straight on it, in `language`.
-struct Bots {
-    app: Headless,
-    session: Session,
-    storage: std::sync::Arc<MemoryStorage>,
-    mac: bool,
-    _runtime: tokio::runtime::Runtime,
-}
-
-/// Puts the fake `yonder` on `session`'s login shell's PATH, printing
-/// `ls` and `status` for `bot ls` and `bot status`, no reminders.
-fn fake_yonder(session: &Session, ls: &str, status: &str) {
-    let fake = session.path("fake");
-    std::fs::create_dir_all(fake.join("bin")).unwrap();
-    std::fs::write(fake.join("ls.json"), ls).unwrap();
-    std::fs::write(fake.join("status.json"), status).unwrap();
-    std::fs::write(fake.join("reminders.json"), "[]").unwrap();
-    std::fs::write(session.path(".profile"), "PATH=\"$HOME/fake/bin:/usr/bin:/bin\"\nexport PATH\n").unwrap();
-    let yonder = fake.join("bin/yonder");
-    std::fs::write(&yonder, FAKE_YONDER).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&yonder, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-const FAKE_YONDER: &str = r#"#!/bin/sh
-printf '%s\n' "$*" >> "$HOME/yonder.argv"
-case "$1 $2" in
-"bot ls") cat "$HOME/fake/ls.json" ;;
-"bot status") cat "$HOME/fake/status.json" ;;
-"remind ls") cat "$HOME/fake/reminders.json" ;;
-*)
-  if [ -f "$HOME/fake/fail" ]; then
-    echo "bot_invalid: $3 has a broken bot.toml; yonder bot check $3" >&2
-    echo "a second line not to show" >&2
-    exit 1
-  fi
-  echo "done" ;;
-esac
-"#;
-
-const BOTS_LS: &str = r#"[
- {"name":"broken","valid":false,"dir":"/tmp/example/bots/broken","files":{},"problems":[{"level":"error","message":"no bot.toml"}]},
- {"name":"flaky","valid":true,"description":"nightly checks","kind":"persistent","machine":"local","harness":"pi","problems":[]},
- {"name":"idle","valid":true,"description":"waits for work","kind":"persistent","machine":"local","harness":"pi","problems":[]},
- {"name":"old","valid":true,"description":"last week's","kind":"persistent","machine":"homelab","harness":"claude","problems":[]},
- {"name":"ops","valid":true,"description":"homelab ops","kind":"persistent","machine":"local","harness":"pi","problems":[]},
- {"name":"trainer","valid":true,"description":"gpu training","kind":"persistent","machine":"gpu-box","harness":"codex","problems":[]},
- {"name":"warm","valid":true,"description":"coming up","kind":"persistent","machine":"local","harness":"pi","problems":[]}
-]"#;
-
-const BOTS_STATUS: &str = r#"[
- {"name":"flaky","state":"failed","paused":false,"address":null,"session":null,"reason":"not ready in 90s","hc_error":null},
- {"name":"idle","state":"stopped","paused":false,"address":null,"session":null,"reason":null,"hc_error":null},
- {"name":"old","state":"gone","paused":false,"address":"t9","session":null,"reason":"its terminal ended","hc_error":null},
- {"name":"ops","state":"ready","paused":false,"address":"t70","session":"s-1","reason":null,"hc_error":null},
- {"name":"trainer","state":"paused","paused":true,"address":null,"session":null,"reason":null,"hc_error":null},
- {"name":"warm","state":"starting","paused":false,"address":"t71","session":null,"reason":null,"hc_error":null}
-]"#;
-
-impl Bots {
-    /// The bots page (the phone's: Settings, then Bots).
-    fn open(there: bool, language: &str) -> Bots {
-        let mut b = Bots::start(there, language, false);
-        let settings = if language == "Chinese" { "label:设置" } else { "label:Settings" };
-        let bots = if language == "Chinese" { "label:Bot" } else { "label:Bots" };
-        b.app.wait_for_within(settings, SLOW).unwrap();
-        b.app.press(settings).unwrap();
-        b.app.wait_for_within(bots, SLOW).unwrap();
-        b.app.press(bots).unwrap();
-        b
-    }
-
-    /// The app open on the test computer, with the fake yonder there (or
-    /// none); `mac`: the desktop app on a Mac, its window 1240 by 820.
-    fn start(there: bool, language: &str, mac: bool) -> Bots {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let session = Session::new();
-        let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-        // The login shell's PATH: the fake's folder, or only the system's
-        // (so no `yonder` installed for the person running the tests).
-        fake_yonder(&session, BOTS_LS, BOTS_STATUS);
-        if !there {
-            std::fs::write(session.path(".profile"), "PATH=\"/usr/bin:/bin\"\nexport PATH\n").unwrap();
-        }
-        let computer = serde_json::json!({
-            "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
-            "fingerprint": served.fingerprint, "password": "open sesame",
-        });
-        let storage = MemoryStorage::new(vec![
-            ("computers".to_owned(), serde_json::json!([computer]).to_string()),
-            ("open".to_owned(), format!("me@127.0.0.1:{}", served.port)),
-            ("prefs".to_owned(), format!(r#"{{"language":"{language}"}}"#)),
-        ]);
-        let app = Bots::app(&storage, mac);
-        Bots { app, session, storage, mac, _runtime: runtime }
-    }
-
-    fn app(storage: &std::sync::Arc<MemoryStorage>, mac: bool) -> Headless {
-        let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
-        if mac {
-            config.environment.os = nsh_core::platform::Os::MacOs;
-        }
-        config.storage = Some(storage.clone());
-        let mut app = Headless::start(config).unwrap();
-        if mac {
-            app.set_viewport(size(px(1240.0), px(820.0))).unwrap();
-        }
-        // Nothing on the bots page asks first.
-        app.on_dialog(|d| panic!("a dialog on the bots page: {:?} {:?}", d.title, d.message));
-        app
-    }
-
-    /// The app quit and opened again, on what it kept.
-    fn reopen(&mut self) {
-        let app = Bots::app(&self.storage, self.mac);
-        drop(std::mem::replace(&mut self.app, app));
-    }
-
-    /// Labels terminal `address` of the test core with its session.
-    fn label(&self, address: &str, session: &str) {
-        self._runtime.block_on(async {
-            let core = self.session.connect().await;
-            core.call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": session}})).await.unwrap();
-        });
-    }
-
-    /// The argv lines the fake was run with, so far.
-    fn ran(&self) -> Vec<String> {
-        std::fs::read_to_string(self.session.path("yonder.argv")).unwrap_or_default().lines().map(str::to_owned).collect()
-    }
-
-    /// Presses `button` on bot `name`'s page and waits for yonder to run
-    /// `bot <verb> <name>`, then for the list to be read again.
-    fn act(&mut self, name: &str, button: &str, verb: &str) {
-        let row = format!("id:bot:{name}");
-        self.app.wait_for_within(&row, SLOW).unwrap();
-        self.app.press(&row).unwrap();
-        let id = format!("id:{button}");
-        self.app.wait_for_within(&id, SLOW).unwrap();
-        self.app.press(&id).unwrap();
-        let wanted = format!("bot {verb} {name}");
-        let ran = || std::fs::read_to_string(self.session.path("yonder.argv")).unwrap_or_default();
-        self.app
-            .wait_until(&format!("yonder {wanted}, then the list again"), SLOW, |_| {
-                let all: Vec<String> = ran().lines().map(str::to_owned).collect();
-                all.iter().position(|l| *l == wanted).is_some_and(|at| all[at + 1..].iter().any(|l| l == "bot status --json"))
-            })
-            .unwrap();
-        self.app.back().unwrap();
-    }
-}
-
-#[test]
-fn bots_are_listed_with_their_state() {
-    let mut b = Bots::open(true, "English");
-    b.app.wait_for_within("id:bot:ops", SLOW).unwrap();
-    // The two commands, with their arguments whole, before anything else.
-    assert_eq!(b.ran()[..2], ["bot ls --json", "bot status --json"]);
-    let screen = b.app.screen();
-    for state in ["ready", "paused", "stopped", "failed", "gone", "starting", "invalid"] {
-        assert_eq!(screen.count(&format!("id:state-{state}")), Ok(1), "one bot {state}: {:?}", screen.texts());
-    }
-    for shown in ["ops", "homelab ops", "local · pi", "gpu-box · codex", "homelab · claude", "Ready", "Paused", "Not running", "Failed", "Gone", "Starting", "Definition has errors", "no bot.toml"] {
-        assert!(screen.shows(shown), "{shown:?} in {:?}", screen.texts());
-    }
-    // A bot whose definition is wrong: why, and nothing to do to it.
-    b.app.press("id:bot:broken").unwrap();
-    b.app.wait_for_within("text:Problem", SLOW).unwrap();
-    assert!(b.app.shows("no bot.toml"));
-    for button in ["start", "stop", "pause", "resume"] {
-        assert_eq!(b.app.screen().count(&format!("id:bot-{button}")), Ok(0), "{button} on a broken bot");
-    }
-    b.app.back().unwrap();
-    // One that runs: its terminal, session and the buttons for ready.
-    b.app.press("id:bot:ops").unwrap();
-    b.app.wait_for_within("id:bot-stop", SLOW).unwrap();
-    let screen = b.app.screen();
-    for shown in ["t70", "s-1", "homelab ops", "Stop this turn", "Pause"] {
-        assert!(screen.shows(shown), "{shown:?} in {:?}", screen.texts());
-    }
-    assert_eq!(screen.count("id:bot-start"), Ok(0));
-    // Its terminal is not one the core has: nothing to show.
-    assert_eq!(screen.count("id:bot-terminal"), Ok(0));
-    b.app.back().unwrap();
-    // A failed one says why, and can be started.
-    b.app.press("id:bot:flaky").unwrap();
-    b.app.wait_for_within("id:bot-start", SLOW).unwrap();
-    assert!(b.app.shows("not ready in 90s"));
-}
-
-#[test]
-fn bots_start_stop_pause_resume_run_yonder() {
-    let mut b = Bots::open(true, "English");
-    b.act("ops", "bot-stop", "stop");
-    b.act("ops", "bot-pause", "pause");
-    b.act("trainer", "bot-resume", "resume");
-    b.act("idle", "bot-start", "start");
-    b.act("flaky", "bot-start", "start");
-    b.act("old", "bot-start", "start");
-    // Nothing else was asked of it: only reading and those.
-    let asked: Vec<String> = b.ran().into_iter().filter(|l| !l.ends_with("--json")).collect();
-    assert_eq!(asked, ["bot stop ops", "bot pause ops", "bot resume trainer", "bot start idle", "bot start flaky", "bot start old"]);
-}
-
-#[test]
-fn bots_say_what_yonder_said_when_it_fails() {
-    let mut b = Bots::open(true, "English");
-    std::fs::write(b.session.path("fake/fail"), "").unwrap();
-    b.app.wait_for_within("id:bot:idle", SLOW).unwrap();
-    b.app.press("id:bot:idle").unwrap();
-    b.app.wait_for_within("id:bot-start", SLOW).unwrap();
-    b.app.press("id:bot-start").unwrap();
-    b.app.wait_for_within("id:bot-error", SLOW).unwrap();
-    let screen = b.app.screen();
-    // yonder's line, first; not the second, nor the login shell's.
-    assert!(screen.shows("bot_invalid: idle has a broken bot.toml; yonder bot check idle"), "{:?}", screen.texts());
-    assert!(!screen.texts().iter().any(|t| t.contains("second line") || t.contains("job control")), "{:?}", screen.texts());
-    assert!(b.ran().contains(&"bot start idle".to_owned()));
-}
-
-#[test]
-fn bots_say_when_yonder_is_not_there() {
-    let mut b = Bots::open(false, "English");
-    b.app.wait_for_within("id:bots-missing", SLOW).unwrap();
-    let screen = b.app.screen();
-    assert!(screen.shows("There is no yonder on this computer."), "{:?}", screen.texts());
-    assert!(screen.texts().iter().any(|t| t.contains("cargo install --path crates/yonder-cli")), "{:?}", screen.texts());
-    // Not what went wrong inside.
-    assert!(!screen.texts().iter().any(|t| t.contains("127") || t.contains("not found") || t.contains("exec")), "{:?}", screen.texts());
-    assert!(b.ran().is_empty());
-}
-
-#[test]
-fn bots_have_no_reset_or_rm() {
-    let mut b = Bots::open(true, "Chinese");
-    b.app.wait_for_within("id:bot:ops", SLOW).unwrap();
-    for shown in ["就绪", "已暂停", "没在运行", "失败", "已结束", "启动中", "定义有误"] {
-        assert!(b.app.shows(shown), "{shown:?} in {:?}", b.app.screen().texts());
-    }
-    let no_undo = |b: &Bots| {
-        let texts = b.app.screen().texts().join("\n");
-        let words: Vec<String> = texts.split(|c: char| !c.is_ascii_alphanumeric()).map(str::to_lowercase).collect();
-        for word in ["reset", "rm", "remove", "delete"] {
-            assert!(!words.iter().any(|w| w == word), "{word:?} in {texts}");
-        }
-        for word in ["重置", "删除", "移除"] {
-            assert!(!texts.contains(word), "{word:?} in {texts}");
-        }
-        for id in ["id:bot-reset", "id:bot-rm"] {
-            assert_eq!(b.app.screen().count(id), Ok(0));
-        }
-    };
-    no_undo(&b);
-    for (name, button) in [("ops", "id:bot-stop"), ("trainer", "id:bot-resume"), ("idle", "id:bot-start"), ("warm", "text:t71")] {
-        b.app.press(&format!("id:bot:{name}")).unwrap();
-        b.app.wait_for_within(button, SLOW).unwrap();
-        no_undo(&b);
-        b.app.back().unwrap();
-        b.app.wait_for_within("id:bot:ops", SLOW).unwrap();
-    }
-    assert!(b.ran().iter().all(|l| l.ends_with("--json")), "{:?}", b.ran());
-}
-
-/// The desktop app on a Mac (in Chinese, chosen: the system's language
-/// is that of the Mac running the test, see `i18n`'s own test):
-/// straight into "This Mac", no SSH form; no hc yet is said in Chinese;
-/// hc there (a fake that runs the test core's own `connect`, an isolated
-/// session), it connects; its `hc connect` killed, a new one connects;
-/// other computers are added from Settings.
-#[test]
-fn a_mac_opens_on_itself_without_ssh_and_reconnects() {
-    use nsh_core::platform::{Locale, Os};
-    use std::os::unix::fs::PermissionsExt;
-    let session = Session::new();
-    let dir = session.root.join("fake");
-    std::fs::create_dir_all(&dir).unwrap();
-    let script = |name: &str, body: &str| {
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        path
-    };
-    // A login shell that knows no hc, and none in the places yet.
-    let shell = script("shell", "exit 1\n");
-    herdc_app::look_for_hc_in_tests(shell, vec![dir.join("hc")]);
-    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
-    config.environment.os = Os::MacOs;
-    config.environment.locale = Locale::parse("zh-Hans-CN").unwrap();
-    let storage = MemoryStorage::new(vec![("prefs".to_owned(), r#"{"language":"Chinese"}"#.to_owned())]);
-    config.storage = Some(storage.clone());
-    let mut app = Headless::start(config).unwrap();
-    // A desktop's window, wide enough for the roster beside the middle.
-    app.set_viewport(size(px(1240.0), px(820.0))).unwrap();
-    let says = |s: &nsh_testing::Screen, words: &str| s.texts().concat().contains(words);
-    app.wait_until("no hc, said in Chinese", SLOW, |s| says(s, "这台 Mac 上没有找到 hc")).unwrap();
-    assert_eq!(app.screen().count("id:password"), Ok(0), "no SSH form");
-
-    let pids = dir.join("pids");
-    let started = || std::fs::read_to_string(&pids).unwrap_or_default().lines().filter_map(|l| l.parse::<i32>().ok()).collect::<Vec<_>>();
-    script("hc", &format!("echo $$ >> '{}'\nexec env {} '{}' \"$@\"\n", pids.display(), session.env_line(), session.bin.display()));
-    app.wait_until("This Mac connected", SLOW, |s| started().len() == 1 && !says(s, "没有找到 hc") && !says(s, "正在连接")).unwrap();
-    // The spaces: the roster's Terminals (the window has no tabs).
-    app.press("label:终端工作台").unwrap();
-    app.wait_for_within("text:还没有空间", SLOW).unwrap();
-
-    // Its hc connect killed: the line goes, and a new one is started.
-    let first = started()[0];
-    let alive = |pid: i32| unsafe { libc::kill(pid, 0) } == 0;
-    assert!(alive(first));
-    unsafe { libc::kill(first, libc::SIGTERM) };
-    app.wait_until("a new hc connect, connected", Duration::from_secs(15), |s| started().len() == 2 && !says(s, "正在重连") && !says(s, "正在连接")).unwrap();
-    assert!(alive(started()[1]));
-
-    // Settings: no connection to edit; another computer is added over SSH.
-    app.press("label:设置").unwrap();
-    app.wait_for_within("label:添加电脑", SLOW).unwrap();
-    assert_eq!(app.screen().count("label:编辑连接"), Ok(0));
-    app.press("label:添加电脑").unwrap();
-    app.wait_for_within("id:password", SLOW).unwrap();
-    // No SSH key was made or kept for this Mac.
-    let keys: Vec<String> = storage.entries().into_keys().collect();
-    assert!(keys.iter().all(|k| !k.starts_with("phone.")), "{keys:?}");
-}
-
-/// The desktop window (a Mac, in Chinese): the roster lists the lead
-/// (no bot says `lead = true`: how to make one) and the persistent bots,
-/// each with its face for its state and its state and machine in a line,
-/// what failed saying why; picked by default, the lead's page; a
-/// bot picked, its details and buttons in the middle. Narrow, the roster
-/// is a drawer. A list that cannot be read is said in a gray line, the
-/// rows kept.
-#[test]
-fn desktop_roster_lists_bots_with_their_faces_narrow_in_a_drawer() {
-    let mut b = Bots::start(true, "Chinese", true);
-    b.app.wait_for_within("id:roster:ops", SLOW).unwrap();
-    let screen = b.app.screen();
-    let texts = screen.texts();
-    for shown in ["Yonder", "总管", "常驻成员 · 6", "还没有总管", "终端工作台", "设置", "空闲 · 127.0.0.1", "已暂停 · gpu-box", "not ready in 90s · 127.0.0.1", "已结束 · homelab", "启动中 · 127.0.0.1"] {
-        assert!(screen.shows(shown), "{shown:?} in {texts:?}");
-    }
-    for face in ["ops:ready", "trainer:paused", "warm:starting", "flaky:failed", "idle:stopped", "old:gone"] {
-        assert_eq!(screen.count(&format!("id:avatar:{face}")), Ok(1), "{face}");
-    }
-    // A bot with a broken definition is not a member; no one-off at work.
-    assert_eq!(screen.count("id:roster:broken"), Ok(0));
-    assert!(!screen.shows("进行中"));
-    // No phone's words, no tabs, no SSH form.
-    assert!(!texts.iter().any(|t| t.to_lowercase().contains("phone") || t.contains("手机")), "{texts:?}");
-    for gone in ["label:空间", "id:password"] {
-        assert_eq!(screen.count(gone), Ok(0), "{gone}");
-    }
-    // The lead's page first (how to make one); wide, no drawer's button.
-    assert_eq!(screen.count("id:lead-empty"), Ok(1));
-    assert!(!texts.iter().any(|t| t.contains("主 Agent") || t.contains("选择 agent")), "{texts:?}");
-    assert_eq!(screen.count("id:roster-button"), Ok(0));
-
-    // A bot picked: its conversation tab first (its terminal is not one
-    // the core has), its details and buttons under Settings, run there.
-    b.app.press("id:roster:ops").unwrap();
-    b.app.wait_for_within("text:看不到 ops 的终端", SLOW).unwrap();
-    b.app.press("id:tab-settings").unwrap();
-    b.app.wait_for_within("id:bot-stop", SLOW).unwrap();
-    assert!(b.app.shows("t70"));
-    assert_eq!(b.app.screen().count("id:roster"), Ok(1), "the roster stays");
-    b.app.press("id:bot-stop").unwrap();
-    let argv = b.session.path("yonder.argv");
-    b.app.wait_until("yonder bot stop ops", SLOW, |_| std::fs::read_to_string(&argv).unwrap_or_default().lines().any(|l| l == "bot stop ops")).unwrap();
-
-    // Narrow: the roster is a drawer, opened by its button; a pick closes it.
-    b.app.set_viewport(size(px(600.0), px(800.0))).unwrap();
-    b.app.wait_for_gone("id:roster", SLOW).unwrap();
-    b.app.press("id:roster-button").unwrap();
-    b.app.wait_for_within("id:roster-drawer", SLOW).unwrap();
-    b.app.press("id:roster:trainer").unwrap();
-    b.app.wait_for_within("id:bot-paused", SLOW).unwrap();
-    assert_eq!(b.app.screen().count("id:roster-drawer"), Ok(0));
-
-    // The list unreadable: why, in a line; the rows stay.
-    b.app.set_viewport(size(px(1240.0), px(820.0))).unwrap();
-    std::fs::write(b.session.path("fake/ls.json"), "not json").unwrap();
-    b.app.wait_for_within("id:roster-note", Duration::from_secs(45)).unwrap();
-    assert_eq!(b.app.screen().count("id:roster:ops"), Ok(1));
-}
-
-/// The lead on the desktop (L1): the bot saying `lead = true` is the
-/// roster's first row, not a member too; ⌘1's page is a bot's page as
-/// the others' (its conversation and settings tabs, Stop under them).
-#[test]
-fn desktop_lead_is_a_bot_page_first_in_the_roster() {
-    let mut b = Bots::start(true, "Chinese", true);
-    std::fs::write(b.session.path("fake/ls.json"), BOTS_LS.replace(r#""name":"ops","valid":true,"#, r#""name":"ops","valid":true,"lead":true,"#)).unwrap();
-    b.app.wait_for_within("text:常驻成员 · 5", Duration::from_secs(45)).unwrap();
-    assert_eq!(b.app.screen().count("id:roster:ops"), Ok(1));
-    assert!(!b.app.shows("还没有总管"));
-    b.app.wait_for_within("text:看不到 ops 的终端", SLOW).unwrap();
-    b.app.press("id:tab-settings").unwrap();
-    b.app.wait_for_within("id:bot-stop", SLOW).unwrap();
-    assert!(b.app.shows("t70"));
-}
-
-/// A bot in the desktop window's middle: paused, a neutral card and
-/// Resume; not running, its face asleep and Start; failed, why in amber.
-/// Its terminal running (a real one of the test core, not read as a
-/// conversation): the header's terminal button takes it over, Give it
-/// back ends that, another pick too. (Beside a conversation needs a Pi
-/// the core knows: the pure functions' tests.)
-#[test]
-fn desktop_bot_page_and_its_terminal_preview_and_takeover() {
-    let mut b = Bots::start(true, "Chinese", true);
-    let argv = b.session.path("yonder.argv");
-    let ran = |verb: &str| std::fs::read_to_string(&argv).unwrap_or_default().lines().any(|l| l == verb);
-    b.app.wait_for_within("id:roster:trainer", SLOW).unwrap();
-    b.app.press("id:roster:trainer").unwrap();
-    b.app.wait_for_within("id:bot-paused", SLOW).unwrap();
-    assert!(b.app.shows("trainer 已暂停"), "{:?}", b.app.screen().texts());
-    b.app.press("id:bot-resume-main").unwrap();
-    b.app.wait_until("yonder bot resume trainer", SLOW, |_| ran("bot resume trainer")).unwrap();
-
-    b.app.press("id:roster:idle").unwrap();
-    b.app.wait_for_within("id:bot-start-main", SLOW).unwrap();
-    assert!(b.app.shows("idle 没有在运行"), "{:?}", b.app.screen().texts());
-    assert_eq!(b.app.screen().count("id:avatar:idle:stopped"), Ok(3), "the roster's face, the header's and the page's");
-    b.app.press("id:bot-start-main").unwrap();
-    b.app.wait_until("yonder bot start idle", SLOW, |_| ran("bot start idle")).unwrap();
-
-    b.app.press("id:roster:flaky").unwrap();
-    b.app.wait_for_within("id:bot-failed", SLOW).unwrap();
-    assert!(b.app.shows("上次没起来：not ready in 90s"), "{:?}", b.app.screen().texts());
-    assert_eq!(b.app.screen().count("id:header-terminal"), Ok(0), "no terminal to show");
-
-    // ops's terminal is a real one now; read again within 10 s.
-    let address = b.session.json(&["run", "--bg", "--json", "--name", "ops", "--keep", "--", "sh"])["address"].as_str().unwrap().to_owned();
-    let status = BOTS_STATUS.replace(r#""address":"t70""#, &format!(r#""address":"{address}""#));
-    std::fs::write(b.session.path("fake/status.json"), status).unwrap();
-    b.app.press("id:roster:ops").unwrap();
-    b.app.wait_for_within("id:header-terminal", Duration::from_secs(45)).unwrap();
-    assert_eq!(b.app.screen().count("id:bot-empty"), Ok(0), "its terminal, not an empty page");
-    // Not a conversation (no harness the core knows): its terminal is
-    // the page already, so the button takes it over, not beside it.
-    b.app.press("id:header-terminal").unwrap();
-    b.app.wait_for_within("id:terminal-takeover", SLOW).unwrap();
-    assert_eq!(b.app.screen().count("id:terminal-preview"), Ok(0));
-    assert!(b.app.shows("正在接管 ops 的终端：你打的字会直接进它的终端。"), "{:?}", b.app.screen().texts());
-    b.app.press("id:terminal-give-back").unwrap();
-    b.app.wait_for_gone("id:terminal-takeover", SLOW).unwrap();
-    // No room beside: taken over at once.
-    b.app.set_viewport(size(px(900.0), px(800.0))).unwrap();
-    b.app.wait_for_within("id:header-terminal", SLOW).unwrap();
-    b.app.press("id:header-terminal").unwrap();
-    b.app.wait_for_within("id:terminal-takeover", SLOW).unwrap();
-    // Another picked: the terminal goes.
-    b.app.press("id:roster:trainer").unwrap();
-    b.app.wait_for_gone("id:terminal-takeover", SLOW).unwrap();
-}
-
-/// The desktop conversation (U3): a Pi bot's session as a document, one
-/// centered column; what Yonder delivered (an envelope) as an event card,
-/// not its `[yonder …]` header; what another agent sent through hc as a
-/// card under its name; the agent's own under a head with its name.
-/// Asking, it needs the owner in the right column, and is taken over.
-#[test]
-fn desktop_conversation_shows_deliveries_and_other_agents_as_cards() {
-    let mut b = Bots::start(true, "English", true);
-    let address = b.session.json(&["run", "--bg", "--json", "--name", "ops", "--keep", "--", "sh", "-c", FAKE_PI])["address"].as_str().unwrap().to_owned();
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let core = b.session.connect().await;
-        core.call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": "pi:id:fake"}})).await.unwrap();
-    });
-    let status = BOTS_STATUS.replace(r#""address":"t70""#, &format!(r#""address":"{address}""#));
-    std::fs::write(b.session.path("fake/status.json"), status).unwrap();
-    b.app.wait_for_within("id:roster:ops", SLOW).unwrap();
-    b.app.press("id:roster:ops").unwrap();
-    b.app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
-    let send = |text: &str| {
-        runtime.block_on(async {
-            let core = b.session.connect().await;
-            core.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap();
-        })
-    };
-    send("remind");
-    b.app.wait_for_within("text:Noted", SLOW).unwrap();
-    b.app.wait_for("id:event:remind").unwrap();
-    b.app.wait_for("text:drink water").unwrap();
-    b.app.wait_for("text:Reminder R-0004 · on time").unwrap();
-    assert!(!b.app.screen().texts().iter().any(|t| t.contains("[yonder")), "{:?}", b.app.screen().texts());
-    // The reply under a head: its name.
-    assert!(b.app.screen().count("id:head").unwrap() >= 1);
-
-    send("told");
-    b.app.wait_for_within("text:Thanks ivy", SLOW).unwrap();
-    b.app.wait_for("id:told").unwrap();
-    b.app.wait_for("text:From ivy").unwrap();
-    // ivy is not a member: no button to its page.
-    assert_eq!(b.app.screen().count("id:told-open"), Ok(0));
-    assert_eq!(b.app.screen().count("text:<hc from=\"t9 ivy\">all done</hc>"), Ok(0));
-
-    // Asking in its terminal (U4): the right column says it needs you,
-    // and Take over puts its terminal over the middle at once.
-    b.app.press("id:roster:idle").unwrap();
-    send("ask");
-    b.app.wait_for_within("id:need:ops", Duration::from_secs(45)).unwrap();
-    assert!(b.app.shows("ops is waiting for you"), "{:?}", b.app.screen().texts());
-    b.app.press("id:need-takeover:ops").unwrap();
-    b.app.wait_for_within("id:terminal-takeover", SLOW).unwrap();
-    assert_eq!(b.app.screen().count("id:panel"), Ok(0), "taken over: no column");
 }
 
 /// Claude Code as far as the conversation sees it (C1): its session
@@ -1642,87 +1104,34 @@ while IFS= read -r m; do
   say idle
 done"#;
 
-/// A bot running Claude Code is talked to as a conversation (C1): its
-/// session found by its label, read with its tool steps folded.
+/// A Claude Code agent is talked to as a conversation (C1): its session
+/// found by its label, read with its tool steps folded.
 #[test]
-fn desktop_claude_code_bot_is_talked_to_as_a_conversation() {
-    let mut b = Bots::start(true, "English", true);
-    let address = b.session.json(&["run", "--bg", "--json", "--name", "ops", "--keep", "--", "sh", "-c", FAKE_CLAUDE])["address"].as_str().unwrap().to_owned();
+fn a_claude_code_agent_is_talked_to_as_a_conversation() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(async {
-        let core = b.session.connect().await;
-        core.call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": "claude:id:fake-c1"}})).await.unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_CLAUDE, "claude:id:fake-c1");
+    let computer = serde_json::json!({
+        "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
+        "fingerprint": served.fingerprint, "password": "open sesame",
     });
-    let status = BOTS_STATUS.replace(r#""address":"t70""#, &format!(r#""address":"{address}""#));
-    std::fs::write(b.session.path("fake/status.json"), status).unwrap();
-    b.app.wait_for_within("id:roster:ops", SLOW).unwrap();
-    b.app.press("id:roster:ops").unwrap();
-    b.app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(MemoryStorage::new(vec![
+        ("computers".to_owned(), serde_json::json!([computer]).to_string()),
+        ("open".to_owned(), format!("me@127.0.0.1:{}", served.port)),
+    ]));
+    let mut app = Headless::start(config).unwrap();
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
     runtime.block_on(async {
-        let core = b.session.connect().await;
+        let core = session.connect().await;
         core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "check the disk" })).await.unwrap();
     });
-    b.app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
-    b.app.wait_for("text:check the disk").unwrap();
-    assert_eq!(b.app.screen().count("text:Can't show it as a conversation"), Ok(0));
-    assert!(!b.app.screen().texts().iter().any(|t| t.contains("api-request") || *t == "hm"), "{:?}", b.app.screen().texts());
-}
-
-const REMINDERS: &str = r#"[
- {"id":"R-0001","content":"stand up and stretch","state":"active","next_fire_at":"2099-01-01T09:00:00Z","every":"daily@09:00","snooze_until":null,"check_cmd":null,"check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":0,"check_error":null,"last_fired_at":null,"bot":"nova","created_at":"x","updated_at":"x"},
- {"id":"R-0002","content":"port 8030 back","state":"active","next_fire_at":"2099-01-01T09:05:00Z","every":"5m","snooze_until":null,"check_cmd":"curl -sf http://127.0.0.1:8030/health","check_hash":null,"check_once":false,"check_until":null,"last_checked_at":null,"check_failures":3,"check_error":"exit:7","last_fired_at":null,"bot":"nova","created_at":"x","updated_at":"x"}
-]"#;
-
-/// The desktop window's right column (U4): from 1100 pt beside the
-/// middle, a bot that didn't start in "needs you" with Retry; the
-/// reminders with their checks, snoozed an hour, cancelled after a
-/// confirmation in the row (no dialog: `Bots` panics on one); narrower,
-/// the header's button opens it over the middle.
-#[test]
-fn desktop_right_column_needs_you_and_reminders() {
-    let mut b = Bots::start(true, "Chinese", true);
-    std::fs::write(b.session.path("fake/reminders.json"), REMINDERS).unwrap();
-    let argv = b.session.path("yonder.argv");
-    let ran = |line: &str| std::fs::read_to_string(&argv).unwrap_or_default().lines().any(|l| l == line);
-    b.app.wait_for_within("id:panel", SLOW).unwrap();
-    b.app.wait_for_within("id:need:flaky", Duration::from_secs(45)).unwrap();
-    assert!(b.app.shows("flaky 没起来"), "{:?}", b.app.screen().texts());
-    assert!(b.app.shows("等你处理 · 1"));
-    // Paused is the owner's choice, not something that needs them.
-    assert_eq!(b.app.screen().count("id:need:trainer"), Ok(0));
-    b.app.press("id:need-retry:flaky").unwrap();
-    b.app.wait_until("yonder bot start flaky", SLOW, |_| ran("bot start flaky")).unwrap();
-
-    b.app.wait_for_within("id:remind:R-0002", Duration::from_secs(45)).unwrap();
-    for shown in ["提醒 · 2", "stand up and stretch", "port 8030 back", "curl -sf http://127.0.0.1:8030/health", "检查失败"] {
-        assert!(b.app.shows(shown), "{shown:?} in {:?}", b.app.screen().texts());
-    }
-    assert!(b.app.screen().texts().iter().any(|t| t.starts_with("每天 09:00 · 下次 ")), "{:?}", b.app.screen().texts());
-    assert!(b.app.screen().texts().iter().any(|t| t.starts_with("每 5m · 下次 ")), "{:?}", b.app.screen().texts());
-    assert_eq!(b.app.screen().count("id:check:R-0002:Failing"), Ok(1));
-    assert_eq!(b.app.screen().count("id:check:R-0001:Fine"), Ok(0), "no check, no dot");
-
-    b.app.press("id:remind-snooze:R-0001").unwrap();
-    b.app.wait_until("yonder remind snooze", SLOW, |_| ran("remind snooze R-0001 --by 1h")).unwrap();
-    // Cancel asks in its row; Keep leaves it, Cancel it cancels it.
-    b.app.press("id:remind-cancel:R-0002").unwrap();
-    b.app.wait_for_within("id:remind-asking:R-0002", SLOW).unwrap();
-    assert!(b.app.shows("取消这条提醒？"));
-    b.app.press("id:remind-keep:R-0002").unwrap();
-    b.app.wait_for_gone("id:remind-asking:R-0002", SLOW).unwrap();
-    assert!(!ran("remind cancel R-0002"));
-    b.app.press("id:remind-cancel:R-0002").unwrap();
-    b.app.wait_for_within("id:remind-confirm:R-0002", SLOW).unwrap();
-    b.app.press("id:remind-confirm:R-0002").unwrap();
-    b.app.wait_until("yonder remind cancel", SLOW, |_| ran("remind cancel R-0002")).unwrap();
-
-    // Narrower than 1100: no column; the header's button opens it over.
-    b.app.set_viewport(size(px(1000.0), px(800.0))).unwrap();
-    b.app.wait_for_gone("id:panel", SLOW).unwrap();
-    b.app.press("id:panel-button").unwrap();
-    b.app.wait_for_within("id:panel-over", SLOW).unwrap();
-    b.app.wait_for("id:need:flaky").unwrap();
-    // A pick closes it.
-    b.app.press("id:roster:idle").unwrap();
-    b.app.wait_for_gone("id:panel-over", SLOW).unwrap();
+    app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
+    app.wait_for("text:check the disk").unwrap();
+    assert_eq!(app.screen().count("text:Can't show it as a conversation"), Ok(0));
+    assert!(!app.screen().texts().iter().any(|t| t.contains("api-request") || *t == "hm"), "{:?}", app.screen().texts());
 }

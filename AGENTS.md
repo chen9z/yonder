@@ -4,19 +4,18 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 
 ## 代码地图
 
-- `crates/yonder-model`：共享类型和信封 v1，只依赖 serde、serde_json（Android 也编它）。
+- `crates/yonder-model`：共享类型和信封 v1，只依赖 serde、serde_json。
 - `crates/yonder-core`：存储（`ledger.db`）、配置、提醒规则、检查执行、投递状态机、hc 调用（`hc.rs`）、bot 定义（`bot.rs`）、`bot exec` 的上下文、hc 模板和 harness 参数（`exec.rs`）、钥匙串里的 bot env（`keychain.rs`）。
 - `crates/yonder-cli`：一个二进制 `yonder`（`src/bin/yonder/`），常驻后台是它的子命令 `yonder daemon`（`daemon_cmd.rs`，原来的 `yonderd`）；集成测试在 `tests/cli.rs`，假 hc 是 `tests/fake-hc.sh`。
-- `crates/herdc-*`：app 用的 SSH、协议、终端、引擎（`herdc-engine/src/tools/transcript.rs` 把 pi、Claude Code、codex 的会话文件读成对话）和测试工具（`herdc-testkit` 起隔离的 hc core）；桌面版连本机不走 SSH，起 `hc connect`（`herdc-ssh/src/local.rs`）。
-- `app/`：NSH app，独立 workspace，同一份代码出 Android 和 macOS 版；只能依赖 `yonder-model`；桌面版的窗口（名册 + 主区）在 `app/src/shell.rs`，总管（`lead = true` 的 bot）在 `lead.rs`，bot 的主区和终端三级在 `bot_view.rs`，对话里的事件卡片（提醒、交接、别的 agent 发来的）在 `timeline.rs`，右栏（等你处理、正在干活、提醒）在 `panel.rs`，头像在 `avatar.rs`。
-- `docs/spec.md`：规格；`docs/DESIGN.md`：手机 app 的界面和交互。
+- `crates/herdc-*`：app 用的 SSH、协议、终端、引擎（`herdc-engine/src/tools/transcript.rs` 把 pi、Claude Code、codex 的会话文件读成对话）和测试工具（`herdc-testkit` 起隔离的 hc core）。
+- `app/`：NSH app，独立 workspace，只出 Android 版（桌面直接用 Herdr）；不依赖 Yonder 的 crate；首页（Agents、Spaces）在 `app/src/home.rs`，Agents 列表和对话页（`talk_page`）在 `agents.rs`，对话（读 pi、Claude Code、codex 的会话）在 `chat.rs`。
+- `docs/spec.md`：规格；`docs/DESIGN.md`：手机 app 的界面和交互（主 Agent 页签、Bots 页两节 S1 起作废）。
 
 ## 命令
 
 ```sh
 . ./env.sh               # 先 source：工具链路径
 ./scripts/check.sh       # clippy + 根 workspace 和 app/ 的全部测试，最后一行 all good
-sh app/macos.sh          # 打 ad hoc 签名的 Yonder.app，最后一行是它的路径
 sh app/apk.sh --debug    # 调试签名的 APK；不带 --debug 用正式签名
 ```
 

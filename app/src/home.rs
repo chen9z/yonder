@@ -1,10 +1,10 @@
-//! Home navigation between the lead, the agents, and the spaces
-//! grouped by machine.
+//! Home navigation between the agents and the spaces grouped by
+//! machine.
 
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::pick::{self, Item};
-use crate::{agents, lead, theme, ui, workspace, worktrees};
+use crate::{agents, theme, ui, workspace, worktrees};
 use herdc_engine::tools::Place;
 use herdc_engine::SpaceView;
 use nsh_core::prelude::*;
@@ -23,17 +23,15 @@ struct Group {
     spaces: Vec<SpaceView>,
 }
 
-/// The home page's tabs: the lead, the agents, the spaces.
+/// The home page's tabs: the agents, the spaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Home {
-    Lead,
     #[default]
     Agents,
     Spaces,
 }
 
-/// The tab shown: the lead's as the app opens, when there is one
-/// ([`crate::live`]), else the agents'.
+/// The tab shown: the agents' as the app opens ([`crate::live`]).
 pub fn shown() -> Signal<Home> {
     global::<Home>()
 }
@@ -42,49 +40,29 @@ pub fn home_page(live: Live) -> impl IntoElement {
     let tab = shown();
     let world = live.view;
     // Agents that need you, else that are done, in the color of what they
-    // are, as the Agents list counts them; on the lead's page, the
-    // others (it and its team show there).
+    // are, as the Agents list counts them.
     let waiting = computed(move || world.with(|v| agents::waiting(v, |_| false)));
-    let others = {
-        let found = lead::found(&live);
-        computed(move || {
-            let lead = found.with(|f| f.as_ref().map(|l| l.address.clone()));
-            world.with(|v| {
-                let team: Vec<String> = lead.iter().flat_map(|l| agents::subs(&v.terminals, l)).map(|s| s.address).collect();
-                agents::waiting(v, |a| lead.as_deref() == Some(a) || team.iter().any(|t| t == a))
-            })
-        })
-    };
     let spaces_live = live.clone();
     // Reordering the spaces: their handles show, and Done ends it.
     let reorder = signal(false);
     effect(move || if tab.get() != Home::Spaces { reorder.set(false) });
-    // The lead is a bot: the bots' list says which, read while the app
-    // can be seen (the desktop's roster reads it itself).
-    if !crate::desktop() {
-        spawn(crate::bots::keep_reading(live.clone()));
-    }
-    let lead_name = lead::name(&live);
-    let lead_name = move || lead_name.get();
-    let lead_waiting = lead::waiting(&live);
-    let shown_live = live.clone();
-    // The keyboard up (writing to the lead), the tabs make room;
-    // sideways, they are smaller (no words under them).
+    // The keyboard up, the tabs make room; sideways, they are smaller (no
+    // words under them).
     let typing = computed(|| keyboard_height().0 > 0.0);
     let wide = computed(|| {
         let w = window();
         w.width.0 > w.height.0
     });
-    // What the person looks at (read, and not told about): on the main
-    // agent's tab, it; on the workspace, the shown tab's panes; on the
-    // lists and the pages over the workspace, no terminal.
+    // What the person looks at (read, and not told about): on the
+    // workspace, the shown tab's panes; on the lists and the pages over
+    // the workspace, no terminal.
     {
-        let (engine, found, routes) = (live.engine.clone(), lead::found(&live), nav::routes());
+        let (engine, routes) = (live.engine.clone(), nav::routes());
         let was = stored(None::<Vec<String>>);
         effect(move || {
             let looking = match routes.with(|r| r.0.last().cloned()) {
-                None if tab.get() == Home::Lead => Some(found.with(|f| f.iter().map(|a| a.address.clone()).collect())),
                 Some(Route::Workspace) => None,
+                Some(Route::Talk(address)) => Some(vec![address]),
                 _ => Some(Vec::new()),
             };
             if was.replace(looking.clone()) != looking {
@@ -98,34 +76,20 @@ pub fn home_page(live: Live) -> impl IntoElement {
         .bg(theme::CHROME)
         .pl(move || safe_area().left)
         .pr(move || safe_area().right)
-        .child(top_bar(bar.clone(), tab, reorder, others))
+        .child(top_bar(bar.clone(), tab, reorder))
         .child(workspace::link_banner(live.clone()))
         .child(dynamic(move || match tab.get() {
-            Home::Lead => lead::lead_page(shown_live.clone()).into_element(),
             Home::Spaces => scroll().flex_1().child(view().pb(px(8.0)).child(spaces(spaces_live.clone(), reorder))).into_element(),
             // Scrolled, a row swiped open closes.
             Home::Agents => scroll().flex_1().on_scroll(agents::on_scrolled()).child(view().pb(px(8.0)).child(agents::agents_section(live.clone(), false))).into_element(),
         }))
-        // The lead's page is the whole screen: its way out is the
-        // header's back arrow, not the tabs.
-        .child(when(move || typing.get() || tab.get() == Home::Lead, || view().h(ui::bottom_inset)).otherwise(move || {
+        .child(when(move || typing.get(), || view().h(ui::bottom_inset)).otherwise(move || {
             view().items_center().pt(px(4.0)).pb(move || ui::bottom_inset() + px(if wide.get() { 2.0 } else { 6.0 })).child(
                 view().flex_row().p(px(4.0)).rounded(px(32.0)).bg(theme::RAISED)
                     .border_1().border_color(theme::BORDER)
-                    .child(home_tab(lead_name, "lead", tab, Home::Lead, Some(lead_waiting), wide))
                     .child(home_tab(|| t!("Agents").into(), "inbox", tab, Home::Agents, Some(waiting), wide))
                     .child(home_tab(|| t!("Spaces").into(), "spaces", tab, Home::Spaces, None, wide)),
             )
-        }))
-        // Back on the lead's page (nothing over it) is Agents, as its
-        // ‹ is; elsewhere back is as it was (listened to only here).
-        .child(when(move || tab.get() == Home::Lead && nav::routes().with(|r| r.0.is_empty()), move || {
-            on_back_press(move || {
-                ui::smoothly();
-                tab.set(Home::Agents);
-                true
-            });
-            view()
         }))
 }
 
@@ -157,43 +121,13 @@ fn home_tab(label: impl Fn() -> String + Clone + 'static, icon: &'static str, ta
         }))
 }
 
-fn top_bar(live: Live, tab: Signal<Home>, reorder: Signal<bool>, waiting: Memo<(usize, &'static str)>) -> impl IntoElement {
+fn top_bar(live: Live, tab: Signal<Home>, reorder: Signal<bool>) -> impl IntoElement {
     let name = live.computer.name.clone();
     let new_space = live.clone();
-    let titled = live.clone();
-    let talking = computed(|| crate::chat::talking().get().0);
-    let readable = {
-        let found = lead::found(&live);
-        computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)))
-    };
     ui::top_bar()
         .border_b(px(0.0))
-        // On the lead's tab, the way to the others (no tabs there),
-        // saying how many need you, as the workspace's does.
-        .child(when(move || tab.get() == Home::Lead, move || {
-            view()
-                .child(ui::icon_button("chevron-left", t!("Agents"), move || {
-                    ui::smoothly();
-                    tab.set(Home::Agents);
-                }))
-                .child(when(move || waiting.get().0 > 0, move || {
-                    ui::badge(move || waiting.get().0, move || theme::now(theme::status(waiting.get().1))).top(px(4.0)).right(px(-2.0))
-                }))
-        }))
-        // The computer's name; on the lead's tab, the agent.
-        .child(dynamic(move || if tab.get() == Home::Lead {
-            lead::title(titled.clone()).into_element()
-        } else {
-            text(name.clone()).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1).into_element()
-        }))
-        // On the lead's tab: its conversation or its terminal.
-        .child(when(move || tab.get() == Home::Lead && readable.get(), move || {
-            dynamic(move || if talking.get() {
-                ui::icon_button("terminal", t!("Show the terminal"), || { ui::smoothly(); crate::chat::talking().set(crate::chat::Talking(false)) }).into_element()
-            } else {
-                ui::icon_button("lead", t!("Show the conversation"), || { ui::smoothly(); crate::chat::talking().set(crate::chat::Talking(true)) }).into_element()
-            })
-        }))
+        // The computer's name.
+        .child(text(name).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1))
         .child(when(move || !reorder.get(), || ui::icon_button("search", t!("Jump to a terminal"), || nav::push(Route::Search))))
         // New space where the spaces are; the rest (the agents' sort, the
         // computer's connection, machines, commands, leaving) in Settings.

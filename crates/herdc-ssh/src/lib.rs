@@ -5,8 +5,6 @@
 //! Connecting has two steps so a person can check the host key before any
 //! secret is sent: [`greet`] does the key exchange and reports the key,
 //! [`Greeted::login`] authenticates.
-//!
-//! On the computer itself there is no SSH: [`local`] starts `hc connect`.
 
 use herdc_wire::Client;
 use russh::client::{self, Handle, KeyboardInteractiveAuthResponse};
@@ -16,13 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, DuplexStream};
 
-#[cfg(unix)]
-pub mod local;
-
 /// What the pipe's shell line prints when the computer has no herdr-core.
 pub const NOT_HERE: &str = "herdr-core is not installed here";
-/// Why this computer's own herdr-core can't be reached: no hc on it.
-pub const HC_MISSING: &str = "hc isn't on this Mac. Install Herdr (hc on your PATH or in ~/.local/bin); Yonder connects once it's there.";
 /// Where install.ps1 puts herdr-core on Windows, from the SSH home folder.
 const WINDOWS_HC: &str = r".\AppData\Local\Programs\herdr-core\herdr-core.exe";
 

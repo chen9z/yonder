@@ -254,118 +254,37 @@ crates/
   yonder-model      # 共享类型和信封，只依赖 serde、serde_json
   yonder-core       # 存储、配置、提醒、检查、投递、hc 调用、bot 定义和 bot exec
   yonder-cli        # 一个二进制 yonder（src/bin/yonder/），后台进程是它的 yonder daemon
-app/                # NSH app（独立 workspace），Android 和 macOS
+app/                # NSH app（独立 workspace），Android
 docs/spec.md        # 本文
 docs/DESIGN.md      # 手机 app 的界面和交互
 scripts/check.sh    # clippy 和全部测试
 ```
 
-`app/` 和 `crates/herdc-*` 只能依赖 `yonder-model`，不能依赖 `yonder-core`、`yonder-cli`。
+`app/` 和 `crates/herdc-*` 不能依赖 `yonder-core`、`yonder-cli`（S1 起 app 也不用 `yonder-model` 了）。
 
 ## 6. App
 
-S1 进行中（下一个提交）：删掉桌面版（`shell.rs`、`panel.rs`、`bot_view.rs`、`timeline.rs`、`avatar.rs`、`app/macos.sh`，桌面直接用 Herdr），只出 Android 包；app 里的总管、bot 起停 / 暂停 / 状态跟着 CLI 删掉。本节下面写的桌面版、L1、bot 页的起停按钮在那之前仍在代码里，但对 S1 的 `yonder` 已经用不了（`bot status`、`bot start` 等命令没了）。
+NSH 0.4 app（`app/`，纯 Rust，`nsh.json` 的 `root` 是 `App`），只出 Android 包（S1，2026-11-29 定：桌面直接用 Herdr）。S1 删掉的：macOS 版和 `app/macos.sh`、桌面窗口（U1 名册、U2 bot 主区和终端三级、U3 时间线、U4 右栏）、「这台 Mac」本机直连（D2a，`crates/herdc-ssh/src/local.rs`）、总管页签（L1）、bot 页（B4）、app 对 `yonder-model` 的依赖（`yonder_model::bots` 一起删了）。它们的说明见 git 历史（S1 之前的本文）。`docs/DESIGN.md` 里的主 Agent 页签、Bots 页随之作废（冲突时以本文为准）。
 
-同一个 NSH 0.4 app（`app/`，纯 Rust，`nsh.json` 的 `root` 是 `App`），出两个包：
+- 打包：`app/apk.sh`（不带 `--debug` 用正式签名，签名不可用就停；`--debug` 用调试签名）；`--check` 只编译。
+- 密钥：Android Keystore；Android 12 以前用 app 自己 `no_backup` 目录里的密钥。加密失败就报错，任何构建都不退回明文。headless 测试用 `test-vault` feature：密钥是测试进程内存里的随机数，存的照样是密文；release 构建带这个 feature 编译不过。
+- 时区 `localtime_r`；按键栏默认显示；语言「跟随系统」看 `locale()`。
+- 打包时 `--remap-path-prefix` 去掉家目录路径。Android 不加 Java（打包出来的 APK 不能带自定义 Java）。
+- 首页两个页签：Agents、Spaces。第一次打开一台电脑在 Agents；重开上次那台时在它的工作区（`live::switch_connection`）。
 
-| | Android | macOS |
-|---|---|---|
-| 打包 | `app/apk.sh`（不带 `--debug` 用正式签名，签名不可用就停；`--debug` 用调试签名） | `app/macos.sh`：`nsh package --target macos`，ad hoc 签名，最后一行打印 `.app` 的绝对路径；不做正式签名和公证 |
-| 密钥 | Android Keystore；Android 12 以前用 app 自己 `no_backup` 目录里的密钥 | 登录钥匙串，service `dev.yonder.app.vault`，经 `/usr/bin/security`（密钥走 stdin，钥匙串按 `security login-keychain` 给的路径显式指定，路径里有控制字符、引号、反斜杠就报错） |
-| 时区 | `localtime_r` | `localtime_r` |
-| 按键栏 | 默认显示 | 默认隐藏，设置 → 按键栏里可以打开 |
+**对话页**（S1，`app/src/agents.rs` 的 `talk_page`，`Route::Talk(<终端地址>)`）：
 
-共同规则：
+- 入口：Agents 列表里点一个 agent，它的终端能读成对话（`chat::readable_record`：pi、Claude Code、codex，见下面 C1）就推出对话页；别的照旧在工作区里切到它的窗格。工作区抽屉里的 Agents（`inline`）照旧切窗格。「等你处理」的通知点进去也一样：能读成对话的打开对话页（先回到首页再推），别的去工作区。
+- 页头：终端的名字（core 记录的 `name`、`template`、程序名，没有就地址）；右边一个文字按钮「终端」/「对话」在两者之间切换（`chat::Talking`，全局，默认对话；终端是 `terminal::talk`，下面照样有写给它的输入框）。
+- 看的是它：在对话页时 `engine.set_looking` 只有这个终端。对话只在没有别的页盖着它时读会话文件、画「在干活 / 在问」那一行（`chat::chat` 记下自己所在的页面深度，`nav::routes()` 比它深就是被盖着；以前对话只在首页，判断的是 routes 为空）。
 
-- 加密失败就报错，任何构建、任何平台都不退回明文。headless 测试用 `test-vault` feature：密钥是测试进程内存里的随机数，存的照样是密文；release 构建带这个 feature 编译不过。
-- 打包时 `--remap-path-prefix` 去掉家目录路径。
-- Android 不加 Java（打包出来的 APK 不能带自定义 Java）。
-- 桌面交互（已实现）：菜单栏「设置 ⌘,」（连着电脑时可用）、「关闭 ⌘W」、「退出 ⌘Q」，编辑和窗口菜单；Agents 行右键弹出「置顶 / 停止」，停止仍要确认。
-- 桌面没做：行尾悬停图标、⌘K、⌘+ / ⌘−、关窗后留在 Dock（⌘1..9 见 U1）。NSH 0.4 的 macOS 后端没有托盘、系统通知、登录自启、防睡眠，默认 runner 也不暴露关窗不退出。
-- 桌面版连本机不走 SSH，见下面的「D2a」；别的电脑仍和手机一样走 SSH。
-
-**D2a：桌面版本机直连**（已实现，`crates/herdc-ssh/src/local.rs`、`app/src/link.rs`）：
-
-- 「这台 Mac」是桌面版内置的电脑（`Computer::local`，id `this-mac`，名字跟着界面语言）。连它是在本机起 `hc connect` 子进程，把它的 stdout / stdin 交给和 SSH 同一个 `Client::handshake`（`herdc_ssh::local::connect`）；参数只经 argv 传，不拼 shell 字符串。不读写 SSH 私钥、host key、密码，不碰钥匙串：设置页在这台 Mac 上不显示也不生成「这台电脑的密钥」，诊断里写 `key: not used`。
-- 找 `hc`：先问登录 shell `$SHELL -lic 'command -v hc'`（`$SHELL` 不是绝对路径时用 `/bin/zsh`，再不行 `/bin/sh`；从 Finder 启动时 PATH 很短；10 秒超时；取输出里最后一行能执行的绝对路径，rc 文件先打印的别的字不算），找不到再依次试 `~/.local/bin/hc`、`/opt/homebrew/bin/hc`、`/usr/local/bin/hc`。找到后记住，下次重连直接用（文件不能执行了就重新找）。都没有：链接条显示「这台 Mac 上没有找到 hc。请先安装 Herdr（让 hc 在 PATH 里，或放在 ~/.local/bin）；装好后 Yonder 会自动连上。」（`herdc_ssh::HC_MISSING` → `Lost::NoHc`，不算网络问题），不显示 SSH 表单，之后按引擎的退避继续找。
-- 第一次打开（storage 里没有保存过任何电脑、也没有上次打开的电脑）直接进「这台 Mac」的工作区；之后照旧重开上次那台。电脑列表（「断开这台电脑」后回到的页面）里「这台 Mac」总在第一个，长按没有编辑、重命名、忘记。SSH 连接页只在「设置 → 添加电脑」（`Route::AddComputer`，桌面版才有）里出现，加好后 app 切到那台电脑；这台 Mac 的设置里没有「编辑连接」。
-- 重连：和 SSH 一样用引擎的 `line`（0.5 秒起翻倍到 10 秒，订阅成功后回到 0.5 秒），每次断线重起一个 `hc connect`。手机那套「网络回来就立刻重拨」的探测对这台 Mac 不开。子进程：`kill_on_drop`；连接没了（客户端丢掉）时它的 stdin 关闭，`hc connect` 读到 EOF 自己退出（hc 0.1.22 实测），2 秒还没走就杀掉；app 退出时管道随进程关掉，子进程同样读到 EOF 退出。stderr 读掉（留前 64 KiB 解释握手失败）。
-- 是不是桌面版按运行时的平台判断（`crate::desktop()`：不是 Android 构建且 `os()` 是 macOS），所以 headless 测试默认（按 iOS）仍走手机的 SSH 流程；Android 不变。
-- 语言（`i18n::chinese`）：设置是「跟随系统」时，桌面版看 CoreFoundation 的首选语言第一项（`CFLocaleCopyPreferredLanguages`，进程里读一次），是 `zh` 开头就中文；手机仍看 `locale()`。原因（实测）：`nsh package` 打的包 Info.plist 只有 `CFBundleDevelopmentRegion` `en`、没有 `CFBundleLocalizations`，包里的 `NSLocale.currentLocale` 因此是 `en_CN`（同一个程序不放在包里是 `zh_CN`；加上 `CFBundleLocalizations` `["en","zh-Hans"]` 变成 `zh_CN`），NSH 的 macOS 后端拿它当 `locale()`，就是 `en-CN`。首选语言不受包的本地化影响，包里读出来仍是 `zh-Hans-CN`。改了系统语言要重开 app。
-- 文案：桌面版上「这台手机」的说法都换成这台电脑（密钥卡片「这台电脑的密钥」、「终端按窗口尺寸排版」、密码「加密保存在这台电脑上」），Android 用原来的。
-- 恢复到「第一次打开」：退出 app，删掉 `~/Library/Application Support/dev.yonder.app/`（NSH 的 storage，`storage.json` 里是保存的电脑 `computers`、上次打开的 `open`、设置 `prefs`、各电脑上次的画面 `seen.*`）。SSH 电脑的密码和这台电脑的 SSH 私钥是用钥匙串 `dev.yonder.app.vault` 的密钥加密后存在同一个 `storage.json` 里的，删了文件就没了；钥匙串条目本身可以留着（只是加密用的密钥）。
-
-**U1：桌面三栏骨架和名册**（已实现，`app/src/shell.rs`、`app/src/avatar.rs`、`app/src/theme.rs` 的 `desk`；设计依据是第七轮设计稿第 1、3、5 节）：
-
-- 只在桌面版（`crate::desktop()`）。连上电脑后窗口是 `shell::frame`：左栏名册（228pt，`wing` 底，纯色，没用 `backdrop_blur`）+ 中间主区（`shell::stage`，上面照旧压 `nav` 的页面）。右栏留给 U4，现在不显示。Android 不变（底部三个页签照旧）。
-- 标题栏：`set_title_bar(Hidden, 52pt)`，红绿灯在名册第一行「Yonder」左边（让出 `title_bar().left`）；名册第一行和主区页头可拖动窗口（`window_drag`），页头里的按钮除外。断开电脑回到电脑列表时恢复系统标题栏。
-- 断点：窗口宽 < 760pt（`shell::NARROW`，`docked()` 纯函数）时名册收成抽屉，主区页头左边出「名册」按钮（让出红绿灯），点开抽屉，点名册里一行或点外面关上。设计稿里 760–1099 用 212pt 名册、≥1100 三栏，U1 只做 760 这一档（右栏 U4 才有）。
-- 名册从上到下（L1 起改，见下面「L1」）：「总管」（`lead = true` 的 bot，没有时一行「总管 / 还没有总管」，默认选中）；「常驻成员 · N」（`kind = persistent`、定义有效、不是总管的 bot，按 `bot ls` 的顺序）；一次性 bot 不进名册；底部「终端工作台」（原来的空间列表，进去还是原来的终端工作区）和「设置 ⌘,」。
-- 每行：头像 34pt、名字（13.5pt，一行截断）、副标题「状态词 · 机器」（12pt；机器 `local` 或空时写 `Computer::place()`，这台 Mac 上是「这台 Mac」）。`failed` / `blocked` 时副标题用 amber 写原因（`reason`，没有就写「失败」）、行尾 `!` 角标。`ready` 的 bot 按它终端在 hc 里的状态显示工作中 / 等你处理 / 空闲。选中行 `sel` 底，悬停 `bg3`。
-- 数据：沿用 bot 页的 `yonder bot ls/status --json`（同一个全局 `Shown`），由 `bots::keep_reading` 在窗口不是 Background 且连着时每 10 秒读一次（名册一直在，不靠页面开着）。读失败、没有 yonder、没连上时名册底下一行灰字说原因，已显示的名单不清空，不弹窗。
-- 头像（`avatar::avatar`）：圆角方块（圆角 28%），底色按名字 FNV-1a 取 8 色之一（同名永远同色），白色眼窗里两颗胶囊眼珠。状态到外观是纯函数 `avatar::face`：idle / ready 平视；working / starting 眼珠偏右上、外圈 green 细环；needs_attention / failed / blocked amber 描边、眼睛变圆、右下 `!`；paused 半透明 55%、眼睛两条横线；stopped / gone 灰色、横线。没有动画。
-- 主区：页头 52pt，头像 28pt + 名字（15pt）+「状态 · 机器」淡字；选中总管时（L1 起）主区和页头就是那个 bot 的 bot 页（对话 / 设置页签、叫停、终端按钮），没有总管时是 `lead_page` 的空态；选中别的 bot 是 bot 页的详情和按钮（`bots::bot_details`，U2 换成时间线）；「终端工作台」是空间列表，页头右边「新空间」。
-- 快捷键：菜单栏多一个「名册」菜单，⌘1 总管，⌘2..⌘9 按名册顺序的常驻成员（`shell::shortcut`、`shortcuts` 纯函数）；⌘, 设置照旧在 Yonder 菜单里。
-- 色板和字阶：`theme::desk`（浅 / 深两套语义色 bg、wing、bg2、bg3、sel、line、line2、ink/2/3、accent、green、amber、red 和 tint；字号 15 / 14 / 13.5 / 13 / 12 / 11.5；4pt 间距；圆角 6 / 8 / 12 / 14）。U1 只有名册、页头用它；主区里原来的页面（lead 对话、bot 详情、设置）还是原来的字号和颜色，U2 起换。
-
-**桌面版借鉴的两个产品**（U1 起）：
-
-- Grok Bot（xAI 的设计文章 *Designing Grok Bot*）：主对象是 bot 不是会话（左栏是名册）；头像同时说「是谁」和「在干什么」；bot 的电脑分三级可见：页头图标亮（状态）→ 右侧钉住的预览（看它干活、不离开对话）→ 需要帮忙时全幅接管、再交还；对话、系统事件、卡片混排在一条时间线（U3）；做减法，界面少问人。
-- Mingle（`DESIGN.md`）：三栏（左名册、中间单列内容、右侧「需要你处理 / 任务 / 提醒」，U4）；页头 52 和名册品牌行对齐、可拖窗口，右边是页签和「叫停」；已暂停是中性灰卡加「恢复」（是 owner 的选择，不用琥珀红）；空态居中 56 的头像、一句标题一句说明、一个主按钮；提示框是图标 + 一句发生了什么，琥珀在等人、红是坏了；不弹窗，确认原地展开；一屏最多一个主按钮；文案短句、不暴露内部词。
-
-**U2：bot 的主区和终端三级可见**（已实现，`app/src/bot_view.rs`，接在 `shell.rs` 上）：
-
-- 选中 bot 时页头右边是「对话 | 设置」页签（`bot_view::Tab`，换选中时回到对话）。「设置」是 B4 的详情和按钮（`bots::bot_details`）。
-- 「对话」按 `bot_view::main_of`（纯函数）：`ready` 且它的终端在 core 里活着 → 能读成对话（pi、Claude Code、codex，`chat::readable`）就是 `chat::chat`，否则是它的终端加一个写给它的输入框（`terminal::talk`，和 lead 一样）；`starting` → 56 的头像（工作中的样子）+「{名字} 正在启动」「等它就绪，最多 90 秒」；`paused` → 顶部中性卡片「{名字} 已暂停」「会话保留在它的电脑上，恢复后接着做」+ 主按钮「恢复」，下面是暂停的头像；`stopped` / `gone` / `unknown` → 闭眼头像 +「{名字} 没有在运行」「上次的会话保存着，启动后接着做」+ 主按钮「启动 {名字}」；`failed` 同上，头像上方一块琥珀提示框「上次没起来：{reason}」；`ready` 但 core 里没有它的终端 →「看不到 {名字} 的终端」+「看它的设置」；定义有误 →「{名字} 的定义有误」+「看它的设置」。按钮跑的是 `yonder bot resume|start <名字>`（`bots::act`，同 B4：一次一个、进行中按钮变「正在…」、失败在按钮下面红字写 yonder 的第一行）。
-- 叫停：选中的 bot 终端在工作（头像 working）时页头出「叫停」，跑 `yonder bot stop <名字>`（只停这一轮）。lead 没有（没有对应的 yonder 命令，待定）。
-- 终端三级（`bot_view::Level`，换选中时回到 Off）：页头的终端按钮在选中者的终端活着时出现，终端在工作时是 accent 色（状态）。点它：中间显示的是对话、且窗口 ≥ 1100pt 时右侧钉出 460pt 的实时终端（预览，`bot_view::side`：标题「终端」+ 地址 +「接管」+ 关闭）；否则直接接管（`bot_view::takeover`：中间换成终端，顶上琥珀条「正在接管 {名字} 的终端：你打的字会直接进它的终端。」+ 主按钮「交还」）。预览开着时窗口缩到 1100 以下，变成接管。再点按钮收起。去哪由纯函数 `shown` / `toggled` 决定。中间本来就是终端时（不能读成对话的 harness、没选成对话的 lead）不再并排显示同一个终端，按钮直接接管。
-- lead：页头原来的「对话 / 终端」切换去掉，改成同一个终端按钮；lead 的页面本身没变（U3 换时间线）。
-- 「谁在被看着」（`engine.set_looking`）：主区没被别的页面盖住时是选中者的终端，终端工作台是空。
-
-**U3：时间线**（已实现，`app/src/timeline.rs`，接在 `chat.rs` 上，只在桌面版）：
-
-- 对话（lead 和 bot 的 `chat::chat`）在桌面版是一列居中的文档流：内容最宽 680pt（左右各 24 内边距，列宽 728），输入框跟着同一列。你说的话是右边一块安静的 bg3 底色块（圆角 12，最宽 78%），不是手机的气泡；agent 说的、做的（回复、步骤、折叠的一轮）缩进 28pt，挂在一个「头」下面：20pt 头像 + 名字 + 时间（`chat::heads`，纯函数：每段 agent 自己的连续行前面插一个头，时间分隔不打断）。
-- Yonder 投进去的信封 v1（`[yonder kind=… ]` 开头的用户消息，或不带 from 的 hc 消息）不再显示原文，渲染成事件卡片（`timeline::event`）：提醒是铃铛 + 正文第一行 +「提醒 R-0004 · 到点 / 检查输出变了 / 检查一直失败 / 检查到期了」，检查失败、到期用琥珀边；交接是收件箱 + 交过来内容的第一行 +「交接 H-0002 · 来自 paste」；重置会话是「{bot} 的会话已重置，带上了 MEMORY.md 的开头」；别的 kind 显示 kind 名。payload（检查输出、交接正文、MEMORY.md 开头）收着，点「展开内容」看（等宽、可选中）。信封的读回在 `yonder_model::envelope::open`（和写的那几个函数放在一起，`unescape` 反做 `escape`）。
-- 别的 agent 经 hc 发来的（`<hc from="t9 ivy">`）是一张卡片：头像 +「{名字} 发来」+ 时间，正文按 Markdown；发来的是名册里的 bot 时右边有「打开 {名字}」，点了切到它。
-**L1：总管是一个 bot**（已实现，`crates/yonder-core/src/bot.rs` 的 `lead`、`hc.rs`、`app/src/lead.rs`、`app/src/shell.rs`）：
-
-- 总管 = `bot.toml` 写 `lead = true` 的那个本机常驻 bot（2.5），起停、暂停、重置、同步和别的 bot 一样走 `yonder bot …`。原来的「主 agent」（app 里选一个终端、存在偏好 `prefs.leads` 里、按空间和程序找回）整个删掉：设置里的「主 Agent」、Agents 行长按菜单里的「设为主 Agent / 不再作为主 Agent」、页头点名字换人都没了；旧偏好里的 `leads` 读的时候忽略。
-- app 认总管只看 `yonder bot ls --json` 的 `lead`（`lead::row_of`：唯一一个合法且 `lead` 的行；两个就当没有）。手机版也读 bot 列表（`bots::keep_reading`，原来只有桌面名册读）；电脑上次读到的列表里有总管时，app 打开就在总管页签（`bots::kept_lead`，原来看偏好）。
-- 手机的总管页签名字是总管 bot 的名字（没有时「总管」）。页面：它 `ready` 且终端在 core 里活着 → 原来那样的对话（能读成对话时，会话 id 用台账记的）或终端，上面是它派出的 agent；`starting` / `paused` / `failed` / 停着各有一句话和那一个按钮（启动 {名字} / 恢复，经 `bots::act`）；`ready` 但 core 里没有它的终端 →「看不到 {名字} 的终端」；没有总管 →「还没有总管」「在这台电脑上某个常驻 bot 的 bot.toml 里写 lead = true，它就是总管，会显示在这里。」，没有选择按钮。
-- 桌面名册第一行是总管 bot（头像、状态、机器和成员一样算），它不再出现在「常驻成员」里；⌘1 和点这一行进它的 bot 页（`shell::bot_of` 把 `Pick::Lead` 换成它的名字），所以总管也有对话 / 设置页签、叫停、终端预览和接管。右栏「等你处理」里总管没起来时「重试启动」跑的是它的名字。
-- 一次性 bot 不进名册（原来的「进行中」组删了），只在右栏「正在干活」里（`panel::sorted`）。
-- 通知点进去：说的是总管的终端就去总管页签（`lead::address_now`，按下时读一次，不建响应式的值）。
-
-- 顺带修了两处桌面版问题：重开电脑时没选主 agent，原来会在窗口上压一页终端工作台（手机的做法），对话因此被当成「被盖住」从不读，桌面版不再压（名册里本来就有终端工作台）；bot 能不能读成对话原来只在 view 的 agents 里找，bot 的终端不在任何空间的格子里、永远找不到，改看 core 对这个终端的记录（`chat::readable_record`：`report.app` 或 `program.key` 是 pi）。
 **C1：Claude Code、codex 读成对话**（已实现，`crates/herdc-engine/src/tools/transcript.rs`、`app/src/chat.rs`）：
 
 - 谁的会话：`transcript::Harness`（Pi / Claude / Codex），由终端记录的 `report.app`（`claude-code`）或 `program.key`（`pi`、`claude`、`codex`）定（`chat::harness_of`）；能定出来就能读成对话（`readable`、`readable_record`）。终端里换了 harness 就从头读新的会话。
-- 找文件（`transcript::find(there, harness, label, cwd)`，在 agent 那台机器上跑一段 sh）：标签 `alma.session` 是 `<harness>:id:<id>` 时按 id 找，标了但还没写出文件就当没有（不拿最新的顶替）；别的 harness 的标签当没标。终端没标成这个 harness 的会话、而它是 bot 时，用台账记的会话 id（`yonder bot status` 的 `session`，经 `bot_view::Main::Talk` 的 `session` 传给 `chat::chat`）。都没有时：Pi 照旧；Claude Code 取 `~/.claude/projects/<cwd 里非字母数字都换成 ->/` 下最新的 `.jsonl`；codex 取 `~/.codex/sessions` 下两天内改过、第一行 `"cwd":"<cwd>"` 对得上的最新 `rollout-*.jsonl`。
+- 找文件（`transcript::find(there, harness, label, cwd)`，在 agent 那台机器上跑一段 sh）：标签 `alma.session` 是 `<harness>:id:<id>` 时按 id 找，标了但还没写出文件就当没有（不拿最新的顶替）；别的 harness 的标签当没标。都没有时：Pi 照旧；Claude Code 取 `~/.claude/projects/<cwd 里非字母数字都换成 ->/` 下最新的 `.jsonl`；codex 取 `~/.codex/sessions` 下两天内改过、第一行 `"cwd":"<cwd>"` 对得上的最新 `rollout-*.jsonl`。
 - Claude Code 的文件：一行一个条目，按 `uuid` / `parentUuid` 串成链，和 Pi 一样从最后一条往回找当前分支；一个回答的每块（文字、工具调用）各是一条；没有 `uuid` 的行（发给 API 的请求、设置、快照）、子 agent 的（`isSidechain`）、它自己加的（`isMeta`、压缩后的摘要 `isCompactSummary`）、包着的命令输出和通知（`<local-command-stdout>`、`<system-reminder>`、`<task-notification>` 等）都不显示。压缩边界 `compact_boundary` 的 `parentUuid` 是空的，接着它的 `logicalParentUuid` 往回找，显示成「已压缩」。`[Request interrupted by user…]` 是「已停止」，`isApiErrorMessage` 是失败。打的命令（`<command-name>`）显示成打的样子。工具名 `Bash`、`Read`、`Write`、`Edit`、`MultiEdit` 当成 Pi 的小写名，`file_path`、`old_string`、`new_string` 当成 Pi 的 `path`、`oldText`、`newText`；一条里给回好几个结果。
 - codex 的文件：一行一条记录，没有链，按行序；显示 `response_item` 里的消息、工具调用和结果。codex 加进用户轮的环境说明（`<environment_context>`、`# AGENTS.md`、`<permissions` 等）和 developer 消息不显示，推理不显示。`exec` 工具跑的脚本里是一条 `tools.exec_command({cmd:"…"})` 时显示成这条命令（`bash`），结果取 JSON 里的 `output`，`exit_code` 非 0 算失败；`shell` / `exec_command` 的参数数组 `["bash","-lc","…"]` 显示成那行命令；`apply_patch` 显示成 `patch` + 文件名。`event_msg` 只认 `turn_aborted`（已停止）和 `error`（失败），`compacted` 是已压缩。
-- 发消息、附图、叫停和 Pi 一样（core 的 `terminal.send`、`terminal.put`、`terminal.interrupt`）；`<hc from>` 和投递信封照样是卡片。只有 Pi 有的：改一条发过的消息（回到它之前，`rewind`，别的 harness 点「编辑」提示「只有 Pi 的消息能在这里改；请重新发一条。」）、`/` 命令补全（输入框占位字也去掉「/ 用命令」）、状态栏（只读 Pi 的屏幕）。找不到文件时写「没找到它的会话文件。」和「看终端」按钮。
-
-**U4：右栏**（已实现，`app/src/panel.rs`，接在 `shell.rs` 上，只在桌面版）：
-
-- 位置：窗口 ≥ 1100pt（`panel::beside`，和终端并排同一个断点 `bot_view::ROOM`）时中间右边是 312pt 的右栏（wing 底、左边一条线）；终端预览打开时预览占它的位置，接管时右栏不显示。窄于 1100 时页头右边多一个铃铛按钮（有等你处理的事时琥珀色加件数），点开右栏浮在中间右侧，再点或换选中时关上。
-- 「等你处理 · N」（0 件时整组不显示）：名册里头像是失败或在等人的（`panel::sorted`，纯函数，顺序同名册：总管、常驻、一次性）。没起来的：琥珀卡片「{名字} 没起来」+ 原因 +「重试启动」（`yonder bot start`，同 B4 的 `bots::act`）+「打开」；在等人的（终端 `status` 是 blocked）：「{名字} 在等你」「它在终端里问了个问题。」+「接管终端」（切到它并直接是终端接管那一级）。已暂停不算（是 owner 的选择）。机器断连、daemon 没运行没做。
-- 「正在干活 · N」（0 个时不显示）：头像是工作中的，一个 accent 点 + 名字 + 状态，点了切到它。中文没用「进行中」（U4 时名册的一次性组叫这个；L1 起一次性 bot 不进名册，「正在干活」里除了工作中的成员，还列出所有启动中、运行中的一次性 bot）。
-- 「提醒 · N」：`yonder remind ls --json`（`yonder_model::Reminder`，经 `bots::run`，和 bot 列表一样走 core 的 `machine.exec` 和登录 shell），窗口看得见且连着时每 10 秒读一次。每行：铃铛 + 内容第一行；「每天 09:00 / 每周一 09:00 / 每 5m · 下次 {时间}」，推迟中写「推迟到 {时间}」（`panel::every_of`、`next_of`、`ms_of`，纯函数；时间按本机时区，同对话里的时间）；带检查的下面一行等宽命令（一行截断）和一个点：没失败绿、失败 1–2 次琥珀、连续 3 次及以上红并贴「检查失败」。行尾两个轻按钮「推迟 1 小时」（`yonder remind snooze <id> --by 1h`）和「取消」；点「取消」在行里换成「取消这条提醒？ 确认取消 | 保留」，不弹窗，「确认取消」才跑 `yonder remind cancel <id>`。一次一个动作，进行中写「正在推迟… / 正在取消…」，失败在行里红字写 yonder 的第一行，完了重读。设计稿说推迟、取消悬停才出现，这里常显（悬停在 headless 里测不到，按钮也不多）。
-- 交接面板（页头「交接」原地展开）没做。
-
-**bot 页**（已实现，B4，`app/src/bots.rs`；样子见 `docs/DESIGN.md` 的「Bots 页」）：
-
-- 入口：设置 → 电脑卡片 →「Bots」。
-- 数据：app 不读台账，经已连上那台电脑的 core 跑 `machine.exec`（`on = None`，只在 core 自己的机器上）：`yonder bot ls --json` 和 `yonder bot status --json`，按名字合成一张列表（`yonder_model::bots::bot_rows`；status 里没有的算 `stopped`）。动作是 `yonder bot start|stop|pause|resume <名字>`。`yonder` 经登录 shell 找：`/bin/sh -c 'exec "${SHELL:-/bin/sh}" -lic '\''exec "$@"'\'' yonder-app "$@"' yonder-app yonder <参数…>`，每个参数独立传。JSON 的类型在 `yonder-model`（`bots.rs`，serde），照 CLI 现有输出写，CLI 不改；JSON 前面有登录 shell 打的字时从第一行 `[` 起读。
-- 列表每行：名字、description、状态、机器、harness。状态 `stopped` 没在运行、`starting` 启动中、`ready` 就绪、`failed` 失败、`gone` 已结束、`paused` 已暂停（中性色）、hc 不通时 `unknown` 不确定。坏定义的照样列出，标「定义有误」和第一条 error，没有动作。
-- 详情：上面这些 + 终端地址、会话 id、上次原因（`reason`，没有时用 `hc_error`）。按钮：没在运行 / 失败 / 已结束 →「启动」；就绪 →「叫停这一轮」「暂停」；已暂停 →「恢复」；有地址且 core 的终端列表里它没结束 →「看终端」。启动中没有按钮。
-- 没有 reset 和 rm（不能撤销，留给命令行）。启动、叫停、暂停、恢复都不确认。动作进行中按钮显示进行中、一次只跑一个；结束后重读列表。失败时原地显示 yonder 在 stderr 的第一行（跳过登录 shell 自己的行），不弹窗。
-- 找不到 `yonder`（登录 shell 退出 127）：写「这台电脑上没有 yonder」和怎么装（`cargo install --path crates/yonder-cli`），不显示内部错误。
-- 刷新：进页面、动作之后、下拉、页面开着时每 10 秒，离开页面就停。上次的列表按电脑存在 app 的 storage 里，电脑没连上时显示它并标「不是最新的」。
-
-计划：
-
-- 暂停：台账页（手机单列、桌面分栏）、桌面管理页（IM 接入、凭据只写、后台状态）。
+- 发消息、附图、叫停和 Pi 一样（core 的 `terminal.send`、`terminal.put`、`terminal.interrupt`）；`<hc from>` 是「来自 {名字}」的卡片；投递信封按原文显示成一条你说的话（桌面版把它画成事件卡片，S1 随桌面版删了）。只有 Pi 有的：改一条发过的消息（回到它之前，`rewind`，别的 harness 点「编辑」提示「只有 Pi 的消息能在这里改；请重新发一条。」）、`/` 命令补全（输入框占位字也去掉「/ 用命令」）、状态栏（只读 Pi 的屏幕）。找不到文件时写「没找到它的会话文件。」和「看终端」按钮。
 
 ## 7. 记忆与演化
 
@@ -381,28 +300,28 @@ S1 进行中（下一个提交）：删掉桌面版（`shell.rs`、`panel.rs`、
 |---|---|---|
 | M1a | `yonder task`、`yonder remind`（含带检查的提醒）、`ledger.db` | 已完成 |
 | M1b | `yonderd`：到点投递、检查、投递状态机、`ctl status`、`ctl service-plist` | 已完成 |
-| D1 | 桌面版：`Yonder.app`、钥匙串存密钥、本地时区、桌面默认值和菜单、右键菜单 | 已完成 |
+| D1 | 桌面版：`Yonder.app`、钥匙串存密钥、本地时区、桌面默认值和菜单、右键菜单 | 已完成（S1 删掉，桌面用 Herdr） |
 | S0 | 本文和仓库根 `AGENTS.md` | 已完成 |
 | B1 | bot 定义格式、`bot new/ls/show/check`、`~/.yonder` 目录 | 已完成 |
 | B2 | `bot sync`、`yonder manual` | 已完成 |
 | B3a | `bot start/status/stop/session/env set`、`bot check --live`、`bot exec`、`bot_runs` 状态机 | 已完成 |
 | B3b | `bot pause/resume/reset/rm/diagnostics`、`yonder log`、`bots.log`、暂停标记（迁移第 5 步） | 已完成（监视和自动拉起没做，未排期） |
 | B5 | `yonder handoff`、`handoff ls`、`handoff prompt`、yonderd 投交接（迁移第 6 步） | 已完成 |
-| B4 | App 里的 bot 页（列表、状态、启动、叫停、暂停、恢复）；交接卡在 `sending` 超过 10 分钟记 `lost`（迁移第 7 步） | 已完成（S1 起起停部分作废） |
+| B4 | App 里的 bot 页（列表、状态、启动、叫停、暂停、恢复）；交接卡在 `sending` 超过 10 分钟记 `lost`（迁移第 7 步） | 已完成（S1 删掉） |
 | Y1 | `yonderd` 并进 `yonder`，成为 `yonder daemon`；plist 跑 `[yonder, daemon]`；`ctl status` 写 `daemon:`；锁和日志文件名不变 | 已完成 |
 | B6 | `bot.toml` 的 `labels`：起终端时一并打上（本机和远端），`bot show` 显示，`bot new` 给注释示例 | 已完成（B6 done） |
 | B7 | 常驻 codex / pi / claude bot 自动认会话 id（start / resume / reset 之后、status、pause / stop 之前），认不准不记，`bots.log` 记 `captured` / `ambiguous` | 已完成（B7 已完成） |
-| D2a | 桌面版本机直连：「这台 Mac」起 `hc connect` 不走 SSH，第一次打开直接进它的工作区，SSH 页挪到「设置 → 添加电脑」；macOS 上「跟随系统」按首选语言判中文；桌面文案不说手机 | 已完成 |
-| U1 | 桌面三栏骨架和名册：左栏总管、常驻成员、进行中的一次性 bot，几何眼睛头像表达状态；中间主区和页头；窄于 760pt 名册成抽屉；⌘1..⌘9；桌面色板和字阶 | 已完成 |
-| U2 | bot 的主区：对话优先，没在运行 / 启动中 / 已暂停 / 失败各有空态和那一个按钮；页头「对话 / 设置」页签、「叫停」；终端三级可见（页头按钮、右侧预览、接管再交还） | 已完成 |
-| U3 | 时间线：对话改成文档流（不用气泡、居中 680），提醒、交接、跨 bot 回报渲染成卡片 | 已完成 |
-| U4 | 右栏：需要你处理、进行中、提醒与盯梢；原地确认 | 已完成（交接面板、机器断连没做） |
+| D2a | 桌面版本机直连：「这台 Mac」起 `hc connect` 不走 SSH，第一次打开直接进它的工作区，SSH 页挪到「设置 → 添加电脑」；macOS 上「跟随系统」按首选语言判中文；桌面文案不说手机 | 已完成（S1 删掉，桌面用 Herdr） |
+| U1 | 桌面三栏骨架和名册：左栏总管、常驻成员、进行中的一次性 bot，几何眼睛头像表达状态；中间主区和页头；窄于 760pt 名册成抽屉；⌘1..⌘9；桌面色板和字阶 | 已完成（S1 删掉，桌面用 Herdr） |
+| U2 | bot 的主区：对话优先，没在运行 / 启动中 / 已暂停 / 失败各有空态和那一个按钮；页头「对话 / 设置」页签、「叫停」；终端三级可见（页头按钮、右侧预览、接管再交还） | 已完成（S1 删掉，桌面用 Herdr） |
+| U3 | 时间线：对话改成文档流（不用气泡、居中 680），提醒、交接、跨 bot 回报渲染成卡片 | 已完成（S1 删掉，桌面用 Herdr） |
+| U4 | 右栏：需要你处理、进行中、提醒与盯梢；原地确认 | 已完成（交接面板、机器断连没做）（S1 删掉，桌面用 Herdr） |
 
 2026-11-28 按「Grok Bot 形态」排的 C1、L1 做完了（C1：Claude Code、codex 的会话读成对话，见 6 节；L1：总管是一个 bot，S1 删掉）。2026-11-29 改按 1.1 的需求重排（顺序即优先级）：
 
 | 包 | 内容 | 状态 |
 |---|---|---|
-| S1 | 收窄到 herdr 之上：删掉任务、交接、总管、bot 起停 / 暂停 / 重置 / 删除 / 状态 / 会话 / 诊断、`bot sync` 和工作目录里的 `AGENTS.md`；提醒属于 bot、各投各的终端（迁移第 8 步）；每个 bot 有 `SOUL.md`、`MEMORY.md`，由 `yonder bot templates` 写的 hc 模板起，`bot exec` 把它们放进 pi / Claude Code / codex 的系统提示词、给终端打 `yonder.bot` 标签；第一版只做本机 bot；app 跟着清理（桌面版删掉，见 6 节） | core 和 CLI 已完成（见 2.2、2.3、2.6），app 进行中 |
+| S1 | 收窄到 herdr 之上：删掉任务、交接、总管、bot 起停 / 暂停 / 重置 / 删除 / 状态 / 会话 / 诊断、`bot sync` 和工作目录里的 `AGENTS.md`；提醒属于 bot、各投各的终端（迁移第 8 步）；每个 bot 有 `SOUL.md`、`MEMORY.md`，由 `yonder bot templates` 写的 hc 模板起，`bot exec` 把它们放进 pi / Claude Code / codex 的系统提示词、给终端打 `yonder.bot` 标签；第一版只做本机 bot；app 跟着清理：只出 Android，桌面版、D2a、总管页签、bot 页删掉，对话页从 Agents 列表进（见 6 节） | 已完成 |
 | K1 | `MEMORY.md` 超过 64 KiB 时投一条信封提醒它瘦身（只提醒，不整理）；会话太长或续不上时换新会话 | 计划 |
 | I1 | 个人助理接 Telegram 或 Discord（可配置，由一个 bot 来接，如 nova）：长轮询只往外连、只收 owner 的账号、token 进钥匙串；收到的投进它的终端，它用一条命令回消息 | 计划，不急 |
 | G1 | 多个 bot 编成组、互相配置沟通；远端 bot 回报要经本机中转（hc 只让远端终端发回启动它的那个，见 9.1）；来回失控时叫停 | 计划，不是最高优先级 |
@@ -415,7 +334,7 @@ S1 进行中（下一个提交）：删掉桌面版（`shell.rs`、`panel.rs`、
 ### 9.1 已实测
 
 - S1 删掉的功能（任务、交接、总管、bot 起停 / 暂停 / 重置 / 删除 / 状态 / 会话 / 诊断、认会话、`bot sync`）下面的实测记录留作历史，对应的测试已随代码删掉。
-- S1：`exec::tests`（`each_harness_gets_its_context_its_own_way`、`the_context_says_who_it_is_and_where_its_files_are`、`templates_run_bot_exec_and_are_known_by_their_mark`、`cwds_are_a_persistent_bots_own`、`the_login_shell_gets_each_argument_whole`）；`daemon::tests::each_bot_gets_its_own_and_none_waits_for_a_bot_gone`、`firing::tests::deliveries_go_once`（各 bot 的、bot 没了记 lost、没有归属的只本机通知）、`store::tests::what_waited_for_the_lead_is_lost_at_version_8`、`hc::tests::runs_the_program_it_is_given`（按 `yonder.bot=<名字>` 找、`hc label`）；`crates/yonder-cli/tests/cli.rs` 的 `yonderd_delivers_each_to_its_bot`、`bots_get_hc_templates_that_run_bot_exec`、`bot_exec_gives_the_harness_its_context`（假 pi 收到 `--model`、`--append-system-prompt <home>/run/ops.md`、`YONDER_BOT`、cwd；假 hc 收到 `label t5 yonder.bot=ops where=homelab`；上下文文件 0600）、`env_values_go_from_the_keychain_to_the_bot_only`、`harnesses_are_found_by_the_login_shell`、`the_app_reads_what_bot_ls_prints`。
+- S1：`exec::tests`（`each_harness_gets_its_context_its_own_way`、`the_context_says_who_it_is_and_where_its_files_are`、`templates_run_bot_exec_and_are_known_by_their_mark`、`cwds_are_a_persistent_bots_own`、`the_login_shell_gets_each_argument_whole`）；`daemon::tests::each_bot_gets_its_own_and_none_waits_for_a_bot_gone`、`firing::tests::deliveries_go_once`（各 bot 的、bot 没了记 lost、没有归属的只本机通知）、`store::tests::what_waited_for_the_lead_is_lost_at_version_8`、`hc::tests::runs_the_program_it_is_given`（按 `yonder.bot=<名字>` 找、`hc label`）；`crates/yonder-cli/tests/cli.rs` 的 `yonderd_delivers_each_to_its_bot`、`bots_get_hc_templates_that_run_bot_exec`、`bot_exec_gives_the_harness_its_context`（假 pi 收到 `--model`、`--append-system-prompt <home>/run/ops.md`、`YONDER_BOT`、cwd；假 hc 收到 `label t5 yonder.bot=ops where=homelab`；上下文文件 0600）、`env_values_go_from_the_keychain_to_the_bot_only`、`harnesses_are_found_by_the_login_shell`。app（S1）：`app/tests/app.rs` 的 `a_pi_agent_is_talked_to_as_a_conversation`（原来的总管 Pi 测试改成从 Agents 列表点进对话页，另加切到终端再切回；通知点进去回到对话页）、`a_claude_code_agent_is_talked_to_as_a_conversation`（原来桌面版的 Claude Code bot 测试改到手机的对话页），`notes::tests::only_what_matters_comes_over_the_page`（「只提醒要紧的」不再有总管那一条：只剩在等人的）。
 - S1 实测（2026-11-29，本机）：三家把一段写着暗号的文字当系统提示词，一轮不用工具就答出暗号：`pi -p --append-system-prompt <文件>`（本地模型）、`claude -p --append-system-prompt-file <文件>`（Claude Code 2.1.323）、`codex exec -c developer_instructions="…"`（codex-cli 0.172.0；`-c model_instructions_file=<文件>` 也行，但它替换 codex 自己的说明，所以用前者）。hc 0.1.22 的模板：只读 `$HOME/.config/herdr-core/templates`，设了 `XDG_CONFIG_HOME` 也不看；frontmatter 多一个 `generated-by: yonder` 照样列出、能起；正文为空时，不带 task 起什么都不发，带 task 只发 task（`first_message.sent: true`）。`hc --skill` 写明模板把正文和 task 拼成第一条消息、codex 必须带 `--no-daemon`、`$HC_TERMINAL_ID` 是终端自己的地址；`hc label <t> <k=v>...` 一次设多个。试的终端都在隔离的 HOME 里起、用完 `hc server stop` 停掉那个隔离 core，真实 hc 没动。
 - 任务和提醒的增删改查、`--json`、错误一行：`crates/yonder-cli/tests/cli.rs` 的 `task_list`、`reminder_due_snooze_cancel`、`bad_input_is_one_line`。
 - 检查失败不建、检查看不到密钥类环境变量、基线先脱敏再截断：`failing_check_is_not_stored`、`check_does_not_see_secrets`、`baseline_is_masked_before_it_is_cut`。
@@ -475,7 +394,8 @@ S1 进行中（下一个提交）：删掉桌面版（`shell.rs`、`panel.rs`、
 ### 9.2 待验证
 
 - S1：真实 hc 里从模板起 bot（`hc run <名字>`、Herdr、手机）走一遍没做；`bot exec` 在真实 hc 终端里给自己打标签、daemon 按标签投递，只在假 hc 上测过。三家 harness 在交互模式（不是 `-p` / `exec`）下读不读追加的系统提示词，只按同一个参数推断，没在交互会话里问过暗号。Claude Code 压缩之后还记不记得追加的系统提示词没测。hc 模板 frontmatter 的 `description` 里有 `:` 等字符时 hc 怎么解析没试过。远端 bot（`machine` 不是 `local`）不支持，怎么回写没定（第 8 节 R2）。
-- S1 删掉的功能下面的待验证条目作废，留作历史。
+- S1 删掉的功能（含桌面版、D2a、总管页签、bot 页）下面的待验证条目作废，留作历史。
+- S1 的对话页：没在真手机上看过。截图是 macOS 开发宿主（`nsh test --target macos`，手机尺寸 400×860，锁屏所以临时把 lifecycle 判断当成在前台）：Agents 首页、对话页浅色和深色、设置页；这个宿主的页头是原生的，截图里没有，`nsh test` 的步骤也按不到页头的按钮（实测），所以「终端 / 对话」切换只在 headless 测试里按过。codex 只有 C1 的纯函数测试。
 
 - 材料写的是 `yonder remind add`，代码里是 `yonder remind set`；本文按代码写。
 - 睡眠唤醒：两轮间隔超过 5 个 `tick_secs`（默认 15 秒，即 75 秒）时 yonderd 记一行 `woke after Ns`；错过多次的周期提醒只触发一次，靠的是「下次时间从现在往后算」（`yonderd_moves_repeats_on`）。真实睡眠唤醒没有手工验证过。（S0 版本误写成代码没有睡眠检测，已改正。）
@@ -488,7 +408,7 @@ S1 进行中（下一个提交）：删掉桌面版（`shell.rs`、`panel.rs`、
 - Y1 后的 plist（`[yonder, daemon]`）没装进 launchd 跑过：只验证了 `plutil -lint` 和 `ProgramArguments`；已装的二进制、旧 plist 和 launchd 服务没碰，切换由 owner 做。
 - 桌面菜单（⌘, ⌘W ⌘Q）和 Agents 右键菜单：没有实际点过，headless 测试里 NSH 的菜单 API 什么都不做。
 - 真实钥匙串条目 `dev.yonder.app.vault` 的创建和桌面版真连一台电脑：没做（要输真实的 SSH 密码）。
-- 打包后的路径残留：NSH 的 `asset!()` 把每个资源的源文件绝对路径写进二进制，`--remap-path-prefix` 管不到。`app/macos.sh` 现在把二进制里的家目录等长改写后重新签名，这个做法是临时的，待换成正经修法；Android 的 `libnsh.so` 里也有同样的残留，`app/apk.sh` 还没处理。
+- 打包后的路径残留：NSH 的 `asset!()` 把每个资源的源文件绝对路径写进二进制，`--remap-path-prefix` 管不到。Android 的 `libnsh.so` 里有这个残留，`app/apk.sh` 还没处理（S1 删掉的 `app/macos.sh` 曾把二进制里的家目录等长改写后重新签名）。
 - D2a 的真实桌面版：真实 `/Applications/Yonder.app` 从 Finder 打开、`ps` 看到子进程 `hc connect`、没有 22 端口连接、杀子进程后重连、退出后没有残留的 `hc connect`、界面是中文：由 owner 按 D2a 验收 B 手测；builder 没装 app、没截图（headless 不能截图）。真实 app 里 `hc connect` 是 app 退出时读到 EOF 退出，还是被 launchd 收掉，没看过。登录 shell 的 rc 在没有终端时会怎样（等输入、启动 tmux）：只有 10 秒超时兜底，超时就试固定位置。语言判定的首选语言只读一次，改系统语言后要重开 app。
 - bot 页的画面：原因已查到（锁屏时窗口是 Background，见 9.1 的 U1），解锁后的真实画面由 owner 手测。
 - U2 的并排预览：U4 截图时对一个被认成 pi 的 bot 在真窗口里看过并排预览（中间是「没找到它的 Pi 会话文件」，因为假的没有会话文件）；对真实 pi 会话旁边的预览没看过。
