@@ -9,7 +9,7 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 - `crates/yonder-cli`：一个二进制 `yonder`（`src/bin/yonder/`），常驻后台是它的子命令 `yonder daemon`（`daemon_cmd.rs`，原来的 `yonderd`）；集成测试在 `tests/cli.rs`，假 hc 是 `tests/fake-hc.sh`。
 - `crates/herdc-*`：app 用的 SSH、协议、终端、引擎（`herdc-engine/src/tools/transcript.rs` 把 pi、Claude Code、codex 的会话文件读成对话）和测试工具（`herdc-testkit` 起隔离的 hc core）。
 - `app/`：NSH app，独立 workspace，只出 Android 版（桌面直接用 Herdr）；不依赖 Yonder 的 crate；首页（Agents、Spaces）在 `app/src/home.rs`，Agents 列表和对话页（`talk_page`）在 `agents.rs`，对话（读 pi、Claude Code、codex 的会话）在 `chat.rs`。
-- `docs/spec.md`：规格；`docs/DESIGN.md`：手机 app 的界面和交互（主 Agent 页签、Bots 页两节 S1 起作废）。
+- `docs/spec.md`：规格；`docs/DESIGN.md`：手机 app 的界面和交互（对话页的入口和 C1 以 spec 第 6 节为准）。
 
 ## 命令
 
@@ -38,8 +38,8 @@ sh app/apk.sh --debug    # 调试签名的 APK；不带 --debug 用正式签名
 提交前跑这两条，都要退出 1（没有命中）：
 
 ```sh
-git grep -inE '(/User[s]/che[n]|/home/che[n]|workmachin[e]|echoni[l]|tailscale\.[a-z0-9-]+|\bcind[y]\b|\ble[o]\b|\bott[o]\b|\bopen-je[v]\b|\bstrat[a]\b|\bninfe[r]\b)' -- 'crates/yonder-*' 'app/' 'docs/spec.md' 'AGENTS.md'
-git grep -inE '(\bche[n]\b|mac ?min[i]|\bubunt[u]\b|\bag[y]\b|antigravit[y]|chen9[z]/|/User[s]/)' -- 'docs/spec.md' 'AGENTS.md'
+git grep -inP '(/User[s]/che[n]|/home/che[n]|workmachin[e]|echoni[l]|tailscale\.[a-z0-9-]+|\bcind[y]\b|\ble[o]\b|\bott[o]\b|\bopen-je[v]\b|\bstrat[a]\b|\bninfe[r]\b)' -- 'crates/yonder-*' 'app/' 'docs/spec.md' 'AGENTS.md'
+git grep -inP '(\bche[n]\b|mac ?min[i]|\bubunt[u]\b|\bag[y]\b|antigravit[y]|chen9[z]/|/User[s]/)' -- 'docs/spec.md' 'AGENTS.md'
 ```
 
-每个词最后一个字母加了方括号，匹配的东西不变，只是这两行不会命中它们自己。
+用 `-P`（Perl 正则）：macOS 的 `git grep -E` 不认 `\b`，带 `\b` 的词会一个都查不到。每个词最后一个字母加了方括号，匹配的东西不变，只是这两行不会命中它们自己。

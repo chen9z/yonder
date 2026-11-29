@@ -117,7 +117,7 @@ fn zh(en: &str) -> Option<&'static str> {
         // The computers, and adding one.
         "COMPUTERS" => "电脑",
         "Add a computer" => "添加电脑",
-        // The desktop app's own computer, reached without SSH.
+        // A machine with no name to show.
         "Machine" => "机器",
         "Display name" => "显示名称",
         "Edit connection" => "编辑连接",

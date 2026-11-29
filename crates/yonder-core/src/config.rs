@@ -1,7 +1,8 @@
-//! `config.toml` in Yonder's home (`~/.yonder`): the workers, where to
-//! push. Everything personal lives there, never in this repository. A
-//! missing file, or a missing section or key, means the local default: one
-//! machine, no workers, no state file, no pushes.
+//! `config.toml` in Yonder's home (`~/.yonder`): where hc is, how often
+//! the daemon goes round, its launchd label, whether it notifies on this
+//! computer. A missing file, or a missing section or key, means the
+//! default; sections and keys it does not know (some left from before
+//! S1) are ignored.
 
 use std::path::{Path, PathBuf};
 
@@ -10,57 +11,10 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub state_file: StateFile,
-    pub startup_guards: StartupGuards,
-    pub workers: Vec<Worker>,
     pub notify: Notify,
-    pub backup: Backup,
-    pub privacy: Privacy,
     pub hc: Hc,
     pub daemon: Daemon,
     pub service: Service,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct StateFile {
-    pub enabled: bool,
-    pub path: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct StartupGuards {
-    pub trusted_hook_sources: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Worker {
-    pub name: String,
-    /// `local`, or an hc machine name.
-    pub machine: String,
-    pub cwd: String,
-    pub template: String,
-    pub session_id: String,
-    pub foreground_match: String,
-    pub extra_labels: Vec<String>,
-    pub notify_owner_on_rebind: bool,
-}
-
-impl Default for Worker {
-    fn default() -> Worker {
-        Worker {
-            name: String::new(),
-            machine: "local".into(),
-            cwd: String::new(),
-            template: String::new(),
-            session_id: String::new(),
-            foreground_match: String::new(),
-            extra_labels: Vec::new(),
-            notify_owner_on_rebind: true,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -68,59 +22,12 @@ impl Default for Worker {
 pub struct Notify {
     /// A notification on this computer too (macOS only).
     pub local: bool,
-    pub ntfy: Ntfy,
 }
 
 impl Default for Notify {
     fn default() -> Notify {
-        Notify { local: true, ntfy: Ntfy::default() }
+        Notify { local: true }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Ntfy {
-    pub enabled: bool,
-    pub url: String,
-    /// The secret store key of the token; the token itself is never here.
-    pub token_secret: String,
-    pub click_package: String,
-}
-
-impl Default for Ntfy {
-    fn default() -> Ntfy {
-        Ntfy {
-            enabled: false,
-            url: String::new(),
-            token_secret: "ntfy_token".into(),
-            click_package: "dev.yonder.app".into(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Backup {
-    pub local_keep_days: u32,
-    /// Empty: no copy on another machine.
-    pub remote_machine: String,
-    pub remote_dir: String,
-}
-
-impl Default for Backup {
-    fn default() -> Backup {
-        Backup {
-            local_keep_days: 30,
-            remote_machine: String::new(),
-            remote_dir: "~/backups/yonder-ledger".into(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Privacy {
-    pub default_redacted: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -162,8 +69,6 @@ pub enum ConfigError {
     Read(PathBuf, std::io::Error),
     #[error("parsing {0}: {1}")]
     Parse(PathBuf, toml::de::Error),
-    #[error("{0}: two workers are named {1:?}")]
-    DuplicateWorker(PathBuf, String),
     #[error("{0}: {1}")]
     Invalid(PathBuf, &'static str),
 }
@@ -188,11 +93,6 @@ impl Config {
         };
         let config: Config =
             toml::from_str(&text).map_err(|e| ConfigError::Parse(path.into(), e))?;
-        for (i, w) in config.workers.iter().enumerate() {
-            if config.workers[..i].iter().any(|o| o.name == w.name) {
-                return Err(ConfigError::DuplicateWorker(path.into(), w.name.clone()));
-            }
-        }
         if !(1..=3600).contains(&config.daemon.tick_secs) {
             return Err(ConfigError::Invalid(path.into(), "daemon.tick_secs must be 1 to 3600"));
         }
@@ -226,22 +126,6 @@ mod tests {
     fn parses_example_config() {
         let path = write_temp("parses_example_config", EXAMPLE);
         let c = Config::load(&path).unwrap();
-        assert!(c.state_file.enabled);
-        assert_eq!(c.state_file.path, "/tmp/example/state.md");
-        assert_eq!(c.workers.len(), 2);
-        let trainer = &c.workers[0];
-        assert_eq!((trainer.name.as_str(), trainer.machine.as_str()), ("trainer", "local"));
-        assert_eq!(trainer.foreground_match, "codex");
-        let ops = &c.workers[1];
-        assert_eq!((ops.name.as_str(), ops.machine.as_str()), ("ops", "gpu-box"));
-        // Keys left out take their defaults.
-        assert!(ops.notify_owner_on_rebind);
-        assert!(ops.extra_labels.is_empty());
-        assert!(c.notify.ntfy.enabled);
-        assert_eq!(c.notify.ntfy.token_secret, "ntfy_token");
-        assert_eq!(c.backup.remote_machine, "homelab");
-        assert_eq!(c.backup.local_keep_days, 14);
-        assert!(!c.privacy.default_redacted);
         assert_eq!(c.hc.bin, "/tmp/example/bin/hc");
         assert_eq!(c.daemon.tick_secs, 30);
         assert!(!c.notify.local);
@@ -254,24 +138,20 @@ mod tests {
         let dir = crate::test_dir("missing_config_uses_defaults");
         let c = Config::load(&dir.join("config.toml")).unwrap();
         assert_eq!(c, Config::default());
-        assert!(c.workers.is_empty());
-        assert!(!c.state_file.enabled);
-        assert!(!c.notify.ntfy.enabled);
-        assert_eq!(c.notify.ntfy.click_package, "dev.yonder.app");
-        assert_eq!(c.backup.local_keep_days, 30);
-        assert!(c.backup.remote_machine.is_empty());
         assert!(c.hc.bin.is_empty());
         assert_eq!(c.daemon.tick_secs, 15);
         assert!(c.notify.local);
         assert_eq!(c.service.label, "dev.yonder.daemon");
-        // So does an empty file, and one with only some sections.
+        // So does an empty file.
         let path = write_temp("missing_config_uses_defaults_empty", "");
         assert_eq!(Config::load(&path).unwrap(), Config::default());
-        // A [lead] or [bot] left from before: ignored.
-        let path2 = write_temp("missing_config_uses_defaults_part", "[lead]\nlabel = \"yonder.role=lead\"\n[bot]\nstart_timeout_secs = 0\n[privacy]\ndefault_redacted = true\n");
+        // Sections and keys from before: ignored, the rest still read.
+        let old = "[lead]\nlabel = \"yonder.role=lead\"\n[bot]\nstart_timeout_secs = 0\n[state_file]\nenabled = true\n\
+                   [[workers]]\nname = \"ops\"\n[[workers]]\nname = \"ops\"\n[notify]\nlocal = false\n[notify.ntfy]\nenabled = true\n\
+                   [backup]\nlocal_keep_days = 14\n[privacy]\ndefault_redacted = true\n[daemon]\ntick_secs = 20\n";
+        let path2 = write_temp("missing_config_uses_defaults_part", old);
         let c = Config::load(&path2).unwrap();
-        assert!(c.privacy.default_redacted);
-        assert_eq!(c.backup, Backup::default());
+        assert_eq!((c.notify.local, c.daemon.tick_secs), (false, 20));
         for p in [&dir, &path, &path2] {
             let _ = std::fs::remove_dir_all(if p.is_dir() { p } else { p.parent().unwrap() });
         }
@@ -281,9 +161,6 @@ mod tests {
     fn rejects_bad_config() {
         let path = write_temp("rejects_bad_config", "[daemon]\ntick_secs = \"x\"\n");
         assert!(matches!(Config::load(&path), Err(ConfigError::Parse(..))));
-        let twice = "[[workers]]\nname = \"ops\"\n[[workers]]\nname = \"ops\"\n";
-        std::fs::write(&path, twice).unwrap();
-        assert!(matches!(Config::load(&path), Err(ConfigError::DuplicateWorker(_, n)) if n == "ops"));
         std::fs::write(&path, "[daemon]\ntick_secs = 0\n").unwrap();
         assert!(matches!(Config::load(&path), Err(ConfigError::Invalid(..))));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();

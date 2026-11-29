@@ -122,24 +122,7 @@ impl Store {
         Ok(Store { conn })
     }
 
-    /// The ledger in `dir` if there is one, only to read: nothing is made
-    /// or migrated.
-    pub fn open_read_only(dir: &Path) -> Result<Option<Store>> {
-        let path = dir.join("ledger.db");
-        if !path.is_file() {
-            return Ok(None);
-        }
-        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(path, flags)?;
-        conn.busy_timeout(OPEN_WAIT)?;
-        let store = Store { conn };
-        let v = store.version()?;
-        if v > MIGRATIONS.len() as i64 {
-            return Err(StoreError::TooNew(v));
-        }
-        Ok(Some(store))
-    }
-
+    #[cfg(test)]
     fn version(&self) -> Result<i64> {
         Ok(self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
