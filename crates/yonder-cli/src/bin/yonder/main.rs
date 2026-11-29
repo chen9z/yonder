@@ -690,6 +690,20 @@ fn hc_bots() -> Result<HcBots, Fail> {
     Ok(HcBots { bin: Hc::bin(&config()?.hc.bin, &home), stop: &NEVER })
 }
 
+/// hc for `bot exec`, as `hc_bots` finds it; when that is `hc` from a
+/// PATH without it (an hc terminal has the core's short PATH), where the
+/// login shell finds it.
+fn hc_here() -> Result<HcBots, Fail> {
+    let mut hc = hc_bots()?;
+    if hc.bin.as_os_str() == "hc"
+        && !exec::on_path("hc", std::env::var_os("PATH").as_deref())
+        && let Some(found) = exec::login_which("hc", std::time::Duration::from_secs(10))
+    {
+        hc.bin = found;
+    }
+    Ok(hc)
+}
+
 /// The definition of a valid bot.
 fn valid(b: &Bot) -> Result<&BotDef, Fail> {
     b.def.as_ref().ok_or_else(|| Fail {
@@ -808,7 +822,7 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
         Some(terminal) => {
             let mut labels = vec![exec::label(name)];
             labels.extend(b.labels.iter().cloned());
-            if let Err(e) = hc_bots()?.label(&terminal, &labels) {
+            if let Err(e) = hc_here()?.label(&terminal, &labels) {
                 eprintln!("warning: {name}: its terminal is not labelled ({e}); reminders for it will not find it");
             }
         }

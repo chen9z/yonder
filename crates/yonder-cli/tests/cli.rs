@@ -773,6 +773,29 @@ fn bot_exec_gives_the_harness_its_context() {
     assert!(code == Some(1) && err.starts_with("not_here: trainer runs on gpu-box"), "{err}");
 }
 
+/// In an hc terminal the core's short PATH has no hc (and no
+/// `YONDER_HC`): bot exec labels its terminal with the hc its login
+/// shell finds.
+#[test]
+fn bot_exec_finds_hc_through_the_login_shell() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Ledger::new("bot_exec_finds_hc_through_the_login_shell");
+    let work = l.0.join("work");
+    std::fs::create_dir(&work).unwrap();
+    let bin = l.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"), bin.join("hc")).unwrap();
+    std::fs::write(bin.join("pi"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(bin.join("pi"), PermissionsExt::from_mode(0o755)).unwrap();
+    let profile = l.0.join("profile");
+    std::fs::write(&profile, format!("echo hello from the profile\nPATH={}:$PATH; export PATH\n", bin.display())).unwrap();
+    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"pi\"\n", work.display()));
+    let out = l.cmd(&["bot", "exec", "ops"]).env_remove("YONDER_HC").env("PATH", "/usr/bin:/bin").env("ENV", &profile).env("HC_TERMINAL_ID", "t5").output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("not labelled"), "{}", stderr(&out));
+    assert!(l.sent().contains(">>> label t5 yonder.bot=ops\n"), "{}", l.sent());
+}
+
 /// Env values go from the keychain to the bot's harness, never to an argv
 /// or a log. Uses the login keychain under a test service and a one-off
 /// bot name; deleted after.

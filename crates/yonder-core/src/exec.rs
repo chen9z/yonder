@@ -14,7 +14,7 @@
 //! developer_instructions="..."` (added to its own instructions, not
 //! instead of them). codex also needs `--no-daemon` under hc.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use yonder_model::{BotDef, BotKind};
@@ -169,6 +169,32 @@ pub fn login_exec(argv: Vec<String>) -> Vec<String> {
     let mut wrapped: Vec<String> = ["/bin/sh", "-c", LOGIN_EXEC, "yonder-bot"].map(String::from).into();
     wrapped.extend(argv);
     wrapped
+}
+
+/// Where the login shell, as `LOGIN_EXEC`'s, finds its argument.
+const LOGIN_WHICH: &str = r#"exec "${SHELL:-/bin/sh}" -lic 'command -v "$1"' yonder-bot "$1""#;
+
+/// Whether `program` is an executable file in a folder of `path` (a
+/// PATH's value).
+pub fn on_path(program: &str, path: Option<&OsStr>) -> bool {
+    path.is_some_and(|p| std::env::split_paths(p).any(|dir| executable(&dir.join(program))))
+}
+
+fn executable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+/// Where the login shell finds `program` (`command -v`): the last line it
+/// prints that is an absolute path to an executable file (its startup
+/// files may print before it); None when there is none within `within`.
+/// For what hc's terminals do not find on the core's short PATH (hc).
+pub fn login_which(program: &str, within: std::time::Duration) -> Option<PathBuf> {
+    static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", LOGIN_WHICH, "yonder-bot", program]).stderr(std::process::Stdio::null());
+    let (_, out) = crate::check_exec::capture_input(command, None, within, 64 * 1024, &NEVER, false).ok()?;
+    String::from_utf8_lossy(&out).lines().rev().map(str::trim).map(PathBuf::from).find(|p| p.is_absolute() && executable(p))
 }
 
 /// `hc exec`'s startup check, in the same login shell as `LOGIN_EXEC`:
