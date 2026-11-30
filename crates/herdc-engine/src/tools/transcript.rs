@@ -391,9 +391,33 @@ pub fn footer(screen: &str) -> Option<Footer> {
     })
 }
 
-/// What Pi's status line says now (None: it doesn't show one).
-pub async fn footer_of(there: &There, terminal: &str) -> Result<Option<Footer>, String> {
-    Ok(footer(&screen(there, terminal).await?))
+/// What Pi's screen shows now: its status line (None: it doesn't show
+/// one) and, while it works, what it is writing or running ([`going`]).
+pub async fn pi_now(there: &There, terminal: &str, working: bool) -> Result<(Option<Footer>, Vec<String>), String> {
+    let screen = screen(there, terminal).await?;
+    Ok((footer(&screen), if working { going(&screen, GOING) } else { Vec::new() }))
+}
+
+/// How many of [`going`]'s lines are shown.
+pub const GOING: usize = 8;
+
+/// The turn going on as Pi's screen shows it, before its session file
+/// does (Pi writes a message there once it is whole): the last lines
+/// above its field, at most `most` (the words it is writing, its
+/// thinking, a command's output), without its `Working` line. None when
+/// the field isn't found: two rules (`────`), the status line under them.
+pub fn going(screen: &str, most: usize) -> Vec<String> {
+    let lines: Vec<&str> = screen.lines().collect();
+    let rule = |l: &str| l.starts_with('─') && l.trim_end().chars().all(|c| c == '─');
+    let mut rules = (0..lines.len()).rev().filter(|&i| rule(lines[i]));
+    let (Some(_), Some(top)) = (rules.next(), rules.next()) else { return Vec::new() };
+    // Above the field: blank lines, and its `── ⠙ Working ──` line.
+    let mut end = top;
+    while end > 0 && (lines[end - 1].trim().is_empty() || lines[end - 1].starts_with('─')) {
+        end -= 1;
+    }
+    let shown: Vec<String> = lines[end.saturating_sub(most)..end].iter().map(|l| l.trim_end().to_owned()).collect();
+    shown.into_iter().skip_while(|l| l.is_empty()).collect()
 }
 
 /// What a tool was given, in a line: the command, the file, the search.
@@ -1204,6 +1228,18 @@ mod tests {
         let fresh = "~/x\n?/1.0M   gpt-6-sol\n";
         assert_eq!(footer(fresh), Some(Footer { used: None, window: "1.0M".into(), model: "gpt-6-sol".into(), thinking: None }));
         assert_eq!(footer("$ ls\nREADME.md\n"), None);
+    }
+
+    #[test]
+    fn pi_s_turn_going_on_is_the_last_lines_above_its_field() {
+        let screen = "\n you\n\n Let me look at the logs first.\n\n $ tail -3 /tmp/example/log\n\n one\n two\n\n Elapsed 1.2s\n\n\n── ⠙ Working ──────────\n\n──────────────────────\n\n──────────────────────\n~/workspace/nova (main)\n↑2.6k ↓1.1M 12.0%/400k (auto)\n";
+        assert_eq!(going(screen, 8), [" Let me look at the logs first.", "", " $ tail -3 /tmp/example/log", "", " one", " two", "", " Elapsed 1.2s"]);
+        assert_eq!(going(screen, 3), [" two", "", " Elapsed 1.2s"]);
+        // A draft in the field: still above it.
+        let draft = " Thinking it over\n──────\n half a message\n──────\n~/x\n";
+        assert_eq!(going(draft, 8), [" Thinking it over"]);
+        // No field: nothing.
+        assert!(going("$ ls\nREADME.md\n", 8).is_empty());
     }
 
     #[test]

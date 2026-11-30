@@ -899,6 +899,7 @@ field
 while IFS= read -r m; do
   case "$m" in
     ask) you ask; reply "Which one?"; say blocked; printf 'Pick one:\n> yes\n  no\n'; IFS= read -r a; reply Answered; say idle;;
+    going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n'; field; sleep 5; reply Planned; say idle;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
@@ -1030,6 +1031,16 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Answered", SLOW).unwrap();
     app.wait_until("not asking", SLOW, |s| s.count("id:asked") == Ok(0)).unwrap();
+
+    // Working, what its screen shows of the turn, not written down yet,
+    // shows under it; done, its words, and that goes.
+    app.type_text("id:talk", "going").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Writing the plan", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:going"), Ok(1));
+    assert_eq!(app.screen().count("text:Planned"), Ok(0), "not written down yet");
+    app.wait_for_within("text:Planned", SLOW).unwrap();
+    app.wait_until("no longer going", SLOW, |s| s.count("id:going") == Ok(0)).unwrap();
 
     // Working, it is stopped from here.
     app.type_text("id:talk", "slow").unwrap();

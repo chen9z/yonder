@@ -279,6 +279,8 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     let lines = signal(Vec::<Line>::new());
     // Pi's status line, as last read; the folded turns opened.
     let footer = signal(None::<transcript::Footer>);
+    // While it works, what its screen shows of the turn (Pi's).
+    let going = signal(Vec::<String>::new());
     let opened = signal(HashSet::<String>::new());
     let cut = signal(false);
     let found = signal(Found::Looking);
@@ -322,7 +324,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         Some(Kept { read, path, footer, .. }) => Held { who, read, path, footer, ready: true },
         None => Held { who, read: Transcript::default(), path: None, footer: None, ready: false },
     };
-    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, footer }, held));
+    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, footer, going }, held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -589,7 +591,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                         )
                                     })
                                     .child(each(move || sent.get(), |m| m.n, move |m, _| waiting(m, working)))
-                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, asked.2.clone(), answering, depth)),
+                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, going, asked.2.clone(), answering, depth)),
                             ),
                     )
                     .child(when(move || away.get(), move || {
@@ -631,6 +633,7 @@ struct Reading {
     height: Stored<f32>,
     offset: Stored<f32>,
     footer: Signal<Option<transcript::Footer>>,
+    going: Signal<Vec<String>>,
 }
 
 /// Whose conversation: the computer, its connection (another one, after
@@ -678,7 +681,7 @@ impl Drop for Held {
 /// the session changes), what was added since, earlier lines when asked,
 /// and the messages sent let go of once they show.
 async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held: Held) {
-    let Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, footer } = r;
+    let Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, footer, going } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
     let mut fresh = false;
@@ -722,15 +725,19 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         if due && shown && let Ok(there) = live.there(on.clone()) {
             seen = now;
             last = Instant::now();
-            // Its status line, as Pi shows it under its field (the others'
-            // aren't read).
-            let (t, a) = (there.clone(), address.clone());
-            let now = if harness == Harness::Pi { off(async move { transcript::footer_of(&t, &a).await }).await } else { Some(Ok(None)) };
-            if let Some(Ok(now)) = now
-                && footer.with_untracked(|f| *f != now)
-            {
-                held.footer = now.clone();
-                footer.set(now);
+            // Its status line, as Pi shows it under its field, and while
+            // it works, what it shows of the turn not written down yet
+            // (the others' screens aren't read).
+            let (t, a, working) = (there.clone(), address.clone(), word == "working");
+            let now = if harness == Harness::Pi { off(async move { transcript::pi_now(&t, &a, working).await }).await } else { Some(Ok((None, Vec::new()))) };
+            if let Some(Ok((now, shows))) = now {
+                if footer.with_untracked(|f| *f != now) {
+                    held.footer = now.clone();
+                    footer.set(now);
+                }
+                if going.with_untracked(|g| *g != shows) {
+                    going.set(shows);
+                }
             }
             // Another session (`/new`, a restart): read afresh.
             if held.path.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -1492,10 +1499,21 @@ fn diff(input: &str) -> View {
 /// asking something in its terminal: the question, as it shows there,
 /// with the keys to answer it.
 ///
+/// What its screen shows of the turn going on, under `Working`: its
+/// last lines, as there (a line wider than the phone in two at most).
+fn shown_going(going: Signal<Vec<String>>) -> impl IntoElement {
+    dynamic(move || {
+        going.get().into_iter().fold(view().test_id("going").pl(px(10.0)).border_l(px(2.0)).border_color(theme::BORDER).gap(px(1.0)), |v, line| {
+            v.child(text(if line.is_empty() { " ".to_owned() } else { line }).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).number_of_lines(2))
+        })
+        .into_element()
+    })
+}
+
 /// A page over it, nothing: no clock ticking, no terminal attached for
 /// a question nobody sees.
 #[allow(clippy::too_many_arguments)]
-fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Option<String>>, began: Memo<u64>, name: String, answering: Stored<Option<Rc<Viewer>>>, depth: usize) -> impl IntoElement {
+fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Option<String>>, began: Memo<u64>, going: Signal<Vec<String>>, name: String, answering: Stored<Option<Rc<Viewer>>>, depth: usize) -> impl IntoElement {
     let covered = computed(move || nav::routes().with(|r| r.0.len() > depth));
     dynamic(move || match if covered.get() { "" } else { status.get() } {
         "working" => {
@@ -1511,14 +1529,14 @@ fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Op
                 at if at > 0 && now.get() > at => t!("Working · {}", clock(now.get() - at)),
                 _ => t!("Working…").to_owned(),
             };
-            view()
+            let row = view()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
                 .child(ui::glyph("spinner", 13.0, theme::WORKING).animate_spin())
                 .child(text(working).flex_shrink(0.0).text_size(theme::FOOTNOTE).text_color(theme::MUTED))
-                .child(text(move || doing.get().unwrap_or_default()).flex_1().text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).number_of_lines(1))
-                .into_element()
+                .child(text(move || doing.get().unwrap_or_default()).flex_1().text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).number_of_lines(1));
+            view().gap(px(8.0)).child(row).child(when(move || going.with(|g| !g.is_empty()), move || shown_going(going))).into_element()
         }
         "blocked" => {
             let (asked, viewer) = crate::terminal::question(live.engine.clone(), &address);
