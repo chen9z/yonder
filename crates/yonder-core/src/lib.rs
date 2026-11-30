@@ -9,6 +9,7 @@
 
 pub mod bot;
 pub mod check_exec;
+pub mod commands;
 pub mod config;
 pub mod daemon;
 pub mod exec;

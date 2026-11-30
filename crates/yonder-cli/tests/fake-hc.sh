@@ -5,7 +5,10 @@
 #                           (`agent`) is $FAKE_HC_LEAD_AGENT, else pi
 #   ls --json --label yonder.bot=X      the terminals labelled so, kept in
 #                           $FAKE_HC_ROOT/terms/ (one file each: its address,
-#                           then its labels)
+#                           then its labels), running pi, idle
+#   read <t> --json         an empty screen
+#   interrupt <t> --json    logs ">>> interrupt <t>"; "stopped"
+#   keys <t> <key>...       logs ">>> keys <t> <key>..."
 #   label <t> <k=v>...      logs ">>> label <t> <k=v>..." and keeps the labels
 #                           in terms/; with FAKE_HC_LABEL_ERROR=<kind>, fails
 #                           with that kind, exit 3
@@ -40,7 +43,7 @@ ls)
         [ -f "$f" ] || continue
         grep -qxF "$label" "$f" || continue
         a=$(head -1 "$f")
-        list="$list${list:+,}{\"address\":\"$a\",\"state\":\"live\",\"turn\":1}"
+        list="$list${list:+,}{\"address\":\"$a\",\"agent\":\"pi\",\"status\":\"idle\",\"state\":\"live\",\"turn\":1}"
     done
     printf '{"hidden_finished":0,"terminals":[%s]}\n' "$list"
     ;;
@@ -68,6 +71,18 @@ send)
     fi
     echo '{"started":true,"status":"working","turn":2}'
     ;;
+read)
+    echo '{"text":""}'
+    ;;
+interrupt)
+    log ">>> interrupt $2"
+    echo '{"key":"esc","outcome":"stopped"}'
+    ;;
+keys)
+    shift
+    log ">>> keys $*"
+    echo '{}'
+    ;;
 exec)
     shift
     machine=
@@ -83,7 +98,7 @@ exec)
     ;;
 *)
     # On stderr, as hc puts its errors.
-    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, send and exec"}}' >&2
+    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, send, read, interrupt, keys and exec"}}' >&2
     exit 2
     ;;
 esac

@@ -1,8 +1,10 @@
 //! hc, as Yonder calls it. The daemon delivers a reminder to the first
 //! live terminal of the bot it belongs to, found by its label
 //! (`hc ls --json --label yonder.bot=<name>`, `exec::label`), with
-//! `hc send`. Every call is bounded in time and ends when the daemon
-//! stops. A send that never started, or that hc refused before typing
+//! `hc send`; for the owner's commands (`commands`) it also reads the
+//! terminal's screen (`hc read`), stops its turn (`hc interrupt`) and
+//! closes a menu (`hc keys <t> esc`). Every call is bounded in time and
+//! ends when the daemon stops, and is made as Yonder, never as a terminal. A send that never started, or that hc refused before typing
 //! anything (`REFUSED_BEFORE_TYPING`), surely did not arrive; any other
 //! failure may have.
 //!
@@ -38,15 +40,39 @@ const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
 /// come before typing, so they count as maybe arrived.
 pub const REFUSED_BEFORE_TYPING: &[&str] = &["not_found", "machine_unknown", "invalid_params", "status_mismatch"];
 
+/// A bot's terminal, running it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    pub address: String,
+    /// What runs there, as the harness reports itself (`pi`, `codex`).
+    pub agent: Option<String>,
+    /// `idle`, `working`, `done`, `blocked` or `error`, if reported.
+    pub status: Option<String>,
+}
+
+impl Running {
+    /// Working on a turn, or stopped at a question: not to be typed into
+    /// with a command.
+    pub fn busy(&self) -> bool {
+        matches!(self.status.as_deref(), Some("working" | "blocked"))
+    }
+}
+
 /// Where yonderd sends envelopes to: each bot's own terminal.
 pub trait Deliver {
     /// Whether `bot` is defined (has a `bot.toml`): what is waiting for
     /// one that is not is never delivered.
     fn known(&self, bot: &str) -> bool;
-    /// The address of `bot`'s live terminal, if it has one.
-    fn find(&mut self, bot: &str) -> Result<Option<String>, String>;
+    /// `bot`'s live terminal, if it has one.
+    fn find(&mut self, bot: &str) -> Result<Option<Running>, String>;
     /// Pastes `text` into terminal `to` and submits it.
     fn send(&mut self, to: &str, text: &str) -> Result<(), SendError>;
+    /// What terminal `to` shows.
+    fn screen(&mut self, to: &str) -> Result<String, String>;
+    /// Stops the turn in terminal `to`; what happened, in hc's word.
+    fn interrupt(&mut self, to: &str) -> Result<String, String>;
+    /// Presses Esc in terminal `to`.
+    fn escape(&mut self, to: &str) -> Result<(), String>;
 }
 
 /// Why a send did not surely go through.
@@ -77,10 +103,13 @@ impl Hc {
         }
     }
 
-    /// What hc printed on stdout and stderr, if it succeeded.
+    /// What hc printed on stdout and stderr, if it succeeded. As Yonder,
+    /// never as the terminal yonderd may have been started from: hc
+    /// would wrap what is sent from one in `<hc from=...>`, and a command
+    /// would arrive as a message.
     fn call(&self, args: &[&str], timeout: Duration) -> Result<Vec<u8>, SendError> {
         let mut command = Command::new(&self.bin);
-        command.args(args);
+        command.args(args).env_remove("HC_TERMINAL_ID").env_remove("HC_TERMINAL_SOCKET").env_remove("HC_SCOPE");
         let run = capture(command, timeout, MAX_REPLY, self.stop, true);
         outcome(args[0], &self.bin, run)
     }
@@ -119,7 +148,7 @@ impl Deliver for Hc {
         crate::bot::valid_name(bot) && self.bots.join(bot).join("bot.toml").is_file()
     }
 
-    fn find(&mut self, bot: &str) -> Result<Option<String>, String> {
+    fn find(&mut self, bot: &str) -> Result<Option<Running>, String> {
         let label = crate::exec::label(bot);
         let out = self.call(&["ls", "--json", "--label", &label], LS_TIMEOUT).map_err(|e| e.to_string())?;
         first_running(&out).map_err(|e| format!("hc ls: {e}"))
@@ -127,6 +156,20 @@ impl Deliver for Hc {
 
     fn send(&mut self, to: &str, text: &str) -> Result<(), SendError> {
         self.call(&["send", to, text], SEND_TIMEOUT).map(drop)
+    }
+
+    fn screen(&mut self, to: &str) -> Result<String, String> {
+        let out = self.call(&["read", to, "--json"], LOOK_TIMEOUT).map_err(|e| e.to_string())?;
+        json_line(&out, "text").and_then(|v| v.as_str().map(String::from)).ok_or_else(|| format!("hc read: no text in {:?}", first_line(&out)))
+    }
+
+    fn interrupt(&mut self, to: &str) -> Result<String, String> {
+        let out = self.call(&["interrupt", to, "--json"], LOOK_TIMEOUT).map_err(|e| e.to_string())?;
+        Ok(json_line(&out, "outcome").and_then(|v| v.as_str().map(String::from)).unwrap_or_else(|| "interrupted".into()))
+    }
+
+    fn escape(&mut self, to: &str) -> Result<(), String> {
+        self.call(&["keys", to, "esc"], LOOK_TIMEOUT).map(drop).map_err(|e| e.to_string())
     }
 }
 
@@ -242,18 +285,23 @@ impl HcBots {
     }
 }
 
-/// The address of the first terminal in `hc ls --json` output that is
-/// live and not back at its shell: `{"terminals": [{"address": "t2",
-/// "state": "live", "agent": "pi", ...}]}`, on a line of its own among
+/// The first terminal in `hc ls --json` output that is live and not back
+/// at its shell: `{"terminals": [{"address": "t2", "state": "live",
+/// "agent": "pi", "status": "idle", ...}]}`, on a line of its own among
 /// whatever went to stderr. Back at its shell (the harness exited in a
 /// terminal it was typed into), an envelope would be typed as a command.
-fn first_running(out: &[u8]) -> Result<Option<String>, String> {
-    let text = String::from_utf8_lossy(out);
-    let json = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v.get("terminals").is_some());
-    let list = json.ok_or_else(|| format!("no terminal list in {:?}", first_line(out)))?;
-    let terminals = list["terminals"].as_array().ok_or("no terminals list")?;
+fn first_running(out: &[u8]) -> Result<Option<Running>, String> {
+    let list = json_line(out, "terminals").ok_or_else(|| format!("no terminal list in {:?}", first_line(out)))?;
+    let terminals = list.as_array().ok_or("no terminals list")?;
     let running = terminals.iter().find(|t| t["state"].as_str().is_none_or(|s| s == "live") && !t["agent"].as_str().is_some_and(is_shell));
-    Ok(running.and_then(|t| t["address"].as_str()).map(String::from))
+    let text = |t: &serde_json::Value, k: &str| t[k].as_str().map(String::from);
+    Ok(running.and_then(|t| Some(Running { address: text(t, "address")?, agent: text(t, "agent"), status: text(t, "status") })))
+}
+
+/// Field `key` of the first JSON line of `out` that has it.
+fn json_line(out: &[u8], key: &str) -> Option<serde_json::Value> {
+    let text = String::from_utf8_lossy(out);
+    text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find_map(|mut v| v.get_mut(key).map(serde_json::Value::take))
 }
 
 /// Shells, as Herdr's `programs.json` lists them.
@@ -293,15 +341,25 @@ mod tests {
 
     static NEVER: AtomicBool = AtomicBool::new(false);
 
+    fn address(out: &[u8]) -> Result<Option<String>, String> {
+        first_running(out).map(|r| r.map(|r| r.address))
+    }
+
     #[test]
     fn finds_the_first_live_terminal() {
         let ls = br#"{"hidden_finished":0,"terminals":[{"address":"t1","state":"finished"},{"address":"t2","state":"live"},{"address":"t3","state":"live"}]}"#;
-        assert_eq!(first_running(ls), Ok(Some("t2".into())));
-        assert_eq!(first_running(br#"{"terminals":[]}"#), Ok(None));
+        assert_eq!(address(ls), Ok(Some("t2".into())));
+        assert_eq!(address(br#"{"terminals":[]}"#), Ok(None));
         assert!(first_running(b"[]").is_err());
         assert!(first_running(b"oops").is_err());
         let with_noise = b"warning: something\n{\"terminals\":[{\"address\":\"t4\",\"state\":\"live\"}]}\n";
-        assert_eq!(first_running(with_noise), Ok(Some("t4".into())));
+        assert_eq!(address(with_noise), Ok(Some("t4".into())));
+        // What runs there and how it is, as the real hc lists them.
+        let pi = br#"{"terminals":[{"address":"t84","agent":"pi","state":"live","status":"done","turn":2}]}"#;
+        let found = first_running(pi).unwrap().unwrap();
+        assert_eq!(found, Running { address: "t84".into(), agent: Some("pi".into()), status: Some("done".into()) });
+        assert!(!found.busy());
+        assert!(Running { status: Some("working".into()), ..found.clone() }.busy() && Running { status: Some("blocked".into()), ..found }.busy());
     }
 
     /// As the real hc lists them (2026-11-30): a bot's terminal whose pi
@@ -310,9 +368,9 @@ mod tests {
     #[test]
     fn a_terminal_back_at_its_shell_is_not_its_bot_running() {
         let ls = br#"{"terminals":[{"address":"t6","agent":"zsh","state":"live"},{"address":"t7","agent":"-bash","state":"live"},{"address":"t8","agent":"pi","state":"live"}]}"#;
-        assert_eq!(first_running(ls), Ok(Some("t8".into())));
-        assert_eq!(first_running(br#"{"terminals":[{"address":"t6","agent":"/bin/zsh","state":"live"}]}"#), Ok(None));
-        assert_eq!(first_running(br#"{"terminals":[{"address":"t9","agent":"run_round.sh","state":"live"}]}"#), Ok(Some("t9".into())));
+        assert_eq!(address(ls), Ok(Some("t8".into())));
+        assert_eq!(address(br#"{"terminals":[{"address":"t6","agent":"/bin/zsh","state":"live"}]}"#), Ok(None));
+        assert_eq!(address(br#"{"terminals":[{"address":"t9","agent":"run_round.sh","state":"live"}]}"#), Ok(Some("t9".into())));
     }
 
     #[test]
@@ -357,7 +415,7 @@ mod tests {
         std::fs::create_dir_all(bots.join("nova")).unwrap();
         std::fs::write(bots.join("nova/bot.toml"), "name = \"nova\"\n").unwrap();
         assert!(hc.known("nova"));
-        assert_eq!(hc.find("nova"), Ok(Some("t9".into())));
+        assert_eq!(hc.find("nova").map(|r| r.map(|r| r.address)), Ok(Some("t9".into())));
         assert!(std::fs::read_to_string(dir.join("args")).unwrap().contains("--label yonder.bot=nova"));
         hc.send("t9", "[yonder kind=remind]\nwater").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("sent")).unwrap(), "t9|[yonder kind=remind]\nwater");

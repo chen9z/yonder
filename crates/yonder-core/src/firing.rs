@@ -66,6 +66,9 @@ pub enum Step {
     Nothing,
 }
 
+/// How a command from the owner starts its envelope (`links::envelope_of`).
+pub const COMMAND: &str = "[yonder kind=command ";
+
 /// An envelope on its way to a bot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery {
@@ -73,6 +76,17 @@ pub struct Delivery {
     /// Its reminder's id, or the message's (`wechat/<id>`).
     pub what: String,
     pub body: String,
+}
+
+impl Delivery {
+    /// The owner's command it is, if it is one: never typed as it is, but
+    /// done by the daemon (`commands`), and answered.
+    pub fn command(&self) -> Option<crate::commands::Command> {
+        if !self.body.starts_with(COMMAND) {
+            return None;
+        }
+        crate::commands::parse(&envelope::open(&self.body)?.body)
+    }
 }
 
 /// How a send of claimed deliveries went.
@@ -219,7 +233,8 @@ impl Store {
     /// The oldest deliveries pending for `bot` that fit in one message of
     /// `budget` bytes (at least one), marked as being sent; the rest wait for the
     /// next. One too big for any message is lost instead, so it holds up
-    /// nothing; those come back second.
+    /// nothing; those come back second. A command goes alone: the first
+    /// if it is one, else up to the first.
     pub fn claim_pending(&mut self, bot: &str, budget: usize) -> Result<(Vec<Delivery>, Vec<Delivery>)> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (mut claimed, mut too_big, mut size) = (Vec::new(), Vec::new(), 0);
@@ -231,7 +246,12 @@ impl Store {
             while let Some(r) = rows.next()? {
                 let d = Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? };
                 let more = if claimed.is_empty() { d.body.len() } else { SEPARATOR.len() + d.body.len() };
-                if d.body.len() > budget {
+                if d.body.starts_with(COMMAND) {
+                    if claimed.is_empty() {
+                        claimed.push(d);
+                    }
+                    break;
+                } else if d.body.len() > budget {
                     too_big.push(d);
                 } else if size + more > budget {
                     break;
@@ -250,6 +270,26 @@ impl Store {
         }
         tx.commit()?;
         Ok((claimed, too_big))
+    }
+
+    /// The commands pending for `bot`, oldest first, marked as being sent:
+    /// for a bot not running, whose messages wait but whose commands are
+    /// answered at once.
+    pub fn claim_commands(&mut self, bot: &str) -> Result<Vec<Delivery>> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let claimed = {
+            let mut stmt = tx.prepare(
+                "SELECT id, coalesce(reminder_id, message_id), body FROM deliveries
+                 WHERE state = 'pending' AND bot = ?1 AND substr(body, 1, ?2) = ?3 ORDER BY id",
+            )?;
+            let rows = stmt.query_map(params![bot, COMMAND.len() as i64, COMMAND], |r| Ok(Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for d in &claimed {
+            tx.execute("UPDATE deliveries SET state = 'sending', attempts = attempts + 1 WHERE id = ?1", [d.id])?;
+        }
+        tx.commit()?;
+        Ok(claimed)
     }
 
     /// Claimed deliveries as the send went.

@@ -60,9 +60,12 @@ fn row(r: &Row) -> rusqlite::Result<Link> {
     })
 }
 
-/// What a message from the owner is in the bot's terminal.
+/// What a message from the owner is in the bot's terminal; a command
+/// (`/new`, `commands::parse`) is `kind=command`, done by the daemon
+/// instead (`firing::COMMAND`).
 pub fn envelope_of(m: &Inbound, at: &str) -> String {
-    let header = envelope::header(&[("kind", "message"), ("via", "wechat"), ("from", "owner"), ("id", &m.id), ("at", at)]);
+    let kind = if crate::commands::parse(&m.text).is_some() { "command" } else { "message" };
+    let header = envelope::header(&[("kind", kind), ("via", "wechat"), ("from", "owner"), ("id", &m.id), ("at", at)]);
     format!("{header}\n{}", envelope::escape(&m.text))
 }
 

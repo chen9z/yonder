@@ -64,6 +64,9 @@ they write you there comes into your terminal:
   Text from stdin works too (`yonder wechat send < reply.txt`); long text
   goes in parts. Answer each message once; when `send` fails with
   `uncertain`, it may have arrived: do not send it again.
+- What they type as a command (`/new`, `/stop`, `/status`; `/help` lists
+  them) is done by Yonder and answered there: it never reaches you as a
+  message. `/new` starts you afresh, with your SOUL.md and MEMORY.md.
 - Write to them first only when it matters (a reminder they asked to get
   on WeChat, a long job done or stuck). Whether WeChat takes a message
   they did not just ask for is not known yet: if it is refused, it waits

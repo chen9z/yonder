@@ -1101,3 +1101,51 @@ fn the_daemon_delivers_what_wechat_brings_at_once() {
     assert!(log.contains(&format!("listening to {name}'s WeChat")) && log.contains(&format!("heard 1 from {name}'s owner on WeChat")), "{log}");
     forget();
 }
+
+/// What the owner types on WeChat as a command is done for them, not
+/// delivered as a message: Yonder's own (`/status`), or typed into the
+/// bot's harness as it is (`/new`), and answered there; one not known is
+/// refused.
+#[test]
+fn wechat_commands_are_done_and_answered() {
+    let l = Ledger::new("wechat_commands_are_done_and_answered");
+    let name = format!("wz-{}", std::process::id() % 100000);
+    let account = format!("{name}/@wechat");
+    let forget = || {
+        let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", "dev.yonder.bots.test", "-a", &account]).output();
+    };
+    forget();
+    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
+    let ilink = FakeIlink::start();
+    let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str())];
+    ilink.answer("ilink/bot/get_bot_qrcode", &[r#"{"ret":0,"qrcode":"q3","qrcode_img_content":"{URL}q?qrcode=q3"}"#]);
+    ilink.answer("ilink/bot/get_qrcode_status", &[r#"{"status":"confirmed","bot_token":"tok-synthetic-3","ilink_bot_id":"b3@im.bot","ilink_user_id":"o3@im.wechat"}"#]);
+    let out = l.cmd(&["wechat", "link", &name]).envs(env).stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let label = l.program(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"), &["label", "t7", &format!("yonder.bot={name}")]).output().unwrap();
+    assert!(label.status.success());
+    let msg = |id: u32, text: &str| format!(r#"{{"message_id":{id},"from_user_id":"o3@im.wechat","context_token":"c-{id}","item_list":[{{"type":1,"text_item":{{"text":"{text}"}}}}]}}"#);
+    let polled = format!(r#"{{"ret":0,"get_updates_buf":"k1","msgs":[{},{},{},{}]}}"#, msg(1, "/status"), msg(2, "/new"), msg(3, "/bogus"), msg(4, "/tmp/x 看看"));
+    ilink.answer("ilink/bot/getupdates", &[&polled, r#"{"ret":0,"msgs":[]}"#]);
+    let out = l.daemon(&["--once"]).envs(env).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let sent = l.sent();
+    // /new typed as it is; a path is a message.
+    assert!(sent.contains(">>> send to t7\n/new\n"), "{sent}");
+    assert!(!sent.contains("/status") && !sent.contains("/bogus") && !sent.contains("kind=command"), "{sent}");
+    assert!(sent.contains("[yonder kind=message via=wechat from=owner id=4 ") && sent.contains("/tmp/x 看看"), "{sent}");
+    let said: Vec<String> = ilink
+        .asked("ilink/bot/sendmessage")
+        .iter()
+        .map(|(_, body)| serde_json::from_str::<serde_json::Value>(body).unwrap()["msg"]["item_list"][0]["text_item"]["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    assert!(said[0].starts_with(&format!("{name}: idle in t7 (pi)")), "{said:?}");
+    assert_eq!(said[1], "/new: new session started");
+    assert_eq!(said[2], "/bogus is not a command here; /help lists them");
+    let log = std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap();
+    assert!(log.contains(&format!("did /new for {name}'s owner, and answered")), "{log}");
+    assert!(!log.contains("tok-synthetic"));
+    assert_eq!(l.status()["pending"], 0);
+    forget();
+}

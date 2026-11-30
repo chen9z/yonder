@@ -4,6 +4,9 @@
 //! round. What waits for a bot not running waits on (no bot is started
 //! for it); what waits for one no longer defined is lost. Once `stop` is set nothing new
 //! starts, and no step waits long, so yonderd ends within two seconds.
+//! A command from a bot's owner (`/new`, `firing::COMMAND`) is done in
+//! its place in the queue, alone (`commands`), and answered on WeChat:
+//! at once when its bot is not running, while its messages wait.
 //! Also the lock that keeps yonderd to one instance.
 
 use std::collections::{HashMap, HashSet};
@@ -13,11 +16,12 @@ use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::check_exec::{self, CheckError, CheckOutput};
-use crate::firing::{BATCH_BYTES, CheckJob, Fired, Outcome, SEPARATOR, Step, Trigger};
-use crate::hc::{Deliver, SendError};
+use crate::commands::{self, Command, Harness, Plan};
+use crate::firing::{BATCH_BYTES, COMMAND, CheckJob, Delivery, Fired, Outcome, SEPARATOR, Step, Trigger};
+use crate::hc::{Deliver, Running, SendError};
 use crate::store::{Store, StoreError};
 use crate::when::format_utc;
 
@@ -29,6 +33,19 @@ pub const LEDGER_WAIT: Duration = Duration::from_secs(1);
 const STOP_POLL: Duration = Duration::from_millis(50);
 /// After a stop, how long to wait for checks to end (they end at once).
 const STOP_GRACE: Duration = Duration::from_millis(1000);
+/// Commands done for a bot in a round, at most.
+const COMMANDS_A_ROUND: usize = 10;
+/// After typing a command: how often its screen is read, how long what it
+/// shows must stay the same (or nothing show) to be its answer, and the
+/// longest it is waited for (one still going is told so).
+const LOOK_EVERY: Duration = Duration::from_millis(300);
+const SETTLED: Duration = Duration::from_millis(1200);
+const NOTHING_SAID: Duration = Duration::from_millis(2500);
+const ANSWER_WAIT: Duration = Duration::from_secs(8);
+
+/// How the daemon says something to a bot's owner (`listen::answer`, on
+/// WeChat).
+pub type Answer = fn(&mut Store, &str, &str) -> Result<(), String>;
 
 /// Somewhere to tell the owner on this computer.
 pub trait Notifier {
@@ -73,6 +90,7 @@ pub struct Daemon<D: Deliver, N: Notifier> {
     trouble: HashMap<String, String>,
     /// The most bytes in one message.
     batch_bytes: usize,
+    answer: Answer,
 }
 
 impl<D: Deliver, N: Notifier> Daemon<D, N> {
@@ -84,7 +102,8 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         }
         let (done_tx, done_rx) = channel();
         let batch_bytes = BATCH_BYTES;
-        Ok(Daemon { store, to, notifier, log, stop, running: HashSet::new(), done_tx, done_rx, trouble: HashMap::new(), batch_bytes })
+        let answer = crate::listen::answer;
+        Ok(Daemon { store, to, notifier, log, stop, running: HashSet::new(), done_tx, done_rx, trouble: HashMap::new(), batch_bytes, answer })
     }
 
     fn stopping(&self) -> bool {
@@ -225,10 +244,14 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             self.trouble.remove(bot);
             return Ok(());
         }
-        let to = match self.to.find(bot) {
-            Ok(Some(to)) => to,
+        let mut on = match self.to.find(bot) {
+            Ok(Some(on)) => on,
             Ok(None) => {
-                self.trouble(bot, format!("{bot} has no live terminal ({}); {waiting} waiting", crate::exec::label(bot)));
+                let answered = self.answer_not_running(bot, now)?;
+                let waiting = waiting - answered;
+                if waiting > 0 {
+                    self.trouble(bot, format!("{bot} has no live terminal ({}); {waiting} waiting", crate::exec::label(bot)));
+                }
                 return Ok(());
             }
             Err(e) => {
@@ -236,34 +259,155 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 return Ok(());
             }
         };
-        if self.stopping() {
-            return Ok(());
+        for _ in 0..COMMANDS_A_ROUND {
+            if self.stopping() {
+                return Ok(());
+            }
+            let (claimed, too_big) = self.store.claim_pending(bot, self.batch_bytes)?;
+            for d in &too_big {
+                (self.log)(&format!("lost {}: {} bytes, more than a message holds; not sending it", d.what, d.body.len()));
+            }
+            let Some(first) = claimed.first() else { return Ok(()) };
+            if !first.body.starts_with(COMMAND) {
+                return self.send_to(bot, &on.address, &claimed, now);
+            }
+            let first = first.clone();
+            self.command(bot, &on, &first, now)?;
+            // As it is after the command.
+            on = match self.to.find(bot) {
+                Ok(Some(on)) => on,
+                _ => return Ok(()),
+            };
         }
-        let (claimed, too_big) = self.store.claim_pending(bot, self.batch_bytes)?;
-        for d in &too_big {
-            (self.log)(&format!("lost {}: {} bytes, more than a message holds; not sending it", d.what, d.body.len()));
-        }
-        if claimed.is_empty() {
-            return Ok(());
-        }
+        Ok(())
+    }
+
+    /// Sends `claimed`, envelopes, to `to` in one message.
+    fn send_to(&mut self, bot: &str, to: &str, claimed: &[Delivery], now: i64) -> Result<(), StoreError> {
+        let to = to.to_owned();
         let text = claimed.iter().map(|d| d.body.as_str()).collect::<Vec<_>>().join(SEPARATOR);
         let ids = claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>().join(", ");
         match self.to.send(&to, &text) {
             Ok(()) => {
-                self.store.settle(&claimed, Outcome::Sent(&to), now)?;
+                self.store.settle(claimed, Outcome::Sent(&to), now)?;
                 self.trouble.remove(bot);
                 (self.log)(&format!("sent {ids} to {bot} at {to}"));
             }
             Err(SendError::NotSent(e)) => {
-                self.store.settle(&claimed, Outcome::Retry(&e), now)?;
+                self.store.settle(claimed, Outcome::Retry(&e), now)?;
                 self.trouble(bot, format!("{e}; {} waiting", claimed.len()));
             }
             Err(SendError::Unknown(e)) => {
-                self.store.settle(&claimed, Outcome::Lost(&e), now)?;
+                self.store.settle(claimed, Outcome::Lost(&e), now)?;
                 (self.log)(&format!("lost {ids}: {e}; they may have arrived, so they are not sent again"));
             }
         }
         Ok(())
+    }
+
+    /// Answers the commands waiting for `bot`, which is not running: its
+    /// messages wait on. How many were answered.
+    fn answer_not_running(&mut self, bot: &str, now: i64) -> Result<usize, StoreError> {
+        let claimed = self.store.claim_commands(bot)?;
+        for d in &claimed {
+            let reply = match d.command() {
+                Some(c) if commands::plan(&c, Harness::Other) == Plan::Help => format!("{}\n({bot} is not running)", commands::help(bot, Harness::Other)),
+                Some(c) => format!("{c}: {bot} is not running; start it from Herdr or the app (messages to it wait for it)"),
+                None => String::new(),
+            };
+            self.done(bot, d, &reply, Outcome::Sent("owner"), now)?;
+        }
+        Ok(claimed.len())
+    }
+
+    /// Does the owner's command `d` for `bot`, running at `on`, and answers.
+    /// A command typed is `sent` to `on`; one only answered, to the owner;
+    /// one that may have been typed when hc failed, `lost`.
+    fn command(&mut self, bot: &str, on: &Running, d: &Delivery, now: i64) -> Result<(), StoreError> {
+        let Some(c) = d.command() else {
+            return self.done(bot, d, "", Outcome::Lost("not a command (any longer)"), now);
+        };
+        let (h, at) = (Harness::of(on.agent.as_deref()), on.address.as_str());
+        let mut typed = Outcome::Sent("owner");
+        let lost;
+        let reply = match commands::plan(&c, h) {
+            Plan::Help => commands::help(bot, h),
+            Plan::Refuse(why) => why,
+            Plan::Status => {
+                let screen = self.to.screen(at).unwrap_or_default();
+                let waiting = self.store.pending_bots()?.into_iter().find(|(b, _)| b == bot).map_or(0, |(_, n)| n);
+                commands::status(bot, at, on.agent.as_deref(), on.status.as_deref(), &screen, waiting)
+            }
+            Plan::Stop if on.busy() => match self.to.interrupt(at) {
+                Ok(outcome) => format!("{c}: {outcome}"),
+                Err(e) => format!("{c}: not stopped: {e}"),
+            },
+            Plan::Stop => format!("{c}: {bot} is not working"),
+            Plan::Type { .. } if on.busy() => format!("{c}: {bot} is working; /stop it first, or wait until it is done"),
+            Plan::Type { text, done } => {
+                let before = self.to.screen(at).unwrap_or_default();
+                match self.to.send(at, &text) {
+                    Ok(()) => {
+                        typed = Outcome::Sent(at);
+                        self.watch(at, &before, &text, &c, done)
+                    }
+                    Err(SendError::NotSent(e)) => format!("{c}: not typed: {e}"),
+                    Err(SendError::Unknown(e)) => {
+                        lost = e;
+                        typed = Outcome::Lost(&lost);
+                        format!("{c}: it may or may not have been typed; /status says how {bot} is")
+                    }
+                }
+            }
+        };
+        self.done(bot, d, &reply, typed, now)
+    }
+
+    /// Settles command `d` as `outcome`, then says `reply` to its owner.
+    fn done(&mut self, bot: &str, d: &Delivery, reply: &str, outcome: Outcome, now: i64) -> Result<(), StoreError> {
+        self.store.settle(std::slice::from_ref(d), outcome, now)?;
+        let name = d.command().map_or_else(|| d.what.clone(), |c| format!("/{}", c.name));
+        if let Outcome::Lost(why) = outcome {
+            (self.log)(&format!("lost {name} for {bot}: {why}"));
+        }
+        if reply.is_empty() {
+            return Ok(());
+        }
+        match (self.answer)(&mut self.store, bot, reply) {
+            Ok(()) => (self.log)(&format!("did {name} for {bot}'s owner, and answered")),
+            Err(e) => (self.log)(&format!("did {name} for {bot}'s owner; the answer did not go: {e}")),
+        }
+        Ok(())
+    }
+
+    /// What typing `typed` (command `c`) at `at` showed, as its answer:
+    /// once it stays the same a while, or at `ANSWER_WAIT`. A menu it opened
+    /// is closed again.
+    fn watch(&mut self, at: &str, before: &str, typed: &str, c: &Command, done: Option<&str>) -> String {
+        let (start, mut since, mut said) = (Instant::now(), Instant::now(), Vec::new());
+        loop {
+            let next = Instant::now() + LOOK_EVERY;
+            while !self.stopping() && Instant::now() < next {
+                std::thread::sleep(STOP_POLL);
+            }
+            if self.stopping() {
+                return commands::answer(c, &said, done, true);
+            }
+            let screen = self.to.screen(at).unwrap_or_default();
+            if commands::menu(&screen) {
+                let _ = self.to.escape(at);
+                return format!("{c}: it wants a choice from a menu, which WeChat cannot use, so it was closed; is the name right?");
+            }
+            let now = commands::said(before, &screen, typed);
+            if now != said {
+                (said, since) = (now, Instant::now());
+            } else if since.elapsed() >= if said.is_empty() { NOTHING_SAID } else { SETTLED } {
+                return commands::answer(c, &said, done, false);
+            }
+            if start.elapsed() >= ANSWER_WAIT {
+                return commands::answer(c, &said, done, true);
+            }
+        }
     }
 
     fn trouble(&mut self, bot: &str, why: String) {
@@ -368,6 +512,12 @@ mod tests {
         /// What reached the terminal.
         sent: Rc<RefCell<Vec<(String, String)>>>,
         how: Rc<RefCell<Send>>,
+        /// What runs in each bot's terminal (else pi) and its status.
+        agent: Rc<RefCell<HashMap<String, (String, String)>>>,
+        /// What the terminal shows, read after read; the last over again.
+        screens: Rc<RefCell<std::collections::VecDeque<String>>>,
+        /// Keys pressed and interrupts, in order.
+        keys: Rc<RefCell<Vec<String>>>,
     }
 
     impl FakeLead {
@@ -381,8 +531,22 @@ mod tests {
         fn known(&self, bot: &str) -> bool {
             !self.gone.borrow().iter().any(|b| b == bot)
         }
-        fn find(&mut self, bot: &str) -> Result<Option<String>, String> {
-            Ok(self.to.borrow().get(bot).cloned())
+        fn find(&mut self, bot: &str) -> Result<Option<Running>, String> {
+            let (agent, status) = self.agent.borrow().get(bot).cloned().unwrap_or(("pi".into(), "idle".into()));
+            Ok(self.to.borrow().get(bot).map(|a| Running { address: a.clone(), agent: Some(agent), status: Some(status) }))
+        }
+        fn screen(&mut self, _: &str) -> Result<String, String> {
+            let mut screens = self.screens.borrow_mut();
+            let screen = if screens.len() > 1 { screens.pop_front() } else { screens.front().cloned() };
+            Ok(screen.unwrap_or_default())
+        }
+        fn interrupt(&mut self, to: &str) -> Result<String, String> {
+            self.keys.borrow_mut().push(format!("interrupt {to}"));
+            Ok("stopped".into())
+        }
+        fn escape(&mut self, to: &str) -> Result<(), String> {
+            self.keys.borrow_mut().push(format!("esc {to}"));
+            Ok(())
         }
         fn send(&mut self, to: &str, text: &str) -> Result<(), SendError> {
             let how = *self.how.borrow();
@@ -554,6 +718,77 @@ mod tests {
         lead.to.borrow_mut().insert("ops".into(), "homelab/t4".into());
         d.tick(T0 + 150, true).unwrap();
         assert_eq!(lead.sent.borrow().last().unwrap().0, "homelab/t4");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    thread_local! {
+        static ANSWERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn answered(_: &mut Store, bot: &str, text: &str) -> Result<(), String> {
+        ANSWERS.with(|a| a.borrow_mut().push(format!("{bot}: {text}")));
+        Ok(())
+    }
+
+    fn answers() -> Vec<String> {
+        ANSWERS.with(|a| std::mem::take(&mut *a.borrow_mut()))
+    }
+
+    /// The owner's commands go in their place among its messages, each
+    /// alone, done rather than typed as they are, and answered: at once
+    /// when the bot is not running (its messages wait), refused while it
+    /// works; a menu one opens is closed.
+    #[test]
+    fn commands_are_done_in_their_place_and_answered() {
+        use crate::wechat::Inbound;
+        let (mut d, lead, _, dir) = daemon("commands_are_done_in_their_place_and_answered");
+        d.answer = answered;
+        let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let mut n = 0;
+        let mut say = |d: &mut Daemon<FakeLead, FakeNotifier>, texts: &[&str]| {
+            let got: Vec<Inbound> = texts.iter().map(|t| {
+                n += 1;
+                Inbound { id: n.to_string(), from: "o1".into(), text: (*t).into(), context: None, at_ms: None }
+            }).collect();
+            d.store.heard(&link, "", &got, T0).unwrap();
+        };
+        // Not running: commands answered, the message waits.
+        say(&mut d, &["hi", "/new", "/help"]);
+        d.tick(T0, true).unwrap();
+        let got = answers();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].starts_with("nova: /new: nova is not running") && got[1].contains("/status") && got[1].ends_with("(nova is not running)"), "{got:?}");
+        assert_eq!(d.store.pending().unwrap(), 1);
+        // Running: the message first, alone; then the commands, in order.
+        lead.at("t9");
+        say(&mut d, &["/thinking low", "/model", "/stop", "/resume", "and this"]);
+        *lead.screens.borrow_mut() = ["x\n────\n\n────\n", "x\n Thinking level: low\n────\n\n────\n"].map(String::from).into();
+        d.tick(T0 + 15, true).unwrap();
+        assert_eq!(lead.sent.borrow().len(), 1);
+        assert!(lead.sent.borrow()[0].1.starts_with("[yonder kind=message via=wechat from=owner id=1 "));
+        assert!(answers().is_empty());
+        d.tick(T0 + 30, true).unwrap();
+        let sent: Vec<String> = lead.sent.borrow().iter().map(|(_, t)| t.clone()).collect();
+        assert_eq!(sent[1], "/thinking low");
+        assert!(sent[2].starts_with("[yonder kind=message") && sent[2].ends_with("\nand this"), "{sent:?}");
+        let got = answers();
+        assert_eq!(got[0], "nova: /thinking low:\nThinking level: low");
+        assert!(got[1].starts_with("nova: /model opens a menu") && got[2] == "nova: /stop: nova is not working" && got[3].starts_with("nova: /resume is not a command here"), "{got:?}");
+        // Working: only Yonder's own are done.
+        lead.agent.borrow_mut().insert("nova".into(), ("pi".into(), "working".into()));
+        say(&mut d, &["/new", "/stop"]);
+        d.tick(T0 + 45, true).unwrap();
+        let got = answers();
+        assert_eq!(got, ["nova: /new: nova is working; /stop it first, or wait until it is done", "nova: /stop: stopped"]);
+        assert_eq!(*lead.keys.borrow(), ["interrupt t9"]);
+        // A name pi does not know: its menu, closed.
+        lead.agent.borrow_mut().insert("nova".into(), ("pi".into(), "done".into()));
+        *lead.screens.borrow_mut() = ["x\n────\n\n────\n", "> nope\n  No matching models\n  Enter to select · Escape/Ctrl+C to cancel\n────\n"].map(String::from).into();
+        say(&mut d, &["/model nope"]);
+        d.tick(T0 + 60, true).unwrap();
+        assert!(answers()[0].starts_with("nova: /model nope: it wants a choice from a menu"));
+        assert_eq!(lead.keys.borrow().last().map(String::as_str), Some("esc t9"));
+        assert_eq!((d.store.pending().unwrap(), d.store.lost().unwrap()), (0, 0));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

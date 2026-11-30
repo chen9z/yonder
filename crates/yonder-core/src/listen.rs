@@ -71,6 +71,25 @@ pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str) -> R
     Ok(Polled::Heard(heard))
 }
 
+/// Says `text` to `bot`'s owner on WeChat, in parts if long, with the
+/// context of their latest message: how the daemon answers a command. A
+/// token no longer taken revokes the link.
+pub fn answer(store: &mut Store, bot: &str, text: &str) -> Result<(), String> {
+    let link = store.link_of(bot).map_err(|e| e.to_string())?.filter(|l| l.state == "linked").ok_or_else(|| format!("{bot} is not linked to WeChat"))?;
+    let token = Keychain::from_env().get(&wechat_account(bot)).map_err(|e| e.to_string())?.ok_or_else(|| format!("{bot}'s WeChat token is not in the keychain"))?;
+    let ilink = Ilink::from_env().map_err(|e| e.to_string())?;
+    for part in wechat::parts(text) {
+        match ilink.send(&link.base_url, &token, &link.owner, &part, link.context.as_deref()) {
+            Err(wechat::Error::Revoked) => {
+                let _ = store.revoke(bot, &link.linked_at, "WeChat no longer takes its token: link it again", when::now());
+                return Err(wechat::Error::Revoked.to_string());
+            }
+            sent => sent.map_err(|e| e.to_string())?,
+        }
+    }
+    Ok(())
+}
+
 /// A line for the log about what a poll heard, if anything.
 pub fn told(bot: &str, heard: &Heard) -> Option<String> {
     match (heard.taken, heard.others) {
