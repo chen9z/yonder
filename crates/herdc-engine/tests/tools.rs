@@ -140,6 +140,10 @@ async fn a_pi_session_is_found_by_its_label_or_folder_and_read_as_it_grows() {
     assert!(t.cut());
     assert_eq!(t.read, transcript::TAIL + 6);
     assert_eq!(t.lines().len(), transcript::TAIL);
+    // Nothing added: nothing, not an error (hc refuses an offset past the
+    // end of a file).
+    let none = transcript::read(&there, &path, t.read).await.unwrap();
+    assert_eq!((none.text.as_str(), none.first, none.lines), ("", t.read + 1, t.read));
     let mut more = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
     use std::io::Write;
     write!(more, "{}\n{{\"type\":\"mess", user("x", &format!("m{}", transcript::TAIL + 5), "later")).unwrap();
@@ -148,6 +152,9 @@ async fn a_pi_session_is_found_by_its_label_or_folder_and_read_as_it_grows() {
     t.take(&got);
     assert_eq!(t.read, transcript::TAIL + 7);
     assert_eq!(t.lines().last().map(|l| &l.said), Some(&Said::You { text: "later".into(), images: 0 }));
+    // Made again shorter than was read: its length says so.
+    let shorter = transcript::read(&there, &path, 1000).await.unwrap();
+    assert_eq!((shorter.text.as_str(), shorter.lines), ("", transcript::TAIL + 8));
     // What came before, asked for: all of it now.
     t.take(&transcript::earlier(&there, &path, t.start).await.unwrap());
     assert!(!t.cut());

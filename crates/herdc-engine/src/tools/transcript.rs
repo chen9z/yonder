@@ -773,8 +773,23 @@ pub async fn read(there: &There, path: &str, from: usize) -> Result<Read, String
         let size = call(json!({ "path": path, "on": on, "offset": 1, "limit": 0 })).await?;
         start = (size["lines"].as_u64().unwrap_or(0) as usize).saturating_sub(TAIL) + 1;
     }
-    let got = call(json!({ "path": path, "on": on, "offset": start })).await?;
+    // After what was read: from its last line, given again and dropped
+    // (hc refuses an offset past the end, as when nothing was added).
+    let again = usize::from(from > 0);
+    let got = match call(json!({ "path": path, "on": on, "offset": start - again })).await {
+        Ok(got) => got,
+        // Not that long now (made again): its length says so.
+        Err(e) if from > 0 => {
+            let size = call(json!({ "path": path, "on": on, "offset": 1, "limit": 0 })).await?;
+            let lines = size["lines"].as_u64().unwrap_or(0) as usize;
+            return if lines < from { Ok(Read { text: String::new(), first: start, lines }) } else { Err(e) };
+        }
+        Err(e) => return Err(e),
+    };
     let mut text = got["text"].as_str().unwrap_or_default().to_owned();
+    if again == 1 {
+        text = text.split_once('\n').map(|(_, rest)| rest.to_owned()).unwrap_or_default();
+    }
     if !text.is_empty() && !text.ends_with('\n') {
         text.truncate(text.rfind('\n').map_or(0, |i| i + 1));
     }
