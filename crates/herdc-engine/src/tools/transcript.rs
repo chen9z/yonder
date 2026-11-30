@@ -404,14 +404,15 @@ pub const GOING: usize = 8;
 /// The turn going on as Pi's screen shows it, before its session file
 /// does (Pi writes a message there once it is whole): the last lines
 /// above its field, at most `most` (the words it is writing, its
-/// thinking, a command's output), without its `Working` line. None when
-/// the field isn't found: two rules (`────`), the status line under them.
+/// thinking, a command's output). None when the field isn't found: its
+/// bottom the last rule (`────`), its top the line starting with one
+/// above it (working, `── ⠼ Working ──`, the rule with its word in it).
 pub fn going(screen: &str, most: usize) -> Vec<String> {
     let lines: Vec<&str> = screen.lines().collect();
     let rule = |l: &str| l.starts_with('─') && l.trim_end().chars().all(|c| c == '─');
-    let mut rules = (0..lines.len()).rev().filter(|&i| rule(lines[i]));
-    let (Some(_), Some(top)) = (rules.next(), rules.next()) else { return Vec::new() };
-    // Above the field: blank lines, and its `── ⠙ Working ──` line.
+    let Some(bottom) = (0..lines.len()).rev().find(|&i| rule(lines[i])) else { return Vec::new() };
+    let Some(top) = (0..bottom).rev().find(|&i| lines[i].starts_with('─')) else { return Vec::new() };
+    // Above the field: blank lines (and other rules).
     let mut end = top;
     while end > 0 && (lines[end - 1].trim().is_empty() || lines[end - 1].starts_with('─')) {
         end -= 1;
@@ -1232,7 +1233,8 @@ mod tests {
 
     #[test]
     fn pi_s_turn_going_on_is_the_last_lines_above_its_field() {
-        let screen = "\n you\n\n Let me look at the logs first.\n\n $ tail -3 /tmp/example/log\n\n one\n two\n\n Elapsed 1.2s\n\n\n── ⠙ Working ──────────\n\n──────────────────────\n\n──────────────────────\n~/workspace/nova (main)\n↑2.6k ↓1.1M 12.0%/400k (auto)\n";
+        // As a working Pi's screen is (its field's top the Working rule).
+        let screen = "\n you\n\n Let me look at the logs first.\n\n $ tail -3 /tmp/example/log\n\n one\n two\n\n Elapsed 1.2s\n\n\n── ⠼ Working ──────────\n\n──────────────────────\n~/workspace/nova (main)\n↑2.6k ↓1.1M 12.0%/400k (auto)\n";
         assert_eq!(going(screen, 8), [" Let me look at the logs first.", "", " $ tail -3 /tmp/example/log", "", " one", " two", "", " Elapsed 1.2s"]);
         assert_eq!(going(screen, 3), [" two", "", " Elapsed 1.2s"]);
         // A draft in the field: still above it.
