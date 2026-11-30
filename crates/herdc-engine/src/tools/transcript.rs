@@ -368,7 +368,9 @@ pub struct Footer {
 
 /// Pi's status line, off its screen: the line with `<used>%/<window>`
 /// (`?/<window>` before it knows), the model right of it (without its
-/// provider's path), `• <level>` after.
+/// provider's path), `• <level>` after. Pi puts at least two spaces
+/// before the model, and cut short to fit, exactly two: the model is read
+/// only past three, else it is empty (not known).
 pub fn footer(screen: &str) -> Option<Footer> {
     // `45.8%/400k`: (Some(45.8), "400k"); `?/1.0M`: (None, "1.0M").
     let context = |w: &str| {
@@ -1220,6 +1222,10 @@ mod tests {
         let fresh = "~/x\n?/1.0M   gpt-6-sol\n";
         assert_eq!(footer(fresh), Some(Footer { used: None, window: "1.0M".into(), model: "gpt-6-sol".into(), thinking: None }));
         assert_eq!(footer("$ ls\nREADME.md\n"), None);
+        // Too narrow for it (a terminal fitted to a phone): cut short after
+        // two spaces, the model not known; the context still is.
+        let cut = "~/x\n↑76 ↓9.0k R1.2M W352k CH0.0% $2.191 14.1%/400k (auto)  remot\n";
+        assert_eq!(footer(cut), Some(Footer { used: Some(14.1), window: "400k".into(), model: String::new(), thinking: None }));
     }
 
     #[test]

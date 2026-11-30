@@ -665,8 +665,16 @@ struct PiScreen {
 const GOING: usize = 8;
 
 impl PiScreen {
-    fn of(screen: &str, working: bool) -> PiScreen {
-        PiScreen { footer: transcript::footer(screen), going: if working { transcript::going(screen, GOING) } else { Vec::new() } }
+    /// As `screen` shows it; a model not shown (its terminal too narrow,
+    /// fitted to a phone) as it was `before`.
+    fn of(screen: &str, working: bool, before: &PiScreen) -> PiScreen {
+        let footer = transcript::footer(screen).map(|mut f| {
+            if let Some(was) = before.footer.as_ref().filter(|_| f.model.is_empty()) {
+                (f.model, f.thinking) = (was.model.clone(), was.thinking.clone());
+            }
+            f
+        });
+        PiScreen { footer, going: if working { transcript::going(screen, GOING) } else { Vec::new() } }
     }
 }
 
@@ -720,6 +728,21 @@ impl Drop for Held {
     }
 }
 
+/// A step of reading `address`'s conversation, off the UI thread; logged
+/// when it fails, is lost, or takes long.
+async fn reading<T: Send + 'static>(address: &str, what: &str, work: impl std::future::Future<Output = Result<T, String>> + Send + 'static) -> Option<Result<T, String>> {
+    let at = Instant::now();
+    let got = off(work).await;
+    let ms = at.elapsed().as_millis();
+    match &got {
+        None => log::warn!("conversation {address}: {what}: lost after {ms} ms"),
+        Some(Err(e)) => log::warn!("conversation {address}: {what}: {e} ({ms} ms)"),
+        Some(Ok(_)) if ms > 5000 => log::warn!("conversation {address}: {what}: {ms} ms"),
+        Some(Ok(_)) => {}
+    }
+    got
+}
+
 /// Reads `address`'s conversation as it goes: its file found (again when
 /// the session changes), what was added since, earlier lines when asked,
 /// and the messages sent let go of once they show.
@@ -742,6 +765,9 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
     let mut seen = (u64::MAX, String::new(), 0u32);
     let mut earlier_seen = 0u32;
     let mut last = Instant::now() - RESTING;
+    // Why it isn't reading, logged as that changes ("": reading): a page
+    // once stopped showing what came, and nothing told why.
+    let mut not_reading = String::new();
     loop {
         let (label, cwd, turn, word, harness) = world.with_untracked(|v| {
             v.terminal(&address)
@@ -762,13 +788,24 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         let every = if word == "working" { WORKING } else { RESTING };
         let due = now != seen || last.elapsed() >= every;
         // Read only while looked at: the app in front, nothing over it.
-        let shown = lifecycle() == nsh_core::platform::Lifecycle::Active && nav::routes().with_untracked(|r| r.0.len() == depth);
-        if due && shown && let Ok(there) = live.there(on.clone()) {
+        let there = if lifecycle() != nsh_core::platform::Lifecycle::Active {
+            Err("in the background".to_owned())
+        } else if nav::routes().with_untracked(|r| r.0.len() != depth) {
+            Err("covered".to_owned())
+        } else {
+            live.there(on.clone())
+        };
+        let why = there.as_ref().err().cloned().unwrap_or_default();
+        if why != not_reading {
+            log::info!("conversation {address}: {}", if why.is_empty() { "reading" } else { &why });
+            not_reading = why;
+        }
+        if due && let Ok(there) = there {
             seen = now;
             last = Instant::now();
             // What Pi's screen shows (the others' aren't read).
             let (t, a) = (there.clone(), address.clone());
-            let now = if harness == Harness::Pi { off(async move { transcript::screen(&t, &a).await }).await.map(|s| s.map(|s| PiScreen::of(&s, word == "working"))) } else { Some(Ok(PiScreen::default())) };
+            let now = if harness == Harness::Pi { reading(&address, "its screen", async move { transcript::screen(&t, &a).await }).await.map(|s| s.map(|s| shows.with_untracked(|before| PiScreen::of(&s, word == "working", before)))) } else { Some(Ok(PiScreen::default())) };
             if let Some(Ok(now)) = now
                 && shows.with_untracked(|p| *p != now)
             {
@@ -778,7 +815,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
             // Another session (`/new`, a restart): read afresh.
             if held.path.as_ref().is_none_or(|(k, _)| *k != key) {
                 let (t, l, c) = (there.clone(), label.clone(), cwd.clone());
-                match off(async move { transcript::find(&t, harness, Some(&l), &c).await }).await {
+                match reading(&address, "finding its session", async move { transcript::find(&t, harness, Some(&l), &c).await }).await {
                     Some(Ok(Some(file))) => {
                         if held.path.as_ref().is_none_or(|(_, f)| *f != file) {
                             (held.read, fresh) = (Transcript::new(harness), true);
@@ -812,7 +849,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
             }
             if let Some((_, file)) = held.path.clone() {
                 let (t, from) = (there.clone(), held.read.read);
-                match off(async move { transcript::read(&t, &file, from).await }).await {
+                match reading(&address, "reading its session", async move { transcript::read(&t, &file, from).await }).await {
                     Some(Ok(got)) => {
                         // Shorter than read: made again, read it all again.
                         if got.lines < held.read.read {
@@ -852,7 +889,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
             earlier_seen = wanted;
             if let (Some((_, file)), Ok(there)) = (held.path.clone(), live.there(on)) {
                 let before = held.read.start;
-                if let Some(Ok(got)) = off(async move { transcript::earlier(&there, &file, before).await }).await {
+                if let Some(Ok(got)) = reading(&address, "reading earlier lines", async move { transcript::earlier(&there, &file, before).await }).await {
                     held.read.take(&got);
                     keep.replace(Some((height.get(), offset.get())));
                     lines.set(held.read.lines());
@@ -1742,6 +1779,17 @@ mod tests {
 
     fn step(id: &str) -> Said {
         Said::Tools(vec![Call { id: id.into(), name: "bash".into(), said: "ls".into(), input: String::new(), diff: false, result: Some(String::new()), error: false }])
+    }
+
+    #[test]
+    fn a_model_cut_off_pi_s_narrow_screen_is_kept_as_it_was() {
+        let wide = "~/x\n↑76 14.1%/400k (auto)       remote/claude-opus-5-5 • high\n";
+        let narrow = "~/x\n↑76 15.0%/400k (auto)  remot\n";
+        let before = PiScreen::of(wide, false, &PiScreen::default());
+        let now = PiScreen::of(narrow, false, &before).footer.unwrap();
+        assert_eq!((now.used, now.model.as_str(), now.thinking.as_deref()), (Some(15.0), "claude-opus-5-5", Some("high")));
+        // Never seen whole: not known.
+        assert_eq!(PiScreen::of(narrow, false, &PiScreen::default()).footer.unwrap().model, "");
     }
 
     #[test]
