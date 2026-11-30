@@ -166,6 +166,22 @@ fn find<'a>(t: &'a Table, name: &str) -> Option<(&'a str, &'a Entry)> {
         .map(|(k, e)| (k.as_str(), e))
 }
 
+/// A command without the shells a tab starts it in: `<cmd>...` of the
+/// person's shell's `zsh -ic '"$@"; exec "$0" -i' zsh <cmd>...` (and of
+/// [`crate::shell::launch`]'s `sh -c <script> sh <cmd>...`); else as it is.
+pub fn unwrapped(argv: &[String]) -> &[String] {
+    unwrapped_in(table(), argv)
+}
+
+fn unwrapped_in<'a>(t: &Table, argv: &'a [String]) -> &'a [String] {
+    let wrapped = argv.len() > 4
+        && t.shells.iter().any(|s| s == base(&argv[0]))
+        && argv[1].starts_with('-')
+        && argv[1].ends_with('c')
+        && (argv[2].contains("\"$@\"") || argv[2] == "command $argv[2..]; exec $argv[1] -i");
+    if wrapped { unwrapped_in(t, &argv[4..]) } else { argv }
+}
+
 fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
     if let Some(app) = app.filter(|a| !a.is_empty()) {
         return match find(t, app) {
@@ -173,15 +189,7 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
             None => shown("agent", t.programs.get("agent").unwrap_or(&Entry::default()), Some(app), false, true),
         };
     }
-    // The app starts commands in the person's shell: `zsh -ic '"$@"; exec "$0" -i' zsh <cmd>...`.
-    if argv.len() > 4
-        && t.shells.iter().any(|s| s == base(&argv[0]))
-        && argv[1].starts_with('-')
-        && argv[1].ends_with('c')
-        && (argv[2].contains("\"$@\"") || argv[2] == "command $argv[2..]; exec $argv[1] -i")
-    {
-        return resolve(t, None, &argv[4..]);
-    }
+    let argv = unwrapped_in(t, argv);
     // On Windows: `pwsh -NoExit -Command "& 'codex' ..."`.
     if argv.len() == 4
         && t.shells.iter().any(|s| s == base(&argv[0]))
@@ -288,6 +296,18 @@ mod tests {
         let line = powershell_line(&["codex".into(), "fix it".into()]);
         assert_eq!(key(None, &["pwsh.exe", "-NoExit", "-Command", &line]), "codex");
         assert_eq!(key(None, &[r"C:\Windows\powershell.exe"]), "shell");
+    }
+
+    #[test]
+    fn a_command_loses_the_shells_a_tab_put_around_it() {
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cmd = words(&["/tmp/example/yonder", "bot", "exec", "nova"]);
+        assert_eq!(unwrapped(&crate::shell::launch(cmd.clone())), cmd);
+        let herdr = [words(&["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh"]), cmd.clone()].concat();
+        assert_eq!(unwrapped(&herdr), cmd);
+        // Not a tab's shell: as it is.
+        assert_eq!(unwrapped(&words(&["pi", "-c", "x", "y", "z"])), words(&["pi", "-c", "x", "y", "z"]));
+        assert_eq!(unwrapped(&words(&["sh", "-c", "pi"])), words(&["sh", "-c", "pi"]));
     }
 
 

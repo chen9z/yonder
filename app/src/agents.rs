@@ -201,17 +201,28 @@ pub struct Sub {
     pub program: Value,
 }
 
+/// A terminal's status as the app shows it: working, blocked (an error
+/// too), done, idle; None when it says none.
+pub(crate) fn status_of(t: &Value) -> Option<&'static str> {
+    match t["status"].as_str() {
+        Some("working") => Some("working"),
+        Some("blocked" | "error") => Some("blocked"),
+        Some("done") => Some("done"),
+        Some("idle") => Some("idle"),
+        _ => None,
+    }
+}
+
 /// The live terminals `parent` started, depth first (the desktop's tree).
 pub fn subs(terminals: &[Value], parent: &str) -> Vec<Sub> {
     fn walk(terminals: &[Value], parent: &str, depth: usize, out: &mut Vec<Sub>) {
         for t in terminals.iter().filter(|t| t["parent"] == parent && t["state"] != "finished") {
             let Some(address) = t["address"].as_str() else { continue };
             let name = ["name", "template"].iter().find_map(|k| t[*k].as_str()).or(t["program"]["name"].as_str()).unwrap_or(address);
-            let status = match t["status"].as_str() {
-                Some("working") => Some("working"),
-                Some("blocked" | "error") => Some("blocked"),
-                Some("done" | "idle") => Some("idle"),
-                _ => None,
+            // A sub-agent's done needs nobody: it reports to its lead.
+            let status = match status_of(t) {
+                Some("done") => Some("idle"),
+                s => s,
             };
             out.push(Sub { depth, address: address.to_owned(), name: name.to_owned(), status, program: t["program"].clone() });
             if depth < 8 {
@@ -869,29 +880,9 @@ pub fn talk_page(live: Live, address: String) -> nsh_core::element::Screen {
     let talking = computed(|| crate::chat::talking().get().0);
     let shown = name.clone();
     ui::page(name)
-        .header_right(
-            view()
-                .px(px(12.0))
-                .h(px(40.0))
-                .justify_center()
-                .role(AccessibilityRole::Button)
-                .label(move || if talking.get() { t!("Show the terminal") } else { t!("Show the conversation") })
-                .test_id("turn")
-                .on_press(move || {
-                    ui::smoothly();
-                    crate::chat::talking().update(|t| t.0 = !t.0);
-                })
-                .child(text(move || if talking.get() { t!("Terminal") } else { t!("Conversation") }).text_size(theme::BODY).text_color(theme::ACCENT)),
-        )
+        .header_right(crate::chat::turn_button())
         // Made again only when turned: its name read once, not followed.
-        .child(dynamic(move || {
-            let (live, address, name) = (live.clone(), address.clone(), untracked(&shown));
-            if talking.get() {
-                crate::chat::chat(live, address, name).into_element()
-            } else {
-                crate::terminal::talk(live.engine.clone(), address, name).into_element()
-            }
-        }))
+        .child(dynamic(move || crate::chat::talk_or_terminal(live.clone(), address.clone(), untracked(&shown), talking.get())))
 }
 
 /// A terminal without a pane, shown as it is: keep it (a pane of its own,

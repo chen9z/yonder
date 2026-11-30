@@ -53,3 +53,12 @@ use super::*;
         assert!(launch_failure(&record, "").is_none());
         assert!(launch_failure(&Value::Null, "").is_none());
     }
+
+#[test]
+fn a_terminal_s_folder_is_its_program_s_else_where_it_started() {
+    let folder = |t: Value| normalize(t)["folder"].clone();
+    assert_eq!(folder(json!({"cwd": "/tmp/example/space", "foreground": {"cwd": "/tmp/example/bots/nova"}})), "/tmp/example/bots/nova");
+    assert_eq!(folder(json!({"cwd": "/tmp/example/space", "foreground": {"cwd": ""}})), "/tmp/example/space");
+    assert_eq!(folder(json!({"cwd": "/tmp/example/space"})), "/tmp/example/space");
+    assert_eq!(folder(json!({})), Value::Null);
+}

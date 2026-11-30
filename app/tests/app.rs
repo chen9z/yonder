@@ -32,6 +32,30 @@ fn pick(app: &mut Headless, id: &str) {
 }
 
 /// Answers the next dialog by pressing `button`, checking it says `says`.
+/// The connect form filled in for `served`, its host key trusted, and
+/// Connect pressed.
+fn connect(app: &mut Headless, served: &computer::Computer) {
+    app.type_text("id:display name", "Studio").unwrap();
+    app.type_text("id:computer", "127.0.0.1").unwrap();
+    app.type_text("id:user", "me").unwrap();
+    app.clear("id:port").unwrap();
+    app.type_text("id:port", &served.port.to_string()).unwrap();
+    app.type_text("id:password", "open sesame").unwrap();
+    let fingerprint = Box::leak(served.fingerprint.clone().into_boxed_str());
+    answer(app, "Trust", fingerprint);
+    app.press("text:Connect").unwrap();
+}
+
+/// A new app, nothing kept, connecting to `served`.
+fn connected(served: &computer::Computer) -> Headless {
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(MemoryStorage::new(Vec::<(String, String)>::new()));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:Connect").unwrap();
+    connect(&mut app, served);
+    app
+}
+
 fn answer(app: &mut Headless, button: &'static str, says: &'static str) {
     app.on_dialog(move |d| {
         let all = format!("{:?} {:?} {:?}", d.title, d.message, d.buttons);
@@ -84,15 +108,7 @@ fn adds_a_computer_then_works_there() {
     app.wait_for("text:Connect").unwrap();
 
     // The way in: the host key is shown to compare, then the password goes.
-    app.type_text("id:display name", "Studio").unwrap();
-    app.type_text("id:computer", "127.0.0.1").unwrap();
-    app.type_text("id:user", "me").unwrap();
-    app.clear("id:port").unwrap();
-    app.type_text("id:port", &served.port.to_string()).unwrap();
-    app.type_text("id:password", "open sesame").unwrap();
-    let fingerprint = Box::leak(served.fingerprint.clone().into_boxed_str());
-    answer(&mut app, "Trust", fingerprint);
-    app.press("text:Connect").unwrap();
+    connect(&mut app, &served);
     app.wait_for_within("label:Spaces", SLOW).unwrap();
     app.press("label:Spaces").unwrap();
     app.wait_for_within("text:No spaces yet", SLOW).unwrap();
@@ -973,19 +989,7 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
 
-    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
-    config.storage = Some(MemoryStorage::new(Vec::<(String, String)>::new()));
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for("text:Connect").unwrap();
-    app.type_text("id:display name", "Studio").unwrap();
-    app.type_text("id:computer", "127.0.0.1").unwrap();
-    app.type_text("id:user", "me").unwrap();
-    app.clear("id:port").unwrap();
-    app.type_text("id:port", &served.port.to_string()).unwrap();
-    app.type_text("id:password", "open sesame").unwrap();
-    let fingerprint = Box::leak(served.fingerprint.clone().into_boxed_str());
-    answer(&mut app, "Trust", fingerprint);
-    app.press("text:Connect").unwrap();
+    let mut app = connected(&served);
     let row = format!("id:agent:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
@@ -1134,19 +1138,7 @@ d=$(pwd -P | sed 's#^/##; s#[/:]#-#g')
     let script = format!("{BEFORE}{}", FAKE_PI.replacen("--fake--", "--$d--", 1));
     let address = agent_in_a_space(&runtime, &session, &script, "");
 
-    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
-    config.storage = Some(MemoryStorage::new(Vec::<(String, String)>::new()));
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for("text:Connect").unwrap();
-    app.type_text("id:display name", "Studio").unwrap();
-    app.type_text("id:computer", "127.0.0.1").unwrap();
-    app.type_text("id:user", "me").unwrap();
-    app.clear("id:port").unwrap();
-    app.type_text("id:port", &served.port.to_string()).unwrap();
-    app.type_text("id:password", "open sesame").unwrap();
-    let fingerprint = Box::leak(served.fingerprint.clone().into_boxed_str());
-    answer(&mut app, "Trust", fingerprint);
-    app.press("text:Connect").unwrap();
+    let mut app = connected(&served);
     let row = format!("id:agent:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
@@ -1180,19 +1172,7 @@ fn the_lead_is_talked_to_on_its_own_tab_and_started_from_there() {
     // Another tab in its space, as a person's has: the space outlives it.
     tab_in(&runtime, &session, &space);
 
-    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
-    config.storage = Some(MemoryStorage::new(Vec::<(String, String)>::new()));
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for("text:Connect").unwrap();
-    app.type_text("id:display name", "Studio").unwrap();
-    app.type_text("id:computer", "127.0.0.1").unwrap();
-    app.type_text("id:user", "me").unwrap();
-    app.clear("id:port").unwrap();
-    app.type_text("id:port", &served.port.to_string()).unwrap();
-    app.type_text("id:password", "open sesame").unwrap();
-    let fingerprint = Box::leak(served.fingerprint.clone().into_boxed_str());
-    answer(&mut app, "Trust", fingerprint);
-    app.press("text:Connect").unwrap();
+    let mut app = connected(&served);
     app.wait_for_within(&format!("id:agent:{address}"), Duration::from_secs(45)).unwrap();
     // None chosen: two tabs.
     assert_eq!(app.screen().count("role:tab"), Ok(2));

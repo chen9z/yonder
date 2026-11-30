@@ -51,6 +51,32 @@ pub fn talking() -> Signal<Talking> {
     global::<Talking>()
 }
 
+/// The press, over a conversation, that turns it to its terminal and back.
+pub fn turn_button() -> impl IntoElement {
+    let talking = computed(|| talking().get().0);
+    view()
+        .px(px(12.0))
+        .h(px(40.0))
+        .justify_center()
+        .role(AccessibilityRole::Button)
+        .label(move || if talking.get() { t!("Show the terminal") } else { t!("Show the conversation") })
+        .test_id("turn")
+        .on_press(move || {
+            ui::smoothly();
+            crate::chat::talking().update(|t| t.0 = !t.0);
+        })
+        .child(text(move || if talking.get() { t!("Terminal") } else { t!("Conversation") }).text_size(theme::BODY).text_color(theme::ACCENT))
+}
+
+/// The agent at `address` as a conversation (`talks`), else its terminal.
+pub fn talk_or_terminal(live: Live, address: String, name: String, talks: bool) -> AnyElement {
+    if talks {
+        chat(live, address, name).into_element()
+    } else {
+        crate::terminal::talk(live.engine.clone(), address, name).into_element()
+    }
+}
+
 /// Whether a terminal's agent can be shown as a conversation, from the
 /// core's record of it: Pi, Claude Code or codex, whose sessions are
 /// files (a bot runs in none of the spaces' panes: no agent of the view's).
@@ -63,13 +89,6 @@ pub fn readable_record(t: &serde_json::Value) -> bool {
 pub fn harness_of(t: &serde_json::Value) -> Option<Harness> {
     let named = |p: &str| t.pointer(p).and_then(serde_json::Value::as_str).and_then(Harness::of);
     named("/report/app").or_else(|| named("/program/key"))
-}
-
-/// The folder the agent at terminal `t` runs in: its program's (a bot's
-/// `yonder bot exec` goes into the bot's own from a tab of its space's
-/// folder), else where the terminal started.
-fn folder_of(t: &serde_json::Value) -> &str {
-    t.pointer("/foreground/cwd").and_then(serde_json::Value::as_str).filter(|c| !c.is_empty()).or_else(|| t["cwd"].as_str()).unwrap_or_default()
 }
 
 /// Where the session stands.
@@ -278,9 +297,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     let depth = nav::routes().with_untracked(|r| r.0.len());
     let lines = signal(Vec::<Line>::new());
     // Pi's status line, as last read; the folded turns opened.
-    let footer = signal(None::<transcript::Footer>);
-    // While it works, what its screen shows of the turn (Pi's).
-    let going = signal(Vec::<String>::new());
+    let shows = signal(PiScreen::default());
     let opened = signal(HashSet::<String>::new());
     let cut = signal(false);
     let found = signal(Found::Looking);
@@ -324,7 +341,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         Some(Kept { read, path, footer, .. }) => Held { who, read, path, footer, ready: true },
         None => Held { who, read: Transcript::default(), path: None, footer: None, ready: false },
     };
-    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, footer, going }, held));
+    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, shows }, held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -591,7 +608,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                         )
                                     })
                                     .child(each(move || sent.get(), |m| m.n, move |m, _| waiting(m, working)))
-                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, going, asked.2.clone(), answering, depth)),
+                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, computed(move || shows.with(|p| p.going.clone())), asked.2.clone(), answering, depth)),
                             ),
                     )
                     .child(when(move || away.get(), move || {
@@ -608,7 +625,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         .child(when(move || !offered.with(Vec::is_empty), move || commands(offered)))
         .child(when(move || editing.with(Option::is_some), move || edited(editing)))
         // Not while typing: the room above the keyboard is small.
-        .child(when(move || keyboard_height().0 <= 0.0 && footer.with(Option::is_some), move || status_line(footer)))
+        .child(when(move || keyboard_height().0 <= 0.0 && shows.with(|p| p.footer.is_some()), move || status_line(shows)))
         .child(crate::terminal::talk_bar(placeholder, send, offers))
 }
 
@@ -632,19 +649,45 @@ struct Reading {
     keep: Stored<Option<(f32, f32)>>,
     height: Stored<f32>,
     offset: Stored<f32>,
-    footer: Signal<Option<transcript::Footer>>,
-    going: Signal<Vec<String>>,
+    shows: Signal<PiScreen>,
+}
+
+/// What Pi's screen shows, as last read: its status line and, while it
+/// works, the turn going on, before its session file has it (Pi writes a
+/// message there once it is whole). Not Pi: nothing (its screen isn't read).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct PiScreen {
+    footer: Option<transcript::Footer>,
+    going: Vec<String>,
+}
+
+/// How many lines of the turn going on are shown.
+const GOING: usize = 8;
+
+impl PiScreen {
+    fn of(screen: &str, working: bool) -> PiScreen {
+        PiScreen { footer: transcript::footer(screen), going: if working { transcript::going(screen, GOING) } else { Vec::new() } }
+    }
 }
 
 /// Whose conversation: the computer, its connection (another one, after
 /// a reconnect or an edit, reads afresh), the agent's address.
 type Who = (String, Signal<Arc<herdc_engine::View>>, String);
 
+/// Which session file is read: the one its terminal's label names, else
+/// the newest in the folder it runs in, looked for again each turn (a
+/// `/new` shows only as a newer file) and in another folder.
+#[derive(Clone, Debug, PartialEq)]
+enum Sought {
+    Named(String),
+    Newest { turn: u64, folder: String },
+}
+
 /// A conversation as read, kept when its page goes: one, the last.
 struct Kept {
     who: Who,
     read: Transcript,
-    path: Option<(String, String)>,
+    path: Option<(Sought, String)>,
     footer: Option<transcript::Footer>,
 }
 
@@ -658,7 +701,7 @@ thread_local! {
 struct Held {
     who: Who,
     read: Transcript,
-    path: Option<(String, String)>,
+    path: Option<(Sought, String)>,
     footer: Option<transcript::Footer>,
     ready: bool,
 }
@@ -681,7 +724,7 @@ impl Drop for Held {
 /// the session changes), what was added since, earlier lines when asked,
 /// and the messages sent let go of once they show.
 async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held: Held) {
-    let Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, footer, going } = r;
+    let Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, shows } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
     let mut fresh = false;
@@ -693,7 +736,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         off(async {}).await;
         lines.set(held.read.lines());
         cut.set(held.read.cut());
-        footer.set(held.footer.clone());
+        shows.set(PiScreen { footer: held.footer.clone(), going: Vec::new() });
         found.set(Found::Read);
     }
     let mut seen = (u64::MAX, String::new(), 0u32);
@@ -702,7 +745,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
     loop {
         let (label, cwd, turn, word, harness) = world.with_untracked(|v| {
             v.terminal(&address)
-                .map(|t| (t["labels"]["alma.session"].as_str().unwrap_or_default().to_owned(), folder_of(t).to_owned(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned(), harness_of(t)))
+                .map(|t| (t["labels"]["alma.session"].as_str().unwrap_or_default().to_owned(), t["folder"].as_str().unwrap_or_default().to_owned(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned(), harness_of(t)))
                 .unwrap_or_default()
         });
         // Another harness in its terminal now: its session read afresh
@@ -714,9 +757,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         }
         let harness = held.read.harness;
         let on = machine_of(&live, &address);
-        // Named by its label; without one, looked for again each
-        // turn (a `/new` shows only as a newer file) and in another folder.
-        let key = if label.is_empty() { format!("turn {turn} in {cwd}") } else { label.clone() };
+        let key = if label.is_empty() { Sought::Newest { turn, folder: cwd.clone() } } else { Sought::Named(label.clone()) };
         let now = (turn, word.clone(), again.get_untracked());
         let every = if word == "working" { WORKING } else { RESTING };
         let due = now != seen || last.elapsed() >= every;
@@ -725,19 +766,14 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         if due && shown && let Ok(there) = live.there(on.clone()) {
             seen = now;
             last = Instant::now();
-            // Its status line, as Pi shows it under its field, and while
-            // it works, what it shows of the turn not written down yet
-            // (the others' screens aren't read).
-            let (t, a, working) = (there.clone(), address.clone(), word == "working");
-            let now = if harness == Harness::Pi { off(async move { transcript::pi_now(&t, &a, working).await }).await } else { Some(Ok((None, Vec::new()))) };
-            if let Some(Ok((now, shows))) = now {
-                if footer.with_untracked(|f| *f != now) {
-                    held.footer = now.clone();
-                    footer.set(now);
-                }
-                if going.with_untracked(|g| *g != shows) {
-                    going.set(shows);
-                }
+            // What Pi's screen shows (the others' aren't read).
+            let (t, a) = (there.clone(), address.clone());
+            let now = if harness == Harness::Pi { off(async move { transcript::screen(&t, &a).await }).await.map(|s| s.map(|s| PiScreen::of(&s, word == "working"))) } else { Some(Ok(PiScreen::default())) };
+            if let Some(Ok(now)) = now
+                && shows.with_untracked(|p| *p != now)
+            {
+                held.footer = now.footer.clone();
+                shows.set(now);
             }
             // Another session (`/new`, a restart): read afresh.
             if held.path.as_ref().is_none_or(|(k, _)| *k != key) {
@@ -1170,9 +1206,9 @@ const TOLD_SHOWN: usize = 280;
 
 /// Pi's status line, over the field: the model, how hard it thinks, how
 /// full its context is (amber past 70%, red past 90%, as Pi's).
-fn status_line(footer: Signal<Option<transcript::Footer>>) -> impl IntoElement {
-    let model = move || footer.with(|f| f.as_ref().map(|f| [Some(f.model.clone()), f.thinking.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")).unwrap_or_default());
-    let used = move || footer.with(|f| f.as_ref().and_then(|f| f.used));
+fn status_line(pi: Signal<PiScreen>) -> impl IntoElement {
+    let model = move || pi.with(|p| p.footer.as_ref().map(|f| [Some(f.model.clone()), f.thinking.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")).unwrap_or_default());
+    let used = move || pi.with(|p| p.footer.as_ref().and_then(|f| f.used));
     let ink = move || match used() {
         Some(u) if u > 90.0 => theme::now(theme::BLOCKED),
         Some(u) if u > 70.0 => theme::now(theme::WORKING),
@@ -1495,13 +1531,9 @@ fn diff(input: &str) -> View {
     })
 }
 
-/// How the agent is now, under what it said: working (on what), or
-/// asking something in its terminal: the question, as it shows there,
-/// with the keys to answer it.
-///
 /// What its screen shows of the turn going on, under `Working`: its
 /// last lines, as there (a line wider than the phone in two at most).
-fn shown_going(going: Signal<Vec<String>>) -> impl IntoElement {
+fn shown_going(going: Memo<Vec<String>>) -> impl IntoElement {
     dynamic(move || {
         going.get().into_iter().fold(view().test_id("going").pl(px(10.0)).border_l(px(2.0)).border_color(theme::BORDER).gap(px(1.0)), |v, line| {
             v.child(text(if line.is_empty() { " ".to_owned() } else { line }).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).number_of_lines(2))
@@ -1510,10 +1542,14 @@ fn shown_going(going: Signal<Vec<String>>) -> impl IntoElement {
     })
 }
 
+/// How the agent is now, under what it said: working (on what), or
+/// asking something in its terminal: the question, as it shows there,
+/// with the keys to answer it.
+///
 /// A page over it, nothing: no clock ticking, no terminal attached for
 /// a question nobody sees.
 #[allow(clippy::too_many_arguments)]
-fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Option<String>>, began: Memo<u64>, going: Signal<Vec<String>>, name: String, answering: Stored<Option<Rc<Viewer>>>, depth: usize) -> impl IntoElement {
+fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Option<String>>, began: Memo<u64>, going: Memo<Vec<String>>, name: String, answering: Stored<Option<Rc<Viewer>>>, depth: usize) -> impl IntoElement {
     let covered = computed(move || nav::routes().with(|r| r.0.len() > depth));
     dynamic(move || match if covered.get() { "" } else { status.get() } {
         "working" => {
@@ -1706,15 +1742,6 @@ mod tests {
 
     fn step(id: &str) -> Said {
         Said::Tools(vec![Call { id: id.into(), name: "bash".into(), said: "ls".into(), input: String::new(), diff: false, result: Some(String::new()), error: false }])
-    }
-
-    #[test]
-    fn the_folder_is_the_programs_else_where_the_terminal_started() {
-        let t = serde_json::json!({"cwd": "/tmp/example/space", "foreground": {"cwd": "/tmp/example/bots/nova"}});
-        assert_eq!(folder_of(&t), "/tmp/example/bots/nova");
-        let t = serde_json::json!({"cwd": "/tmp/example/space", "foreground": {"cwd": ""}});
-        assert_eq!(folder_of(&t), "/tmp/example/space");
-        assert_eq!(folder_of(&serde_json::json!({"cwd": "/tmp/example/space"})), "/tmp/example/space");
     }
 
     #[test]

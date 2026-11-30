@@ -154,29 +154,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                         }),
                         {
                             let live = lead_live.clone();
-                            move || {
-                                let live = live.clone();
-                                spawn(async move {
-                                    use crate::pick::{self, Icon, Item};
-                                    let id = live.computer.id();
-                                    let now = prefs.lead(&id).map(|l| l.bot);
-                                    let mut bots = live.view.with_untracked(|v| crate::lead::bots(v));
-                                    if let Some(now) = &now && !bots.contains(now) {
-                                        bots.push(now.clone());
-                                    }
-                                    let mut items = vec![Item::new("none", t!("None"), Icon::None).checked(now.is_none())];
-                                    items.extend(bots.iter().map(|b| Item::new(format!("bot:{b}"), b.clone(), Icon::Glyph("lead")).checked(now.as_ref() == Some(b))));
-                                    match pick::one(t!("Talk to first"), items).await.as_deref() {
-                                        Some("none") => prefs.choose_lead(&id, None),
-                                        Some(picked) => {
-                                            if let Some(bot) = picked.strip_prefix("bot:") {
-                                                prefs.choose_lead(&id, Some(bot.to_owned()));
-                                            }
-                                        }
-                                        None => {}
-                                    }
-                                });
-                            }
+                            move || crate::lead::pick(&live)
                         },
                     ),
                     // How the Agents list goes: by what needs you, or by space.

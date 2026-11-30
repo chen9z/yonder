@@ -54,7 +54,11 @@ struct Kept {
 }
 
 /// The bot a computer's first tab talks to: its `yonder.bot` label, and
-/// how it was last seen started (to start it so again).
+/// how it was last seen started (to start it so again). `bot` is never
+/// empty: [`choose_lead`](Prefs::choose_lead) and
+/// [`saw_lead`](Prefs::saw_lead) are given one, and [`loaded`] drops what
+/// 0.1.0 kept under the same key (its fields aren't these, so they read
+/// as a lead with no bot).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Lead {

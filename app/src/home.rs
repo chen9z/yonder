@@ -86,7 +86,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
         .bg(theme::CHROME)
         .pl(move || safe_area().left)
         .pr(move || safe_area().right)
-        .child(top_bar(bar.clone(), tab, reorder, found))
+        .child(top_bar(bar.clone(), tab, reorder, computed(move || tab.get() == Home::Lead && found.with(|f| f.as_ref().is_some_and(|f| f.talks)))))
         .child(workspace::link_banner(live.clone()))
         .child(dynamic(move || match tab.get() {
             Home::Lead => lead::lead_page(live.clone(), found).into_element(),
@@ -133,31 +133,16 @@ fn home_tab(label: impl Fn() -> String + Clone + 'static, icon: &'static str, ta
         }))
 }
 
-fn top_bar(live: Live, tab: Signal<Home>, reorder: Signal<bool>, found: Memo<Option<lead::Found>>) -> impl IntoElement {
-    // On the lead's tab, its terminal a press away (and back), as on an
-    // agent's conversation page.
-    let turns = computed(move || tab.get() == Home::Lead && found.with(|f| f.as_ref().is_some_and(|f| f.talks)));
-    let talking = computed(|| crate::chat::talking().get().0);
+/// The computer's name and what's done from here; `turns`, the lead's
+/// conversation turned to its terminal and back, as on an agent's page.
+fn top_bar(live: Live, tab: Signal<Home>, reorder: Signal<bool>, turns: Memo<bool>) -> impl IntoElement {
     let name = live.computer.name.clone();
     let new_space = live.clone();
     ui::top_bar()
         .border_b(px(0.0))
         // The computer's name.
         .child(text(name).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1))
-        .child(when(move || turns.get(), move || {
-            view()
-                .px(px(12.0))
-                .h(px(40.0))
-                .justify_center()
-                .role(AccessibilityRole::Button)
-                .label(move || if talking.get() { t!("Show the terminal") } else { t!("Show the conversation") })
-                .test_id("turn")
-                .on_press(move || {
-                    ui::smoothly();
-                    crate::chat::talking().update(|t| t.0 = !t.0);
-                })
-                .child(text(move || if talking.get() { t!("Terminal") } else { t!("Conversation") }).text_size(theme::BODY).text_color(theme::ACCENT))
-        }))
+        .child(when(move || turns.get(), crate::chat::turn_button))
         .child(when(move || !reorder.get(), || ui::icon_button("search", t!("Jump to a terminal"), || nav::push(Route::Search))))
         // New space where the spaces are; the rest (the agents' sort, the
         // computer's connection, machines, commands, leaving) in Settings.

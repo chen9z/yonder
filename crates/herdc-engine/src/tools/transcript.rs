@@ -391,20 +391,10 @@ pub fn footer(screen: &str) -> Option<Footer> {
     })
 }
 
-/// What Pi's screen shows now: its status line (None: it doesn't show
-/// one) and, while it works, what it is writing or running ([`going`]).
-pub async fn pi_now(there: &There, terminal: &str, working: bool) -> Result<(Option<Footer>, Vec<String>), String> {
-    let screen = screen(there, terminal).await?;
-    Ok((footer(&screen), if working { going(&screen, GOING) } else { Vec::new() }))
-}
-
-/// How many of [`going`]'s lines are shown.
-pub const GOING: usize = 8;
-
 /// The turn going on as Pi's screen shows it, before its session file
 /// does (Pi writes a message there once it is whole): the last lines
 /// above its field, at most `most` (the words it is writing, its
-/// thinking, a command's output). None when the field isn't found: its
+/// thinking, a command's output). Empty when the field isn't found: its
 /// bottom the last rule (`────`), its top the line starting with one
 /// above it (working, `── ⠼ Working ──`, the rule with its word in it).
 pub fn going(screen: &str, most: usize) -> Vec<String> {
@@ -926,7 +916,8 @@ async fn keys(there: &There, terminal: &str, keys: &[&str]) -> Result<(), String
     there.core.call_timeout("terminal.keys", json!({ "terminal": terminal, "keys": keys }), Duration::from_secs(30)).await.map(|_| ()).map_err(|e| e.to_string())
 }
 
-async fn screen(there: &There, terminal: &str) -> Result<String, String> {
+/// What the terminal shows now (its [`footer`], what is [`going`]).
+pub async fn screen(there: &There, terminal: &str) -> Result<String, String> {
     let got = there.core.call_timeout("terminal.read", json!({ "terminal": terminal }), Duration::from_secs(15)).await.map_err(|e| e.to_string())?;
     Ok(got["text"].as_str().unwrap_or_default().to_owned())
 }

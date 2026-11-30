@@ -73,15 +73,9 @@ fn found(v: &herdc_engine::View, computer: &str, named: impl Fn(&str) -> String)
             // Found by its given name and by its own.
             let (machine, own) = address.split_once('/').map_or_else(|| (computer.to_owned(), ""), |(m, _)| (named(m), m));
             let under = [tab.filter(|_| !helper), Some(machine)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-            let status = match t["status"].as_str() {
-                Some("working") => Some("working"),
-                Some("blocked" | "error") => Some("blocked"),
-                Some("done") => Some("done"),
-                Some("idle") => Some("idle"),
-                _ => None,
-            };
+            let status = crate::agents::status_of(t);
             let in_pane = v.spaces.iter().flat_map(|s| &s.tabs).flat_map(|t| &t.panes).any(|p| [&p.terminal, &p.shown].iter().any(|t| t.as_deref() == Some(address.as_str())));
-            let cwd = t["cwd"].as_str().unwrap_or_default();
+            let cwd = t["folder"].as_str().unwrap_or_default();
             let hay = format!("{space_name} {doing} {program} {under} {own} {cwd} {}", t["name"].as_str().unwrap_or_default()).to_lowercase();
             Some(Found { address, space, space_name, doing, under, helper, status, program: t["program"].clone(), in_pane, hay })
         })
@@ -227,7 +221,7 @@ mod tests {
         let view: herdc_engine::View = serde_json::from_value(json!({
             "link": {"state": "connecting"}, "home": "", "machines": [], "agents": [], "focused": null, "spaces": [],
             "terminals": [
-                {"address": "t1", "state": "live", "title": "me@pc:~/a", "agent": "zsh", "cwd": "/home/me/a", "where": "a / 1"},
+                {"address": "t1", "state": "live", "title": "me@pc:~/a", "agent": "zsh", "cwd": "/tmp/example", "folder": "/home/me/a", "where": "a / 1"},
                 {"address": "vps/t2", "state": "live", "status": "blocked", "title": "Fix the build", "program": {"name": "Codex"}, "where": "b / 2"},
                 {"address": "t3", "state": "finished", "title": "gone"},
             ]
@@ -248,7 +242,9 @@ mod tests {
         assert!(super::matches(&renamed[0], "cloud"));
         assert!(super::matches(&renamed[0], "vps"));
         assert_eq!(found.iter().map(|f| (f.address.as_str(), f.doing.as_str(), f.under.as_str())).collect::<Vec<_>>(), [("vps/t2", "Fix the build", "2 · vps"), ("t1", "zsh", "1 · pc")]);
+        // By the folder it is in now, not the one it started in.
         assert!(super::matches(&found[1], "home/me ZSH"));
+        assert!(!super::matches(&found[1], "example"));
         assert!(!super::matches(&found[1], "codex"));
     }
 }

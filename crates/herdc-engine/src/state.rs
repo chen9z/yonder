@@ -662,7 +662,7 @@ impl State {
                 .cwds
                 .get(addr)
                 .cloned()
-                .or_else(|| rec.and_then(|r| r.pointer("/foreground/cwd").or_else(|| r.get("cwd"))).and_then(Value::as_str).map(str::to_owned))
+                .or_else(|| rec.and_then(|r| r["folder"].as_str()).map(str::to_owned))
                 .unwrap_or_else(|| self.home.clone());
             let active = self.model.active.clone();
             self.model.add_space(space, "", &folder, new_tab);
@@ -729,7 +729,7 @@ impl State {
         let mut todo: HashMap<(Option<String>, String), Vec<String>> = HashMap::new();
         for (addr, rec) in &self.live {
             // The core's live folder of what runs there, else where it started.
-            let cwd = rec.pointer("/foreground/cwd").or_else(|| rec.get("cwd")).and_then(Value::as_str).map(str::to_owned);
+            let cwd = rec["folder"].as_str().map(str::to_owned);
             let Some(cwd) = cwd else { continue };
             let busy = busy(rec);
             let last = self.folders_checked.get_mut(addr);
@@ -938,9 +938,16 @@ impl State {
 }
 
 /// A terminal record as screens use it: `status` its 7501 word, `report`
-/// the agent's own, `program` how it shows, the title without a spinner.
+/// the agent's own, `program` how it shows, `folder` the one what runs
+/// there is in (its foreground's, else where the terminal started: a
+/// bot's `yonder bot exec` goes into its own from its space's), the title
+/// without a spinner.
 fn normalize(mut t: Value) -> Value {
     let Some(obj) = t.as_object_mut() else { return t };
+    let folder = obj.get("foreground").and_then(|f| f.get("cwd")).and_then(Value::as_str).filter(|c| !c.is_empty()).or_else(|| obj.get("cwd").and_then(Value::as_str)).map(str::to_owned);
+    if let Some(folder) = folder {
+        obj.insert("folder".into(), folder.into());
+    }
     let report = obj.remove("status").unwrap_or(Value::Null);
     let word = report.get("state").cloned().unwrap_or_else(|| if report.is_string() { report.clone() } else { Value::Null });
     obj.insert("status".into(), word);
