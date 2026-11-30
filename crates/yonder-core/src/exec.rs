@@ -117,7 +117,9 @@ pub const MEMORY_HEADING: &str = "## MEMORY.md";
 /// What a bot is told at its start, added to its system prompt: who it
 /// is, where its two files are, the manual and what the files hold now;
 /// for a harness that reads them itself, the manual, then the heading
-/// its `SOUL.md` follows.
+/// its `SOUL.md` follows. Either way it is told that what it changes is
+/// read at its next start (the owner's wording, 2026-11-30), though pi
+/// reads them again at a new session too.
 pub fn context(def: &BotDef, soul: (&Path, &str), memory: (&Path, &str), manual: &str) -> String {
     let name = &def.name;
     let shown = |text: &str| if text.trim().is_empty() { "(empty)".to_string() } else { text.trim_end().to_string() };
@@ -136,17 +138,17 @@ pub fn context(def: &BotDef, soul: (&Path, &str), memory: (&Path, &str), manual:
          You are {name}, one of the owner's agents, run by Yonder in an hc terminal. These files are yours to keep, and to change whenever you see fit, with nobody to ask:\n\n\
          - SOUL.md ({soul_path}): who you are: your role, your character, how you work, what you will not do.\n\
          {memory_part}\n\
-         {over}Edit them directly with your own tools.",
+         {over}Edit them directly with your own tools. What follows is what they held when you started; what you change is read at your next start.",
         description = def.description,
         over = memory_over(def, memory.1).unwrap_or_default(),
         soul_path = soul.0.display(),
     );
     let manual = manual.trim_end();
     if reads_files(&def.harness) {
-        format!("{head} They come after the manual, read from the files at every new session (/new, /reload): what you change is in the next one.\n\n---\n\n{manual}\n\n---\n\n## SOUL.md")
+        format!("{head}\n\n---\n\n{manual}\n\n---\n\n## SOUL.md")
     } else {
         format!(
-            "{head} What follows is what they held when you started; what you change is read at your next start.\n\n\
+            "{head}\n\n\
              ## SOUL.md\n\n{soul_text}\n\n{MEMORY_HEADING}\n\n{memory_text}\n\n---\n\n{manual}",
             soul_text = shown(soul.1),
             memory_text = shown(memory.1),
@@ -359,8 +361,8 @@ mod tests {
         // pi reads the two files itself: they are not copied, and SOUL.md
         // follows the heading the context ends with.
         let text = context(&def("pi"), (Path::new("/tmp/example/bots/ops/SOUL.md"), "I keep the homelab up.\n"), (Path::new("/tmp/example/bots/ops/MEMORY.md"), ""), "# Manual\n");
-        assert!(text.contains("SOUL.md (/tmp/example/bots/ops/SOUL.md)") && text.contains("at every new session (/new, /reload)"), "{text}");
-        assert!(!text.contains("I keep the homelab up") && !text.contains("## MEMORY.md") && !text.contains("next start"), "{text}");
+        assert!(text.contains("SOUL.md (/tmp/example/bots/ops/SOUL.md)") && text.contains("read at your next start"), "{text}");
+        assert!(!text.contains("I keep the homelab up") && !text.contains("## MEMORY.md"), "{text}");
         assert!(text.ends_with("\n\n---\n\n# Manual\n\n---\n\n## SOUL.md"), "{text}");
         let mut once = d.clone();
         once.kind = BotKind::Oneoff;

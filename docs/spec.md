@@ -149,9 +149,9 @@ labels      = ["herdr.space=sp1", "where=homelab / ops"]  # 可空，终端的�
 
 1. 读定义，要合法，否则 `bot_invalid`；`machine` 不是 `local` 报 `not_here: <名字> runs on <机器>: Yonder starts bots on this computer only, for now`，退出 1。
 2. 按 `env` 逐个从钥匙串取值（`find-generic-password -w`，值在 stdout，不在 argv），缺一个就报 `env_missing: <变量>` 退出 1、不起 harness。
-3. 读 `bots/<名字>/SOUL.md`、`MEMORY.md`，不在就排他建一个空的。拼上下文（`exec::context`，英文）：`# You are <名字>`、`description`、一段话说这两个文件是它自己的（给出绝对路径）、随时直接改、不用问谁；oneoff 的 `MEMORY.md` 那行改说它一次只干一件事、不记，值得记的写进回报；persistent 的 `MEMORY.md` 超过 64 KiB（`exec::MEMORY_LIMIT`，按字节，K1）时，这段话后面加一句它有多少 KiB、超了，这次会话先自己瘦身（删过时的、合并重复的、细节挪到旁边的文件、`MEMORY.md` 只当索引）。之后按 harness 分两种（`exec::reads_files`）：
-   - pi：说这两个文件在 manual 后面、每次开新会话（`/new`、`/reload`）从文件重新读、改了下一个会话就有；然后 `---`、`yonder manual` 的全文、`---`，最后一行 `## SOUL.md`（后面接的是 pi 自己读的 `SOUL.md`，见第 5 步）。不放两个文件的内容。
-   - 别的：说下面是启动时的内容、改了下次启动才读到；然后 `## SOUL.md`、`## MEMORY.md` 各放当前内容（空的写 `(empty)`），最后是 `yonder manual` 的全文。
+3. 读 `bots/<名字>/SOUL.md`、`MEMORY.md`，不在就排他建一个空的。拼上下文（`exec::context`，英文）：`# You are <名字>`、`description`、一段话说这两个文件是它自己的（给出绝对路径）、随时直接改、不用问谁、下面是启动时的内容、改了下次启动才读到（pi 其实开新会话就重新读，但这句照旧，owner 2026-11-30 定）；oneoff 的 `MEMORY.md` 那行改说它一次只干一件事、不记，值得记的写进回报；persistent 的 `MEMORY.md` 超过 64 KiB（`exec::MEMORY_LIMIT`，按字节，K1）时，这段话后面加一句它有多少 KiB、超了，这次会话先自己瘦身（删过时的、合并重复的、细节挪到旁边的文件、`MEMORY.md` 只当索引）。之后按 harness 分两种（`exec::reads_files`）：
+   - pi：然后 `---`、`yonder manual` 的全文、`---`，最后一行 `## SOUL.md`（后面接的是 pi 自己读的 `SOUL.md`，见第 5 步）。不放两个文件的内容。
+   - 别的：然后 `## SOUL.md`、`## MEMORY.md` 各放当前内容（空的写 `(empty)`），最后是 `yonder manual` 的全文。
 
    写到 `<home>/run/<名字>.md`（目录 0700，文件 0600，每次先删再排他创建）。不放任何 env 值。
 4. 在 hc 终端里（有 `HC_TERMINAL_ID`）时，`hc label $HC_TERMINAL_ID yonder.bot=<名字> <labels 各项>`。hc 照第 4 节找（`YONDER_HC`、配置的 `hc.bin`、PATH）；都没有、PATH 里也没有 `hc` 时，用装在 `~/.local/bin/hc` 的，再不行 `/opt/homebrew/bin/hc`（`exec::installed_hc`；herdc-ssh 找远端 herdr-core 也是先 PATH 再 `~/.local/bin`）。不问登录 shell：试过 `$SHELL -lic 'command -v hc'`，在真实 hc 终端里 10 秒内没有结果（在自己的进程组里跑的交互 zsh 停在终端上，推测是 SIGTTOU，没细查），测试里没有终端所以测不出来。hc 终端里是 core 的短 PATH（`/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`，实测），没有 hc；daemon 能找到是因为 plist 带了 `YONDER_HC`。失败或不在 hc 终端里只在 stderr 警告（`its terminal is not labelled (…); reminders for it will not find it` / `not in an hc terminal; …`），照样起。
