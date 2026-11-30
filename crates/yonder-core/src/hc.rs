@@ -122,7 +122,7 @@ impl Deliver for Hc {
     fn find(&mut self, bot: &str) -> Result<Option<String>, String> {
         let label = crate::exec::label(bot);
         let out = self.call(&["ls", "--json", "--label", &label], LS_TIMEOUT).map_err(|e| e.to_string())?;
-        first_live(&out).map_err(|e| format!("hc ls: {e}"))
+        first_running(&out).map_err(|e| format!("hc ls: {e}"))
     }
 
     fn send(&mut self, to: &str, text: &str) -> Result<(), SendError> {
@@ -242,16 +242,28 @@ impl HcBots {
     }
 }
 
-/// The address of the first live terminal in `hc ls --json` output:
-/// `{"terminals": [{"address": "t2", "state": "live", ...}]}`, on a line
-/// of its own among whatever went to stderr.
-fn first_live(out: &[u8]) -> Result<Option<String>, String> {
+/// The address of the first terminal in `hc ls --json` output that is
+/// live and not back at its shell: `{"terminals": [{"address": "t2",
+/// "state": "live", "agent": "pi", ...}]}`, on a line of its own among
+/// whatever went to stderr. Back at its shell (the harness exited in a
+/// terminal it was typed into), an envelope would be typed as a command.
+fn first_running(out: &[u8]) -> Result<Option<String>, String> {
     let text = String::from_utf8_lossy(out);
     let json = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v.get("terminals").is_some());
     let list = json.ok_or_else(|| format!("no terminal list in {:?}", first_line(out)))?;
     let terminals = list["terminals"].as_array().ok_or("no terminals list")?;
-    let live = terminals.iter().find(|t| t["state"].as_str().is_none_or(|s| s == "live"));
-    Ok(live.and_then(|t| t["address"].as_str()).map(String::from))
+    let running = terminals.iter().find(|t| t["state"].as_str().is_none_or(|s| s == "live") && !t["agent"].as_str().is_some_and(is_shell));
+    Ok(running.and_then(|t| t["address"].as_str()).map(String::from))
+}
+
+/// Shells, as Herdr's `programs.json` lists them.
+const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "nu", "pwsh", "powershell", "cmd", "elvish", "xonsh", "tcsh", "csh", "ksh", "ion"];
+
+/// Whether what `hc ls` says a terminal runs (its `agent`: the harness's
+/// own name, else its program's) is a shell: `zsh`, `-zsh`, `/bin/zsh`.
+fn is_shell(agent: &str) -> bool {
+    let name = agent.rsplit(['/', '\\']).next().unwrap_or(agent).trim_start_matches('-');
+    SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(name))
 }
 
 /// What hc said went wrong, in a JSON line `{"error": {"kind": ..., "message": ...}}`.
@@ -284,12 +296,23 @@ mod tests {
     #[test]
     fn finds_the_first_live_terminal() {
         let ls = br#"{"hidden_finished":0,"terminals":[{"address":"t1","state":"finished"},{"address":"t2","state":"live"},{"address":"t3","state":"live"}]}"#;
-        assert_eq!(first_live(ls), Ok(Some("t2".into())));
-        assert_eq!(first_live(br#"{"terminals":[]}"#), Ok(None));
-        assert!(first_live(b"[]").is_err());
-        assert!(first_live(b"oops").is_err());
+        assert_eq!(first_running(ls), Ok(Some("t2".into())));
+        assert_eq!(first_running(br#"{"terminals":[]}"#), Ok(None));
+        assert!(first_running(b"[]").is_err());
+        assert!(first_running(b"oops").is_err());
         let with_noise = b"warning: something\n{\"terminals\":[{\"address\":\"t4\",\"state\":\"live\"}]}\n";
-        assert_eq!(first_live(with_noise), Ok(Some("t4".into())));
+        assert_eq!(first_running(with_noise), Ok(Some("t4".into())));
+    }
+
+    /// As the real hc lists them (2026-11-30): a bot's terminal whose pi
+    /// exited says `"agent":"zsh"`; one running pi, `"pi"`; a script, its
+    /// name.
+    #[test]
+    fn a_terminal_back_at_its_shell_is_not_its_bot_running() {
+        let ls = br#"{"terminals":[{"address":"t6","agent":"zsh","state":"live"},{"address":"t7","agent":"-bash","state":"live"},{"address":"t8","agent":"pi","state":"live"}]}"#;
+        assert_eq!(first_running(ls), Ok(Some("t8".into())));
+        assert_eq!(first_running(br#"{"terminals":[{"address":"t6","agent":"/bin/zsh","state":"live"}]}"#), Ok(None));
+        assert_eq!(first_running(br#"{"terminals":[{"address":"t9","agent":"run_round.sh","state":"live"}]}"#), Ok(Some("t9".into())));
     }
 
     #[test]
