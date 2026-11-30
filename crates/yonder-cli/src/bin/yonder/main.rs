@@ -818,8 +818,9 @@ fn own_file(path: &std::path::Path) -> Result<String, Fail> {
 }
 
 /// Becomes the bot's harness: labels its terminal, writes its context
-/// (`exec::context`) to `run/<name>.md` in Yonder's home and adds it to
-/// the harness's system prompt, with its env from the keychain and
+/// (`exec::context`) to `run/<name>.md` in Yonder's home and adds it (and
+/// for pi its SOUL.md and MEMORY.md) to the harness's system prompt, with
+/// its env from the keychain and
 /// `YONDER_BOT`, in its cwd. Returns only on failure.
 fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Result<(), Fail> {
     use std::io::Write;
@@ -861,7 +862,7 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
         }
         None => eprintln!("warning: {name}: not in an hc terminal; reminders for it will not find it"),
     }
-    let (argv, warnings) = exec::harness_argv(def, &file, &text);
+    let (argv, warnings) = exec::harness_argv(def, &file, &text, (&soul_path, &memory_path));
     for w in warnings {
         eprintln!("warning: {name}: {w}");
     }

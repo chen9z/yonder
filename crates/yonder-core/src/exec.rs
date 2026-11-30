@@ -3,15 +3,17 @@
 //! `command` is `yonder bot exec <name>`), from Herdr, `hc run <name>` or
 //! the app. `yonder bot exec`, inside its terminal, labels the terminal
 //! `yonder.bot=<name>` (what reminders are delivered by), writes its
-//! context (who it is, its `SOUL.md` and `MEMORY.md` as they are now, the
-//! manual) and becomes its harness with that context added to its system
-//! prompt, its env values from the keychain, `YONDER_BOT=<name>`, in its
-//! cwd. Bots on this computer only, for now.
+//! context (who it is, the manual, and its `SOUL.md` and `MEMORY.md` as
+//! they are now, unless its harness reads them itself) and becomes its
+//! harness with that context added to its system prompt, its env values
+//! from the keychain, `YONDER_BOT=<name>`, in its cwd. Bots on this
+//! computer only, for now.
 //!
 //! How each harness takes the context, as tried (pi, Claude Code 2.1.323,
-//! codex-cli 0.172.0): `pi --append-system-prompt <file>`,
-//! `claude --append-system-prompt-file <file>`, `codex -c
-//! developer_instructions="..."` (added to its own instructions, not
+//! codex-cli 0.172.0): `pi --append-system-prompt <file>`, once for the
+//! context and once for each of the two files, which pi reads again at
+//! every new session; `claude --append-system-prompt-file <file>`, `codex
+//! -c developer_instructions="..."` (added to its own instructions, not
 //! instead of them). codex also needs `--no-daemon` under hc.
 
 use std::ffi::{OsStr, OsString};
@@ -97,8 +99,25 @@ pub fn ours(text: &str) -> bool {
     rest.lines().take_while(|l| l.trim_end() != "---").any(|l| l.trim_end() == MARK)
 }
 
+/// Whether `harness` reads `SOUL.md` and `MEMORY.md` from the files
+/// themselves, again at every new session (`/new`, `/reload`): pi, whose
+/// `--append-system-prompt` takes a file, can be given more than once,
+/// and is read again when a session is made (pi 1.7.0's source:
+/// `cli/args.js`, `core/resource-loader.js`). The others get them copied
+/// into the context as they are at the start.
+pub fn reads_files(harness: &str) -> bool {
+    program(harness) == "pi"
+}
+
+/// What comes between `SOUL.md` and `MEMORY.md` when the harness reads
+/// them itself (`reads_files`): pi takes a text that is not a file as it
+/// is, and puts what it is given one after another with a blank line.
+pub const MEMORY_HEADING: &str = "## MEMORY.md";
+
 /// What a bot is told at its start, added to its system prompt: who it
-/// is, where its two files are, what they hold now, and the manual.
+/// is, where its two files are, the manual and what the files hold now;
+/// for a harness that reads them itself, the manual, then the heading
+/// its `SOUL.md` follows.
 pub fn context(def: &BotDef, soul: (&Path, &str), memory: (&Path, &str), manual: &str) -> String {
     let name = &def.name;
     let shown = |text: &str| if text.trim().is_empty() { "(empty)".to_string() } else { text.trim_end().to_string() };
@@ -112,20 +131,27 @@ pub fn context(def: &BotDef, soul: (&Path, &str), memory: (&Path, &str), manual:
             memory.0.display()
         ),
     };
-    format!(
+    let head = format!(
         "# You are {name}\n\n{description}\n\n\
          You are {name}, one of the owner's agents, run by Yonder in an hc terminal. These files are yours to keep, and to change whenever you see fit, with nobody to ask:\n\n\
          - SOUL.md ({soul_path}): who you are: your role, your character, how you work, what you will not do.\n\
          {memory_part}\n\
-         {over}Edit them directly with your own tools. What follows is what they held when you started; what you change is read at your next start.\n\n\
-         ## SOUL.md\n\n{soul_text}\n\n## MEMORY.md\n\n{memory_text}\n\n---\n\n{manual}",
+         {over}Edit them directly with your own tools.",
         description = def.description,
         over = memory_over(def, memory.1).unwrap_or_default(),
         soul_path = soul.0.display(),
-        soul_text = shown(soul.1),
-        memory_text = shown(memory.1),
-        manual = manual.trim_end(),
-    )
+    );
+    let manual = manual.trim_end();
+    if reads_files(&def.harness) {
+        format!("{head} They come after the manual, read from the files at every new session (/new, /reload): what you change is in the next one.\n\n---\n\n{manual}\n\n---\n\n## SOUL.md")
+    } else {
+        format!(
+            "{head} What follows is what they held when you started; what you change is read at your next start.\n\n\
+             ## SOUL.md\n\n{soul_text}\n\n{MEMORY_HEADING}\n\n{memory_text}\n\n---\n\n{manual}",
+            soul_text = shown(soul.1),
+            memory_text = shown(memory.1),
+        )
+    }
 }
 
 /// The program name of `harness`: `pi` for `/opt/bin/pi`.
@@ -149,11 +175,15 @@ pub fn model_args(harness: &str, model: Option<&str>) -> (Vec<String>, Option<St
 }
 
 /// The arguments that add the context (written at `file`, holding `text`)
-/// to `harness`'s system prompt; for another harness, none and a warning.
-pub fn context_args(harness: &str, file: &Path, text: &str) -> (Vec<String>, Option<String>) {
+/// to `harness`'s system prompt, and for pi the bot's `SOUL.md` and
+/// `MEMORY.md` (`own`) after it; for another harness, none and a warning.
+pub fn context_args(harness: &str, file: &Path, text: &str, own: (&Path, &Path)) -> (Vec<String>, Option<String>) {
     let file = file.display().to_string();
     match program(harness) {
-        "pi" => (vec!["--append-system-prompt".into(), file], None),
+        "pi" => {
+            let parts = [file, own.0.display().to_string(), MEMORY_HEADING.into(), own.1.display().to_string()];
+            (parts.into_iter().flat_map(|p| ["--append-system-prompt".to_string(), p]).collect(), None)
+        }
         "claude" => (vec!["--append-system-prompt-file".into(), file], None),
         "codex" => (vec!["-c".into(), format!("developer_instructions={}", crate::bot::toml_string(text))], None),
         _ => (Vec::new(), Some(format!("harness {harness} is not known to take a system prompt; it starts without its SOUL.md and MEMORY.md"))),
@@ -162,9 +192,9 @@ pub fn context_args(harness: &str, file: &Path, text: &str) -> (Vec<String>, Opt
 
 /// The harness, `--no-daemon` for codex (unless its args have it), its
 /// model's arguments, its context's, then its own `args`; and warnings.
-pub fn harness_argv(def: &BotDef, file: &Path, text: &str) -> (Vec<String>, Vec<String>) {
+pub fn harness_argv(def: &BotDef, file: &Path, text: &str, own: (&Path, &Path)) -> (Vec<String>, Vec<String>) {
     let (model, w1) = model_args(&def.harness, def.model.as_deref());
-    let (context, w2) = context_args(&def.harness, file, text);
+    let (context, w2) = context_args(&def.harness, file, text, own);
     let mut argv = vec![def.harness.clone()];
     if program(&def.harness) == "codex" && !def.args.iter().any(|a| a == "--no-daemon") {
         argv.push("--no-daemon".into());
@@ -284,8 +314,24 @@ mod tests {
     #[test]
     fn each_harness_gets_its_context_its_own_way() {
         let file = Path::new("/tmp/example/run/ops.md");
+        let own = (Path::new("/tmp/example/bots/ops/SOUL.md"), Path::new("/tmp/example/bots/ops/MEMORY.md"));
         let text = "say \"hi\"\nthen \\ stop";
-        assert_eq!(harness_argv(&def("pi"), file, text).0, ["pi", "--append-system-prompt", "/tmp/example/run/ops.md", "--x"]);
+        let harness_argv = |def: &BotDef, file, text| harness_argv(def, file, text, own);
+        assert_eq!(
+            harness_argv(&def("pi"), file, text).0,
+            [
+                "pi",
+                "--append-system-prompt",
+                "/tmp/example/run/ops.md",
+                "--append-system-prompt",
+                "/tmp/example/bots/ops/SOUL.md",
+                "--append-system-prompt",
+                "## MEMORY.md",
+                "--append-system-prompt",
+                "/tmp/example/bots/ops/MEMORY.md",
+                "--x"
+            ]
+        );
         assert_eq!(harness_argv(&def("/opt/bin/claude"), file, text).0, ["/opt/bin/claude", "--append-system-prompt-file", "/tmp/example/run/ops.md", "--x"]);
         let mut codex = def("codex");
         codex.model = Some("m-1".into());
@@ -303,12 +349,19 @@ mod tests {
 
     #[test]
     fn the_context_says_who_it_is_and_where_its_files_are() {
-        let d = def("pi");
+        let d = def("codex");
         let text = context(&d, (Path::new("/tmp/example/bots/ops/SOUL.md"), "I keep the homelab up.\n"), (Path::new("/tmp/example/bots/ops/MEMORY.md"), ""), "# Manual\n");
         assert!(text.starts_with("# You are ops\n\nhomelab ops\n\n"));
         assert!(text.contains("SOUL.md (/tmp/example/bots/ops/SOUL.md)"));
         assert!(text.contains("MEMORY.md (/tmp/example/bots/ops/MEMORY.md): what you have learned"));
+        assert!(text.contains("read at your next start"));
         assert!(text.contains("## SOUL.md\n\nI keep the homelab up.\n\n## MEMORY.md\n\n(empty)\n\n---\n\n# Manual"));
+        // pi reads the two files itself: they are not copied, and SOUL.md
+        // follows the heading the context ends with.
+        let text = context(&def("pi"), (Path::new("/tmp/example/bots/ops/SOUL.md"), "I keep the homelab up.\n"), (Path::new("/tmp/example/bots/ops/MEMORY.md"), ""), "# Manual\n");
+        assert!(text.contains("SOUL.md (/tmp/example/bots/ops/SOUL.md)") && text.contains("at every new session (/new, /reload)"), "{text}");
+        assert!(!text.contains("I keep the homelab up") && !text.contains("## MEMORY.md") && !text.contains("next start"), "{text}");
+        assert!(text.ends_with("\n\n---\n\n# Manual\n\n---\n\n## SOUL.md"), "{text}");
         let mut once = d.clone();
         once.kind = BotKind::Oneoff;
         assert!(context(&once, (Path::new("/s"), ""), (Path::new("/m"), ""), "").contains("you keep none"));

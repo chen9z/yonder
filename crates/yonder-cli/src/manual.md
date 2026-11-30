@@ -81,7 +81,8 @@ The others run in hc terminals too: `hc ls` lists them, `hc send <address>
 
 - They are yours to change, directly, whenever you learn something: how
   you should work (SOUL.md), what to remember (MEMORY.md). Keep them short
-  and true, and rewrite what is stale. Changes are read at your next start.
+  and true, and rewrite what is stale. Changes are read at your next start
+  (in pi, at your next new session too).
 - MEMORY.md goes into your system prompt at every start: keep it under
   64 KiB, an index, with details in files beside it. Over that, you are
   asked at your start to trim it first.

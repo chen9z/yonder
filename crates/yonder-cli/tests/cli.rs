@@ -747,10 +747,10 @@ fn bots_get_hc_templates_that_run_bot_exec() {
 }
 
 /// `bot exec`, as a template runs it in a terminal: the terminal labelled
-/// with the bot's name and labels, the context (who it is, its SOUL.md and
-/// MEMORY.md, the manual) in run/<name>.md for the harness's system
-/// prompt, `YONDER_BOT`, its cwd; MEMORY.md made if missing. One
-/// elsewhere does not start.
+/// with the bot's name and labels, the context (who it is, the manual) in
+/// run/<name>.md for the harness's system prompt, and for pi its SOUL.md
+/// and MEMORY.md themselves after it, `YONDER_BOT`, its cwd; MEMORY.md
+/// made if missing. One elsewhere does not start.
 #[test]
 fn bot_exec_gives_the_harness_its_context() {
     use std::os::unix::fs::PermissionsExt;
@@ -772,11 +772,21 @@ fn bot_exec_gives_the_harness_its_context() {
     assert_eq!(code, Some(0), "{err}");
     let context = l.0.join("run/ops.md");
     let said = std::fs::read_to_string(&got).unwrap();
-    assert_eq!(said, format!("--model|m-1|--append-system-prompt|{}|ops|{}|", context.display(), std::fs::canonicalize(&work).unwrap().display()));
+    let (soul, memory) = (l.0.join("bots/ops/SOUL.md"), l.0.join("bots/ops/MEMORY.md"));
+    assert_eq!(
+        said,
+        format!(
+            "--model|m-1|--append-system-prompt|{}|--append-system-prompt|{}|--append-system-prompt|## MEMORY.md|--append-system-prompt|{}|ops|{}|",
+            context.display(),
+            soul.display(),
+            memory.display(),
+            std::fs::canonicalize(&work).unwrap().display()
+        )
+    );
     assert!(l.sent().contains(">>> label t5 yonder.bot=ops where=homelab\n"), "{}", l.sent());
     let text = std::fs::read_to_string(&context).unwrap();
     assert!(text.starts_with("# You are ops\n\nhomelab ops\n"), "{text}");
-    assert!(text.contains("## SOUL.md\n\nI keep the homelab up.\n\n## MEMORY.md\n\n(empty)"), "{text}");
+    assert!(!text.contains("I keep the homelab up.") && text.ends_with("\n\n---\n\n## SOUL.md"), "{text}");
     assert!(text.contains(&format!("MEMORY.md ({})", l.0.join("bots/ops/MEMORY.md").display())), "{text}");
     assert!(text.contains("# Yonder, for agents"), "{text}");
     assert_eq!(std::fs::metadata(&context).unwrap().permissions().mode() & 0o777, 0o600);
