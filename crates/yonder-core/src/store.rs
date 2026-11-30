@@ -14,7 +14,7 @@ use crate::when::{Rule, format_utc};
 
 /// The schema, one step per ledger version; `PRAGMA user_version` says how
 /// many are applied. Only ever append.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("schema2.sql"), include_str!("schema3.sql"), include_str!("schema4.sql"), include_str!("schema5.sql"), include_str!("schema6.sql"), SCHEMA7, SCHEMA8];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("schema2.sql"), include_str!("schema3.sql"), include_str!("schema4.sql"), include_str!("schema5.sql"), include_str!("schema6.sql"), SCHEMA7, SCHEMA8, include_str!("schema9.sql")];
 
 /// Version 7: when a handoff was claimed for sending, so one stuck in
 /// `sending` (its sender's pid reused by another process) ends `lost`.
@@ -423,6 +423,35 @@ mod tests {
         let states: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().map(|s| s.unwrap()).collect();
         drop(stmt);
         assert_eq!(states, ["lost", "sent"]);
+        drop(conn);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// At version 9 a delivery says whose it is: its reminder's bot,
+    /// copied over with everything else.
+    #[test]
+    fn deliveries_say_their_bot_at_version_9() {
+        let dir = crate::test_dir("deliveries_say_their_bot_at_version_9");
+        let mut conn = Connection::open(dir.join("ledger.db")).unwrap();
+        for step in &MIGRATIONS[..8] {
+            conn.execute_batch(step).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 8).unwrap();
+        conn.execute_batch(
+            "INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at, bot) VALUES ('R-0001', 'water', 'active', 't', 't', 't', 'ops');
+             INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at) VALUES ('R-0002', 'old', 'fired', 't', 't', 't');
+             INSERT INTO deliveries (reminder_id, trigger_kind, due_at, body, state, attempts, created_at) VALUES ('R-0001', 'time', 'a', 'x', 'pending', 2, 't');
+             INSERT INTO deliveries (reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('R-0002', 'time', 'b', 'y', 'lost', 't');",
+        )
+        .unwrap();
+        migrate(&mut conn).unwrap();
+        let mut stmt = conn.prepare("SELECT id, bot, reminder_id, state, attempts FROM deliveries ORDER BY id").unwrap();
+        let rows: Vec<(i64, Option<String>, String, String, i64)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().map(|r| r.unwrap()).collect();
+        drop(stmt);
+        assert_eq!(rows, [(1, Some("ops".into()), "R-0001".into(), "pending".into(), 2), (2, None, "R-0002".into(), "lost".into(), 0)]);
+        // Written once still; a message has no reminder.
+        assert!(conn.execute("INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0001', 'time', 'a', 'x', 't')", []).is_err());
+        assert!(conn.execute("INSERT INTO deliveries (bot, reminder_id, message_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0001', 'wechat/1', 'message', 'a', 'x', 't')", []).is_err());
         drop(conn);
         std::fs::remove_dir_all(dir).unwrap();
     }

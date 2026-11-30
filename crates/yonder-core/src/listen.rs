@@ -1,0 +1,183 @@
+//! yonderd listening to chat apps (I1): a thread for each linked bot
+//! long-polls WeChat for messages and writes its owner's to the ledger
+//! (`Store::heard`), where the rounds deliver them like reminders. A
+//! listener ends when the daemon stops, when its link is unlinked,
+//! revoked or linked again (the next round starts one for the new link),
+//! or when WeChat stops taking the token (the link is revoked). It never
+//! ends otherwise: a failed poll is tried again, 2 seconds later, then
+//! twice as long up to 30; polls are a second apart at least. One ended
+//! for no such reason (it panicked) is
+//! started again by the next round. Its news (a line for the log, or
+//! "messages came") goes to the daemon on a channel: the daemon's log
+//! and ledger are its own.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use crate::daemon::LEDGER_WAIT;
+use crate::keychain::{Keychain, wechat_account};
+use crate::links::{Heard, Link};
+use crate::store::Store;
+use crate::wechat::{self, Ilink};
+use crate::when;
+
+const RETRY_FIRST: Duration = Duration::from_secs(2);
+/// Polls are at least this far apart, should WeChat answer at once with
+/// nothing again and again (it waits up to `LONG_POLL` for news).
+const POLL_APART: Duration = Duration::from_secs(1);
+const RETRY_MOST: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum News {
+    Log(String),
+    /// Messages were written for a bot: deliver now.
+    Heard,
+}
+
+/// How a poll went.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Polled {
+    Heard(Heard),
+    /// The link changed meanwhile: this listener is done.
+    Changed,
+    /// WeChat no longer takes the token: the link is revoked.
+    Revoked,
+}
+
+/// One poll of `link` for messages, written down.
+pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str) -> Result<Polled, String> {
+    let got = match ilink.updates(&link.base_url, token, &link.cursor) {
+        Err(wechat::Error::Revoked) => {
+            store.revoke(&link.bot, &link.linked_at, "WeChat no longer takes its token: link it again", when::now()).map_err(|e| e.to_string())?;
+            return Ok(Polled::Revoked);
+        }
+        got => got.map_err(|e| e.to_string())?,
+    };
+    let Some(heard) = store.heard(link, &got.cursor, &got.messages, when::now()).map_err(|e| e.to_string())? else {
+        return Ok(Polled::Changed);
+    };
+    link.cursor = got.cursor;
+    // "Typing…" to the owner while its bot works on it; shown or not.
+    if heard.taken > 0
+        && let Some(last) = got.messages.iter().rev().find(|m| m.from == link.owner)
+    {
+        let _ = ilink.typing(&link.base_url, token, &link.owner, last.context.as_deref(), true);
+    }
+    Ok(Polled::Heard(heard))
+}
+
+/// A line for the log about what a poll heard, if anything.
+pub fn told(bot: &str, heard: &Heard) -> Option<String> {
+    match (heard.taken, heard.others) {
+        (0, 0) => None,
+        (n, 0) => Some(format!("heard {n} from {bot}'s owner on WeChat")),
+        (n, o) => Some(format!("heard {n} from {bot}'s owner on WeChat; dropped {o} from others")),
+    }
+}
+
+/// The listeners running, one per linked bot.
+pub struct Listeners {
+    home: PathBuf,
+    stop: &'static AtomicBool,
+    news: Sender<News>,
+    running: HashMap<String, Running>,
+}
+
+struct Running {
+    linked_at: String,
+    mine: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl Listeners {
+    pub fn new(home: PathBuf, stop: &'static AtomicBool, news: Sender<News>) -> Listeners {
+        Listeners { home, stop, news, running: HashMap::new() }
+    }
+
+    /// One listener for each of `links` linked, none for others; one
+    /// for an older link of the same bot stops. A bot whose token is not
+    /// in the keychain is revoked.
+    pub fn keep(&mut self, store: &mut Store, links: &[Link]) {
+        let linked: HashMap<&str, &Link> = links.iter().filter(|l| l.state == "linked").map(|l| (l.bot.as_str(), l)).collect();
+        self.running.retain(|bot, r| {
+            let keep = linked.get(bot.as_str()).is_some_and(|l| l.linked_at == r.linked_at) && !r.thread.is_finished();
+            if !keep {
+                r.mine.store(true, Ordering::Relaxed);
+            }
+            keep
+        });
+        for (bot, link) in linked {
+            if self.running.contains_key(bot) || self.stop.load(Ordering::Relaxed) {
+                continue;
+            }
+            let token = match Keychain::from_env().get(&wechat_account(bot)) {
+                Ok(Some(token)) => token,
+                Ok(None) => {
+                    let _ = store.revoke(bot, &link.linked_at, "its token is not in the keychain: link it again", when::now());
+                    let _ = self.news.send(News::Log(format!("{bot}'s WeChat token is not in the keychain; the link is revoked")));
+                    continue;
+                }
+                Err(e) => {
+                    let _ = self.news.send(News::Log(format!("{bot}'s WeChat token: {e}; trying next round")));
+                    continue;
+                }
+            };
+            let mine = Arc::new(AtomicBool::new(false));
+            let linked_at = link.linked_at.clone();
+            let (home, link, stop, news, flag) = (self.home.clone(), link.clone(), self.stop, self.news.clone(), mine.clone());
+            let thread = std::thread::spawn(move || listen(home, link, token, flag, stop, news));
+            self.running.insert(bot.to_owned(), Running { linked_at, mine, thread });
+        }
+    }
+}
+
+fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, all: &'static AtomicBool, news: Sender<News>) {
+    let stopped = || mine.load(Ordering::Relaxed) || all.load(Ordering::Relaxed);
+    let say = |line: String| drop(news.send(News::Log(line)));
+    let bot = link.bot.clone();
+    let (ilink, mut store) = match Ilink::from_env().map_err(|e| e.to_string()).and_then(|i| Store::open(&home).map(|s| (i, s)).map_err(|e| e.to_string())) {
+        Ok(got) => got,
+        Err(e) => return say(format!("not listening to {bot}'s WeChat: {e}")),
+    };
+    let _ = store.set_busy_timeout(LEDGER_WAIT);
+    say(format!("listening to {bot}'s WeChat"));
+    let (mut wait, mut trouble) = (RETRY_FIRST, String::new());
+    let pause = |until: std::time::Instant| {
+        while !stopped() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    while !stopped() {
+        let began = std::time::Instant::now();
+        match poll(&mut store, &ilink, &mut link, &token) {
+            Ok(Polled::Heard(heard)) => {
+                if !trouble.is_empty() {
+                    say(format!("{bot}'s WeChat answers again"));
+                }
+                (wait, trouble) = (RETRY_FIRST, String::new());
+                if let Some(line) = told(&bot, &heard) {
+                    say(line);
+                }
+                if heard.taken > 0 {
+                    let _ = news.send(News::Heard);
+                }
+                pause(began + POLL_APART);
+            }
+            Ok(Polled::Changed) => return,
+            Ok(Polled::Revoked) => return say(format!("{bot}'s WeChat no longer takes its token; the link is revoked: yonder wechat link {bot}")),
+            Err(e) => {
+                if e != trouble {
+                    say(format!("{bot}'s WeChat: {e}; trying again"));
+                    trouble = e;
+                }
+                pause(std::time::Instant::now() + wait);
+                wait = (wait * 2).min(RETRY_MOST);
+            }
+        }
+    }
+}

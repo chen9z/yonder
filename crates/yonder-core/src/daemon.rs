@@ -241,13 +241,13 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         }
         let (claimed, too_big) = self.store.claim_pending(bot, self.batch_bytes)?;
         for d in &too_big {
-            (self.log)(&format!("lost {}: {} bytes, more than a message holds; not sending it", d.reminder_id, d.body.len()));
+            (self.log)(&format!("lost {}: {} bytes, more than a message holds; not sending it", d.what, d.body.len()));
         }
         if claimed.is_empty() {
             return Ok(());
         }
         let text = claimed.iter().map(|d| d.body.as_str()).collect::<Vec<_>>().join(SEPARATOR);
-        let ids = claimed.iter().map(|d| d.reminder_id.as_str()).collect::<Vec<_>>().join(", ");
+        let ids = claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>().join(", ");
         match self.to.send(&to, &text) {
             Ok(()) => {
                 self.store.settle(&claimed, Outcome::Sent(&to), now)?;

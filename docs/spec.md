@@ -14,6 +14,7 @@ Yonder 是跑在自己电脑上的、herdr 之上的一层薄薄的 agent 底座
 |---|---|---|
 | `yonder` | 唯一的二进制。命令行：提醒、后台进程状态、bot 的定义、hc 模板、日志 | 已实现 |
 | `yonder daemon` | 后台进程（原来单独的二进制 `yonderd`，Y1 并进 `yonder`）：提醒到点、跑带检查的提醒、把每条投进它所属 bot 的终端 | 已实现 |
+| 微信 | `yonder wechat`：bot 绑定个人微信（扫码），daemon 把 owner 在微信里说的投进 bot 的终端，bot 用 `yonder wechat send` 回；见 2.7 | 已实现（I1 第一版，文字私聊） |
 | 存储 | SQLite `ledger.db`（WAL） | 已实现 |
 | bot | 用户定义的 agent：`bot.toml`（机器、cwd、harness、model、env）、`SOUL.md`（它是谁）、`MEMORY.md`（它记住的），后两个由它自己改；hc 从 Yonder 写的模板起它，起来时把这两个文件放进系统提示词 | 已实现（S1） |
 | App | NSH app 的 Android 版：在手机上看、接着干活 | 维护（S1 起不再出 macOS 版，见 6 节） |
@@ -25,7 +26,7 @@ Yonder 是跑在自己电脑上的、herdr 之上的一层薄薄的 agent 底座
 - 不往 bot 的工作目录写东西：身份和记忆在 `~/.yonder/bots/<名字>/`，经系统提示词带给它（S1，取代以前往工作目录推 `AGENTS.md`）。
 - 不做记忆搜索、记忆自动整理，改 `SOUL.md`、`MEMORY.md` 不要审批（2026-11-29 定）。
 - 远端机器上的 bot：S1 只做本机，远端的 `SOUL.md` / `MEMORY.md` 怎么回写待定（见 9.2）。
-- 之后再做：个人助理接 Telegram / Discord（可配置，由一个 bot 来接），多个 bot 编成组互相沟通（不是最高优先级），见第 8 节。
+- 之后再做：个人助理接 Telegram / Discord（I1 第一版先接个人微信，2026-11-30 定），多个 bot 编成组互相沟通（不是最高优先级），见第 8 节。
 
 ### 1.1 需求和分工（2026-11-29 定）
 
@@ -36,7 +37,7 @@ herdr 已经满足大部分需求，Yonder 在它上面补这几件：
 3. 多个 CLI agent 协作：`hc send` 已支持（收到的是 `<hc from="…">…</hc>`），Yonder 不另造通信原语。
 4. 启动 CLI 工具时带上一段上下文（`SOUL.md`、`MEMORY.md`），agent 运行中可以直接改它们、持续改进：S1，见 2.6。
 5. 多个 agent 编成组、互相配置沟通：之后，不是最高优先级。
-6. 某个 bot 当个人助理，接 Telegram 或 Discord：之后，可配置。
+6. 某个 bot 当个人助理，接聊天软件：第一版接个人微信（2026-11-30 定，见 2.7），哪个 bot 接由绑定决定；Telegram、Discord 之后。
 
 提醒保留：每条提醒属于一个 bot，到点投进那个 bot 自己的终端（2.2、2.3）。
 
@@ -61,7 +62,7 @@ herdr 已经满足大部分需求，Yonder 在它上面补这几件：
 
 ### 2.3 投递（已实现，S1 改成各投各的 bot）
 
-`yonderd` 每一条触发记一行投递，和推进提醒写在同一个事务里，`(reminder_id, trigger_kind, due_at)` 唯一，所以同一次触发只记一次。投给提醒所属 bot 的终端：`hc ls --json --label yonder.bot=<名字>` 里第一个活着的（这个标签由 `bot exec` 在终端起来时打上，见 2.6）。状态机：
+`yonderd` 每一条触发记一行投递，和推进提醒写在同一个事务里，`(reminder_id, trigger_kind, due_at)` 唯一，所以同一次触发只记一次。owner 在微信里说的话也记成投递（`trigger_kind` 是 `message`，没有提醒，`(bot, message_id)` 唯一，见 2.7），走同一个状态机。投递自己记着投给哪个 bot（`deliveries.bot`，迁移第 9 步加，以前的从它的提醒抄过来）。投给那个 bot 的终端：`hc ls --json --label yonder.bot=<名字>` 里第一个活着的（这个标签由 `bot exec` 在终端起来时打上，见 2.6）。状态机：
 
 | 从 | 到 | 条件 |
 |---|---|---|
@@ -160,6 +161,27 @@ labels      = ["herdr.space=sp1", "where=homelab / ops"]  # 可空，终端的�
 
 S1 删掉的（代码和测试一起删，台账表留着不用）：`bot start/stop/pause/resume/reset/rm/status/session/diagnostics`、运行状态机、`bots.log`、认会话（B7）、`bot sync`（往工作目录推 `AGENTS.md`、拉回 `MEMORY.md`）、`manual-remote.md`、`yonder handoff`（B5）、总管（L1 的 `lead`）。起停、暂停交给 hc 和 Herdr；身份和记忆不再在工作目录和 `~/.yonder` 之间搬，直接就在 `~/.yonder`。
 
+### 2.7 微信（已实现，I1 第一版，2026-11-30）
+
+bot 绑定个人微信，owner 在微信里和它说话。照 Mingle（`earayu/Mingle` 的 `src/channels/wechat/wechat.ts`，MIT；它又照 dsh-im）走腾讯官方的 iLink 机器人服务 `ilinkai.weixin.qq.com`，不是逆向的个人号协议。第一版只做文字私聊：图片、文件、没转文字的语音、视频只写一句 `[picture, not shown here]` 之类；不做群、不做 Telegram / Discord。iLink 只在 `crates/yonder-core/src/wechat.rs` 里调用（HTTPS 用 `ureq` + rustls，2026-11-30 定），台账在 `links.rs`，daemon 的监听在 `listen.rs`。
+
+- **绑定**（`yonder wechat link <bot>`）：`POST ilink/bot/get_bot_qrcode?bot_type=3`（带本机已绑的 bot 的 token，最多 10 个，同 Mingle：扫码的号已经绑在这台电脑上时服务端回 `binded_redirect`），拿到票据和一个腾讯的网页地址，打印出来、在终端里跑时用浏览器打开（网页画出二维码，见 9.1）；手机微信扫码后长轮询 `get_qrcode_status`：`wait`、`scaned`、`scaned_but_redirect`（以后问它给的地址）、`need_verifycode`（从 stdin 读手机上显示的验证码）、`verify_code_blocked`、`expired`、`binded_redirect`（`already_linked`）、`confirmed`（给 `bot_token`、bot 的 `ilink_bot_id`、扫码人的 `ilink_user_id` 和 `baseurl`）。二维码 8 分钟有效，过了报 `expired`。token 写进登录钥匙串（账户 `<bot>/@wechat`，同 2.6 的写法，不进命令行参数），其余写进台账 `links`；再绑一次覆盖原来的。
+- **只认 owner**：扫码的那个账号就是 owner，bot 只收它的消息、只回它；别人的消息丢掉，日志记个数。iLink 不给昵称。
+- **收**：daemon 给每个 `linked` 的 bot 开一个线程，长轮询 `ilink/bot/getupdates`（游标 `get_updates_buf`，最多等 35 秒，超时当没有新消息）。一次带回的 owner 的消息和新游标在同一个事务里写进台账，消息写成投递（`(bot, message_id)` 唯一），所以重启、重复返回都不会丢或重投；写完马上叫醒 daemon 投递，不等下一轮。收到后给 owner 显示「正在输入」（`getconfig` 拿票据，再 `sendtyping`；失败不管）。两次轮询至少隔 1 秒；失败了 2 秒后再试，每次翻倍，最多 30 秒，原因变了才写日志。
+- **信封**：`[yonder kind=message via=wechat from=owner id=<消息 id> at=<发出时间 UTC>]`，下面是正文（照 2.4 转义）。owner 自己的话，不放 `<payload untrusted>`。
+- **回**（`yonder wechat send [--to <bot>] [文字]`，没给文字读 stdin；bot 是 `--to` 或 `$YONDER_BOT`）：`ilink/bot/sendmessage` 发给 owner，带上 owner 最近一条消息的 `context_token`（还没有时不带）；超过 1800 字分段（尽量断在换行）。iLink 不去重，所以超时报 `uncertain`（可能已到，别再发）；断在半路的网络错误也提示可能已到；发了几段后失败会说发出了几段。
+- **地址**：只用腾讯的地址（https，`weixin.qq.com` / `wechat.com` 及其子域，443 端口），不跟重定向，token 不会发到别处。`YONDER_ILINK_URL` 只给测试用，只认 `http://127.0.0.1:<端口>/`。
+- **绑定的状态机**（`links.state`）：
+
+| 从 | 到 | 条件 |
+|---|---|---|
+| （没有） | `linked` | `wechat link` 扫码确认 |
+| `linked` / `revoked` | `linked` | 再绑一次（游标、context 清空，`linked_at` 换新） |
+| `linked` | `revoked` | iLink 回 `-14`（token 不再有效，轮询或 `send` 时），或 daemon 起监听时钥匙串里没有 token |
+| 任何 | （没有） | `wechat unlink`（连钥匙串里的 token 一起删） |
+
+  监听线程认的是开始时的 `linked_at`：绑定换了、撤了、删了，它写的东西不落库（`Store::heard`、`revoke` 都按 `linked_at` 比对），下一轮按新的再开；线程意外结束而绑定还在，下一轮重开。daemon 停时线程跟着结束。
+
 ## 3. 命令
 
 错误一律在 stderr 打一行「码: 原因; 下一步」，退出非 0。`--help` 是英文；列表命令有 `--json`。stdout 被关掉（`yonder ctl status | head -1`）时后面的输出安静丢掉，命令照常做完、照常退出，不 panic（Y1；只丢管道关了的，别的写失败仍然 panic）。
@@ -182,6 +204,10 @@ S1 删掉的（代码和测试一起删，台账表留着不用）：`bot start/
 | `yonder manual` | 已实现 | 给 agent 看的 Yonder 用法（英文）：信封和 untrusted payload、`remind` 的例子和归属、别的 agent 经 hc、自己的 `SOUL.md` 和 `MEMORY.md`。唯一来源是 `crates/yonder-cli/src/manual.md`（编进二进制），`bot exec` 拼进上下文末尾的就是它 |
 | `yonder bot env set` | 已实现 | 把一个声明过的 env 的值写进登录钥匙串（`-X` hex），从 stdin 读，不回显，只写不读；见 2.6 |
 | `yonder bot exec` | 已实现（内部） | hc 模板跑的：给终端打标签、写上下文、从钥匙串取 env、`exec` harness；见 2.6 |
+| `yonder wechat link` | 已实现 | `<bot>`：打印并打开二维码网页，扫码确认后 token 进钥匙串；见 2.7 |
+| `yonder wechat send` | 已实现 | `[--to <bot>] [文字]`（没给读 stdin）：以 bot 的身份回 owner；`uncertain` 时别再发 |
+| `yonder wechat ls` | 已实现 | 绑了的 bot、状态、owner 最近一次说话；`--json`（不含 owner 的 id、游标和 context） |
+| `yonder wechat unlink` | 已实现 | `<bot>`：删绑定和钥匙串里的 token |
 | `yonder log` | 已实现 | `[--lines N]`：`yonderd.log` 末尾 N 行（默认 50） |
 | `yonder ui snapshot` | 计划（台账页，暂停） | 给 App 台账页的一次性快照，`--json` |
 | `yonder ui act` | 计划（台账页，暂停） | App 上的延后、完成、取消、关任务，直接改库并留备注 |
@@ -196,6 +222,7 @@ S1 删掉的命令：`task`、`handoff`、`bot sync/start/stop/pause/resume/rese
 - **检查**：同时最多 2 个，在轮次旁边跑，不卡住轮次。用 `/bin/sh -c`，独立进程组，只带白名单环境变量（`PATH HOME USER SHELL LANG TZ TMPDIR`），60 秒超时整组杀掉，输出上限 1 MiB；投递里回显的输出最多 1500 字，先脱敏再截断。
 - **找 bot 的终端**：`hc ls --json --label yonder.bot=<名字>` 里第一个活着、并且没回到 shell 的终端（`hc::Hc::find`：`hc ls` 每个终端的 `agent` 是 harness 报的名字，没报就是前台程序名；是 shell 的（Herdr `programs.json` 的 shell 表，去掉路径和登录 shell 的 `-`）不算，没有 `agent` 字段的照旧算），用 `hc send` 写进去；投之前看 `bots/<名字>/bot.toml` 还在不在（`Hc::known`），不在就把等它的都记 `lost`（2.3）。`config.toml` 里以前的 `[lead]`、`[bot]` 两节留着也不报错，直接忽略。一条消息最多 256 KiB 的信封，用空行隔开。每次调用 hc 都有时限（`ls` 15 秒，`send` 120 秒）。
 - **hc 的错误怎么算**：hc 退出非 0 时从 stderr 读它的错误 JSON。kind 在 `REFUSED_BEFORE_TYPING`（`not_found`、`machine_unknown`、`invalid_params`、`status_mismatch`）里的算没发出去，留着下轮再发；其他 kind、没有 kind、没有 JSON、被信号杀掉，都算可能送到了，记 `lost`。
+- **微信**：每轮开头按台账的 `links` 起停监听线程（每个 `linked` 的 bot 一个），线程把 owner 的消息写成投递后叫醒主循环，马上投；`--once` 时不开线程，先对每个绑定轮询一次再跑这一轮。见 2.7。
 - **本机通知**：`notify.local`（默认开）时到点也用 macOS 通知提示一下。
 - **单实例**：状态目录里的 `yonderd.lock`（flock，内容是 pid）；第二个实例报 `already_running: yonder daemon pid N uses <home>` 退出 1。`--once` 也拿这把锁。`yonder ctl status` 查 yonderd 在不在时会短暂拿这把锁的共享锁（微秒级），所以 yonderd 拿锁失败时在 250 毫秒内（`LOCK_PATIENCE`）每 5 毫秒再试一次才算被占（B3b；之前恰好撞上一次查看的 yonderd 会直接报 `already_running`，见 9.1）。
 - **停止**：SIGTERM / SIGINT 后不再开始新的触发、检查和发送，2 秒内退出，退出码 0；发到一半的投递下次启动时记 `lost`。
@@ -205,7 +232,7 @@ S1 删掉的命令：`task`、`handoff`、`bot sync/start/stop/pause/resume/rese
 计划：
 
 - 不做：替 bot 起终端、自动拉起（S1 交给 hc 和 Herdr）。
-- 之后：IM 网关（个人助理接 Telegram / Discord，见第 8 节）。
+- 之后：Telegram / Discord（第 8 节 I1）。
 
 ## 5. 目录
 
@@ -223,6 +250,7 @@ S1 删掉的命令：`task`、`handoff`、`bot sync/start/stop/pause/resume/rese
 | 后台进程的锁和日志 | `<home>/yonderd.lock`、`<home>/logs/yonderd.log`、launchd 收的输出 `<home>/logs/yonderd.out`（Y1 并进 `yonder daemon` 后文件名没改） |
 | bot 定义、`SOUL.md`、`MEMORY.md` | `<home>/bots/<名字>/` |
 | bot 起来时的上下文 | `<home>/run/<名字>.md`（`bot exec` 每次重写，0600） |
+| 微信的 token | 登录钥匙串，service `dev.yonder.bots`，账户 `<名字>/@wechat`；绑定的其余信息（bot 的 id、owner、地址、游标、最近的 context）在台账 `links` |
 | bot 的 hc 模板 | `~/.config/herdr-core/templates/<名字>.md`（`bot templates`，不在 home 里：hc 只读那里） |
 | hc | 配置的 `hc.bin`，没有就从 PATH 找；`YONDER_HC` 优先 |
 
@@ -252,7 +280,7 @@ Cargo.toml          # 根 workspace，members = crates/*，不含 app/
 crates/
   herdc-*           # 手机 app 用的连接、终端、引擎、测试工具
   yonder-model      # 共享类型和信封，只依赖 serde、serde_json
-  yonder-core       # 存储、配置、提醒、检查、投递、hc 调用、bot 定义和 bot exec
+  yonder-core       # 存储、配置、提醒、检查、投递、hc 调用、bot 定义和 bot exec、微信
   yonder-cli        # 一个二进制 yonder（src/bin/yonder/），后台进程是它的 yonder daemon
 app/                # NSH app（独立 workspace），Android
 docs/spec.md        # 本文
@@ -322,7 +350,7 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
 |---|---|---|
 | S1 | 收窄到 herdr 之上：删掉任务、交接、总管、bot 起停 / 暂停 / 重置 / 删除 / 状态 / 会话 / 诊断、`bot sync` 和工作目录里的 `AGENTS.md`；提醒属于 bot、各投各的终端（迁移第 8 步）；每个 bot 有 `SOUL.md`、`MEMORY.md`，由 `yonder bot templates` 写的 hc 模板起，`bot exec` 把它们放进 pi / Claude Code / codex 的系统提示词、给终端打 `yonder.bot` 标签；第一版只做本机 bot；app 跟着清理：只出 Android，桌面版、D2a、总管页签、bot 页删掉，对话页从 Agents 列表进（见 6 节） | 已完成 |
 | K1 | `MEMORY.md` 超过 64 KiB 时启动就叫它瘦身、`bot check` 警告（只提醒，不整理；原计划投信封，改成启动时说，理由见第 7 节）。原计划的「会话太长或续不上时换新会话」作废：S1 每次启动都是新会话，会话内太长是 harness 自己压缩 | 已实现 |
-| I1 | 个人助理接 Telegram 或 Discord（可配置，由一个 bot 来接，如 nova）：长轮询只往外连、只收 owner 的账号、token 进钥匙串；收到的投进它的终端，它用一条命令回消息 | 计划，不急 |
+| I1 | 个人助理接聊天软件：长轮询只往外连、只收 owner 的账号、token 进钥匙串；收到的投进它的终端，它用一条命令回消息。第一版个人微信、文字私聊（2.7）；Telegram、Discord、图片文件之后 | 第一版已实现（2026-11-30），待真机扫码 |
 | G1 | 多个 bot 编成组、互相配置沟通；远端 bot 回报要经本机中转（hc 只让远端终端发回启动它的那个，见 9.1）；来回失控时叫停 | 计划，不是最高优先级 |
 | R2 | 远端机器上的 bot：`SOUL.md` / `MEMORY.md` 怎么带过去、改了怎么回写（`HC_TERMINAL_ID` 能把远端终端的 parent 设成本机终端，见 9.1） | 计划 |
 
@@ -336,6 +364,7 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
 - S1：`exec::tests`（`each_harness_gets_its_context_its_own_way`、`the_context_says_who_it_is_and_where_its_files_are`、`templates_run_bot_exec_and_are_known_by_their_mark`、`cwds_are_a_persistent_bots_own`、`the_login_shell_gets_each_argument_whole`、`a_memory_over_the_limit_is_to_be_trimmed`）；`bot::tests::a_memory_over_the_limit_is_warned_of`（K1）；`daemon::tests::each_bot_gets_its_own_and_none_waits_for_a_bot_gone`、`firing::tests::deliveries_go_once`（各 bot 的、bot 没了记 lost、没有归属的只本机通知）、`store::tests::what_waited_for_the_lead_is_lost_at_version_8`、`hc::tests::runs_the_program_it_is_given`（按 `yonder.bot=<名字>` 找、`hc label`）；`crates/yonder-cli/tests/cli.rs` 的 `yonderd_delivers_each_to_its_bot`、`bots_get_hc_templates_that_run_bot_exec`、`bot_exec_gives_the_harness_its_context`（假 pi 收到 `--model`、`--append-system-prompt <home>/run/ops.md`、`YONDER_BOT`、cwd；假 hc 收到 `label t5 yonder.bot=ops where=homelab`；上下文文件 0600）、`env_values_go_from_the_keychain_to_the_bot_only`、`harnesses_are_found_by_the_login_shell`、`bot_exec_finds_hc_where_it_is_installed`（PATH 里没有 hc、没有 `YONDER_HC`，hc 在 `~/.local/bin`；不修时报 `cannot run hc`，和本机真实终端里一样）。app（S1）：`app/tests/app.rs` 的 `a_pi_agent_is_talked_to_as_a_conversation`（原来的总管 Pi 测试改成从 Agents 列表点进对话页，另加切到终端再切回；通知点进去回到对话页）、`a_claude_code_agent_is_talked_to_as_a_conversation`（原来桌面版的 Claude Code bot 测试改到手机的对话页），`a_pi_agent_is_talked_to_as_a_conversation` 加了假 pi 干活时先在屏幕上写一行、5 秒后才写进会话文件：那行字先出现在 `id:going` 里，回复出现后它消失；`transcript::tests::pi_s_turn_going_on_is_the_last_lines_above_its_field`；状态栏被截短时沿用上次的模型：`transcript::tests::pi_s_status_line_says_its_context_model_and_thinking`（加了窄屏的一行，照真实截断的屏幕）、`chat::tests::a_model_cut_off_pi_s_narrow_screen_is_kept_as_it_was`（2026-11-30；pi 的 `footer.js`：模型前至少两个空格，放不下时截短右边、留两个）；`an_agent_is_read_from_the_folder_it_runs_in`（没标会话的假 pi 起在家目录、`cd` 进子目录再跑，家目录那份更早的会话不显示，发一句后回复出现；修之前这条失败）和 `state::tests::a_terminal_s_folder_is_its_program_s_else_where_it_started`（engine 的 `folder`；`search::tests` 也改成按 `folder` 搜，不按起的目录），`notes::tests::only_what_matters_comes_over_the_page`（「只提醒要紧的」不再有总管那一条：只剩在等人的）。
 - S1 真实冒烟（2026-11-29，本机，pi 交互模式 + 自部署的 27B 本地模型）：`hc run -- <yonder> bot exec <一次性 bot>` 起来后，pi 启动画面的 `[Context]` 列出 `<home>/run/<名字>.md`；终端打上了 `yonder.bot=<名字>`（先修了上面 hc 找不到的问题）；不用工具问它，答对自己的名字和 `SOUL.md`、`MEMORY.md` 的绝对路径；它在自己终端里 `yonder remind set … --in 1m`，提醒自动归它（`YONDER_BOT`），到点 daemon 按标签投回它的终端（`sent … to <名字> at <地址>`），它认出了信封；它往自己的 `MEMORY.md` 写一行，重启后新会话不用工具就答出写的内容。试完删掉了测试建的文件。codex 0.172 交互模式（临时建的持久 bot，`args` 带 `--dangerously-bypass-approvals-and-sandbox`）同样三项都过：`-c developer_instructions=` 读到了，不用工具答对名字和两个路径，自己设的提醒不带 `--to` 归它、投回它的终端，它往 `MEMORY.md` 写的一行重启后答得出。Claude Code 的交互模式没试（定了不测）。
 - 读完了再读（2026-11-30）：hc 0.1.22 的 `file.read` 在 offset 超过文件行数时报 `invalid_params`（实测 `hc file read <f> --offset 78`：`offset 78: the file has 77 lines`），不是给空。以前 `transcript::read` 读完以后下一轮从「读过的 + 1」读，没有新行时每轮都报错、扔掉文件路径、再在电脑上找一次会话文件（131 加的日志在真机上每 20 秒记一条）；有新行时又好了，所以只是白做，不卡。现在从读过的最后一行读、把那行扔掉；连那行都没有（文件重写得更短）就问一次行数，交给调用方按「变短了，从头读」处理。`crates/herdc-engine/tests/tools.rs` 的 `a_pi_session_is_found_by_its_label_or_folder_and_read_as_it_grows` 加了「没有新行：空，不报错」和「比读过的短：给出行数」（修之前第一条报的就是这个错）。
+- 微信的二维码（2026-11-30）：`POST https://ilinkai.weixin.qq.com/ilink/bot/get_bot_qrcode?bot_type=3`（头 `iLink-App-Id: bot`、`iLink-App-ClientVersion: 132102`，体 `{"local_token_list":[]}`）回 `ret 0`、`qrcode` 和 `qrcode_img_content`（`https://liteapp.weixin.qq.com/q/…?qrcode=…&bot_type=3`）；这个地址是靠 JS 画的网页，用电脑上的 Chrome（headless 截图）打开显示「请使用「微信」扫码打开」和二维码，所以 `wechat link` 打开它就行，不用自己画。扫码以后没试（见 9.2）。协议的其余部分（状态、收发、`-14`）来自 Mingle 的代码，Mingle 自己也只实测到出码。整条流程对着测试里的假 iLink（回环 HTTP）测过：`crates/yonder-cli/tests/cli.rs` 的 `a_bot_linked_to_wechat_hears_its_owner_and_answers`（绑定、只投 owner 的、只投一次、游标往下走、正在输入、带 context 回、分段、`-14` 撤销、token 不进日志、解绑删钥匙串）、`the_daemon_delivers_what_wechat_brings_at_once`（常驻 daemon 不等下一轮就投、轮询至少隔 1 秒、SIGTERM 2 秒内停）；`links::tests`、`wechat::tests`、`store::tests::deliveries_say_their_bot_at_version_9`。
 - 回到 shell 的 bot 终端不投递（2026-11-30）：带 `yonder.bot=<名字>` 的终端里 harness 退出、前台回到 shell 时（以前在 `zsh -l` 里敲命令起的 bot 会这样；模板起的终端 `command` 是 `exec`，harness 退出终端就结束），daemon 以前仍当它活着，会把信封当命令敲进 shell（本机装 S1 时遇到过一个，手动摘了标签）。实测真实 hc 的 `hc ls --json`：pi 退出后留在 zsh 的终端 `agent` 是 `zsh`，跑 pi 的是 `pi`，跑脚本的是脚本名。现在这种终端当没在跑：提醒照「没有活着的终端」等着，日志照旧写 `<名字> has no live terminal`。`hc::tests::a_terminal_back_at_its_shell_is_not_its_bot_running`；`crates/yonder-cli/tests/cli.rs` 的 `yonderd_types_nothing_into_a_bot_s_terminal_back_at_its_shell`（假 hc 的 `$FAKE_HC_LEAD_AGENT=zsh` 时不发、留着，换回 pi 后发出；修之前这条失败）。
 - 首页对话（2026-11-29）：`lead::tests`（`the_lead_is_found_by_its_label_running_and_talking_first`、去壳挪到 herdc-model 后是 `programs::tests::a_command_loses_the_shells_a_tab_put_around_it`）、`prefs::tests::a_computer_s_choices_go_with_it_or_go`（加了 `leads`）；headless `the_lead_is_talked_to_on_its_own_tab_and_started_from_there`：设置里选 bot 后首页变三个页签，第一个页签里对话、发消息、切终端再切回；隔离 core 里杀掉它的终端后页签写「没在跑」，按「起」后同一个 space 里多了一个跑同一条命令的终端；选「无」后回到两个页签。测试里那个 space 只有它一个 tab 时，杀掉它 space 就关了，所以加了「space 没了就在当前 space 开」的退路，测试里给 space 多放了一个 tab。真实 Herdr「+」起的主 agent 终端 argv 是 `["/bin/zsh","-lic","\"$@\"; exec \"$0\" -li","/bin/zsh","<yonder>","bot","exec","nova"]`（`hc get`），去壳后是 `<yonder> bot exec nova`。截图（macOS 开发宿主，400×860，同 S1 的做法：临时把 lifecycle 当成前台、默认 `test-vault`，这次还临时让手机一开始就选着 nova，因为这个宿主里设置页按不到返回）：首页对话浅色、深色、切到终端，没在跑的两种（见过、没见过），设置页、选择面板、Agents 列表，逐张看过（没进仓库）。真机（2026-11-30，Galaxy Note10+、Android 12，从 123 覆盖装 126）：装完首页出现空页签，就是上面 0.1.0 的旧设置（`prefs::tests::a_main_agent_kept_by_0_1_0_is_no_lead`，127 修）；选主 agent 后读到的是 bot 目录里当天的会话；app 在前台时，主 agent 一轮三步的工具调用边做边出现（「2 steps · bash」→「3 steps · bash」、计时、当前命令），一轮结束后折叠。模型还在想、没写出完整的一条消息时会话文件里没有东西，只能看到「在干活」和计时（pi 只在一条消息结束时写文件）。有一次按返回键退到后台、SSH 断开重连后，主 agent 页签约 100 秒没刷新，切到 Agents 再切回才出现；之后用 Home 键和返回键各试一次（都等到 SSH 断开）都没再出现，原因没查到（读会话的每一步都有超时）。
 - K1 真实冒烟（2026-11-29，本机，pi 交互模式 + 自部署的 27B 本地模型）：临时持久 bot 的 `MEMORY.md` 填到 71740 字节（一条要留的暗号加几百行过时流水账），`bot check` 报 `MEMORY.md is 71 KiB, over 64 KiB; …`；起来后只发一句「你好，开始吧」，它先改了自己的 `MEMORY.md`：删掉流水账，剩 354 字节，暗号留着。它还自己设了一条提醒（description 里写着「冒烟」），手动取消了。试完删掉了这个 bot。
@@ -381,6 +410,7 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
 - 首页对话：没在真手机上看过；「起 {名字}」只在 headless 测试和截图里起过假 pi，没起过真的 `yonder bot exec`（命令是从终端 argv 去壳得来的，真实主 agent 的 argv 见 9.1）。
 - S1 的对话页：没在真手机上看过。截图是 macOS 开发宿主（`nsh test --target macos`，手机尺寸 400×860，锁屏所以临时把 lifecycle 判断当成在前台）：Agents 首页、对话页浅色和深色、设置页；这个宿主的页头是原生的，截图里没有，`nsh test` 的步骤也按不到页头的按钮（实测），所以「终端 / 对话」切换只在 headless 测试里按过。codex 只有 C1 的纯函数测试。
 
+- 微信（I1）：真机扫码、验证码、确认后的 `baseurl`、收发都没试过；要 owner 用手机微信扫一次。不知道的：owner 没先说话时 bot 能不能主动发（Mingle 说只能回找过它的人；所以提醒照旧投进 bot 的终端，要不要转到微信由 bot 决定）、`context_token` 多久失效、轮询真实等多久、频率限制、语音转文字和消息 id 的样子、「正在输入」多久消失、断开期间的消息补不补推、`-14` 以外的错误码。钥匙串锁着时 daemon 读不到 token 会怎样（照代码是每轮重试、写日志）没试过。
 - 材料写的是 `yonder remind add`，代码里是 `yonder remind set`；本文按代码写。
 - 睡眠唤醒：两轮间隔超过 5 个 `tick_secs`（默认 15 秒，即 75 秒）时 yonderd 记一行 `woke after Ns`；错过多次的周期提醒只触发一次，靠的是「下次时间从现在往后算」（`yonderd_moves_repeats_on`）。真实睡眠唤醒没有手工验证过。（S0 版本误写成代码没有睡眠检测，已改正。）
 - 检查的环境白名单：设计稿含 `LOGNAME`、`LC_*`，代码只有 `PATH HOME USER SHELL LANG TZ TMPDIR`。

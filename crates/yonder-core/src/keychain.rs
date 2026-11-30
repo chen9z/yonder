@@ -1,6 +1,7 @@
 //! Bots' environment values in the login keychain, through
 //! `/usr/bin/security`: service `dev.yonder.bots` (`YONDER_KEYCHAIN_SERVICE`
-//! changes it, for tests), account `<bot>/<VARIABLE>`.
+//! changes it, for tests), account `<bot>/<VARIABLE>`; a bot's WeChat
+//! token at `<bot>/@wechat` (`wechat_account`: no variable starts `@`).
 //!
 //! A value never goes in a process's arguments. It is written on
 //! `security -i`'s stdin as one line, `add-generic-password -U -s <service>
@@ -53,6 +54,11 @@ pub struct Keychain {
 /// `<bot>/<VARIABLE>`.
 pub fn account(bot: &str, var: &str) -> String {
     format!("{bot}/{var}")
+}
+
+/// Where `bot`'s WeChat token is kept.
+pub fn wechat_account(bot: &str) -> String {
+    account(bot, "@wechat")
 }
 
 /// One word on a `security -i` line: something, with no white space,

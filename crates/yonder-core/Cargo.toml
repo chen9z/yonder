@@ -15,4 +15,6 @@ serde_json.workspace = true
 sha2 = "0.11"
 thiserror.workspace = true
 toml = { version = "1", default-features = false, features = ["std", "serde", "parse"] }
+# WeChat's iLink over https (I1); rustls with ring and webpki's roots.
+ureq = { version = "3", default-features = false, features = ["rustls"] }
 yonder-model.workspace = true

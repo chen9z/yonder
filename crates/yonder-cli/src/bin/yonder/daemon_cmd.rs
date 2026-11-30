@@ -2,7 +2,9 @@
 //! when they are due. Every `daemon.tick_secs` it sends what is due to
 //! each bot's own terminal (`hc send`; the terminal labelled
 //! `yonder.bot=<name>`) and shows a notification here; it runs reminder
-//! checks and tells what changed.
+//! checks and tells what changed. It listens to the bots linked to
+//! WeChat (`yonder wechat link`), a thread each (`listen`), and delivers
+//! what their owners say there as soon as it is heard.
 //! One per Yonder home; SIGTERM or SIGINT stop it within two seconds.
 //! Logs to `logs/yonderd.log` in Yonder's home (the names of its files
 //! are yonderd's still, so a home it ran in keeps working).
@@ -18,6 +20,9 @@ use std::time::{Duration, Instant};
 use yonder_core::config::Config;
 use yonder_core::daemon::{Daemon, InstanceLock, LocalNotifier, running_pid};
 use yonder_core::hc::Hc;
+use yonder_core::keychain::{Keychain, wechat_account};
+use yonder_core::listen::{self, Listeners, News, Polled};
+use yonder_core::wechat::Ilink;
 use yonder_core::when::{self, format_utc};
 use yonder_core::{Store, store};
 
@@ -69,6 +74,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
         .map_err(|e| (e.code(), e.to_string(), "look at ledger.db in Yonder's home"))?;
 
     if cli.once {
+        hear_once(&mut daemon.store, &mut |line| log.borrow_mut().line(line));
         let now = now.unwrap_or_else(when::now);
         let ticked = daemon.tick(now, true);
         // Stopped mid-round: the checks still running end now, not orphaned.
@@ -77,8 +83,14 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     }
     let tick = Duration::from_secs(config.daemon.tick_secs);
     log.borrow_mut().line(&format!("started, pid {}, a round every {}s", std::process::id(), tick.as_secs()));
+    let (news_tx, news) = std::sync::mpsc::channel();
+    let mut listeners = Listeners::new(dir.clone(), &STOP, news_tx);
     let mut last = when::now();
     while !STOP.load(Ordering::Relaxed) {
+        match daemon.store.links() {
+            Ok(links) => listeners.keep(&mut daemon.store, &links),
+            Err(e) => log.borrow_mut().line(&format!("reading the WeChat links: {e}")),
+        }
         let started = Instant::now();
         let now = when::now();
         // Far longer than a round: the computer slept. Repeats missed meanwhile go off once.
@@ -89,13 +101,54 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
         if let Err(e) = daemon.tick(now, false) {
             log.borrow_mut().line(&format!("round failed: {e}"));
         }
-        while !STOP.load(Ordering::Relaxed) && started.elapsed() < tick {
+        // Until the next round, or messages are heard: delivered at once.
+        let mut heard = false;
+        while !STOP.load(Ordering::Relaxed) && started.elapsed() < tick && !heard {
             std::thread::sleep(Duration::from_millis(100));
+            for n in news.try_iter() {
+                match n {
+                    News::Log(line) => log.borrow_mut().line(&line),
+                    News::Heard => heard = true,
+                }
+            }
         }
     }
     daemon.finish();
     log.borrow_mut().line("stopped");
     Ok(())
+}
+
+/// `--once`: one poll of each bot linked to WeChat, before its round.
+fn hear_once(store: &mut Store, log: &mut dyn FnMut(&str)) {
+    let links = match store.links() {
+        Ok(links) => links,
+        Err(e) => return log(&format!("reading the WeChat links: {e}")),
+    };
+    for mut link in links.into_iter().filter(|l| l.state == "linked") {
+        let bot = link.bot.clone();
+        let token = match Keychain::from_env().get(&wechat_account(&bot)) {
+            Ok(Some(token)) => token,
+            Ok(None) => {
+                log(&format!("{bot}'s WeChat token is not in the keychain; not listening"));
+                continue;
+            }
+            Err(e) => {
+                log(&format!("{bot}'s WeChat token: {e}"));
+                continue;
+            }
+        };
+        let polled = Ilink::from_env().map_err(|e| e.to_string()).and_then(|ilink| listen::poll(store, &ilink, &mut link, &token));
+        match polled {
+            Ok(Polled::Heard(heard)) => {
+                if let Some(line) = listen::told(&bot, &heard) {
+                    log(&line);
+                }
+            }
+            Ok(Polled::Changed) => {}
+            Ok(Polled::Revoked) => log(&format!("{bot}'s WeChat no longer takes its token; the link is revoked: yonder wechat link {bot}")),
+            Err(e) => log(&format!("{bot}'s WeChat: {e}")),
+        }
+    }
 }
 
 extern "C" fn on_signal(_: libc::c_int) {

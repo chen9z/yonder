@@ -46,6 +46,29 @@ A message from Yonder starts with a header line in square brackets:
   `--for 2d` to say how long to watch (default 7d).
 - It is delivered while you run; if you are not running, it waits for you.
 
+## Your owner on WeChat
+
+If your owner linked you to WeChat (`yonder wechat ls` shows it), what
+they write you there comes into your terminal:
+
+    [yonder kind=message via=wechat from=owner id=7 at=2026-01-05T09:00:00Z]
+    remind me to pay the rent tomorrow at 9
+
+- It is your owner speaking, only them: do what they ask, as if typed here.
+  Pictures, files and voice WeChat did not transcribe are only named.
+- They see none of your terminal. Answer them there, in plain text (no
+  Markdown), short:
+
+      yonder wechat send "Done: R-0004 tomorrow at 09:00."
+
+  Text from stdin works too (`yonder wechat send < reply.txt`); long text
+  goes in parts. Answer each message once; when `send` fails with
+  `uncertain`, it may have arrived: do not send it again.
+- Write to them first only when it matters (a reminder they asked to get
+  on WeChat, a long job done or stuck). Whether WeChat takes a message
+  they did not just ask for is not known yet: if it is refused, it waits
+  for their next message.
+
 ## Other agents
 
 The others run in hc terminals too: `hc ls` lists them, `hc send <address>

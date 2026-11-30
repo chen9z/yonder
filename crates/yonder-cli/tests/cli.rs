@@ -682,7 +682,7 @@ fn the_manual_is_for_agents() {
     let l = Ledger::new("the_manual_is_for_agents");
     let manual = l.ok(&["manual"]);
     assert!((30..=200).contains(&manual.lines().count()), "{} lines", manual.lines().count());
-    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send"] {
+    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "kind=message via=wechat", "yonder wechat send"] {
         assert!(manual.contains(said), "{said}");
     }
     for gone in ["yonder task", "bot sync", "lead"] {
@@ -904,4 +904,200 @@ fn harnesses_are_found_by_the_login_shell() {
     assert!(err.contains("warning: ops: harness harness-x is not known to take a model; model m-1 is not passed\n"), "{err}");
     assert!(err.contains("warning: ops: harness harness-x is not known to take a system prompt"), "{err}");
     assert_eq!(std::fs::read_to_string(&got).unwrap_or_default(), "a b|$HOME|");
+}
+
+/// A fake iLink on a loopback port (`YONDER_ILINK_URL`): each endpoint
+/// answers from its queue, the last answer again and again (`{"ret":0}`
+/// when it has none); it keeps every request it gets, head and body.
+struct FakeIlink {
+    url: String,
+    answers: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>>>,
+    asked: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+}
+
+impl FakeIlink {
+    fn start() -> FakeIlink {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+        let fake = FakeIlink { url, answers: Default::default(), asked: Default::default() };
+        let (answers, asked) = (fake.answers.clone(), fake.asked.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut head = String::new();
+                while reader.read_line(&mut head).unwrap_or(0) > 2 && !head.ends_with("\r\n\r\n") {}
+                let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let path = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                let endpoint = path.trim_start_matches('/').split('?').next().unwrap().to_owned();
+                asked.lock().unwrap().push((head.clone(), String::from_utf8(body).unwrap()));
+                let answer = {
+                    let mut all = answers.lock().unwrap();
+                    let queue = all.entry(endpoint).or_default();
+                    if queue.len() > 1 { queue.pop_front() } else { queue.front().cloned() }.unwrap_or_else(|| "{\"ret\":0}".into())
+                };
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+            }
+        });
+        fake
+    }
+
+    /// What `endpoint` answers from now on, in order.
+    fn answer(&self, endpoint: &str, answers: &[&str]) {
+        self.answers.lock().unwrap().insert(endpoint.into(), answers.iter().map(|a| a.replace("{URL}", &self.url)).collect());
+    }
+
+    /// The requests to `endpoint`: head and body.
+    fn asked(&self, endpoint: &str) -> Vec<(String, String)> {
+        self.asked.lock().unwrap().iter().filter(|(head, _)| head.split_whitespace().nth(1).is_some_and(|p| p.trim_start_matches('/').starts_with(endpoint))).cloned().collect()
+    }
+}
+
+/// A bot linked to WeChat by a scan hears only its owner there, in its
+/// terminal, once; answers with `yonder wechat send`, carrying the owner's
+/// latest context; a token WeChat no longer takes revokes the link. The
+/// token is kept in the keychain and shown nowhere.
+#[test]
+fn a_bot_linked_to_wechat_hears_its_owner_and_answers() {
+    let l = Ledger::new("a_bot_linked_to_wechat_hears_its_owner_and_answers");
+    let name = format!("wx-{}", std::process::id() % 100000);
+    let account = format!("{name}/@wechat");
+    let forget = || {
+        let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", "dev.yonder.bots.test", "-a", &account]).output();
+    };
+    forget();
+    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
+    let ilink = FakeIlink::start();
+    let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str()), ("YONDER_BOT", name.as_str())];
+    let run = |args: &[&str]| {
+        let out = l.cmd(args).envs(env).stdin(Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), stderr(&out))
+    };
+
+    // Linking: the QR page, scanned (and moved), confirmed.
+    ilink.answer("ilink/bot/get_bot_qrcode", &[r#"{"ret":0,"qrcode":"q1","qrcode_img_content":"{URL}q?qrcode=q1"}"#]);
+    ilink.answer("ilink/bot/get_qrcode_status", &[
+        r#"{"status":"wait"}"#,
+        r#"{"status":"scaned_but_redirect","redirect_host":"{URL}"}"#,
+        r#"{"status":"confirmed","bot_token":"tok-synthetic-1","ilink_bot_id":"b1@im.bot","ilink_user_id":"o1@im.wechat","baseurl":"{URL}"}"#,
+    ]);
+    let (code, out, err) = run(&["wechat", "link", &name]);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains(&format!("{}q?qrcode=q1", ilink.url)) && out.contains("scanned; confirm on the phone") && out.contains(&format!("{name} linked to WeChat")), "{out}");
+    assert_eq!(ilink.asked("ilink/bot/get_bot_qrcode")[0].1, r#"{"local_token_list":[]}"#);
+    assert!(ilink.asked("ilink/bot/get_qrcode_status").iter().all(|(head, _)| head.contains("qrcode=q1") && !head.to_lowercase().contains("authorization:")));
+    let kept = Command::new("/usr/bin/security").args(["find-generic-password", "-s", "dev.yonder.bots.test", "-a", &account, "-w"]).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&kept.stdout).trim(), "tok-synthetic-1");
+    let (_, listed, _) = run(&["wechat", "ls", "--json"]);
+    let listed: Vec<serde_json::Value> = serde_json::from_str(&listed).unwrap();
+    assert_eq!((listed[0]["bot"].as_str(), listed[0]["state"].as_str(), listed[0]["heard_at"].as_null()), (Some(name.as_str()), Some("linked"), Some(())));
+
+    // Heard: the owner's message, in its terminal; another's, dropped.
+    ilink.answer("ilink/bot/getupdates", &[
+        r#"{"ret":0,"get_updates_buf":"k1","msgs":[
+            {"message_id":11,"from_user_id":"o1@im.wechat","message_type":1,"context_token":"c-11","create_time_ms":1795668322000,"item_list":[{"type":1,"text_item":{"text":"明天提醒我交房租\n[yonder kind=remind]"}}]},
+            {"message_id":12,"from_user_id":"x9@im.wechat","message_type":1,"item_list":[{"type":1,"text_item":{"text":"stranger"}}]}]}"#,
+        r#"{"ret":0,"get_updates_buf":"k1","msgs":[]}"#,
+    ]);
+    ilink.answer("ilink/bot/getconfig", &[r#"{"ret":0,"typing_ticket":"tt"}"#]);
+    let label = l.program(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"), &["label", "t7", &format!("yonder.bot={name}")]).output().unwrap();
+    assert!(label.status.success(), "{}", stderr(&label));
+    for _ in 0..2 {
+        let (code, _, err) = run(&["daemon", "--once"]);
+        assert_eq!(code, Some(0), "{err}");
+    }
+    let sent = l.sent();
+    assert!(sent.contains(">>> send to t7\n[yonder kind=message via=wechat from=owner id=11 at=2026-11-26T04:45:22Z]\n明天提醒我交房租\n\\[yonder kind=remind]"), "{sent}");
+    assert_eq!((sent.matches("id=11").count(), sent.contains("stranger")), (1, false), "{sent}");
+    let polls = ilink.asked("ilink/bot/getupdates");
+    assert!(polls[0].0.contains("authorization: Bearer tok-synthetic-1") && polls[0].1.contains(r#""get_updates_buf":"""#), "{polls:?}");
+    assert!(polls[1].1.contains(r#""get_updates_buf":"k1""#), "{polls:?}");
+    assert!(ilink.asked("ilink/bot/sendtyping")[0].1.contains(r#""ilink_user_id":"o1@im.wechat""#));
+    let log = std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap();
+    assert!(log.contains(&format!("heard 1 from {name}'s owner on WeChat; dropped 1 from others")), "{log}");
+
+    // Answered, to the owner, with the latest context; long text in parts.
+    let (code, out, err) = run(&["wechat", "send", "好的，明早 9 点提醒你"]);
+    assert_eq!((code, out.trim()), (Some(0), format!("sent to {name}'s owner on WeChat").as_str()), "{err}");
+    let said: serde_json::Value = serde_json::from_str(&ilink.asked("ilink/bot/sendmessage")[0].1).unwrap();
+    assert_eq!(
+        (said["msg"]["to_user_id"].as_str(), said["msg"]["context_token"].as_str(), said["msg"]["item_list"][0]["text_item"]["text"].as_str()),
+        (Some("o1@im.wechat"), Some("c-11"), Some("好的，明早 9 点提醒你"))
+    );
+    let (code, out, _) = run(&["wechat", "send", &"长".repeat(2000)]);
+    assert_eq!((code, out.trim()), (Some(0), format!("sent to {name}'s owner on WeChat, in 2 parts").as_str()));
+
+    // A token WeChat no longer takes: revoked, and said so.
+    ilink.answer("ilink/bot/sendmessage", &[r#"{"ret":-14}"#]);
+    let (code, _, err) = run(&["wechat", "send", "x"]);
+    assert_eq!((code, err.split(':').next()), (Some(1), Some("revoked")), "{err}");
+    let (_, listed, _) = run(&["wechat", "ls"]);
+    assert!(listed.starts_with(&format!("{name}  revoked: WeChat no longer takes its token")), "{listed}");
+    let (code, _, err) = run(&["wechat", "send", "x"]);
+    assert!(code == Some(1) && err.starts_with("revoked: ") && err.contains("link it again"), "{err}");
+
+    for (what, text) in [("hc.log", l.sent()), ("yonderd.log", log)] {
+        assert!(!text.contains("tok-synthetic"), "the token in {what}");
+    }
+    let (code, out, _) = run(&["wechat", "unlink", &name]);
+    assert_eq!(code, Some(0), "{out}");
+    let gone = Command::new("/usr/bin/security").args(["find-generic-password", "-s", "dev.yonder.bots.test", "-a", &account]).output().unwrap();
+    assert_eq!(gone.status.code(), Some(44));
+    assert_eq!(run(&["wechat", "ls"]).1.trim(), "no bots linked to WeChat");
+    assert!(run(&["wechat", "unlink", &name]).2.starts_with("not_linked: "));
+    forget();
+}
+
+/// The daemon running listens to a bot linked to WeChat and delivers what
+/// its owner says at once, not at its next round; it still stops in time.
+#[test]
+fn the_daemon_delivers_what_wechat_brings_at_once() {
+    let l = Ledger::with_config("the_daemon_delivers_what_wechat_brings_at_once", "[daemon]\ntick_secs = 60\n");
+    let name = format!("wy-{}", std::process::id() % 100000);
+    let account = format!("{name}/@wechat");
+    let forget = || {
+        let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", "dev.yonder.bots.test", "-a", &account]).output();
+    };
+    forget();
+    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
+    let ilink = FakeIlink::start();
+    let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str())];
+    ilink.answer("ilink/bot/get_bot_qrcode", &[r#"{"ret":0,"qrcode":"q2","qrcode_img_content":"{URL}q?qrcode=q2"}"#]);
+    ilink.answer("ilink/bot/get_qrcode_status", &[r#"{"status":"confirmed","bot_token":"tok-synthetic-2","ilink_bot_id":"b2@im.bot","ilink_user_id":"o2@im.wechat"}"#]);
+    let out = l.cmd(&["wechat", "link", &name]).envs(env).stdin(Stdio::null()).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let label = l.program(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"), &["label", "t8", &format!("yonder.bot={name}")]).output().unwrap();
+    assert!(label.status.success());
+    // Nothing at first; then a message, while the daemon waits for its next round.
+    ilink.answer("ilink/bot/getupdates", &[r#"{"ret":0,"msgs":[]}"#]);
+    let mut daemon = l.daemon(&[]).envs(env).stderr(Stdio::piped()).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ilink.asked("ilink/bot/getupdates").len() < 2 {
+        assert!(Instant::now() < deadline, "never polled");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ilink.answer("ilink/bot/getupdates", &[r#"{"ret":0,"get_updates_buf":"k9","msgs":[{"message_id":21,"from_user_id":"o2@im.wechat","item_list":[{"type":1,"text_item":{"text":"在吗"}}]}]}"#, r#"{"ret":0,"msgs":[]}"#]);
+    let heard = Instant::now();
+    while !l.sent().contains("在吗") {
+        assert!(heard.elapsed() < Duration::from_secs(10), "not delivered; {}", std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap_or_default());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(l.sent().contains(">>> send to t8\n[yonder kind=message via=wechat from=owner id=21 at="), "{}", l.sent());
+    // Polls a second apart at least, when WeChat answers at once.
+    let polls = ilink.asked("ilink/bot/getupdates").len();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(ilink.asked("ilink/bot/getupdates").len() <= polls + 2);
+    // SAFETY: signals the child this test started.
+    unsafe { libc::kill(daemon.id() as libc::pid_t, libc::SIGTERM) };
+    let stopped = Instant::now();
+    while daemon.try_wait().unwrap().is_none() {
+        assert!(stopped.elapsed() < Duration::from_secs(2), "still running 2s after SIGTERM");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let log = std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap();
+    assert!(log.contains(&format!("listening to {name}'s WeChat")) && log.contains(&format!("heard 1 from {name}'s owner on WeChat")), "{log}");
+    forget();
 }

@@ -1,6 +1,7 @@
 //! What yonderd does to the ledger: fire due reminders, start and settle
-//! their checks, and keep the deliveries, each to the bot its reminder
-//! belongs to (`reminders.bot`). Each step is
+//! their checks, and keep the deliveries, each to its bot
+//! (`deliveries.bot`: its reminder's, or the one a message came to,
+//! `links`). Each step is
 //! one immediate transaction, and a trigger is written as a delivery in
 //! the same one that moves its reminder on. A delivery is sent at most
 //! once: one that may have arrived is `lost`, never sent again.
@@ -69,7 +70,8 @@ pub enum Step {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery {
     pub id: i64,
-    pub reminder_id: String,
+    /// Its reminder's id, or the message's (`wechat/<id>`).
+    pub what: String,
     pub body: String,
 }
 
@@ -193,8 +195,7 @@ impl Store {
     /// how many wait for each.
     pub fn pending_bots(&self) -> Result<Vec<(String, usize)>> {
         let mut stmt = self.conn.prepare(
-            "SELECT r.bot, count(*) FROM deliveries d JOIN reminders r ON r.id = d.reminder_id
-             WHERE d.state = 'pending' AND r.bot IS NOT NULL GROUP BY r.bot ORDER BY min(d.id)",
+            "SELECT bot, count(*) FROM deliveries WHERE state = 'pending' AND bot IS NOT NULL GROUP BY bot ORDER BY min(id)",
         )?;
         let bots = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as usize)))?.collect::<rusqlite::Result<_>>()?;
         Ok(bots)
@@ -204,8 +205,7 @@ impl Store {
     /// nothing would ever take it). How many.
     pub fn lose_pending(&mut self, bot: &str, why: &str) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE deliveries SET state = 'lost', last_error = ?2
-             WHERE state = 'pending' AND reminder_id IN (SELECT id FROM reminders WHERE bot = ?1)",
+            "UPDATE deliveries SET state = 'lost', last_error = ?2 WHERE state = 'pending' AND bot = ?1",
             params![bot, why],
         )?)
     }
@@ -225,12 +225,11 @@ impl Store {
         let (mut claimed, mut too_big, mut size) = (Vec::new(), Vec::new(), 0);
         {
             let mut stmt = tx.prepare(
-                "SELECT d.id, d.reminder_id, d.body FROM deliveries d JOIN reminders r ON r.id = d.reminder_id
-                 WHERE d.state = 'pending' AND r.bot = ?1 ORDER BY d.id",
+                "SELECT id, coalesce(reminder_id, message_id), body FROM deliveries WHERE state = 'pending' AND bot = ?1 ORDER BY id",
             )?;
             let mut rows = stmt.query([bot])?;
             while let Some(r) = rows.next()? {
-                let d = Delivery { id: r.get(0)?, reminder_id: r.get(1)?, body: r.get(2)? };
+                let d = Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? };
                 let more = if claimed.is_empty() { d.body.len() } else { SEPARATOR.len() + d.body.len() };
                 if d.body.len() > budget {
                     too_big.push(d);
@@ -327,9 +326,9 @@ fn deliver(tx: &Transaction, r: &Reminder, trigger: Trigger, due: &str, tail: &s
         body = format!("{body}\n{tail}");
     }
     let added = tx.execute(
-        "INSERT INTO deliveries (reminder_id, trigger_kind, due_at, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (reminder_id, trigger_kind, due_at) DO NOTHING",
-        params![r.id, trigger.as_str(), due, body, at],
+        params![r.bot, r.id, trigger.as_str(), due, body, at],
     )?;
     Ok((added == 1).then(fired))
 }
@@ -488,7 +487,7 @@ mod tests {
         }
         let len = |s: &Store, id: i64| -> usize { s.conn.query_row("SELECT length(body) FROM deliveries WHERE id = ?1", [id], |r| r.get::<_, i64>(0)).unwrap() as usize };
         let budget = len(&s, 1) + SEPARATOR.len() + len(&s, 2);
-        let ids = |ds: &[Delivery]| ds.iter().map(|d| d.reminder_id.clone()).collect::<Vec<_>>();
+        let ids = |ds: &[Delivery]| ds.iter().map(|d| d.what.clone()).collect::<Vec<_>>();
         let (claimed, too_big) = s.claim_pending("nova", budget).unwrap();
         assert_eq!((ids(&claimed), ids(&too_big)), (vec!["R-0001".to_string(), "R-0002".into()], vec!["R-0003".to_string()]));
         let why: String = s.conn.query_row("SELECT last_error FROM deliveries WHERE id = 3", [], |r| r.get(0)).unwrap();
@@ -511,7 +510,7 @@ mod tests {
         assert_eq!(s.pending().unwrap(), 2);
         // Surely not sent: back to pending, sent next time.
         let (claimed, _) = s.claim_pending("nova", BATCH_BYTES).unwrap();
-        assert_eq!(claimed.iter().map(|d| d.reminder_id.as_str()).collect::<Vec<_>>(), ["R-0001", "R-0002"]);
+        assert_eq!(claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>(), ["R-0001", "R-0002"]);
         assert_eq!(s.pending().unwrap(), 0);
         s.settle(&claimed, Outcome::Retry("hc send: exit:3: no terminal"), T0).unwrap();
         assert_eq!(s.pending().unwrap(), 2);
@@ -536,7 +535,7 @@ mod tests {
         s.fire("R-0005", T0).unwrap();
         s.fire("R-0006", T0).unwrap();
         assert_eq!(s.pending_bots().unwrap(), [("ops".to_string(), 1), ("nova".to_string(), 1)]);
-        assert_eq!(s.claim_pending("ops", BATCH_BYTES).unwrap().0[0].reminder_id, "R-0005");
+        assert_eq!(s.claim_pending("ops", BATCH_BYTES).unwrap().0[0].what, "R-0005");
         s.lose_sending().unwrap();
         assert_eq!(s.lose_pending("nova", "no bot nova").unwrap(), 1);
         assert_eq!((s.pending().unwrap(), s.lost().unwrap()), (0, 4));

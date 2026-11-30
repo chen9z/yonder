@@ -46,6 +46,7 @@ fn out(text: std::fmt::Arguments) {
 }
 
 mod daemon_cmd;
+mod wechat_cmd;
 
 /// hc calls from `yonder` are never stopped early, only timed out.
 static NEVER: AtomicBool = AtomicBool::new(false);
@@ -85,6 +86,9 @@ enum Cmd {
     /// Bots, as defined in bots/ in Yonder's home.
     #[command(subcommand)]
     Bot(BotCmd),
+    /// Personal WeChat: a bot its owner talks to there.
+    #[command(subcommand)]
+    Wechat(WechatCmd),
     /// How agents work with Yonder, for them to read.
     Manual,
     /// The end of the daemon's log (logs/yonderd.log in Yonder's home).
@@ -140,6 +144,29 @@ enum BotCmd {
     /// Labels the terminal, gives the harness its context, its env from
     /// the keychain, and becomes it. Not for typing yourself.
     Exec { name: String },
+}
+
+#[derive(Subcommand)]
+enum WechatCmd {
+    /// Link a bot to WeChat: scan the QR code it shows with WeChat on your
+    /// phone. Only the account that scans reaches the bot, and the bot
+    /// answers only it; linking again replaces the link.
+    Link { name: String },
+    /// Send text to the bot's owner on WeChat: TEXT, or stdin without it.
+    Send {
+        text: Option<String>,
+        /// The bot it is from. In a bot's terminal ($YONDER_BOT), that bot
+        /// unless said otherwise.
+        #[arg(long, value_name = "BOT")]
+        to: Option<String>,
+    },
+    /// The bots linked to WeChat, and when their owners last wrote.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget a bot's link and its token.
+    Unlink { name: String },
 }
 
 #[derive(Subcommand)]
@@ -304,6 +331,10 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Daemon { once, now } => return daemon_cmd::run(once, now),
         Cmd::Bot(cmd) => return bot_cmd(cmd),
         Cmd::Log { lines } => return show_log(lines),
+        Cmd::Wechat(WechatCmd::Link { name }) => return wechat_cmd::link(&name),
+        Cmd::Wechat(WechatCmd::Send { text, to }) => return wechat_cmd::send(text, to),
+        Cmd::Wechat(WechatCmd::Ls { json }) => return wechat_cmd::ls(json),
+        Cmd::Wechat(WechatCmd::Unlink { name }) => return wechat_cmd::unlink(&name),
         Cmd::Manual => {
             print!("{MANUAL}");
             return Ok(());
@@ -315,7 +346,9 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
     match cmd {
         Cmd::Remind(RemindCmd::Set(args)) => set_reminder(&mut store, args, now)?,
         Cmd::Ctl(CtlCmd::Status { json }) => status(&store, json)?,
-        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Manual | Cmd::Log { .. } => unreachable!("handled before the ledger opens"),
+        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Wechat(_) => {
+            unreachable!("handled before the ledger opens")
+        }
         Cmd::Remind(RemindCmd::Ls { all, json }) => {
             let reminders = store.reminders(all)?;
             if json {

@@ -4,7 +4,8 @@
 //! ledger (`store`, and `firing` for what yonderd does to it), times and
 //! repeat rules (`when`), running reminder checks (`check_exec`), hc
 //! (`hc`), yonderd's rounds (`daemon`) and its launchd plist (`service`),
-//! masking secrets (`redact`) and the config file (`config`).
+//! masking secrets (`redact`), the config file (`config`) and personal
+//! WeChat (`wechat`, and `links` for what the ledger keeps of it).
 
 pub mod bot;
 pub mod check_exec;
@@ -15,9 +16,12 @@ pub mod firing;
 pub mod hc;
 pub mod home;
 pub mod keychain;
+pub mod links;
+pub mod listen;
 pub mod redact;
 pub mod service;
 pub mod store;
+pub mod wechat;
 pub mod when;
 
 pub use store::{NewReminder, Store, StoreError};
