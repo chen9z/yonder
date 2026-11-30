@@ -138,7 +138,7 @@ impl Prefs {
 
     /// Loads them, and keeps them as they change.
     pub fn provide() -> Prefs {
-        let kept: Kept = Storage::get_item(PREFS).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let kept = Storage::get_item(PREFS).map(|t| loaded(&t)).unwrap_or_default();
         let language = i18n::chosen();
         language.set(kept.language);
         let prefs = Prefs { font: signal(kept.font), fit: signal(kept.fit), language, look: signal(kept.look), notify: signal(kept.notify), keys: signal(kept.keys), bar: signal(kept.bar), folded: signal(kept.folded), colors: signal(kept.colors), grouped: signal(kept.grouped), leads: signal(kept.leads), aliases: signal(kept.aliases) };
@@ -184,9 +184,26 @@ fn rekey(kept: &mut Kept, from: &str, to: Option<&str>) {
     }
 }
 
+/// The kept choices, from what was saved. A lead without a bot is not
+/// one: 0.1.0 kept each computer's main agent under `leads` by its
+/// terminal, read now as a lead with no name (an empty first tab).
+fn loaded(saved: &str) -> Kept {
+    let mut kept: Kept = serde_json::from_str(saved).unwrap_or_default();
+    kept.leads.retain(|_, l| !l.bot.is_empty());
+    kept
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_main_agent_kept_by_0_1_0_is_no_lead() {
+        let kept = loaded(r#"{"font":14.0,"leads":{"a":{"address":"t5","space":"s1","space_name":"Home","app":"pi"},"b":{"bot":"nova","command":["yonder","bot","exec","nova"],"space":"s2"}}}"#);
+        assert_eq!(kept.font, 14.0, "the rest kept");
+        assert_eq!(kept.leads.keys().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(kept.leads["b"].bot, "nova");
+    }
 
     #[test]
     fn a_computer_s_choices_go_with_it_or_go() {
