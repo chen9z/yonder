@@ -324,6 +324,8 @@ app/                # NSH app（独立 workspace），Android
 docs/spec.md        # 本文
 docs/DESIGN.md      # 手机 app 的界面和交互
 scripts/check.sh    # clippy 和全部测试
+scripts/privacy.py  # 提交、推送前查个人信息（AGENTS.md「公开仓库」）
+.github/workflows/  # CI：macOS 上跑 scripts/check.sh（测试要用钥匙串）
 ```
 
 `app/` 和 `crates/herdc-*` 不能依赖 `yonder-core`、`yonder-cli`（S1 起 app 也不用 `yonder-model` 了）。

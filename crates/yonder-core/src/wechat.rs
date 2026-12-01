@@ -556,8 +556,8 @@ pub fn encrypt(bytes: &[u8], key: &[u8; 16]) -> Vec<u8> {
     let pad = 16 - bytes.len() % 16;
     let mut out = bytes.to_vec();
     out.extend(std::iter::repeat_n(pad as u8, pad));
-    for chunk in out.chunks_exact_mut(16) {
-        let mut block = aes::Block::from(<[u8; 16]>::try_from(&*chunk).expect("16 bytes"));
+    for chunk in out.as_chunks_mut::<16>().0 {
+        let mut block = aes::Block::from(*chunk);
         cipher.encrypt_block(&mut block);
         chunk.copy_from_slice(&block);
     }
@@ -573,8 +573,8 @@ pub fn decrypt(sealed: &[u8], key: &[u8; 16]) -> Result<Vec<u8>, Error> {
     }
     let cipher = Aes128::new_from_slice(key).expect("16 bytes");
     let mut out = sealed.to_vec();
-    for chunk in out.chunks_exact_mut(16) {
-        let mut block = aes::Block::from(<[u8; 16]>::try_from(&*chunk).expect("16 bytes"));
+    for chunk in out.as_chunks_mut::<16>().0 {
+        let mut block = aes::Block::from(*chunk);
         cipher.decrypt_block(&mut block);
         chunk.copy_from_slice(&block);
     }

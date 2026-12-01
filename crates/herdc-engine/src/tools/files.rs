@@ -33,7 +33,7 @@ pub async fn list(there: &There, path: &str) -> Result<Listing, String> {
         Ok(ran) if ran.ok() => {
             let out = ran.out();
             let parts: Vec<&str> = out.split('\0').collect();
-            parts.chunks_exact(2).map(|p| Entry { dir: p[0] == "d", name: p[1].to_owned() }).collect::<Vec<_>>()
+            parts.as_chunks::<2>().0.iter().map(|[kind, name]| Entry { dir: *kind == "d", name: (*name).to_owned() }).collect::<Vec<_>>()
         }
         Ok(ran) => return Err(super::said(&ran, "Cannot list this folder")),
         Err(e) if e.contains("cannot start sh: program not found") => windows(there, path).await?,

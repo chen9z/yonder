@@ -35,11 +35,4 @@ sh app/apk.sh --debug    # 调试签名的 APK；不带 --debug 用正式签名
 
 仓库是公开的。代码、注释、测试、文档里不出现个人信息：家目录绝对路径、真实机器名、Tailscale 主机、域名、真实 agent 名、会话 id。示例名用 nova（主 agent）、gpu-box、homelab、ops、trainer，路径用 `/tmp/example` 或临时目录。
 
-提交前跑这两条，都要退出 1（没有命中）：
-
-```sh
-git grep -inP '(/User[s]/che[n]|/home/che[n]|workmachin[e]|echoni[l]|tailscale\.[a-z0-9-]+|\bcind[y]\b|\ble[o]\b|\bott[o]\b|\bopen-je[v]\b|\bstrat[a]\b|\bninfe[r]\b)' -- 'crates/yonder-*' 'app/' 'docs/spec.md' 'AGENTS.md'
-git grep -inP '(\bche[n]\b|mac ?min[i]|\bubunt[u]\b|chen9[z]/|/User[s]/)' -- 'docs/spec.md' 'AGENTS.md'
-```
-
-用 `-P`（Perl 正则）：macOS 的 `git grep -E` 不认 `\b`，带 `\b` 的词会一个都查不到。每个词最后一个字母加了方括号，匹配的东西不变，只是这两行不会命中它们自己。
+提交和推送前跑 `python3 scripts/privacy.py`，要输出 `nothing personal`、退出 0。它查现在的文件（真实路径、机器名、agent 名、项目名；`docs/spec.md` 和本文件另查 owner 的名字和账号），还没推到 origin 的提交加了什么、提交说明，以及不是测试用的 token（测试只用 `tok-synthetic-*`）。要加词就加在它里面。

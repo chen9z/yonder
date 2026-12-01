@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Nothing personal in the public repo: run before each commit and push.
+
+Checks the files as they are (git grep) and what the commits not yet on
+origin add, and their messages. Exits 1 and prints each hit; 0 when clean.
+
+    python3 scripts/privacy.py            # commits on no origin branch
+    python3 scripts/privacy.py A..B       # these commits instead
+
+Each word's last letter is in brackets: it matches the same, but this file
+does not match itself.
+"""
+import re
+import subprocess
+import sys
+
+# Anywhere in the code, the app and the two documents: home paths, real
+# machine, agent and project names, Tailscale hosts.
+EVERYWHERE = r'(/User[s]/che[n]|/home/che[n]|workmachin[e]|echoni[l]|tailscale\.[a-z0-9-]+|\bcind[y]\b|\ble[o]\b|\bott[o]\b|\bopen-je[v]\b|\bstrat[a]\b|\bninfe[r]\b)'
+EVERYWHERE_IN = ['crates/yonder-*', 'app/', 'docs/spec.md', 'AGENTS.md']
+# In the two documents only: the owner's name, machines, account, any home.
+DOCS = r'(\bche[n]\b|mac ?min[i]|\bubunt[u]\b|chen9[z]/|/User[s]/|qwe[n])'
+DOCS_IN = ['docs/spec.md', 'AGENTS.md']
+# Anywhere in what the commits add: a token that is not a test's.
+TOKEN = r'tok-(?!synthetic)[a-z0-9]{8,}'
+
+
+def git(*args):
+    return subprocess.run(['git', *args], capture_output=True, text=True, check=False).stdout
+
+
+def added(commits, paths):
+    """The lines `commits` add to `paths`, with the commit each is from."""
+    commit = None
+    for line in git('log', '-p', '--format=commit %h', *commits, '--', *paths).splitlines():
+        if line.startswith('commit '):
+            commit = line[7:]
+        elif line.startswith('+') and not line.startswith('+++'):
+            yield commit, line[1:]
+
+
+def main():
+    commits = sys.argv[1:] or ['HEAD', '--not', '--remotes=origin']
+    hits = []
+    for pattern, paths in [(EVERYWHERE, EVERYWHERE_IN), (DOCS, DOCS_IN)]:
+        hits += ['now ' + l for l in git('grep', '-inP', pattern, '--', *paths).splitlines()]
+        found = re.compile(pattern, re.I)
+        hits += [f'{c} adds: {l.strip()[:160]}' for c, l in added(commits, paths) if found.search(l)]
+    token = re.compile(TOKEN, re.I)
+    hits += [f'{c} adds a token: {l.strip()[:160]}' for c, l in added(commits, []) if token.search(l)]
+    everything = re.compile(f'{EVERYWHERE}|{DOCS}|{TOKEN}', re.I)
+    for line in git('log', '--format=%h %s%n%b', *commits).splitlines():
+        if everything.search(line):
+            hits.append(f'message: {line[:160]}')
+    for hit in hits:
+        print(hit)
+    print(f'{len(hits)} hits' if hits else 'nothing personal')
+    sys.exit(1 if hits else 0)
+
+
+if __name__ == '__main__':
+    main()

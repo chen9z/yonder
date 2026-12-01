@@ -1,5 +1,7 @@
 # What runs without a phone (scripts/check.sh): clippy and the tests,
 # against isolated cores of the herdr-core the phone is tested with.
+# On macOS: the bots' env and WeChat tokens live in its keychain
+# (/usr/bin/security), and the tests use it.
 name: check
 
 on:
@@ -8,9 +10,9 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     env:
-      HC_VERSION: 0.1.18
+      HC_VERSION: 0.1.22
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

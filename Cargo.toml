@@ -12,13 +12,10 @@ version = "0.1.0"
 [workspace.dependencies]
 herdc-wire = { path = "crates/herdc-wire" }
 herdc-model = { path = "crates/herdc-model" }
-herdc-ssh = { path = "crates/herdc-ssh" }
 herdc-term = { path = "crates/herdc-term" }
-herdc-engine = { path = "crates/herdc-engine" }
 herdc-testkit = { path = "crates/herdc-testkit" }
 yonder-core = { path = "crates/yonder-core" }
 yonder-model = { path = "crates/yonder-model" }
-anyhow = "1"
 async-channel = "2"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
