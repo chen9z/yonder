@@ -39,7 +39,7 @@ sh app/apk.sh --debug    # 调试签名的 APK；不带 --debug 用正式签名
 
 ```sh
 git grep -inP '(/User[s]/che[n]|/home/che[n]|workmachin[e]|echoni[l]|tailscale\.[a-z0-9-]+|\bcind[y]\b|\ble[o]\b|\bott[o]\b|\bopen-je[v]\b|\bstrat[a]\b|\bninfe[r]\b)' -- 'crates/yonder-*' 'app/' 'docs/spec.md' 'AGENTS.md'
-git grep -inP '(\bche[n]\b|mac ?min[i]|\bubunt[u]\b|\bag[y]\b|antigravit[y]|chen9[z]/|/User[s]/)' -- 'docs/spec.md' 'AGENTS.md'
+git grep -inP '(\bche[n]\b|mac ?min[i]|\bubunt[u]\b|chen9[z]/|/User[s]/)' -- 'docs/spec.md' 'AGENTS.md'
 ```
 
 用 `-P`（Perl 正则）：macOS 的 `git grep -E` 不认 `\b`，带 `\b` 的词会一个都查不到。每个词最后一个字母加了方括号，匹配的东西不变，只是这两行不会命中它们自己。

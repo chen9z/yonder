@@ -118,7 +118,7 @@ labels      = ["herdr.space=sp1", "where=homelab / ops"]  # 可空，终端的�
 - 读定义永远不会整体失败：一个坏定义只让它自己 `invalid`，不挡别的。`bots/` 下不是目录的、`.` 开头的都不算 bot。
 - bot 目录和 `bot.toml` 不能是符号链接：是的话（或 `bot.toml` 不是普通文件）这个 bot 标 `invalid` 并写明原因，不读链接指向的东西，`bot ls` 照样列出它、不挡别的。`bots/` 本身是符号链接时 `bot ls/show/check/new` 都报 `symlink`。`bot new` 的三个文件都是排他创建，那里已经有东西（文件或链接）就报错，不覆盖。
 - `cwd` 必须是绝对路径或以 `~/` 开头，否则是 error（`~` 本身、`~user/...`、`work/x` 都不行）。
-- `bot new` 只生成文件（`bot.toml`、空的 `SOUL.md` 和 `MEMORY.md`），之后 Yonder 不改 bot 目录里的任何东西：`SOUL.md`、`MEMORY.md` 由 bot 自己改；`bot exec` 只在它们不在时建一个空的（排他创建）。生成的 `bot.toml` 字段都在顶层，没有表，所以在文件末尾追加一行（如 `cwd = ...`）就是加一个字段；`cwd` 等可选字段以注释给出。不带 `--harness` 时 `harness` 为空，`bot check` 会报 error。
+- `bot new` 只生成文件（`bot.toml`、空的 `SOUL.md` 和 `MEMORY.md`），`SOUL.md`、`MEMORY.md` 由 bot 自己改，Yonder 不改它们的内容；`bot exec` 只在它们不在时建一个空的（排他创建）。bot 目录里别的文件 Yonder 可以写（2026-12-01 定：比如给没有系统提示词参数的 harness 放它会读的规则文件），自己写的要能认出来（像 hc 模板的 `generated-by: yonder` 标记），不覆盖不是自己写的。生成的 `bot.toml` 字段都在顶层，没有表，所以在文件末尾追加一行（如 `cwd = ...`）就是加一个字段；`cwd` 等可选字段以注释给出。不带 `--harness` 时 `harness` 为空，`bot check` 会报 error。
 - 同目录的文件（S1）：`SOUL.md`（它是谁：角色、性格、怎么干活、不做什么）、`MEMORY.md`（学到的、要记住的：owner 的偏好、决定和原因、教训、东西在哪；是索引，细节可以放旁边的别的文件）。两个都是 bot 自己的，它随时直接改，不用审批。以前的 `template.md`、`AGENTS.md` 不再读（`bot show` 也不列）。
 - bot 是不是在跑看 hc：带 `yonder.bot=<名字>` 标签的活终端。台账不记运行状态（S1 删了 B3 的 `bot_runs` 等表的用法，表留着）。
 
