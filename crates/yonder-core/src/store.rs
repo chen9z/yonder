@@ -12,23 +12,11 @@ use yonder_model::{Reminder, ReminderState};
 use crate::redact::redact;
 use crate::when::{Rule, format_utc};
 
-/// The schema, one step per ledger version; `PRAGMA user_version` says how
-/// many are applied. Only ever append.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("schema2.sql"), include_str!("schema3.sql"), include_str!("schema4.sql"), include_str!("schema5.sql"), include_str!("schema6.sql"), SCHEMA7, SCHEMA8, include_str!("schema9.sql"), include_str!("schema10.sql")];
-
-/// Version 7: when a handoff was claimed for sending, so one stuck in
-/// `sending` (its sender's pid reused by another process) ends `lost`.
-/// Here, not in a file of its own.
-const SCHEMA7: &str = "ALTER TABLE handoffs ADD COLUMN claimed_at TEXT;";
-
-/// Version 8: a reminder belongs to the bot it is delivered to. Older
-/// ones belong to nobody: told on this computer, delivered to no one, and
-/// what was waiting for the old lead is lost. The tables of what Yonder no
-/// longer does (tasks, handoffs, bot runs, sessions, pauses, pushes) stay,
-/// unused: only ever append.
-const SCHEMA8: &str = "ALTER TABLE reminders ADD COLUMN bot TEXT;
-UPDATE deliveries SET state = 'lost', last_error = 'nobody to deliver to: since ledger version 8 a reminder is delivered to its bot'
-    WHERE state IN ('pending', 'sending');";
+/// The ledger's version (`PRAGMA user_version`): a new one is made at it
+/// (`schema.sql`); one a version before is brought to it (`schema11.sql`).
+const VERSION: i64 = 11;
+const SCHEMA: &str = include_str!("schema.sql");
+const FROM_10: &str = include_str!("schema11.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
@@ -54,6 +42,8 @@ pub enum StoreError {
     Dir(PathBuf, std::io::Error),
     #[error("the ledger is version {0}, newer than this yonder knows")]
     TooNew(i64),
+    #[error("the ledger is version {0}, older than this yonder brings up to date (10)")]
+    TooOld(i64),
     #[error("ledger: {0}")]
     Sql(#[from] rusqlite::Error),
 }
@@ -70,6 +60,7 @@ impl StoreError {
             StoreError::Home(crate::home::HomeError::Relative(_)) => "bad_home",
             StoreError::Home(_) | StoreError::Dir(..) => "home",
             StoreError::TooNew(_) => "ledger_too_new",
+            StoreError::TooOld(_) => "ledger_too_old",
             StoreError::Sql(_) => "ledger",
         }
     }
@@ -246,24 +237,21 @@ fn wal(conn: &Connection) -> Result<()> {
 
 fn migrate(conn: &mut Connection) -> Result<()> {
     let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
-    let latest = MIGRATIONS.len() as i64;
-    if version(conn)? == latest {
+    if version(conn)? == VERSION {
         return Ok(());
     }
-    loop {
-        // Read again under the write lock: another process may be migrating.
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let v = version(&tx)?;
-        if v > latest {
-            return Err(StoreError::TooNew(v));
-        }
-        if v == latest {
-            return Ok(());
-        }
-        tx.execute_batch(MIGRATIONS[v as usize])?;
-        tx.pragma_update(None, "user_version", v + 1)?;
-        tx.commit()?;
+    // Read again under the write lock: another process may be migrating.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    match version(&tx)? {
+        VERSION => return Ok(()),
+        0 => tx.execute_batch(SCHEMA)?,
+        10 => tx.execute_batch(FROM_10)?,
+        v if v > VERSION => return Err(StoreError::TooNew(v)),
+        v => return Err(StoreError::TooOld(v)),
     }
+    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// The next `T-0001`-style id of `table`.
@@ -337,7 +325,7 @@ mod tests {
                 })
                 .collect();
             for open in opens {
-                assert_eq!(open.join().unwrap(), Ok(MIGRATIONS.len() as i64), "round {round}");
+                assert_eq!(open.join().unwrap(), Ok(VERSION), "round {round}");
             }
             std::fs::remove_dir_all(dir).unwrap();
         }
@@ -367,7 +355,7 @@ mod tests {
         assert_eq!(pragma("journal_mode"), Text("wal".into()));
         assert_eq!(pragma("foreign_keys"), Integer(1));
         assert_eq!(pragma("synchronous"), Integer(1)); // NORMAL
-        assert_eq!(pragma("user_version"), Integer(MIGRATIONS.len() as i64));
+        assert_eq!(pragma("user_version"), Integer(VERSION));
         drop(s);
         // Opening again keeps what is there.
         let mut s = Store::open(&dir).unwrap();
@@ -377,82 +365,75 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Each table's columns and the ledger's indexes, as SQLite has them.
+    fn shape(conn: &Connection) -> Vec<String> {
+        let mut stmt = conn.prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").unwrap();
+        let objects: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|o| o.unwrap()).collect();
+        let mut shape = Vec::new();
+        for (kind, name) in objects {
+            let mut cols = conn.prepare(&format!("SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('{name}')")).unwrap();
+            let cols: Vec<String> = cols
+                .query_map([], |r| Ok(format!("{} {} {} {:?}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, Option<String>>(3)?)))
+                .unwrap()
+                .map(|c| c.unwrap())
+                .collect();
+            shape.push(format!("{kind} {name}: {}", cols.join(", ")));
+        }
+        shape
+    }
+
+    /// A version 10 ledger loses the tables of what Yonder no longer
+    /// does and keeps everything else, ending as a new one is made.
     #[test]
-    fn migrates_a_version_1_ledger() {
-        let dir = crate::test_dir("migrates_a_version_1_ledger");
+    fn a_version_10_ledger_is_brought_up_to_date() {
+        let dir = crate::test_dir("a_version_10_ledger_is_brought_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
-        conn.execute_batch(MIGRATIONS[0]).unwrap();
-        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(include_str!("ledger-v10.sql")).unwrap();
+        conn.pragma_update(None, "user_version", 10).unwrap();
         conn.execute_batch(
-            "INSERT INTO tasks VALUES ('T-0001', 'back up homelab', 'open', NULL, 't', 't');
-             INSERT INTO reminders VALUES ('R-0001', 'uptime', 'active', '2026-11-26T05:00:00Z', '5m', NULL,
-                                           'uptime', 'ab', 'T-0001', 't', 't');",
+            "INSERT INTO reminders (id, content, state, next_fire_at, every_spec, check_cmd, check_hash, created_at, updated_at, bot)
+                 VALUES ('R-0001', 'uptime', 'active', 'n', '5m', 'uptime', 'ab', 't', 't', 'ops');
+             INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at) VALUES ('R-0002', 'old', 'fired', 'n', 't', 't');
+             INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, state, attempts, created_at) VALUES ('ops', 'R-0001', 'time', 'a', 'x', 'sent', 1, 't');
+             INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at, reply, reply_turn) VALUES ('ops', 'wechat/7', 'message', 'b', 'y', 'sent', 't', 'waiting', 3);
+             INSERT INTO bot_runs (bot, address, state, started_at, updated_at) VALUES ('ops', 't7', 'ready', 't', 't');
+             INSERT INTO meta VALUES ('last_tick_at', 'z');",
         )
         .unwrap();
         drop(conn);
-        let s = Store::open(&dir).unwrap();
+        let mut s = Store::open(&dir).unwrap();
+        assert_eq!(s.version().unwrap(), VERSION);
         let r = s.reminder("R-0001").unwrap();
-        assert_eq!((r.check_cmd.as_deref(), r.check_hash.as_deref(), r.bot.as_deref()), (Some("uptime"), Some("ab"), None));
-        assert_eq!((r.check_until, r.check_failures, r.check_once), (None, 0, false));
-        let version: i64 = s.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        // Up to the latest: a version 1 ledger goes through every step after it.
-        assert_eq!(version, MIGRATIONS.len() as i64);
+        assert_eq!((r.check_cmd.as_deref(), r.bot.as_deref()), (Some("uptime"), Some("ops")));
+        assert_eq!(s.reminder("R-0002").unwrap().bot, None);
+        let rows: Vec<String> = {
+            let mut stmt = s.conn.prepare("SELECT id || ' ' || coalesce(reminder_id, '-') || ' ' || coalesce(reply, '-') || ' ' || coalesce(reply_turn, '-') FROM deliveries ORDER BY id").unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(rows, ["1 R-0001 - -", "2 - waiting 3"]);
+        assert_eq!(s.meta("last_tick_at").unwrap().as_deref(), Some("z"));
         let fk: i64 = s.conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
         assert_eq!(fk, 0);
+        // Deliveries still point at reminders, and new ones go on from the last id.
+        assert!(s.conn.execute("INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0009', 'time', 'c', 'x', 't')", []).is_err());
+        s.conn.execute("INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0001', 'time', 'c', 'x', 't')", []).unwrap();
+        assert_eq!(s.conn.last_insert_rowid(), 3);
+        let (new, new_dir) = store("a_version_10_ledger_is_brought_up_to_date_new");
+        assert_eq!(shape(&s.conn), shape(&new.conn));
+        s.add_reminder(&NewReminder { content: "next".into(), next_fire_at: 0, every: None, check: None, check_once: false, check_until: None, bot: "ops".into() }, 0).unwrap();
+        drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(new_dir).unwrap();
     }
 
-    /// What waited for the old lead when the ledger turned 8 is lost:
-    /// nobody is there to deliver it to.
     #[test]
-    fn what_waited_for_the_lead_is_lost_at_version_8() {
-        let dir = crate::test_dir("what_waited_for_the_lead_is_lost_at_version_8");
-        let mut conn = Connection::open(dir.join("ledger.db")).unwrap();
-        for step in &MIGRATIONS[..7] {
-            conn.execute_batch(step).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 7).unwrap();
-        conn.execute_batch(
-            "INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at) VALUES ('R-0001', 'water', 'fired', 't', 't', 't');
-             INSERT INTO deliveries (reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('R-0001', 'time', 'a', 'x', 'pending', 't');
-             INSERT INTO deliveries (reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('R-0001', 'time', 'b', 'x', 'sent', 't');",
-        )
-        .unwrap();
-        migrate(&mut conn).unwrap();
-        let mut stmt = conn.prepare("SELECT state FROM deliveries ORDER BY id").unwrap();
-        let states: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().map(|s| s.unwrap()).collect();
-        drop(stmt);
-        assert_eq!(states, ["lost", "sent"]);
+    fn refuses_a_ledger_too_old_to_bring_up_to_date() {
+        let dir = crate::test_dir("refuses_a_ledger_too_old_to_bring_up_to_date");
+        let conn = Connection::open(dir.join("ledger.db")).unwrap();
+        conn.execute_batch("CREATE TABLE reminders (id TEXT PRIMARY KEY);").unwrap();
+        conn.pragma_update(None, "user_version", 9).unwrap();
         drop(conn);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// At version 9 a delivery says whose it is: its reminder's bot,
-    /// copied over with everything else.
-    #[test]
-    fn deliveries_say_their_bot_at_version_9() {
-        let dir = crate::test_dir("deliveries_say_their_bot_at_version_9");
-        let mut conn = Connection::open(dir.join("ledger.db")).unwrap();
-        for step in &MIGRATIONS[..8] {
-            conn.execute_batch(step).unwrap();
-        }
-        conn.pragma_update(None, "user_version", 8).unwrap();
-        conn.execute_batch(
-            "INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at, bot) VALUES ('R-0001', 'water', 'active', 't', 't', 't', 'ops');
-             INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at) VALUES ('R-0002', 'old', 'fired', 't', 't', 't');
-             INSERT INTO deliveries (reminder_id, trigger_kind, due_at, body, state, attempts, created_at) VALUES ('R-0001', 'time', 'a', 'x', 'pending', 2, 't');
-             INSERT INTO deliveries (reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('R-0002', 'time', 'b', 'y', 'lost', 't');",
-        )
-        .unwrap();
-        migrate(&mut conn).unwrap();
-        let mut stmt = conn.prepare("SELECT id, bot, reminder_id, state, attempts FROM deliveries ORDER BY id").unwrap();
-        let rows: Vec<(i64, Option<String>, String, String, i64)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap().map(|r| r.unwrap()).collect();
-        drop(stmt);
-        assert_eq!(rows, [(1, Some("ops".into()), "R-0001".into(), "pending".into(), 2), (2, None, "R-0002".into(), "lost".into(), 0)]);
-        // Written once still; a message has no reminder.
-        assert!(conn.execute("INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0001', 'time', 'a', 'x', 't')", []).is_err());
-        assert!(conn.execute("INSERT INTO deliveries (bot, reminder_id, message_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0001', 'wechat/1', 'message', 'a', 'x', 't')", []).is_err());
-        drop(conn);
+        assert!(matches!(Store::open(&dir), Err(StoreError::TooOld(9))));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
