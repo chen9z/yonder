@@ -76,7 +76,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
         .map_err(|e| (e.code(), e.to_string(), "look at ledger.db in Yonder's home"))?;
 
     if cli.once {
-        hear_once(&mut daemon.store, &mut |line| log.borrow_mut().line(line));
+        hear_once(&mut daemon.store, &dir, &mut |line| log.borrow_mut().line(line));
         let now = now.unwrap_or_else(when::now);
         let ticked = daemon.tick(now, true);
         // Stopped mid-round: the checks still running end now, not orphaned.
@@ -129,7 +129,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
 }
 
 /// `--once`: one poll of each bot linked to WeChat, before its round.
-fn hear_once(store: &mut Store, log: &mut dyn FnMut(&str)) {
+fn hear_once(store: &mut Store, home: &std::path::Path, log: &mut dyn FnMut(&str)) {
     let links = match store.links() {
         Ok(links) => links,
         Err(e) => return log(&format!("reading the WeChat links: {e}")),
@@ -147,7 +147,7 @@ fn hear_once(store: &mut Store, log: &mut dyn FnMut(&str)) {
                 continue;
             }
         };
-        let polled = Ilink::from_env().map_err(|e| e.to_string()).and_then(|ilink| listen::poll(store, &ilink, &mut link, &token));
+        let polled = Ilink::from_env().map_err(|e| e.to_string()).and_then(|ilink| listen::poll(store, &ilink, &mut link, &token, home));
         match polled {
             Ok(Polled::Heard(heard)) => {
                 if let Some(line) = listen::told(&bot, &heard) {

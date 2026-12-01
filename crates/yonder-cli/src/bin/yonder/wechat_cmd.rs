@@ -91,11 +91,28 @@ pub fn link(name: &str) -> Result<(), Fail> {
     Err(Fail { code: "expired", msg: "the QR code expired before it was confirmed".into(), hint: "run yonder wechat link again" })
 }
 
-/// `yonder wechat send [--to <bot>] [TEXT]`: TEXT, or stdin.
-pub fn send(text: Option<String>, to: Option<String>) -> Result<(), Fail> {
+/// A file to send: its name and what it holds; empty, over
+/// `MAX_FILE`, not a file or not readable is refused before anything goes.
+fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), Fail> {
+    let bad = |msg: String| Fail { code: "bad_file", msg, hint: "give a file of at most 100 MB" };
+    let meta = std::fs::metadata(path).map_err(|e| bad(format!("{}: {e}", path.display())))?;
+    if !meta.is_file() {
+        return Err(bad(format!("{} is not a file", path.display())));
+    }
+    if meta.len() == 0 || meta.len() > wechat::MAX_FILE {
+        return Err(bad(format!("{} is {} bytes", path.display(), meta.len())));
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    Ok((name, std::fs::read(path).map_err(|e| bad(format!("{}: {e}", path.display())))?))
+}
+
+/// `yonder wechat send [--to <bot>] [TEXT] [--file PATH]...`: TEXT, or
+/// stdin when there is neither it nor a file; then each file.
+pub fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<String>) -> Result<(), Fail> {
     let bot = owner(to)?;
     let text = match text {
         Some(t) if t != "-" => t,
+        None if !files.is_empty() => String::new(),
         _ => {
             let mut t = String::new();
             std::io::stdin().read_to_string(&mut t).map_err(|e| Fail { code: "input", msg: e.to_string(), hint: "give the text as an argument" })?;
@@ -103,7 +120,8 @@ pub fn send(text: Option<String>, to: Option<String>) -> Result<(), Fail> {
         }
     };
     let parts = wechat::parts(&text);
-    if parts.is_empty() {
+    let files = files.iter().map(|f| read_file(f)).collect::<Result<Vec<_>, _>>()?;
+    if parts.is_empty() && files.is_empty() {
         return Err(Fail { code: "empty", msg: "nothing to send".into(), hint: "give it some text" });
     }
     let mut store = Store::open_default()?;
@@ -114,21 +132,48 @@ pub fn send(text: Option<String>, to: Option<String>) -> Result<(), Fail> {
         hint: "link it again: yonder wechat link <bot>",
     })?;
     let ilink = Ilink::from_env().map_err(failed)?;
-    for (i, part) in parts.iter().enumerate() {
-        if let Err(e) = ilink.send(&link.base_url, &token, &link.owner, part, link.context.as_deref()) {
-            if e == wechat::Error::Revoked {
-                store.revoke(&bot, &link.linked_at, "WeChat no longer takes its token: link it again", yonder_core::when::now())?;
-            }
-            let mut fail = failed(e);
-            if i > 0 {
-                fail.msg = format!("{} (after {i} of {} parts went)", fail.msg, parts.len());
-            }
-            return Err(fail);
+    let total = parts.len() + files.len();
+    let mut went = 0;
+    let fail = |e: wechat::Error, store: &mut Store, went: usize, uploading: bool| -> Result<(), Fail> {
+        if e == wechat::Error::Revoked {
+            store.revoke(&bot, &link.linked_at, "WeChat no longer takes its token: link it again", yonder_core::when::now())?;
         }
+        // An upload is not a message yet: one cut off never arrived.
+        let mut fail = match e {
+            wechat::Error::Timeout if uploading => failed(wechat::Error::Network("WeChat did not take the upload in time".into())),
+            e => failed(e),
+        };
+        if went > 0 {
+            fail.msg = format!("{} (after {went} of {total} parts went)", fail.msg);
+        }
+        Err(fail)
+    };
+    for part in &parts {
+        if let Err(e) = ilink.send(&link.base_url, &token, &link.owner, part, link.context.as_deref()) {
+            return fail(e, &mut store, went, false);
+        }
+        went += 1;
     }
-    match parts.len() {
-        1 => println!("sent to {bot}'s owner on WeChat"),
-        n => println!("sent to {bot}'s owner on WeChat, in {n} parts"),
+    for (name, bytes) in &files {
+        let item = match ilink.upload(&link.base_url, &token, &link.owner, bytes, name, wechat::is_picture(name)) {
+            Ok(item) => item,
+            Err(e) => return fail(e, &mut store, went, true),
+        };
+        if let Err(e) = ilink.send_item(&link.base_url, &token, &link.owner, item, link.context.as_deref()) {
+            return fail(e, &mut store, went, false);
+        }
+        went += 1;
+    }
+    let files = match files.len() {
+        0 => String::new(),
+        1 => "1 file".into(),
+        n => format!("{n} files"),
+    };
+    match (parts.len(), files.as_str()) {
+        (1, "") => println!("sent to {bot}'s owner on WeChat"),
+        (n, "") => println!("sent to {bot}'s owner on WeChat, in {n} parts"),
+        (0, files) => println!("sent to {bot}'s owner on WeChat: {files}"),
+        (_, files) => println!("sent to {bot}'s owner on WeChat: text and {files}"),
     }
     Ok(())
 }

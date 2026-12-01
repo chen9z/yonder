@@ -152,9 +152,14 @@ enum WechatCmd {
     /// phone. Only the account that scans reaches the bot, and the bot
     /// answers only it; linking again replaces the link.
     Link { name: String },
-    /// Send text to the bot's owner on WeChat: TEXT, or stdin without it.
+    /// Send text to the bot's owner on WeChat: TEXT, or stdin without it
+    /// (and without --file); then each --file, a picture if its name says
+    /// so (.png, .jpg, .gif, ...), else a file, up to 100 MB each.
     Send {
         text: Option<String>,
+        /// A picture or file to send after the text; again for more.
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<std::path::PathBuf>,
         /// The bot it is from. In a bot's terminal ($YONDER_BOT), that bot
         /// unless said otherwise.
         #[arg(long, value_name = "BOT")]
@@ -332,7 +337,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Bot(cmd) => return bot_cmd(cmd),
         Cmd::Log { lines } => return show_log(lines),
         Cmd::Wechat(WechatCmd::Link { name }) => return wechat_cmd::link(&name),
-        Cmd::Wechat(WechatCmd::Send { text, to }) => return wechat_cmd::send(text, to),
+        Cmd::Wechat(WechatCmd::Send { text, files, to }) => return wechat_cmd::send(text, files, to),
         Cmd::Wechat(WechatCmd::Ls { json }) => return wechat_cmd::ls(json),
         Cmd::Wechat(WechatCmd::Unlink { name }) => return wechat_cmd::unlink(&name),
         Cmd::Manual => {

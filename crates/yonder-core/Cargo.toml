@@ -7,9 +7,12 @@ publish.workspace = true
 version.workspace = true
 
 [dependencies]
+# WeChat's pictures and files (I1): AES-128-ECB on Tencent's CDN, MD5 of an upload.
+aes = { version = "0.9", default-features = false }
 libc = "0.2"
 # The system's libsqlite3, not a bundled copy.
 rusqlite = { version = "0.43", default-features = false }
+md-5 = { version = "0.11", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.11"

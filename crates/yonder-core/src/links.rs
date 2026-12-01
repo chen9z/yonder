@@ -152,7 +152,7 @@ mod tests {
     const T0: i64 = 1_795_668_322; // 2026-11-26T04:45:22Z
 
     fn said(id: &str, from: &str, text: &str, context: Option<&str>) -> Inbound {
-        Inbound { id: id.into(), from: from.into(), text: text.into(), context: context.map(Into::into), at_ms: Some(T0 * 1000 - 5000) }
+        Inbound { id: id.into(), from: from.into(), text: text.into(), media: vec![], context: context.map(Into::into), at_ms: Some(T0 * 1000 - 5000) }
     }
 
     #[test]

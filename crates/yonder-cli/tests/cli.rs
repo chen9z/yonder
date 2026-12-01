@@ -923,6 +923,10 @@ struct FakeIlink {
     url: String,
     answers: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>>>,
     asked: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// Its CDN (`c2c/`): what `download` gives for a query, and what was
+    /// uploaded, in order (each answered `x-encrypted-param: up-<n>`).
+    cdn: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+    uploaded: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
 }
 
 impl FakeIlink {
@@ -930,8 +934,8 @@ impl FakeIlink {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-        let fake = FakeIlink { url, answers: Default::default(), asked: Default::default() };
-        let (answers, asked) = (fake.answers.clone(), fake.asked.clone());
+        let fake = FakeIlink { url, answers: Default::default(), asked: Default::default(), cdn: Default::default(), uploaded: Default::default() };
+        let (answers, asked, cdn, uploaded) = (fake.answers.clone(), fake.asked.clone(), fake.cdn.clone(), fake.uploaded.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -943,7 +947,24 @@ impl FakeIlink {
                 reader.read_exact(&mut body).unwrap();
                 let path = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
                 let endpoint = path.trim_start_matches('/').split('?').next().unwrap().to_owned();
-                asked.lock().unwrap().push((head.clone(), String::from_utf8(body).unwrap()));
+                asked.lock().unwrap().push((head.clone(), String::from_utf8_lossy(&body).into_owned()));
+                if endpoint == "c2c/download" {
+                    let query = path.split_once("encrypted_query_param=").map_or("", |(_, q)| q.split('&').next().unwrap());
+                    let _ = match cdn.lock().unwrap().get(query) {
+                        Some(bytes) => write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len()).and_then(|()| stream.write_all(bytes)),
+                        None => write!(stream, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"),
+                    };
+                    continue;
+                }
+                if endpoint == "c2c/upload" {
+                    let n = {
+                        let mut all = uploaded.lock().unwrap();
+                        all.push(body);
+                        all.len()
+                    };
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nx-encrypted-param: up-{n}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    continue;
+                }
                 let answer = {
                     let mut all = answers.lock().unwrap();
                     let queue = all.entry(endpoint).or_default();
@@ -964,6 +985,15 @@ impl FakeIlink {
     fn asked(&self, endpoint: &str) -> Vec<(String, String)> {
         self.asked.lock().unwrap().iter().filter(|(head, _)| head.split_whitespace().nth(1).is_some_and(|p| p.trim_start_matches('/').starts_with(endpoint))).cloned().collect()
     }
+}
+
+/// Standard base64, padded.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    bytes.chunks(3).flat_map(|c| {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        (0..4).map(move |i| if i <= c.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' })
+    }).collect()
 }
 
 /// A bot linked to WeChat by a scan hears only its owner there, in its
@@ -1039,6 +1069,80 @@ fn a_bot_linked_to_wechat_hears_its_owner_and_answers() {
     );
     let (code, out, _) = run(&["wechat", "send", &"长".repeat(2000)]);
     assert_eq!((code, out.trim()), (Some(0), format!("sent to {name}'s owner on WeChat, in 2 parts").as_str()));
+
+    // The owner's picture and file: fetched from the CDN, decrypted, kept
+    // owner-only in Yonder's home, the message saying where; one too big
+    // only named.
+    let key = *b"0123456789abcdef";
+    let key_hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+    let png = b"\x89PNG\r\n\x1a\npicture".to_vec();
+    ilink.cdn.lock().unwrap().insert("q-pic".into(), yonder_core::wechat::encrypt(&png, &key));
+    ilink.cdn.lock().unwrap().insert("q-doc".into(), yonder_core::wechat::encrypt(b"the report", &key));
+    ilink.answer("ilink/bot/getupdates", &[
+        &format!(r#"{{"ret":0,"get_updates_buf":"k2","msgs":[{{"message_id":13,"from_user_id":"o1@im.wechat","message_type":1,"context_token":"c-13","item_list":[
+            {{"type":1,"text_item":{{"text":"看看这些"}}}},
+            {{"type":2,"image_item":{{"aeskey":"{key_hex}","media":{{"encrypt_query_param":"q-pic"}}}}}},
+            {{"type":4,"file_item":{{"file_name":"../报告.txt","len":"10","aeskey":"{key_hex}","media":{{"encrypt_query_param":"q-doc"}}}}}},
+            {{"type":4,"file_item":{{"file_name":"big.iso","len":"209715200","aeskey":"{key_hex}","media":{{"encrypt_query_param":"q-big"}}}}}}]}}]}}"#),
+        r#"{"ret":0,"get_updates_buf":"k2","msgs":[]}"#,
+    ]);
+    for _ in 0..2 {
+        let (code, _, err) = run(&["daemon", "--once"]);
+        assert_eq!(code, Some(0), "{err}");
+    }
+    let days: Vec<PathBuf> = std::fs::read_dir(l.0.join("files").join(&name)).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(days.len(), 1, "{days:?}");
+    let (pic, doc) = (days[0].join("13-1.png"), days[0].join("13-2-报告.txt"));
+    assert_eq!((std::fs::read(&pic).unwrap(), std::fs::read(&doc).unwrap()), (png.clone(), b"the report".to_vec()));
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&doc).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&days[0]).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+    let sent = l.sent();
+    assert!(sent.contains("[yonder kind=message via=wechat from=owner id=13 at="), "{sent}");
+    let body = format!("看看这些\n[picture, 15 bytes: {}]\n[file \"../报告.txt\", 10 bytes: {}]\n[file \"big.iso\", not fetched: 200.0 MB, over 100 MB]", pic.display(), doc.display());
+    assert!(sent.contains(&body), "{sent}");
+    let fetched = ilink.asked("c2c/download");
+    assert_eq!(fetched.len(), 2, "{fetched:?}");
+    assert!(fetched.iter().all(|(head, _)| !head.to_lowercase().contains("authorization:")), "{fetched:?}");
+
+    // Sent: text, then a picture and a file, each encrypted with a key of
+    // its own and uploaded; a file that cannot be sent stops all first.
+    let out_dir = l.0.join("out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    std::fs::write(out_dir.join("chart.PNG"), &png).unwrap();
+    std::fs::write(out_dir.join("notes.md"), "# notes").unwrap();
+    let before = ilink.asked("ilink/bot/sendmessage").len();
+    let (code, _, err) = run(&["wechat", "send", "x", "--file", out_dir.join("missing.pdf").to_str().unwrap()]);
+    assert!(code == Some(1) && err.starts_with("bad_file: "), "{err}");
+    assert_eq!(ilink.asked("ilink/bot/sendmessage").len(), before);
+    ilink.answer("ilink/bot/getuploadurl", &[r#"{"ret":0,"upload_param":"p-1"}"#, r#"{"ret":0,"upload_param":"p-2"}"#]);
+    let (code, out, err) = run(&["wechat", "send", "图和笔记", "--file", out_dir.join("chart.PNG").to_str().unwrap(), "--file", out_dir.join("notes.md").to_str().unwrap()]);
+    assert_eq!((code, out.trim()), (Some(0), format!("sent to {name}'s owner on WeChat: text and 2 files").as_str()), "{err}");
+    let asks: Vec<serde_json::Value> = ilink.asked("ilink/bot/getuploadurl").iter().map(|(head, body)| {
+        assert!(head.contains("authorization: Bearer tok-synthetic-1"), "{head}");
+        serde_json::from_str(body).unwrap()
+    }).collect();
+    let uploads = ilink.asked("c2c/upload");
+    assert!(uploads[0].0.contains("encrypted_query_param=p-1&filekey=") && uploads[1].0.contains("encrypted_query_param=p-2"), "{uploads:?}");
+    assert!(uploads.iter().all(|(head, _)| !head.to_lowercase().contains("authorization:")), "{uploads:?}");
+    let said: Vec<serde_json::Value> = ilink.asked("ilink/bot/sendmessage")[before..].iter().map(|(_, b)| serde_json::from_str(b).unwrap()).collect();
+    assert_eq!(said.len(), 3);
+    assert_eq!(said[0]["msg"]["item_list"][0]["text_item"]["text"].as_str(), Some("图和笔记"));
+    let uploaded = ilink.uploaded.lock().unwrap().clone();
+    for (i, (raw, kind, item)) in [(&png[..], 1, "image_item"), (&b"# notes"[..], 3, "file_item")].into_iter().enumerate() {
+        let ask = &asks[i];
+        assert_eq!((ask["media_type"].as_i64(), ask["to_user_id"].as_str(), ask["rawsize"].as_u64(), ask["filesize"].as_u64()), (Some(kind), Some("o1@im.wechat"), Some(raw.len() as u64), Some(16)));
+        let key_hex = ask["aeskey"].as_str().unwrap();
+        let key: [u8; 16] = std::array::from_fn(|j| u8::from_str_radix(&key_hex[2 * j..2 * j + 2], 16).unwrap());
+        assert_eq!(yonder_core::wechat::decrypt(&uploaded[i], &key).unwrap(), raw);
+        let media = &said[i + 1]["msg"]["item_list"][0][item]["media"];
+        assert_eq!((media["encrypt_query_param"].as_str(), media["aes_key"].as_str()), (Some(format!("up-{}", i + 1).as_str()), Some(base64(key_hex.as_bytes()).as_str())));
+        assert_eq!(said[i + 1]["msg"]["context_token"].as_str(), Some("c-13"));
+    }
+    assert_ne!(asks[0]["aeskey"], asks[1]["aeskey"], "a key of its own");
+    assert_eq!(said[2]["msg"]["item_list"][0]["file_item"]["file_name"].as_str(), Some("notes.md"));
 
     // A token WeChat no longer takes: revoked, and said so.
     ilink.answer("ilink/bot/sendmessage", &[r#"{"ret":-14}"#]);

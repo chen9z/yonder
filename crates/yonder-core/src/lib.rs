@@ -16,6 +16,7 @@ pub mod exec;
 pub mod firing;
 pub mod hc;
 pub mod home;
+pub mod inbox;
 pub mod keychain;
 pub mod links;
 pub mod listen;

@@ -893,7 +893,7 @@ mod tests {
         let mut say = |d: &mut Daemon<FakeLead, FakeNotifier>, texts: &[&str]| {
             let got: Vec<Inbound> = texts.iter().map(|t| {
                 n += 1;
-                Inbound { id: n.to_string(), from: "o1".into(), text: (*t).into(), context: None, at_ms: None }
+                Inbound { id: n.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None }
             }).collect();
             d.store.heard(&link, "", &got, T0).unwrap();
         };
@@ -948,7 +948,7 @@ mod tests {
         d.answer = answered;
         let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
         let say = |d: &mut Daemon<FakeLead, FakeNotifier>, id: &str, text: &str| {
-            let got = [Inbound { id: id.into(), from: "o1".into(), text: text.into(), context: None, at_ms: None }];
+            let got = [Inbound { id: id.into(), from: "o1".into(), text: text.into(), media: vec![], context: None, at_ms: None }];
             d.store.heard(&link, "", &got, T0).unwrap();
         };
         let reply = |d: &Daemon<FakeLead, FakeNotifier>, id: &str| -> Option<String> {

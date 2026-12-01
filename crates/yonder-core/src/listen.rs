@@ -9,10 +9,13 @@
 //! for no such reason (it panicked) is
 //! started again by the next round. Its news (a line for the log, or
 //! "messages came") goes to the daemon on a channel: the daemon's log
-//! and ledger are its own.
+//! and ledger are its own. The owner's pictures and files are fetched
+//! before their message is written, and the message says where they
+//! were kept (`inbox`); a listener removes its bot's old ones as it
+//! starts and once a day.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -21,9 +24,10 @@ use std::time::Duration;
 
 use crate::daemon::LEDGER_WAIT;
 use crate::keychain::{Keychain, wechat_account};
+use crate::inbox;
 use crate::links::{Heard, Link};
 use crate::store::Store;
-use crate::wechat::{self, Ilink};
+use crate::wechat::{self, Ilink, Inbound};
 use crate::when;
 
 const RETRY_FIRST: Duration = Duration::from_secs(2);
@@ -49,15 +53,19 @@ pub enum Polled {
     Revoked,
 }
 
-/// One poll of `link` for messages, written down.
-pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str) -> Result<Polled, String> {
-    let got = match ilink.updates(&link.base_url, token, &link.cursor) {
+/// One poll of `link` for messages, written down, with the owner's
+/// pictures and files kept in `home` (`inbox`).
+pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str, home: &Path) -> Result<Polled, String> {
+    let mut got = match ilink.updates(&link.base_url, token, &link.cursor) {
         Err(wechat::Error::Revoked) => {
             store.revoke(&link.bot, &link.linked_at, "WeChat no longer takes its token: link it again", when::now()).map_err(|e| e.to_string())?;
             return Ok(Polled::Revoked);
         }
         got => got.map_err(|e| e.to_string())?,
     };
+    for m in got.messages.iter_mut().filter(|m| m.from == link.owner && !m.media.is_empty()) {
+        fetch(ilink, home, &link.bot, m);
+    }
     let Some(heard) = store.heard(link, &got.cursor, &got.messages, when::now()).map_err(|e| e.to_string())? else {
         return Ok(Polled::Changed);
     };
@@ -69,6 +77,29 @@ pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str) -> R
         let _ = ilink.typing(&link.base_url, token, &link.owner, last.context.as_deref(), true);
     }
     Ok(Polled::Heard(heard))
+}
+
+/// Fetches the pictures and files of `m`, the owner's message to `bot`,
+/// into today's folder; a line for each goes after its text: where it is
+/// kept, or why not. Fetched again if the message comes again (written
+/// over: the same name).
+fn fetch(ilink: &Ilink, home: &Path, bot: &str, m: &mut Inbound) {
+    let day = inbox::day(home, bot, when::now());
+    let mut lines = Vec::new();
+    for (n, media) in m.media.iter().enumerate() {
+        let kept = match media.size {
+            Some(size) if size > wechat::MAX_FILE => Err(format!("{}, over {} MB", inbox::size(size), wechat::MAX_FILE >> 20)),
+            _ => ilink.fetch(media).map_err(|e| e.to_string()).and_then(|bytes| {
+                let path = day.join(inbox::name(media, &m.id, n + 1, &bytes));
+                inbox::save(&path, &bytes).map(|()| (path, bytes.len() as u64)).map_err(|e| format!("not saved: {e}"))
+            }),
+        };
+        lines.push(match &kept {
+            Ok((path, n)) => inbox::line(media, Ok((path, *n))),
+            Err(why) => inbox::line(media, Err(why)),
+        });
+    }
+    m.text = m.text.lines().chain(lines.iter().map(String::as_str)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
 }
 
 /// Says `text` to `bot`'s owner on WeChat, in parts if long, with the
@@ -165,6 +196,7 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
     };
     let _ = store.set_busy_timeout(LEDGER_WAIT);
     say(format!("listening to {bot}'s WeChat"));
+    let mut tidied = std::time::Instant::now() - Duration::from_secs(86_400);
     let (mut wait, mut trouble) = (RETRY_FIRST, String::new());
     let pause = |until: std::time::Instant| {
         while !stopped() && std::time::Instant::now() < until {
@@ -172,8 +204,16 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
         }
     };
     while !stopped() {
+        if tidied.elapsed() >= Duration::from_secs(86_400) {
+            tidied = std::time::Instant::now();
+            match inbox::tidy(&home, &bot, when::now()) {
+                Ok(0) => {}
+                Ok(n) => say(format!("removed {n} days of {bot}'s WeChat pictures and files, older than {} days", inbox::KEEP_DAYS)),
+                Err(e) => say(format!("removing {bot}'s old WeChat pictures and files: {e}")),
+            }
+        }
         let began = std::time::Instant::now();
-        match poll(&mut store, &ilink, &mut link, &token) {
+        match poll(&mut store, &ilink, &mut link, &token, &home) {
             Ok(Polled::Heard(heard)) => {
                 if !trouble.is_empty() {
                     say(format!("{bot}'s WeChat answers again"));

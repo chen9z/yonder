@@ -5,7 +5,7 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 ## 代码地图
 
 - `crates/yonder-model`：共享类型和信封 v1，只依赖 serde、serde_json。
-- `crates/yonder-core`：存储（`ledger.db`）、配置、提醒规则、检查执行、投递状态机、hc 调用（`hc.rs`）、bot 定义（`bot.rs`）、`bot exec` 的上下文、hc 模板和 harness 参数（`exec.rs`）、钥匙串里的 bot env（`keychain.rs`）、个人微信（`wechat.rs` 调 iLink，`links.rs` 存绑定，`listen.rs` 是 daemon 的监听，`commands.rs` 是微信里的 `/new`、`/stop` 这类命令，`replies.rs` 从 pi、codex 的会话文件里取这一轮的回答发回微信）。
+- `crates/yonder-core`：存储（`ledger.db`）、配置、提醒规则、检查执行、投递状态机、hc 调用（`hc.rs`）、bot 定义（`bot.rs`）、`bot exec` 的上下文、hc 模板和 harness 参数（`exec.rs`）、钥匙串里的 bot env（`keychain.rs`）、个人微信（`wechat.rs` 调 iLink，`links.rs` 存绑定，`listen.rs` 是 daemon 的监听，`inbox.rs` 存 owner 发来的图片和文件，`commands.rs` 是微信里的 `/new`、`/stop` 这类命令，`replies.rs` 从 pi、codex 的会话文件里取这一轮的回答发回微信）。
 - `crates/yonder-cli`：一个二进制 `yonder`（`src/bin/yonder/`），常驻后台是它的子命令 `yonder daemon`（`daemon_cmd.rs`，原来的 `yonderd`）；集成测试在 `tests/cli.rs`，假 hc 是 `tests/fake-hc.sh`。
 - `crates/herdc-*`：app 用的 SSH、协议、终端、引擎（`herdc-engine/src/tools/transcript.rs` 把 pi、Claude Code、codex 的会话文件读成对话）和测试工具（`herdc-testkit` 起隔离的 hc core）。
 - `app/`：NSH app，独立 workspace，只出 Android 版（桌面直接用 Herdr）；不依赖 Yonder 的 crate；首页（首页对话、Agents、Spaces）在 `app/src/home.rs`，首页对话（设置里选的 bot，按 `yonder.bot` 标签认）在 `lead.rs`，Agents 列表和对话页（`talk_page`）在 `agents.rs`，对话（读 pi、Claude Code、codex 的会话）在 `chat.rs`。

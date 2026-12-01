@@ -14,7 +14,7 @@ Yonder 是跑在自己电脑上的、herdr 之上的一层薄薄的 agent 底座
 |---|---|---|
 | `yonder` | 唯一的二进制。命令行：提醒、后台进程状态、bot 的定义、hc 模板、日志 | 已实现 |
 | `yonder daemon` | 后台进程（原来单独的二进制 `yonderd`，Y1 并进 `yonder`）：提醒到点、跑带检查的提醒、把每条投进它所属 bot 的终端 | 已实现 |
-| 微信 | `yonder wechat`：bot 绑定个人微信（扫码），daemon 把 owner 在微信里说的投进 bot 的终端；pi、codex 这一轮的最后回答由 daemon 发回，别的 harness 的 bot 用 `yonder wechat send` 回；见 2.7 | 已实现（I1 第一版，文字私聊） |
+| 微信 | `yonder wechat`：bot 绑定个人微信（扫码），daemon 把 owner 在微信里说的投进 bot 的终端；pi、codex 这一轮的最后回答由 daemon 发回，别的 harness 的 bot 用 `yonder wechat send` 回；收发图片和文件；见 2.7 | 已实现（I1 第一版，私聊：文字、图片、文件） |
 | 存储 | SQLite `ledger.db`（WAL） | 已实现 |
 | bot | 用户定义的 agent：`bot.toml`（机器、cwd、harness、model、env）、`SOUL.md`（它是谁）、`MEMORY.md`（它记住的），后两个由它自己改；hc 从 Yonder 写的模板起它，起来时把这两个文件放进系统提示词 | 已实现（S1） |
 | App | NSH app 的 Android 版：在手机上看、接着干活 | 维护（S1 起不再出 macOS 版，见 6 节） |
@@ -167,7 +167,7 @@ S1 删掉的（代码和测试一起删，台账表留着不用）：`bot start/
 
 ### 2.7 微信（已实现，I1 第一版，2026-11-30）
 
-bot 绑定个人微信，owner 在微信里和它说话。照 Mingle（`earayu/Mingle` 的 `src/channels/wechat/wechat.ts`，MIT；它又照 dsh-im）走腾讯官方的 iLink 机器人服务 `ilinkai.weixin.qq.com`，不是逆向的个人号协议。第一版只做文字私聊：图片、文件、没转文字的语音、视频只写一句 `[picture, not shown here]` 之类；不做群、不做 Telegram / Discord。iLink 只在 `crates/yonder-core/src/wechat.rs` 里调用（HTTPS 用 `ureq` + rustls，2026-11-30 定），台账在 `links.rs`，daemon 的监听在 `listen.rs`。
+bot 绑定个人微信，owner 在微信里和它说话。照 Mingle（`earayu/Mingle` 的 `src/channels/wechat/wechat.ts`，MIT；它又照 dsh-im）走腾讯官方的 iLink 机器人服务 `ilinkai.weixin.qq.com`，不是逆向的个人号协议。第一版只做私聊：文字、图片、文件（图片和文件 2026-11-30 加，见下面「图片和文件」）；没转文字的语音、视频只写一句 `[video, not shown here]` 之类；不做群、不做 Telegram / Discord。iLink 只在 `crates/yonder-core/src/wechat.rs` 里调用（HTTPS 用 `ureq` + rustls，2026-11-30 定；图片和文件的加解密用 RustCrypto 的 `aes`、`md-5`，2026-11-30 定），台账在 `links.rs`，daemon 的监听在 `listen.rs`。
 
 - **绑定**（`yonder wechat link <bot>`）：`POST ilink/bot/get_bot_qrcode?bot_type=3`（带本机已绑的 bot 的 token，最多 10 个，同 Mingle：扫码的号已经绑在这台电脑上时服务端回 `binded_redirect`），拿到票据和一个腾讯的网页地址，打印出来、在终端里跑时用浏览器打开（网页画出二维码，见 9.1）；手机微信扫码后长轮询 `get_qrcode_status`：`wait`、`scaned`、`scaned_but_redirect`（以后问它给的地址）、`need_verifycode`（从 stdin 读手机上显示的验证码）、`verify_code_blocked`、`expired`、`binded_redirect`（`already_linked`）、`confirmed`（给 `bot_token`、bot 的 `ilink_bot_id`、扫码人的 `ilink_user_id` 和 `baseurl`）。二维码 8 分钟有效，过了报 `expired`。token 写进登录钥匙串（账户 `<bot>/@wechat`，同 2.6 的写法，不进命令行参数），其余写进台账 `links`；再绑一次覆盖原来的。
 - **只认 owner**：扫码的那个账号就是 owner，bot 只收它的消息、只回它；别人的消息丢掉，日志记个数。iLink 不给昵称。
@@ -201,7 +201,12 @@ bot 绑定个人微信，owner 在微信里和它说话。照 Mingle（`earayu/M
 
   每次改都带着「从」的状态（`Store::move_answers`），已经往前走了的不会被迟到的结果改回去；daemon 重启后照样从会话文件里找回答（实测，9.1）。hc 没响应时这一轮不动，下一秒再看。
 - **回**（`yonder wechat send [--to <bot>] [文字]`，没给文字读 stdin；bot 是 `--to` 或 `$YONDER_BOT`）：`ilink/bot/sendmessage` 发给 owner，带上 owner 最近一条消息的 `context_token`（还没有时不带）；超过 1800 字分段（尽量断在换行）。iLink 不去重，所以超时报 `uncertain`（可能已到，别再发）；断在半路的网络错误也提示可能已到；发了几段后失败会说发出了几段。
-- **地址**：只用腾讯的地址（https，`weixin.qq.com` / `wechat.com` 及其子域，443 端口），不跟重定向，token 不会发到别处。`YONDER_ILINK_URL` 只给测试用，只认 `http://127.0.0.1:<端口>/`。
+- **图片和文件**（2026-11-30，照 Mingle 的写法，没在真微信上试过，见 9.2）：都走腾讯的 CDN `https://novac2c.cdn.weixin.qq.com/c2c/`，每个用自己的 16 字节密钥 AES-128-ECB 加密（PKCS#7 填充）；去 CDN 的请求不带 token。
+  - 收：owner 的消息里的图片（type 2，`image_item`）和文件（type 4，`file_item`）在写进台账之前由监听线程下载、解密（`Ilink::fetch`：`c2c/download?encrypted_query_param=…`，或消息给的 CDN 完整地址；只认这个 CDN 的 https 地址，测试时是 `YONDER_ILINK_URL` 的 `c2c/`），存到 `<home>/files/<bot>/<UTC 日期>/`（`crates/yonder-core/src/inbox.rs`；目录 0700、文件 0600，先写 `.part` 再改名）：图片叫 `<消息 id>-<第几个>.<按文件头认的扩展名>`，文件叫 `<消息 id>-<第几个>-<它的名字>`（名字去掉目录、控制字符、`:` 和开头的点，最多 100 字）。正文后面每个一行：`[picture, 85 KB: <路径>]`、`[file "a.pdf", 2.0 MB: <路径>]`，bot 用自己的工具打开；取不到的写原因（`[file "big.iso", not fetched: 200.0 MB, over 100 MB]`、密钥不能用、CDN 出错），消息照样投。密钥：图片的 `aeskey`（32 位十六进制），或 `media.aes_key`（base64，内容是 16 字节或它们的 32 位十六进制）。消息里没有地址的只写一句 `[picture, not shown here]` / `[file "<名字>", not fetched]`。
+  - 一个最大 100 MB（`wechat::MAX_FILE`，Mingle 的数，不是 iLink 说的；整个放进内存加解密），消息说的大小超了就不下载；下载最多等 120 秒，这段时间这个 bot 的轮询停着。下载完、写台账之前 daemon 被停的话，下次轮询这条会再来、再下载一遍（同名覆盖）。
+  - 留 30 天（`inbox::KEEP_DAYS`）：监听线程开始时和之后每天删掉这个 bot 30 天前的日期目录（按目录名，不看里面）；不是日期的目录不动。中途断掉留下的 `.part` 跟着日期目录一起删。
+  - 发（`yonder wechat send [文字] --file <路径>`，可以给多个）：先发文字（分段照旧），再一个一个发文件。每个先在本地检查（是普通文件、不空、不超过 100 MB），有一个不行就什么都不发、报 `bad_file`。扩展名是 .png .jpg .jpeg .gif .webp .bmp（不分大小写）的当图片，别的当文件。每个用新的随机密钥（`/dev/urandom`）加密，`ilink/bot/getuploadurl`（带 token；`media_type` 图片 1、文件 3，原始大小、原始内容的 MD5、加密后大小、十六进制的密钥）拿到上传地址（`upload_full_url` 只认这个 CDN 的 `c2c/upload`，否则拼 `c2c/upload?encrypted_query_param=…&filekey=…`），POST 加密后的内容，CDN 在头 `x-encrypted-param` 里给它的位置（5xx 和网络错误最多试 3 次，4xx 不重试）；然后 `sendmessage` 发一条只有这一项的消息（`image_item` / `file_item`，`media` 里是位置、base64 的十六进制密钥、`encrypt_type 1`），带 `context_token`。上传还没发消息，所以上传超时报 `wechat_unreachable` 而不是 `uncertain`；`sendmessage` 超时照旧 `uncertain`。自动回只发文字：pi、codex 的 bot 要发文件就用 `--file` 不带文字，回答照旧是最后那句话（manual 这么教）。
+- **地址**：只用腾讯的地址（https，`weixin.qq.com` / `wechat.com` 及其子域，443 端口），不跟重定向，token 不会发到别处；图片和文件只去 `novac2c.cdn.weixin.qq.com` 的 `/c2c/`，不带 token。`YONDER_ILINK_URL` 只给测试用，只认 `http://127.0.0.1:<端口>/`。
 - **绑定的状态机**（`links.state`）：
 
 | 从 | 到 | 条件 |
@@ -236,7 +241,7 @@ bot 绑定个人微信，owner 在微信里和它说话。照 Mingle（`earayu/M
 | `yonder bot env set` | 已实现 | 把一个声明过的 env 的值写进登录钥匙串（`-X` hex），从 stdin 读，不回显，只写不读；见 2.6 |
 | `yonder bot exec` | 已实现（内部） | hc 模板跑的：给终端打标签、写上下文、从钥匙串取 env、`exec` harness；见 2.6 |
 | `yonder wechat link` | 已实现 | `<bot>`：打印并打开二维码网页，扫码确认后 token 进钥匙串；见 2.7 |
-| `yonder wechat send` | 已实现 | `[--to <bot>] [文字]`（没给读 stdin）：以 bot 的身份给 owner 发话（pi、codex 的回答 daemon 自己发，这个用来主动说、报进度）；`uncertain` 时别再发 |
+| `yonder wechat send` | 已实现 | `[--to <bot>] [文字] [--file <路径>]...`（文字和文件都没给时读 stdin）：以 bot 的身份给 owner 发话、发图片和文件（pi、codex 的回答 daemon 自己发，这个用来主动说、报进度、发文件）；`uncertain` 时别再发 |
 | `yonder wechat ls` | 已实现 | 绑了的 bot、状态、owner 最近一次说话；`--json`（不含 owner 的 id、游标和 context） |
 | `yonder wechat unlink` | 已实现 | `<bot>`：删绑定和钥匙串里的 token |
 | `yonder log` | 已实现 | `[--lines N]`：`yonderd.log` 末尾 N 行（默认 50） |
@@ -383,7 +388,7 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
 |---|---|---|
 | S1 | 收窄到 herdr 之上：删掉任务、交接、总管、bot 起停 / 暂停 / 重置 / 删除 / 状态 / 会话 / 诊断、`bot sync` 和工作目录里的 `AGENTS.md`；提醒属于 bot、各投各的终端（迁移第 8 步）；每个 bot 有 `SOUL.md`、`MEMORY.md`，由 `yonder bot templates` 写的 hc 模板起，`bot exec` 把它们放进 pi / Claude Code / codex 的系统提示词、给终端打 `yonder.bot` 标签；第一版只做本机 bot；app 跟着清理：只出 Android，桌面版、D2a、总管页签、bot 页删掉，对话页从 Agents 列表进（见 6 节） | 已完成 |
 | K1 | `MEMORY.md` 超过 64 KiB 时启动就叫它瘦身、`bot check` 警告（只提醒，不整理；原计划投信封，改成启动时说，理由见第 7 节）。原计划的「会话太长或续不上时换新会话」作废：S1 每次启动都是新会话，会话内太长是 harness 自己压缩 | 已实现 |
-| I1 | 个人助理接聊天软件：长轮询只往外连、只收 owner 的账号、token 进钥匙串；收到的投进它的终端，它用一条命令回消息。第一版个人微信、文字私聊（2.7）；Telegram、Discord、图片文件之后 | 第一版已实现，真机收发通了（2026-11-30）；微信里的命令（2.7）已实现 |
+| I1 | 个人助理接聊天软件：长轮询只往外连、只收 owner 的账号、token 进钥匙串；收到的投进它的终端，它用一条命令回消息。第一版个人微信、私聊（2.7）；Telegram、Discord 之后 | 第一版已实现，真机收发通了（2026-11-30）；微信里的命令、自动回、图片和文件（2.7）已实现 |
 | G1 | 多个 bot 编成组、互相配置沟通；远端 bot 回报要经本机中转（hc 只让远端终端发回启动它的那个，见 9.1）；来回失控时叫停 | 计划，不是最高优先级 |
 | R2 | 远端机器上的 bot：`SOUL.md` / `MEMORY.md` 怎么带过去、改了怎么回写（`HC_TERMINAL_ID` 能把远端终端的 parent 设成本机终端，见 9.1） | 计划 |
 
@@ -410,6 +415,7 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
     - daemon 在 bot 干活时被停掉、半小时后才起来（期间模型返回 429 限流）：这条一直是 `waiting`，pi 那一轮以 `error` 结束后，新起的 daemon 发了「nova failed: 429 …」（之后把原始 JSON 改成只留状态和 `message`）。
   - 测试：`replies::tests`（认信封、pi 和 codex 的结尾、并进一轮的、出错和停下、截断、按目录和修改时间找文件、`/new` 前的旧文件）、`daemon::tests::the_owner_s_message_is_answered_when_its_turn_is_over`（这一轮没完不发、文件里还没结尾不发、只发一次、停下不发、终端换了记 `lost` 并告诉、12 小时 `expired`、别的 harness 不等）；新台账直接建到第 10 版（`store::tests::opens_in_wal_mode`），第 8 版的迁过来（`deliveries_say_their_bot_at_version_9` 一路迁到最新）。
   - 测试：`commands::tests`（认命令、各 harness 的白名单、按真实屏幕截下来的几段取回答、认菜单、`/status`）、`daemon::tests::commands_are_done_in_their_place_and_answered`（没在跑时命令马上回而消息等着、按顺序单独做、干活时只做 Yonder 自己的、弹菜单按 Esc）、`crates/yonder-cli/tests/cli.rs` 的 `wechat_commands_are_done_and_answered`（假 iLink 到假 hc：`/new` 原样打进去、`/status` 和 `/bogus` 不打、`/tmp/x 看看` 是消息、三条回答回到微信）。
+- 微信的图片和文件（2026-11-30，只在测试里）：`wechat::tests::pictures_and_files_are_kept_to_fetch`（两种密钥写法、坏密钥、只认 CDN 的地址）、`files_are_sealed_with_their_key`（AES-128 对上 FIPS-197 附录 C.1 的向量、填充、坏的拒绝、MD5 `abc`）、`uploads_go_to_the_cdn_only`；`inbox::tests`（命名去掉 `../` 和开头的点、0600/0700、30 天删）；`crates/yonder-cli/tests/cli.rs` 的 `a_bot_linked_to_wechat_hears_its_owner_and_answers` 加了：假 iLink 兼当 CDN，owner 发一张图、一个叫 `../报告.txt` 的文件、一个 200 MB 的，前两个解密后存进 `files/<bot>/<日期>/`、内容对、权限对，信封里写着路径，大的只写原因，下载不带 token；`wechat send 文字 --file 图 --file 文件` 先发文字再发两个，各用不同的密钥，CDN 收到的解密回去就是原文件，`getuploadurl` 带 token、上传不带；有一个文件不存在时什么都不发。
 - 微信的二维码（2026-11-30）：`POST https://ilinkai.weixin.qq.com/ilink/bot/get_bot_qrcode?bot_type=3`（头 `iLink-App-Id: bot`、`iLink-App-ClientVersion: 132102`，体 `{"local_token_list":[]}`）回 `ret 0`、`qrcode` 和 `qrcode_img_content`（`https://liteapp.weixin.qq.com/q/…?qrcode=…&bot_type=3`）；这个地址是靠 JS 画的网页，用电脑上的 Chrome（headless 截图）打开显示「请使用「微信」扫码打开」和二维码，所以 `wechat link` 打开它就行，不用自己画。扫码以后没试（见 9.2）。协议的其余部分（状态、收发、`-14`）来自 Mingle 的代码，Mingle 自己也只实测到出码。整条流程对着测试里的假 iLink（回环 HTTP）测过：`crates/yonder-cli/tests/cli.rs` 的 `a_bot_linked_to_wechat_hears_its_owner_and_answers`（绑定、只投 owner 的、只投一次、游标往下走、正在输入、带 context 回、分段、`-14` 撤销、token 不进日志、解绑删钥匙串）、`the_daemon_delivers_what_wechat_brings_at_once`（常驻 daemon 不等下一轮就投、轮询至少隔 1 秒、SIGTERM 2 秒内停）；`links::tests`、`wechat::tests`、`store::tests::deliveries_say_their_bot_at_version_9`。
 - 回到 shell 的 bot 终端不投递（2026-11-30）：带 `yonder.bot=<名字>` 的终端里 harness 退出、前台回到 shell 时（以前在 `zsh -l` 里敲命令起的 bot 会这样；模板起的终端 `command` 是 `exec`，harness 退出终端就结束），daemon 以前仍当它活着，会把信封当命令敲进 shell（本机装 S1 时遇到过一个，手动摘了标签）。实测真实 hc 的 `hc ls --json`：pi 退出后留在 zsh 的终端 `agent` 是 `zsh`，跑 pi 的是 `pi`，跑脚本的是脚本名。现在这种终端当没在跑：提醒照「没有活着的终端」等着，日志照旧写 `<名字> has no live terminal`。`hc::tests::a_terminal_back_at_its_shell_is_not_its_bot_running`；`crates/yonder-cli/tests/cli.rs` 的 `yonderd_types_nothing_into_a_bot_s_terminal_back_at_its_shell`（假 hc 的 `$FAKE_HC_LEAD_AGENT=zsh` 时不发、留着，换回 pi 后发出；修之前这条失败）。
 - 首页对话（2026-11-29）：`lead::tests`（`the_lead_is_found_by_its_label_running_and_talking_first`、去壳挪到 herdc-model 后是 `programs::tests::a_command_loses_the_shells_a_tab_put_around_it`）、`prefs::tests::a_computer_s_choices_go_with_it_or_go`（加了 `leads`）；headless `the_lead_is_talked_to_on_its_own_tab_and_started_from_there`：设置里选 bot 后首页变三个页签，第一个页签里对话、发消息、切终端再切回；隔离 core 里杀掉它的终端后页签写「没在跑」，按「起」后同一个 space 里多了一个跑同一条命令的终端；选「无」后回到两个页签。测试里那个 space 只有它一个 tab 时，杀掉它 space 就关了，所以加了「space 没了就在当前 space 开」的退路，测试里给 space 多放了一个 tab。真实 Herdr「+」起的主 agent 终端 argv 是 `["/bin/zsh","-lic","\"$@\"; exec \"$0\" -li","/bin/zsh","<yonder>","bot","exec","nova"]`（`hc get`），去壳后是 `<yonder> bot exec nova`。截图（macOS 开发宿主，400×860，同 S1 的做法：临时把 lifecycle 当成前台、默认 `test-vault`，这次还临时让手机一开始就选着 nova，因为这个宿主里设置页按不到返回）：首页对话浅色、深色、切到终端，没在跑的两种（见过、没见过），设置页、选择面板、Agents 列表，逐张看过（没进仓库）。真机（2026-11-30，Galaxy Note10+、Android 12，从 123 覆盖装 126）：装完首页出现空页签，就是上面 0.1.0 的旧设置（`prefs::tests::a_main_agent_kept_by_0_1_0_is_no_lead`，127 修）；选主 agent 后读到的是 bot 目录里当天的会话；app 在前台时，主 agent 一轮三步的工具调用边做边出现（「2 steps · bash」→「3 steps · bash」、计时、当前命令），一轮结束后折叠。模型还在想、没写出完整的一条消息时会话文件里没有东西，只能看到「在干活」和计时（pi 只在一条消息结束时写文件）。有一次按返回键退到后台、SSH 断开重连后，主 agent 页签约 100 秒没刷新，切到 Agents 再切回才出现；之后用 Home 键和返回键各试一次（都等到 SSH 断开）都没再出现，原因没查到（读会话的每一步都有超时）。
@@ -457,6 +463,7 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
 - S1 的对话页：没在真手机上看过。截图是 macOS 开发宿主（`nsh test --target macos`，手机尺寸 400×860，锁屏所以临时把 lifecycle 判断当成在前台）：Agents 首页、对话页浅色和深色、设置页；这个宿主的页头是原生的，截图里没有，`nsh test` 的步骤也按不到页头的按钮（实测），所以「终端 / 对话」切换只在 headless 测试里按过。codex 只有 C1 的纯函数测试。
 
 - 自动回：没在真微信、真主 agent 上试过（实测时 pi 用的模型正被限流）；Claude Code 不做（bot 自己 `wechat send`）。codex 写会话文件和报 done 的先后没查源码，只靠「3 秒内再找」兜着，实测没遇到等的情况。会话文件很多时每秒读一遍的开销没量过（只读打进去前 2 分钟以来改过的）。owner 在终端里接着那一轮自己打字的话，那一轮的结尾也会发到微信。codex 把旧会话压成 `.jsonl.zst` 的话，读不到（12 小时内应该不会）。
+- 微信的图片和文件：没在真微信上收发过。协议全照 Mingle（`getuploadurl` 的字段、`media_type` 1/3、`aes_key` 是十六进制再 base64、CDN 回 `x-encrypted-param`、图片发 `mid_size`、文件发 `len`），没抓过真实的包；收到的图片的密钥在 `aeskey` 还是 `media.aes_key` 两种都认。iLink 自己的大小上限、图片要不要缩略图（发的是 `no_need_thumb`）、CDN 下载地址多久失效、语音能不能当文件取，都不知道。下载时这个 bot 的轮询停着，大文件会让后面的消息晚到。
 - 微信里的命令：codex 的 `/clear` 之后系统提示词里还有没有 `SOUL.md`、`MEMORY.md`（`-c developer_instructions` 是启动参数，照源码会留着）没实测，codex 在 Git 仓库里打 `/clear` 也没试过；`/compact`、`/model`、`/stop` 没在真微信里试过；`/compact` 超过 8 秒的回答只说「还在进行」，做完不再另外告诉。
 - 微信（I1）：扫码、收、回已在真机上通了（9.1）；验证码那一步没遇到。不知道的：owner 没先说话时 bot 能不能主动发（Mingle 说只能回找过它的人；所以提醒照旧投进 bot 的终端，要不要转到微信由 bot 决定）、`context_token` 多久失效、轮询真实等多久、频率限制、语音转文字和消息 id 的样子、「正在输入」多久消失、断开期间的消息补不补推、`-14` 以外的错误码。钥匙串锁着时 daemon 读不到 token 会怎样（照代码是每轮重试、写日志）没试过。
 - 材料写的是 `yonder remind add`，代码里是 `yonder remind set`；本文按代码写。
