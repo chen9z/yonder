@@ -1150,7 +1150,7 @@ d=$(pwd -P | sed 's#^/##; s#[/:]#-#g')
     assert_eq!(app.screen().count("text:From before"), Ok(0), "the older session of the folder it started in");
 }
 
-/// The lead (spec 6): a bot chosen in Settings, by its terminal's
+/// The lead: a bot chosen in Settings, by its terminal's
 /// `yonder.bot` label, has the first home tab: the conversation with it,
 /// its terminal a press away; ended, the tab says so and starts it again
 /// as it last ran, in its space; chosen none, the tab goes.

@@ -146,7 +146,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                         },
                     ),
                     // The bot the first home tab talks to, by its terminal's
-                    // `yonder.bot` label (spec 6).
+                    // `yonder.bot` label.
                     leads(
                         setting("lead", || t!("Talk to first").into(), {
                             let id = lead_live.computer.id();

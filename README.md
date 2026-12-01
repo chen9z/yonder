@@ -1,24 +1,35 @@
 # Yonder
 
-[Herdr](https://github.com/herdrdev/herdr-app) 的 Android 客户端。通过 SSH 连上电脑（局域网，外网走 Tailscale）后，手机上看到的就是桌面上那一套：同样的 space、tab、分屏、终端和 agent 状态，两边实时同步。
+跑在自己电脑上的个人 agent 底座。agent 跑在 [herdr](https://github.com/herdrdev/herdr-app) 里：多台机器、多种 CLI（pi、codex、Claude Code）、agent 之间互发消息，herdr 都已经有了。Yonder 只补它没有的：
 
-- **电脑上什么都不用装**：只要开着 sshd、跑着 herdr-core。手机用密码或密钥登录，主机指纹第一次确认后就固定下来。
-- **Agents**：跨 space 列出所有 agent。等你处理的 agent 直接显示它在问什么，点一下就能回答。
-- **主 agent**：给一个 agent 单独开一页，像聊天一样和它说话。
-- **终端**：快捷键栏补上 Esc、Ctrl、Tab 和方向键，可以双指缩放。
-- **文件 / 改动 / worktree**：浏览文件、看 diff、提交。
+- **bot**：`~/.yonder/bots/<名字>/` 里的 `bot.toml`（机器、目录、harness、模型、env）、`SOUL.md`（它是谁）和 `MEMORY.md`（它记住的）。hc 从 Yonder 写的模板起它，两个文件放进它的系统提示词，由它自己随时改。
+- **提醒**：每条提醒属于一个 bot，到点由后台的 `yonder daemon` 投进那个 bot 的终端；可以带一条检查命令，变了才提醒。
+- **个人微信**：bot 绑定个人微信，owner 在微信里说的话投进它的终端，pi、codex 那一轮的回答自动发回；收发文字、图片和文件，`/new`、`/stop` 这类命令在微信里直接用。
+- **手机 app**（Android）：经 SSH 连上电脑的 herdr，看 agent、和它对话、接着在终端里干活。
 
-只支持 Android（arm64，Android 9 及以上）。界面有中文和英文。
+代码即文档：做什么看代码和测试，为什么这样做看 [`docs/adr/`](docs/adr/)。
 
-## 构建
-
-需要 [NSH](https://crates.io/crates/nsh-core) 0.4、Rust、Android SDK/NDK 和 JDK 21。路径写在 `env.sh` 里，按自己的机器改。
+## 构建和安装（macOS）
 
 ```sh
-. ./env.sh
-sh scripts/check.sh            # clippy + 全部测试，不需要手机
-sh app/apk.sh --debug          # 调试签名的 APK：app/.nsh/out/Yonder.apk
-sh app/apk.sh --install        # 正式签名，并装到连着的手机上
+. ./env.sh                        # 工具链路径，按自己的机器改
+./scripts/check.sh                # clippy 和全部测试，最后一行 all good
+cargo build --release -p yonder-cli
+install -m 755 target/release/yonder ~/.local/bin/yonder
+yonder ctl service-plist          # launchd 的 plist：放进 ~/Library/LaunchAgents 后 launchctl 载入
+yonder bot new nova --harness pi  # 一个 bot；之后 yonder bot templates 写 hc 模板
+yonder wechat link nova           # 可选：扫码绑定个人微信
+```
+
+需要 [herdr-core](https://releases.herdr.dev)（`hc`）和 Rust。bot 的 env 用 `yonder bot env set` 存进登录钥匙串。
+
+## 手机 app
+
+需要 [NSH](https://crates.io/crates/nsh-core) 0.4、Android SDK/NDK 和 JDK 21（路径在 `env.sh`）。只支持 Android（arm64，Android 9 及以上），界面有中文和英文。
+
+```sh
+sh app/apk.sh --debug             # 调试签名：app/.nsh/out/Yonder.apk
+sh app/apk.sh --install           # 正式签名，并装到连着的手机上
 ```
 
 不加 `--debug` 时用正式密钥签名：密钥在 `~/.config/herdc/release.jks`（可用 `HERDC_KEYSTORE` 换路径），密码从 macOS 钥匙串的 `herdc-release-keystore` 读。缺了任何一样就停下，不会退回调试签名。
@@ -27,12 +38,10 @@ sh app/apk.sh --install        # 正式签名，并装到连着的手机上
 
 | 路径 | 内容 |
 |---|---|
-| `app/` | NSH 应用：界面 |
-| `crates/herdc-engine` | 无头控制器：命令、对账、已读、提醒 |
-| `crates/herdc-model` | 沿用 herdr-app 的模型代码（Apache-2.0，见 `app/NOTICE`） |
-| `crates/herdc-wire` | herdr-core 的 JSON-RPC 与分帧协议 |
-| `crates/herdc-ssh` | SSH 客户端 |
-| `crates/herdc-term` | 终端仿真 |
+| `crates/yonder-cli` | 二进制 `yonder`，后台进程是它的 `yonder daemon` |
+| `crates/yonder-core` | 台账、提醒、投递、hc 调用、bot、微信 |
+| `crates/yonder-model` | 共享类型和投递信封 |
+| `crates/herdc-*` | app 用的 SSH、herdr-core 协议、终端仿真、引擎、测试工具；`herdc-model` 沿用 herdr-app 的代码（Apache-2.0，见 `app/NOTICE`） |
+| `app/` | NSH app（独立 workspace） |
+| `scripts/` | `check.sh`（clippy 和测试）、`privacy.py`（提交前查个人信息） |
 | `e2e/` | 真机脚本和验收清单 |
-
-设计和取舍见 [`docs/DESIGN.md`](docs/DESIGN.md)，改动记录见 [`CHANGELOG.md`](CHANGELOG.md)。

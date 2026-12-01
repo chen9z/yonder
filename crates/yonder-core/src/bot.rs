@@ -243,7 +243,7 @@ fn template(name: &str, kind: BotKind, harness: Option<&str>) -> String {
         BotKind::Oneoff => "a oneoff bot may leave it out: it works where its terminal starts",
     };
     format!(
-        "# The bot {name}. Fields: docs/spec.md, \"bot\". Check it with: yonder bot check {name}\n\
+        "# The bot {name}. Check it with: yonder bot check {name}\n\
          name = \"{name}\"\n\
          description = \"{PLACEHOLDER}what {name} does, in one line\"\n\
          # persistent | oneoff\n\

@@ -14,13 +14,13 @@ import re
 import subprocess
 import sys
 
-# Anywhere in the code, the app and the two documents: home paths, real
+# Anywhere in the code, the app and the documents: home paths, real
 # machine, agent and project names, Tailscale hosts.
 EVERYWHERE = r'(/User[s]/che[n]|/home/che[n]|workmachin[e]|echoni[l]|tailscale\.[a-z0-9-]+|\bcind[y]\b|\ble[o]\b|\bott[o]\b|\bopen-je[v]\b|\bstrat[a]\b|\bninfe[r]\b)'
-EVERYWHERE_IN = ['crates/yonder-*', 'app/', 'docs/spec.md', 'AGENTS.md']
-# In the two documents only: the owner's name, machines, account, any home.
+EVERYWHERE_IN = ['crates/yonder-*', 'app/', 'docs/', 'AGENTS.md', 'README.md']
+# In the documents only: the owner's name, machines, account, any home.
 DOCS = r'(\bche[n]\b|mac ?min[i]|\bubunt[u]\b|chen9[z]/|/User[s]/|qwe[n])'
-DOCS_IN = ['docs/spec.md', 'AGENTS.md']
+DOCS_IN = ['docs/', 'AGENTS.md', 'README.md']
 # Anywhere in what the commits add: a token that is not a test's.
 TOKEN = r'tok-(?!synthetic)[a-z0-9]{8,}'
 

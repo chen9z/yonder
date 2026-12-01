@@ -1,5 +1,5 @@
 //! The lead: the bot this phone talks to first, chosen in Settings for
-//! each computer (spec 6). It is known by its terminal's `yonder.bot`
+//! each computer. It is known by its terminal's `yonder.bot`
 //! label, which `yonder bot exec` puts on it, so a new session, in a new
 //! terminal, is still it. It has the first home tab: the agents working
 //! for it, the conversation with it (else its terminal); not running, a
