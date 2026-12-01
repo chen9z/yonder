@@ -12,7 +12,7 @@
 #   label <t> <k=v>...      logs ">>> label <t> <k=v>..." and keeps the labels
 #                           in terms/; with FAKE_HC_LABEL_ERROR=<kind>, fails
 #                           with that kind, exit 3
-#   send <address> <text>   appends the address and the text to $FAKE_HC_LOG
+#   send [--json] <address> <text>   appends the address and the text to $FAKE_HC_LOG
 # With FAKE_HC_SEND_ERROR=<kind>, send then fails as hc does (exit 5, the
 # error on stderr): having typed the text first, unless the kind is
 # not_found, which hc raises before typing.
@@ -62,6 +62,7 @@ label)
     echo '{"labels":{}}'
     ;;
 send)
+    [ "$2" = --json ] && shift
     if [ "$FAKE_HC_SEND_ERROR" != not_found ]; then
         printf '>>> send to %s\n%s\n' "$2" "$3" >> "${FAKE_HC_LOG:?set FAKE_HC_LOG}"
     fi

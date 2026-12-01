@@ -14,7 +14,7 @@ Yonder 是跑在自己电脑上的、herdr 之上的一层薄薄的 agent 底座
 |---|---|---|
 | `yonder` | 唯一的二进制。命令行：提醒、后台进程状态、bot 的定义、hc 模板、日志 | 已实现 |
 | `yonder daemon` | 后台进程（原来单独的二进制 `yonderd`，Y1 并进 `yonder`）：提醒到点、跑带检查的提醒、把每条投进它所属 bot 的终端 | 已实现 |
-| 微信 | `yonder wechat`：bot 绑定个人微信（扫码），daemon 把 owner 在微信里说的投进 bot 的终端，bot 用 `yonder wechat send` 回；见 2.7 | 已实现（I1 第一版，文字私聊） |
+| 微信 | `yonder wechat`：bot 绑定个人微信（扫码），daemon 把 owner 在微信里说的投进 bot 的终端；pi、codex 这一轮的最后回答由 daemon 发回，别的 harness 的 bot 用 `yonder wechat send` 回；见 2.7 | 已实现（I1 第一版，文字私聊） |
 | 存储 | SQLite `ledger.db`（WAL） | 已实现 |
 | bot | 用户定义的 agent：`bot.toml`（机器、cwd、harness、model、env）、`SOUL.md`（它是谁）、`MEMORY.md`（它记住的），后两个由它自己改；hc 从 Yonder 写的模板起它，起来时把这两个文件放进系统提示词 | 已实现（S1） |
 | App | NSH app 的 Android 版：在手机上看、接着干活 | 维护（S1 起不再出 macOS 版，见 6 节） |
@@ -181,6 +181,25 @@ bot 绑定个人微信，owner 在微信里和它说话。照 Mingle（`earayu/M
   - 状态：命令处理完记 `sent`，`sent_to` 是终端地址（打进去了）或 `owner`（只回了话）；`hc send` 的结果不明时记 `lost`、回「可能打进去了，/status 看看」，不重打。回 owner 失败只写日志，命令不重做。
   - daemon 调 hc 时去掉 `HC_TERMINAL_ID`、`HC_TERMINAL_SOCKET`、`HC_SCOPE`：从 hc 终端里 `hc send` 的文字会被包成 `<hc from="…">…</hc>`，命令就成了一句话（实测：pi 把 `<hc from="t2c">/session</hc>` 当消息回答了）。
   - hc 的 `send --if idle` 要求状态正好是 `idle`，bot 干完一轮是 `done`，所以 daemon 先看 `hc ls` 的 `status`（`working`、`blocked` 算在干活），再不带 `--if` 地打。
+- **自动回**（2026-11-30，`crates/yonder-core/src/replies.rs`；照 Multica 的做法，回答由 Yonder 发，不靠 bot 调工具）：bot 在 pi 或 codex 里（`hc ls` 的 `agent`）时，owner 的消息打进终端后记成「等回答」（台账第 10 版，`deliveries.reply = 'waiting'`，`reply_turn` 是 `hc send --json` 回的打进去时的 `turn`）。daemon 每轮、以及有消息在等时每秒看一次：bot 的终端 `turn` 比记下的大、并且不在干活（不是 `working`、`blocked`），这一轮就结束了；然后在 harness 的会话文件里找这条消息（pi：`~/.pi/agent/sessions/*/*.jsonl`；codex：`~/.codex/sessions/<年>/<月>/<日>/*.jsonl`；只看消息打进去前 2 分钟以来改过的，按信封里的 `id` 找行首的信封，正文里的信封已转义，伪造不了），取它那一轮的结尾，发回 owner（`listen::answer`：分段、用 owner 最近一条的 `context_token`）。
+  - 一轮的结尾：pi 是 `stopReason` 为 `stop` 的 assistant 消息（`toolUse` 是中途；`error` 是出错，发「<bot> failed: <状态>: <错误信息>」；`aborted` 是被停下），codex 是不在 `commentary` 阶段的 assistant 消息（`final_answer`），或 `turn_aborted` 事件（被停下）。只发这一条的文字，前面的过程不发；没文字发「(<bot> finished without a word)」；超过 8000 字截断，说剩下的在终端里；被停下的不发（`/stop` 自己回过了）。
+  - 一轮里进来几条：pi 干活时进来的消息并进同一轮，codex 另起一轮但在会话文件里同样排在结尾前面；所以从一条 owner 的消息到下一个结尾之间进来的都由这个结尾回答，只发一次（实测两家都是这样，9.1）。
+  - hc 说结束了但文件里还没有结尾：3 秒内再找，还没有就当没说话；文件里根本找不到这条消息：60 秒后记 `failed`，告诉 owner 回答在终端里。
+  - 提醒、别的 agent 的消息、owner 在终端里打的字都不带 owner 的信封，那些轮次的回答不发到微信。别的 harness（Claude Code 等）不等回答，bot 自己用 `wechat send` 回。
+  - 回答的状态机（`deliveries.reply`；提醒、命令、别的 harness 的消息是 NULL）：
+
+| 从 | 到 | 条件 |
+|---|---|---|
+| NULL | `waiting` | owner 的消息打进了 pi / codex 的终端 |
+| `waiting` | `answering` | 这一轮结束、找到结尾（或 3 秒后没有结尾），开始发 |
+| `answering` | `answered` / `failed` | iLink 收了 / 没收（超时、出错都不重发，`reply_error` 写原因） |
+| `waiting` | `stopped` | 这一轮被停下了；不发 |
+| `waiting` | `lost` | bot 的终端没了或换了一个（`hc ls` 找到的地址不是打进去的那个）；告诉 owner「<bot> 在回答前停了」 |
+| `waiting` | `failed` | hc 说结束了，60 秒后会话文件里还找不到这条消息；告诉 owner |
+| `waiting` | `expired` | 12 小时没结果（`replies::ANSWER_LIMIT`）；不发 |
+| `answering` | `failed` | daemon 启动时发现（发到一半停了，可能已到，不重发） |
+
+  每次改都带着「从」的状态（`Store::move_answers`），已经往前走了的不会被迟到的结果改回去；daemon 重启后照样从会话文件里找回答（实测，9.1）。hc 没响应时这一轮不动，下一秒再看。
 - **回**（`yonder wechat send [--to <bot>] [文字]`，没给文字读 stdin；bot 是 `--to` 或 `$YONDER_BOT`）：`ilink/bot/sendmessage` 发给 owner，带上 owner 最近一条消息的 `context_token`（还没有时不带）；超过 1800 字分段（尽量断在换行）。iLink 不去重，所以超时报 `uncertain`（可能已到，别再发）；断在半路的网络错误也提示可能已到；发了几段后失败会说发出了几段。
 - **地址**：只用腾讯的地址（https，`weixin.qq.com` / `wechat.com` 及其子域，443 端口），不跟重定向，token 不会发到别处。`YONDER_ILINK_URL` 只给测试用，只认 `http://127.0.0.1:<端口>/`。
 - **绑定的状态机**（`links.state`）：
@@ -217,7 +236,7 @@ bot 绑定个人微信，owner 在微信里和它说话。照 Mingle（`earayu/M
 | `yonder bot env set` | 已实现 | 把一个声明过的 env 的值写进登录钥匙串（`-X` hex），从 stdin 读，不回显，只写不读；见 2.6 |
 | `yonder bot exec` | 已实现（内部） | hc 模板跑的：给终端打标签、写上下文、从钥匙串取 env、`exec` harness；见 2.6 |
 | `yonder wechat link` | 已实现 | `<bot>`：打印并打开二维码网页，扫码确认后 token 进钥匙串；见 2.7 |
-| `yonder wechat send` | 已实现 | `[--to <bot>] [文字]`（没给读 stdin）：以 bot 的身份回 owner；`uncertain` 时别再发 |
+| `yonder wechat send` | 已实现 | `[--to <bot>] [文字]`（没给读 stdin）：以 bot 的身份给 owner 发话（pi、codex 的回答 daemon 自己发，这个用来主动说、报进度）；`uncertain` 时别再发 |
 | `yonder wechat ls` | 已实现 | 绑了的 bot、状态、owner 最近一次说话；`--json`（不含 owner 的 id、游标和 context） |
 | `yonder wechat unlink` | 已实现 | `<bot>`：删绑定和钥匙串里的 token |
 | `yonder log` | 已实现 | `[--lines N]`：`yonderd.log` 末尾 N 行（默认 50） |
@@ -234,6 +253,7 @@ S1 删掉的命令：`task`、`handoff`、`bot sync/start/stop/pause/resume/rese
 - **检查**：同时最多 2 个，在轮次旁边跑，不卡住轮次。用 `/bin/sh -c`，独立进程组，只带白名单环境变量（`PATH HOME USER SHELL LANG TZ TMPDIR`），60 秒超时整组杀掉，输出上限 1 MiB；投递里回显的输出最多 1500 字，先脱敏再截断。
 - **找 bot 的终端**：`hc ls --json --label yonder.bot=<名字>` 里第一个活着、并且没回到 shell 的终端（`hc::Hc::find`：`hc ls` 每个终端的 `agent` 是 harness 报的名字，没报就是前台程序名；是 shell 的（Herdr `programs.json` 的 shell 表，去掉路径和登录 shell 的 `-`）不算，没有 `agent` 字段的照旧算），用 `hc send` 写进去；投之前看 `bots/<名字>/bot.toml` 还在不在（`Hc::known`），不在就把等它的都记 `lost`（2.3）。`config.toml` 里以前的 `[lead]`、`[bot]` 两节留着也不报错，直接忽略。一条消息最多 256 KiB 的信封，用空行隔开。每次调用 hc 都有时限（`ls` 15 秒，`send` 120 秒）。
 - **hc 的错误怎么算**：hc 退出非 0 时从 stderr 读它的错误 JSON。kind 在 `REFUSED_BEFORE_TYPING`（`not_found`、`machine_unknown`、`invalid_params`、`status_mismatch`）里的算没发出去，留着下轮再发；其他 kind、没有 kind、没有 JSON、被信号杀掉，都算可能送到了，记 `lost`。
+- **自动回**：每轮投完之后、以及有 owner 的消息在等回答时每秒（两轮之间的等待里），看 bot 的这一轮结束了没有，结束了就把会话文件里的回答发回微信，见 2.7。
 - **命令**：owner 在微信里打的 `/new`、`/stop` 这类命令在投递时做，见 2.7；一轮一个 bot 最多做 10 条，打进终端的那条最多等 8 秒看结果（期间每 50 毫秒看一次停止信号）。
 - **微信**：每轮开头按台账的 `links` 起停监听线程（每个 `linked` 的 bot 一个），线程把 owner 的消息写成投递后叫醒主循环，马上投；`--once` 时不开线程，先对每个绑定轮询一次再跑这一轮。见 2.7。
 - **本机通知**：`notify.local`（默认开）时到点也用 macOS 通知提示一下。
@@ -383,6 +403,12 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
   - 真 codex 0.172.0（临时终端，不在 Git 仓库里，起来时先停在 hooks 审查，按 Esc 跳过；测完删了它的会话文件）：`/status` 出一张状态卡；`/model nonexistent-xyz` 出 `■ Model 'nonexistent-xyz' is unavailable. …`；`/model gpt-6.2-sol` 出 `• Model changed to gpt-6.2-sol low for this session only`（不写档位就是 low）；不带参数的 `/model` 弹 `enter select · esc back` 的选择；`/compact` 出 `Compacting context (1s • esc to interrupt)` 再 `• Context compacted · 4s`，它在进行时打 `/clear` 出 `■ '/clear' is disabled while a task is in progress.`；空闲时 `/clear` 清屏开新会话（模型回到配置的档位）；`/bogus` 出 `Unrecognized command` 并且留在输入框里。命令和 `/new` 弹 worktree 选择的说法来自 `rust-v0.172.0` 源码（`slash_command.rs`、`chatwidget/worktree_picker.rs`）。
   - 真微信、真主 agent（pi，2026-11-30）：owner 发 `/new`，daemon 原样打进终端，屏幕出 `✓ New session started`、用量回到 0%，9 秒后回「/new: new session started」（多半是 `hc send` 打字前等屏幕安静）；接着发「你是谁？」作为消息投进新会话，主 agent 照它的 `SOUL.md` 答了、自己用 `yonder wechat send` 回，所以 `/new` 之后上下文还在。当时 pi 读的是 `bot exec` 写好的整份 `run/<名字>.md`，之后改的 `SOUL.md`、`MEMORY.md` 进不去；所以改成 pi 直接读这两个文件（第 3、5 步）。`/status`、`/help` 1 秒内回了，没打进终端。
   - pi 直接读 `SOUL.md`、`MEMORY.md`（2026-11-30，本机真 pi 1.7.0，临时 Yonder home 里的临时 bot，测完删了终端、会话和 home）：启动画面的 `[Context]` 列出 `run/<名字>.md`、`SOUL.md`、`MEMORY.md` 三个文件；不用工具问，答对 `SOUL.md` 里的暗号和 `MEMORY.md` 里的一条。它还在跑时改两个文件（换暗号、加一条），`/new` 后再问，答的是新的；再往 `MEMORY.md` 加一条，`/reload` 后不开新会话，也答新的。
+  - 自动回（2026-11-30，本机真 pi 1.7.0 和真 codex 0.172.0，临时 Yonder home、本机 127.0.0.1 上的假 iLink 代替微信，临时 daemon；测完删了终端、会话文件、钥匙串里的测试 token 和 home）：
+    - pi 一问一答：回了「5」，带这条消息的 `context_token`；模型 28 秒才写出来，写进会话文件的同一秒发出。codex：中途的 `commentary`（「I’ll list…」）没发，只发了 `final_answer`，结尾后 1 秒内。
+    - 干活时又来一条：pi 把第二条并进同一轮（工具结果之后、结尾之前），codex 另起一轮但会话文件里也排在结尾前；两家都只发了一条回答，同时答了两条消息，两条都记 `answered`。
+    - `/stop`：pi 写 `stopReason: aborted`，codex 写 `turn_aborted` 事件；都只回了「/stop: stopped」，被停的消息记 `stopped`。（codex 起先被当成没说话、另回了一句，加了 `turn_aborted` 才对。）
+    - daemon 在 bot 干活时被停掉、半小时后才起来（期间模型返回 429 限流）：这条一直是 `waiting`，pi 那一轮以 `error` 结束后，新起的 daemon 发了「nova failed: 429 …」（之后把原始 JSON 改成只留状态和 `message`）。
+  - 测试：`replies::tests`（认信封、pi 和 codex 的结尾、并进一轮的、出错和停下、截断、按目录和修改时间找文件、`/new` 前的旧文件）、`daemon::tests::the_owner_s_message_is_answered_when_its_turn_is_over`（这一轮没完不发、文件里还没结尾不发、只发一次、停下不发、终端换了记 `lost` 并告诉、12 小时 `expired`、别的 harness 不等）；新台账直接建到第 10 版（`store::tests::opens_in_wal_mode`），第 8 版的迁过来（`deliveries_say_their_bot_at_version_9` 一路迁到最新）。
   - 测试：`commands::tests`（认命令、各 harness 的白名单、按真实屏幕截下来的几段取回答、认菜单、`/status`）、`daemon::tests::commands_are_done_in_their_place_and_answered`（没在跑时命令马上回而消息等着、按顺序单独做、干活时只做 Yonder 自己的、弹菜单按 Esc）、`crates/yonder-cli/tests/cli.rs` 的 `wechat_commands_are_done_and_answered`（假 iLink 到假 hc：`/new` 原样打进去、`/status` 和 `/bogus` 不打、`/tmp/x 看看` 是消息、三条回答回到微信）。
 - 微信的二维码（2026-11-30）：`POST https://ilinkai.weixin.qq.com/ilink/bot/get_bot_qrcode?bot_type=3`（头 `iLink-App-Id: bot`、`iLink-App-ClientVersion: 132102`，体 `{"local_token_list":[]}`）回 `ret 0`、`qrcode` 和 `qrcode_img_content`（`https://liteapp.weixin.qq.com/q/…?qrcode=…&bot_type=3`）；这个地址是靠 JS 画的网页，用电脑上的 Chrome（headless 截图）打开显示「请使用「微信」扫码打开」和二维码，所以 `wechat link` 打开它就行，不用自己画。扫码以后没试（见 9.2）。协议的其余部分（状态、收发、`-14`）来自 Mingle 的代码，Mingle 自己也只实测到出码。整条流程对着测试里的假 iLink（回环 HTTP）测过：`crates/yonder-cli/tests/cli.rs` 的 `a_bot_linked_to_wechat_hears_its_owner_and_answers`（绑定、只投 owner 的、只投一次、游标往下走、正在输入、带 context 回、分段、`-14` 撤销、token 不进日志、解绑删钥匙串）、`the_daemon_delivers_what_wechat_brings_at_once`（常驻 daemon 不等下一轮就投、轮询至少隔 1 秒、SIGTERM 2 秒内停）；`links::tests`、`wechat::tests`、`store::tests::deliveries_say_their_bot_at_version_9`。
 - 回到 shell 的 bot 终端不投递（2026-11-30）：带 `yonder.bot=<名字>` 的终端里 harness 退出、前台回到 shell 时（以前在 `zsh -l` 里敲命令起的 bot 会这样；模板起的终端 `command` 是 `exec`，harness 退出终端就结束），daemon 以前仍当它活着，会把信封当命令敲进 shell（本机装 S1 时遇到过一个，手动摘了标签）。实测真实 hc 的 `hc ls --json`：pi 退出后留在 zsh 的终端 `agent` 是 `zsh`，跑 pi 的是 `pi`，跑脚本的是脚本名。现在这种终端当没在跑：提醒照「没有活着的终端」等着，日志照旧写 `<名字> has no live terminal`。`hc::tests::a_terminal_back_at_its_shell_is_not_its_bot_running`；`crates/yonder-cli/tests/cli.rs` 的 `yonderd_types_nothing_into_a_bot_s_terminal_back_at_its_shell`（假 hc 的 `$FAKE_HC_LEAD_AGENT=zsh` 时不发、留着，换回 pi 后发出；修之前这条失败）。
@@ -430,6 +456,7 @@ S1 删掉的包：D1（桌面版）、B3b（暂停 / 重置 / 删除 / 诊断）
 - 首页对话：没在真手机上看过；「起 {名字}」只在 headless 测试和截图里起过假 pi，没起过真的 `yonder bot exec`（命令是从终端 argv 去壳得来的，真实主 agent 的 argv 见 9.1）。
 - S1 的对话页：没在真手机上看过。截图是 macOS 开发宿主（`nsh test --target macos`，手机尺寸 400×860，锁屏所以临时把 lifecycle 判断当成在前台）：Agents 首页、对话页浅色和深色、设置页；这个宿主的页头是原生的，截图里没有，`nsh test` 的步骤也按不到页头的按钮（实测），所以「终端 / 对话」切换只在 headless 测试里按过。codex 只有 C1 的纯函数测试。
 
+- 自动回：没在真微信、真主 agent 上试过（实测时 pi 用的模型正被限流）；Claude Code 不做（bot 自己 `wechat send`）。codex 写会话文件和报 done 的先后没查源码，只靠「3 秒内再找」兜着，实测没遇到等的情况。会话文件很多时每秒读一遍的开销没量过（只读打进去前 2 分钟以来改过的）。owner 在终端里接着那一轮自己打字的话，那一轮的结尾也会发到微信。codex 把旧会话压成 `.jsonl.zst` 的话，读不到（12 小时内应该不会）。
 - 微信里的命令：codex 的 `/clear` 之后系统提示词里还有没有 `SOUL.md`、`MEMORY.md`（`-c developer_instructions` 是启动参数，照源码会留着）没实测，codex 在 Git 仓库里打 `/clear` 也没试过；`/compact`、`/model`、`/stop` 没在真微信里试过；`/compact` 超过 8 秒的回答只说「还在进行」，做完不再另外告诉。
 - 微信（I1）：扫码、收、回已在真机上通了（9.1）；验证码那一步没遇到。不知道的：owner 没先说话时 bot 能不能主动发（Mingle 说只能回找过它的人；所以提醒照旧投进 bot 的终端，要不要转到微信由 bot 决定）、`context_token` 多久失效、轮询真实等多久、频率限制、语音转文字和消息 id 的样子、「正在输入」多久消失、断开期间的消息补不补推、`-14` 以外的错误码。钥匙串锁着时 daemon 读不到 token 会怎样（照代码是每轮重试、写日志）没试过。
 - 材料写的是 `yonder remind add`，代码里是 `yonder remind set`；本文按代码写。

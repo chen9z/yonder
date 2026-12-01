@@ -4,7 +4,9 @@
 //! `yonder.bot=<name>`) and shows a notification here; it runs reminder
 //! checks and tells what changed. It listens to the bots linked to
 //! WeChat (`yonder wechat link`), a thread each (`listen`), and delivers
-//! what their owners say there as soon as it is heard.
+//! what their owners say there as soon as it is heard; once the bot's
+//! turn is over, what it said goes back to them (`replies`), looked for
+//! every second while one waits.
 //! One per Yonder home; SIGTERM or SIGINT stop it within two seconds.
 //! Logs to `logs/yonderd.log` in Yonder's home (the names of its files
 //! are yonderd's still, so a home it ran in keeps working).
@@ -102,9 +104,17 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             log.borrow_mut().line(&format!("round failed: {e}"));
         }
         // Until the next round, or messages are heard: delivered at once.
+        // Meanwhile, while the owner waits for an answer, every second.
         let mut heard = false;
+        let mut looked = Instant::now();
         while !STOP.load(Ordering::Relaxed) && started.elapsed() < tick && !heard {
             std::thread::sleep(Duration::from_millis(100));
+            if daemon.awaiting() && looked.elapsed() >= Duration::from_secs(1) {
+                looked = Instant::now();
+                if let Err(e) = daemon.answer_turns(when::now()) {
+                    log.borrow_mut().line(&format!("answering on WeChat failed: {e}"));
+                }
+            }
             for n in news.try_iter() {
                 match n {
                     News::Log(line) => log.borrow_mut().line(&line),

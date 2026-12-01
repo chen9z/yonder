@@ -20,6 +20,7 @@ pub mod keychain;
 pub mod links;
 pub mod listen;
 pub mod redact;
+pub mod replies;
 pub mod service;
 pub mod store;
 pub mod wechat;

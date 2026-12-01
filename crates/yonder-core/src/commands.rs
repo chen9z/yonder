@@ -15,6 +15,14 @@ pub enum Harness {
 }
 
 impl Harness {
+    pub fn name(self) -> &'static str {
+        match self {
+            Harness::Pi => "pi",
+            Harness::Codex => "codex",
+            Harness::Other => "its harness",
+        }
+    }
+
     pub fn of(agent: Option<&str>) -> Harness {
         match agent.map(|a| a.rsplit('/').next().unwrap_or(a)) {
             Some("pi") => Harness::Pi,

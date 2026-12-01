@@ -14,7 +14,7 @@ use crate::when::{Rule, format_utc};
 
 /// The schema, one step per ledger version; `PRAGMA user_version` says how
 /// many are applied. Only ever append.
-const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("schema2.sql"), include_str!("schema3.sql"), include_str!("schema4.sql"), include_str!("schema5.sql"), include_str!("schema6.sql"), SCHEMA7, SCHEMA8, include_str!("schema9.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("schema.sql"), include_str!("schema2.sql"), include_str!("schema3.sql"), include_str!("schema4.sql"), include_str!("schema5.sql"), include_str!("schema6.sql"), SCHEMA7, SCHEMA8, include_str!("schema9.sql"), include_str!("schema10.sql")];
 
 /// Version 7: when a handoff was claimed for sending, so one stuck in
 /// `sending` (its sender's pid reused by another process) ends `lost`.

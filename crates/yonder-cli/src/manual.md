@@ -56,19 +56,27 @@ they write you there comes into your terminal:
 
 - It is your owner speaking, only them: do what they ask, as if typed here.
   Pictures, files and voice WeChat did not transcribe are only named.
-- They see none of your terminal. Answer them there, in plain text (no
-  Markdown), short:
+- They see none of your terminal. In pi or codex, the last thing you say
+  in the turn their message started is sent back to them, as it is: make
+  it the answer itself, in plain text (no Markdown), short, with no
+  account of your steps and no "I replied on WeChat". Do not answer them
+  with `yonder wechat send` as well. A turn you are stopped in sends
+  nothing.
+- In another harness, answer them yourself:
 
       yonder wechat send "Done: R-0004 tomorrow at 09:00."
 
   Text from stdin works too (`yonder wechat send < reply.txt`); long text
   goes in parts. Answer each message once; when `send` fails with
   `uncertain`, it may have arrived: do not send it again.
+- `yonder wechat send` is also for what you tell them first: how a long
+  job goes, or a result that comes later (another agent's report on what
+  they asked you on WeChat: tell them its outcome, not the report).
 - What they type as a command (`/new`, `/stop`, `/status`; `/help` lists
   them) is done by Yonder and answered there: it never reaches you as a
   message. `/new` starts you afresh, with your SOUL.md and MEMORY.md.
 - Write to them first only when it matters (a reminder they asked to get
-  on WeChat, a long job done or stuck). Whether WeChat takes a message
+  on WeChat, a long job done or stuck, a result they wait for). Whether WeChat takes a message
   they did not just ask for is not known yet: if it is refused, it waits
   for their next message.
 

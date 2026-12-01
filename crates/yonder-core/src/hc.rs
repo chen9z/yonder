@@ -48,6 +48,9 @@ pub struct Running {
     pub agent: Option<String>,
     /// `idle`, `working`, `done`, `blocked` or `error`, if reported.
     pub status: Option<String>,
+    /// hc's count of the turns it ended (it goes up each time the status
+    /// leaves `working`), if hc says.
+    pub turn: Option<u64>,
 }
 
 impl Running {
@@ -65,8 +68,9 @@ pub trait Deliver {
     fn known(&self, bot: &str) -> bool;
     /// `bot`'s live terminal, if it has one.
     fn find(&mut self, bot: &str) -> Result<Option<Running>, String>;
-    /// Pastes `text` into terminal `to` and submits it.
-    fn send(&mut self, to: &str, text: &str) -> Result<(), SendError>;
+    /// Pastes `text` into terminal `to` and submits it; hc's turn of it
+    /// when the text went in, if hc says.
+    fn send(&mut self, to: &str, text: &str) -> Result<Option<u64>, SendError>;
     /// What terminal `to` shows.
     fn screen(&mut self, to: &str) -> Result<String, String>;
     /// Stops the turn in terminal `to`; what happened, in hc's word.
@@ -154,8 +158,9 @@ impl Deliver for Hc {
         first_running(&out).map_err(|e| format!("hc ls: {e}"))
     }
 
-    fn send(&mut self, to: &str, text: &str) -> Result<(), SendError> {
-        self.call(&["send", to, text], SEND_TIMEOUT).map(drop)
+    fn send(&mut self, to: &str, text: &str) -> Result<Option<u64>, SendError> {
+        let out = self.call(&["send", "--json", to, text], SEND_TIMEOUT)?;
+        Ok(json_line(&out, "turn").and_then(|t| t.as_u64()))
     }
 
     fn screen(&mut self, to: &str) -> Result<String, String> {
@@ -295,7 +300,7 @@ fn first_running(out: &[u8]) -> Result<Option<Running>, String> {
     let terminals = list.as_array().ok_or("no terminals list")?;
     let running = terminals.iter().find(|t| t["state"].as_str().is_none_or(|s| s == "live") && !t["agent"].as_str().is_some_and(is_shell));
     let text = |t: &serde_json::Value, k: &str| t[k].as_str().map(String::from);
-    Ok(running.and_then(|t| Some(Running { address: text(t, "address")?, agent: text(t, "agent"), status: text(t, "status") })))
+    Ok(running.and_then(|t| Some(Running { address: text(t, "address")?, agent: text(t, "agent"), status: text(t, "status"), turn: t["turn"].as_u64() })))
 }
 
 /// Field `key` of the first JSON line of `out` that has it.
@@ -357,7 +362,7 @@ mod tests {
         // What runs there and how it is, as the real hc lists them.
         let pi = br#"{"terminals":[{"address":"t84","agent":"pi","state":"live","status":"done","turn":2}]}"#;
         let found = first_running(pi).unwrap().unwrap();
-        assert_eq!(found, Running { address: "t84".into(), agent: Some("pi".into()), status: Some("done".into()) });
+        assert_eq!(found, Running { address: "t84".into(), agent: Some("pi".into()), status: Some("done".into()), turn: Some(2) });
         assert!(!found.busy());
         assert!(Running { status: Some("working".into()), ..found.clone() }.busy() && Running { status: Some("blocked".into()), ..found }.busy());
     }
@@ -406,7 +411,7 @@ mod tests {
         let dir = crate::test_dir("runs_the_program_it_is_given");
         let bin = dir.join("hc");
         // Errors on stderr, as hc prints them.
-        let script = "#!/bin/sh\ncase $1 in\n ls) echo \"$@\" > \"$(dirname \"$0\")/args\"; echo '{\"terminals\":[{\"address\":\"t9\",\"state\":\"live\"}]}' ;;\n label) echo \"$@\" > \"$(dirname \"$0\")/labelled\" ;;\n send) printf '%s|%s' \"$2\" \"$3\" > \"$(dirname \"$0\")/sent\" ;;\n *) echo '{\"error\":{\"kind\":\"not_found\",\"message\":\"no\"}}' >&2; exit 3 ;;\nesac\n";
+        let script = "#!/bin/sh\ncase $1 in\n ls) echo \"$@\" > \"$(dirname \"$0\")/args\"; echo '{\"terminals\":[{\"address\":\"t9\",\"state\":\"live\"}]}' ;;\n label) echo \"$@\" > \"$(dirname \"$0\")/labelled\" ;;\n send) printf '%s|%s|%s' \"$2\" \"$3\" \"$4\" > \"$(dirname \"$0\")/sent\"; echo '{\"started\":true,\"turn\":4}' ;;\n *) echo '{\"error\":{\"kind\":\"not_found\",\"message\":\"no\"}}' >&2; exit 3 ;;\nesac\n";
         std::fs::write(&bin, script).unwrap();
         std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let bots = dir.join("bots");
@@ -417,8 +422,8 @@ mod tests {
         assert!(hc.known("nova"));
         assert_eq!(hc.find("nova").map(|r| r.map(|r| r.address)), Ok(Some("t9".into())));
         assert!(std::fs::read_to_string(dir.join("args")).unwrap().contains("--label yonder.bot=nova"));
-        hc.send("t9", "[yonder kind=remind]\nwater").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("sent")).unwrap(), "t9|[yonder kind=remind]\nwater");
+        assert_eq!(hc.send("t9", "[yonder kind=remind]\nwater"), Ok(Some(4)));
+        assert_eq!(std::fs::read_to_string(dir.join("sent")).unwrap(), "--json|t9|[yonder kind=remind]\nwater");
         assert_eq!(hc.call(&["rm"], LS_TIMEOUT), Err(SendError::NotSent("hc rm: exit:3: not_found: no".into())));
         HcBots { bin: bin.clone(), stop: &NEVER }.label("t9", &["yonder.bot=nova".into(), "where=homelab".into()]).unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("labelled")).unwrap(), "label t9 yonder.bot=nova where=homelab\n");
