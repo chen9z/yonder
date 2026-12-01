@@ -3,7 +3,7 @@
 //! hc in tests/fake-hc.sh, which logs what it is sent to `hc.log`. The
 //! bot nova (made at the first `remind` or `daemon`) is who reminders are
 //! for unless a test says otherwise (`YONDER_BOT=nova`); the fake hc says
-//! its terminal is `$FAKE_HC_LEAD`.
+//! its terminal is `$FAKE_HC_TERMINAL`.
 
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
@@ -33,7 +33,7 @@ impl Ledger {
         self.program(env!("CARGO_BIN_EXE_yonder"), args)
     }
 
-    /// The bot nova, whose terminal the fake hc says is `$FAKE_HC_LEAD`.
+    /// The bot nova, whose terminal the fake hc says is `$FAKE_HC_TERMINAL`.
     fn nova(&self) {
         let dir = self.0.join("bots/nova");
         if !dir.exists() {
@@ -58,24 +58,24 @@ impl Ledger {
             // developer's own, with whatever its startup files do.
             .env("SHELL", "/bin/sh")
             .env("YONDER_BOT", "nova")
-            .env("FAKE_HC_LEAD", "t9");
+            .env("FAKE_HC_TERMINAL", "t9");
         // The fake hc's switches only as a test sets them, not as the shell
         // running the tests left them.
-        for switch in ["FAKE_HC_SEND_ERROR", "FAKE_HC_LABEL_ERROR", "FAKE_HC_LEAD_AGENT", "HC_TERMINAL_ID", "YONDER_KEYCHAIN_SERVICE"] {
+        for switch in ["FAKE_HC_SEND_ERROR", "FAKE_HC_LABEL_ERROR", "FAKE_HC_AGENT", "HC_TERMINAL_ID", "YONDER_KEYCHAIN_SERVICE"] {
             cmd.env_remove(switch);
         }
         cmd
     }
 
     /// One daemon round at `now`, which must succeed.
-    fn round(&self, now: i64, lead: &str) {
-        self.round_with(now, lead, "");
+    fn round(&self, now: i64, terminal: &str) {
+        self.round_with(now, terminal, "");
     }
 
     /// One round with the fake hc's send failing with `send_error`, if not empty.
-    fn round_with(&self, now: i64, lead: &str, send_error: &str) {
+    fn round_with(&self, now: i64, terminal: &str, send_error: &str) {
         let mut cmd = self.daemon(&["--once", "--now", &when::format_utc(now)]);
-        cmd.env("FAKE_HC_LEAD", lead).env("FAKE_HC_SEND_ERROR", send_error);
+        cmd.env("FAKE_HC_TERMINAL", terminal).env("FAKE_HC_SEND_ERROR", send_error);
         let out = cmd.output().unwrap();
         assert!(out.status.success(), "{}", stderr(&out));
     }
@@ -323,7 +323,7 @@ fn yonderd_types_nothing_into_a_bot_s_terminal_back_at_its_shell() {
     let l = Ledger::new("yonderd_types_nothing_into_a_bot_s_terminal_back_at_its_shell");
     let now = when::now();
     l.ok(&["remind", "set", "喝水", "--in", "1m"]);
-    let out = l.daemon(&["--once", "--now", &when::format_utc(now + 120)]).env("FAKE_HC_LEAD_AGENT", "zsh").output().unwrap();
+    let out = l.daemon(&["--once", "--now", &when::format_utc(now + 120)]).env("FAKE_HC_AGENT", "zsh").output().unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(!l.sent().contains("R-0001"), "{}", l.sent());
     assert_eq!(l.status()["pending"], 1);

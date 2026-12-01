@@ -4,8 +4,11 @@
 # (/usr/bin/security), and the tests use it.
 name: check
 
+# Pushes to master only: yonder/u1 carries the same commits, and macOS
+# runners are scarce.
 on:
   push:
+    branches: [master]
   pull_request:
 
 jobs:
@@ -14,7 +17,7 @@ jobs:
     env:
       HC_VERSION: 0.1.22
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy

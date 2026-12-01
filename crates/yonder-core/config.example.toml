@@ -1,7 +1,6 @@
 # An example ~/.yonder/config.toml ($YONDER_HOME/config.toml). Every section and key is
-# optional; what is left out takes the default shown in the comment. Sections from before
-# S1 ([lead], [bot], [state_file], [startup_guards], [[workers]], [notify.ntfy], [backup],
-# [privacy]) are ignored.
+# optional; what is left out takes the default shown in the comment. Unknown sections and
+# keys are ignored.
 
 [notify]
 local = false                           # default true: a macOS notification too

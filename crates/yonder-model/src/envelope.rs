@@ -1,4 +1,4 @@
-//! Envelope v1: how Yonder writes to the lead agent's terminal. A header
+//! Envelope v1: how Yonder writes to a bot's terminal. A header
 //! line `[yonder key=value ...]`, then a body; text from outside (a check's
 //! output) goes in an untrusted `<payload>` block. Nothing in a body can
 //! pass for a header or close its payload early.

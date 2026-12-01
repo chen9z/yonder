@@ -645,7 +645,7 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct FakeLead {
+    struct FakeHc {
         /// Each bot's live terminal.
         to: Rc<RefCell<HashMap<String, String>>>,
         /// Bots no longer defined.
@@ -663,14 +663,14 @@ mod tests {
         turn: Rc<RefCell<u64>>,
     }
 
-    impl FakeLead {
+    impl FakeHc {
         /// nova's terminal is `to`.
         fn at(&self, to: &str) {
             self.to.borrow_mut().insert("nova".into(), to.into());
         }
     }
 
-    impl Deliver for FakeLead {
+    impl Deliver for FakeHc {
         fn known(&self, bot: &str) -> bool {
             !self.gone.borrow().iter().any(|b| b == bot)
         }
@@ -714,15 +714,15 @@ mod tests {
         }
     }
 
-    fn daemon(name: &str) -> (Daemon<FakeLead, FakeNotifier>, FakeLead, FakeNotifier, PathBuf) {
+    fn daemon(name: &str) -> (Daemon<FakeHc, FakeNotifier>, FakeHc, FakeNotifier, PathBuf) {
         let dir = crate::test_dir(name);
-        let (lead, notes) = (FakeLead::default(), FakeNotifier::default());
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), lead.clone(), notes.clone(), &NEVER, Box::new(|_| {})).unwrap();
+        let (hc, notes) = (FakeHc::default(), FakeNotifier::default());
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), notes.clone(), &NEVER, Box::new(|_| {})).unwrap();
         d.sessions = Sessions::under(&dir);
-        (d, lead, notes, dir)
+        (d, hc, notes, dir)
     }
 
-    fn remind(d: &mut Daemon<FakeLead, FakeNotifier>, content: &str, every: Option<&str>, check: Option<(&str, &str)>) {
+    fn remind(d: &mut Daemon<FakeHc, FakeNotifier>, content: &str, every: Option<&str>, check: Option<(&str, &str)>) {
         let new = NewReminder {
             content: content.into(),
             next_fire_at: T0 + 60,
@@ -737,14 +737,14 @@ mod tests {
 
     #[test]
     fn sends_what_is_due_in_one_message() {
-        let (mut d, lead, notes, dir) = daemon("sends_what_is_due_in_one_message");
-        lead.at("t9");
+        let (mut d, hc, notes, dir) = daemon("sends_what_is_due_in_one_message");
+        hc.at("t9");
         remind(&mut d, "drink water", None, None);
         remind(&mut d, "stand-up", Some("5m"), None);
         d.tick(T0, true).unwrap();
-        assert!(lead.sent.borrow().is_empty());
+        assert!(hc.sent.borrow().is_empty());
         d.tick(T0 + 60, true).unwrap();
-        let sent = lead.sent.borrow().clone();
+        let sent = hc.sent.borrow().clone();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "t9");
         let segments: Vec<_> = sent[0].1.split("\n\n").collect();
@@ -752,27 +752,27 @@ mod tests {
         assert!(segments[1].starts_with("[yonder kind=remind id=R-0002 trigger=time"));
         assert_eq!(*notes.0.borrow(), ["Yonder R-0001: drink water", "Yonder R-0002: stand-up"]);
         d.tick(T0 + 120, true).unwrap();
-        assert_eq!(lead.sent.borrow().len(), 1);
+        assert_eq!(hc.sent.borrow().len(), 1);
         assert_eq!(d.store.meta("last_tick_at").unwrap().as_deref(), Some("2026-11-26T04:47:22Z"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn waits_for_its_bot_and_sends_once() {
-        let (mut d, lead, notes, dir) = daemon("waits_for_its_bot_and_sends_once");
+        let (mut d, hc, notes, dir) = daemon("waits_for_its_bot_and_sends_once");
         remind(&mut d, "drink water", None, None);
         d.tick(T0 + 60, true).unwrap();
         // Told here even with no terminal to deliver to.
         assert_eq!(notes.0.borrow().len(), 1);
         assert_eq!(d.store.pending().unwrap(), 1);
-        lead.at("t9");
-        *lead.how.borrow_mut() = Send::Refused;
+        hc.at("t9");
+        *hc.how.borrow_mut() = Send::Refused;
         d.tick(T0 + 75, true).unwrap();
         assert_eq!(d.store.pending().unwrap(), 1);
-        *lead.how.borrow_mut() = Send::Works;
+        *hc.how.borrow_mut() = Send::Works;
         d.tick(T0 + 90, true).unwrap();
         d.tick(T0 + 105, true).unwrap();
-        assert_eq!(lead.sent.borrow().len(), 1);
+        assert_eq!(hc.sent.borrow().len(), 1);
         assert_eq!(d.store.pending().unwrap(), 0);
         assert_eq!(notes.0.borrow().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
@@ -780,24 +780,24 @@ mod tests {
 
     #[test]
     fn what_may_have_arrived_is_not_sent_again() {
-        let (mut d, lead, _, dir) = daemon("what_may_have_arrived_is_not_sent_again");
-        lead.at("t9");
-        *lead.how.borrow_mut() = Send::PastedThenTimedOut;
+        let (mut d, hc, _, dir) = daemon("what_may_have_arrived_is_not_sent_again");
+        hc.at("t9");
+        *hc.how.borrow_mut() = Send::PastedThenTimedOut;
         remind(&mut d, "drink water", None, None);
         d.tick(T0 + 60, true).unwrap();
-        assert_eq!(lead.sent.borrow().len(), 1);
+        assert_eq!(hc.sent.borrow().len(), 1);
         assert_eq!((d.store.pending().unwrap(), d.store.lost().unwrap()), (0, 1));
-        *lead.how.borrow_mut() = Send::Works;
+        *hc.how.borrow_mut() = Send::Works;
         for t in [75, 90, 105] {
             d.tick(T0 + t, true).unwrap();
         }
-        assert_eq!(lead.sent.borrow().len(), 1);
+        assert_eq!(hc.sent.borrow().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_backlog_goes_in_rounds_each_once() {
-        let (mut d, lead, _, dir) = daemon("a_backlog_goes_in_rounds_each_once");
+        let (mut d, hc, _, dir) = daemon("a_backlog_goes_in_rounds_each_once");
         d.batch_bytes = 460;
         for i in 1..=7 {
             // R-0003 is too big for any message.
@@ -808,15 +808,15 @@ mod tests {
         assert_eq!(d.store.pending().unwrap(), 7);
         let mut rounds = 1;
         while d.store.pending().unwrap() > 0 {
-            let before = lead.sent.borrow().len();
-            lead.at("t9");
+            let before = hc.sent.borrow().len();
+            hc.at("t9");
             d.tick(T0 + 60 + 15 * rounds, true).unwrap();
-            assert_eq!(lead.sent.borrow().len(), before + 1, "one send a round");
+            assert_eq!(hc.sent.borrow().len(), before + 1, "one send a round");
             rounds += 1;
             assert!(rounds < 10);
         }
         // Nobody was there the first round.
-        let sent = lead.sent.borrow();
+        let sent = hc.sent.borrow();
         assert_eq!(sent.len(), 3);
         assert!(sent.iter().all(|(_, t)| t.len() <= 460), "{sent:?}");
         let all: String = sent.iter().map(|(_, t)| t.as_str()).collect();
@@ -832,21 +832,21 @@ mod tests {
     fn each_bot_gets_its_own_and_none_waits_for_a_bot_gone() {
         let logged = Rc::new(RefCell::new(Vec::<String>::new()));
         let dir = crate::test_dir("each_bot_gets_its_own");
-        let lead = FakeLead::default();
+        let hc = FakeHc::default();
         let log = logged.clone();
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), lead.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| log.borrow_mut().push(l.into()))).unwrap();
-        let add = |d: &mut Daemon<FakeLead, FakeNotifier>, content: &str, bot: &str| {
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| log.borrow_mut().push(l.into()))).unwrap();
+        let add = |d: &mut Daemon<FakeHc, FakeNotifier>, content: &str, bot: &str| {
             let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: None, check: None, check_once: false, check_until: None, bot: bot.into() };
             d.store.add_reminder(&new, T0).unwrap();
         };
         add(&mut d, "water", "nova");
         add(&mut d, "disk", "ops");
         add(&mut d, "old", "trainer");
-        lead.at("t9");
-        lead.to.borrow_mut().insert("ops".into(), "homelab/t3".into());
-        lead.gone.borrow_mut().push("trainer".into());
+        hc.at("t9");
+        hc.to.borrow_mut().insert("ops".into(), "homelab/t3".into());
+        hc.gone.borrow_mut().push("trainer".into());
         d.tick(T0 + 60, true).unwrap();
-        let sent = lead.sent.borrow().clone();
+        let sent = hc.sent.borrow().clone();
         assert_eq!(sent.len(), 2);
         assert!(sent[0].0 == "t9" && sent[0].1.contains("water") && !sent[0].1.contains("disk"));
         assert!(sent[1].0 == "homelab/t3" && sent[1].1.contains("disk"));
@@ -854,15 +854,15 @@ mod tests {
         assert!(logged.borrow().iter().any(|l| l.starts_with("lost 1 for trainer: no such bot")), "{:?}", logged.borrow());
         // One not running: what is its waits, told once in the log.
         add(&mut d, "later", "ops");
-        lead.to.borrow_mut().remove("ops");
+        hc.to.borrow_mut().remove("ops");
         d.tick(T0 + 120, true).unwrap();
         d.tick(T0 + 135, true).unwrap();
         assert_eq!(d.store.pending().unwrap(), 1);
         let told: Vec<_> = logged.borrow().iter().filter(|l| l.starts_with("not delivered to ops")).cloned().collect();
         assert_eq!(told, ["not delivered to ops: ops has no live terminal (yonder.bot=ops); 1 waiting"]);
-        lead.to.borrow_mut().insert("ops".into(), "homelab/t4".into());
+        hc.to.borrow_mut().insert("ops".into(), "homelab/t4".into());
         d.tick(T0 + 150, true).unwrap();
-        assert_eq!(lead.sent.borrow().last().unwrap().0, "homelab/t4");
+        assert_eq!(hc.sent.borrow().last().unwrap().0, "homelab/t4");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -886,11 +886,11 @@ mod tests {
     #[test]
     fn commands_are_done_in_their_place_and_answered() {
         use crate::wechat::Inbound;
-        let (mut d, lead, _, dir) = daemon("commands_are_done_in_their_place_and_answered");
+        let (mut d, hc, _, dir) = daemon("commands_are_done_in_their_place_and_answered");
         d.answer = answered;
         let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
         let mut n = 0;
-        let mut say = |d: &mut Daemon<FakeLead, FakeNotifier>, texts: &[&str]| {
+        let mut say = |d: &mut Daemon<FakeHc, FakeNotifier>, texts: &[&str]| {
             let got: Vec<Inbound> = texts.iter().map(|t| {
                 n += 1;
                 Inbound { id: n.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None }
@@ -905,34 +905,34 @@ mod tests {
         assert!(got[0].starts_with("nova: /new: nova is not running") && got[1].contains("/status") && got[1].ends_with("(nova is not running)"), "{got:?}");
         assert_eq!(d.store.pending().unwrap(), 1);
         // Running: the message first, alone; then the commands, in order.
-        lead.at("t9");
+        hc.at("t9");
         say(&mut d, &["/thinking low", "/model", "/stop", "/resume", "and this"]);
-        *lead.screens.borrow_mut() = ["x\n────\n\n────\n", "x\n Thinking level: low\n────\n\n────\n"].map(String::from).into();
+        *hc.screens.borrow_mut() = ["x\n────\n\n────\n", "x\n Thinking level: low\n────\n\n────\n"].map(String::from).into();
         d.tick(T0 + 15, true).unwrap();
-        assert_eq!(lead.sent.borrow().len(), 1);
-        assert!(lead.sent.borrow()[0].1.starts_with("[yonder kind=message via=wechat from=owner id=1 "));
+        assert_eq!(hc.sent.borrow().len(), 1);
+        assert!(hc.sent.borrow()[0].1.starts_with("[yonder kind=message via=wechat from=owner id=1 "));
         assert!(answers().is_empty());
         d.tick(T0 + 30, true).unwrap();
-        let sent: Vec<String> = lead.sent.borrow().iter().map(|(_, t)| t.clone()).collect();
+        let sent: Vec<String> = hc.sent.borrow().iter().map(|(_, t)| t.clone()).collect();
         assert_eq!(sent[1], "/thinking low");
         assert!(sent[2].starts_with("[yonder kind=message") && sent[2].ends_with("\nand this"), "{sent:?}");
         let got = answers();
         assert_eq!(got[0], "nova: /thinking low:\nThinking level: low");
         assert!(got[1].starts_with("nova: /model opens a menu") && got[2] == "nova: /stop: nova is not working" && got[3].starts_with("nova: /resume is not a command here"), "{got:?}");
         // Working: only Yonder's own are done.
-        lead.agent.borrow_mut().insert("nova".into(), ("pi".into(), "working".into()));
+        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "working".into()));
         say(&mut d, &["/new", "/stop"]);
         d.tick(T0 + 45, true).unwrap();
         let got = answers();
         assert_eq!(got, ["nova: /new: nova is working; /stop it first, or wait until it is done", "nova: /stop: stopped"]);
-        assert_eq!(*lead.keys.borrow(), ["interrupt t9"]);
+        assert_eq!(*hc.keys.borrow(), ["interrupt t9"]);
         // A name pi does not know: its menu, closed.
-        lead.agent.borrow_mut().insert("nova".into(), ("pi".into(), "done".into()));
-        *lead.screens.borrow_mut() = ["x\n────\n\n────\n", "> nope\n  No matching models\n  Enter to select · Escape/Ctrl+C to cancel\n────\n"].map(String::from).into();
+        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "done".into()));
+        *hc.screens.borrow_mut() = ["x\n────\n\n────\n", "> nope\n  No matching models\n  Enter to select · Escape/Ctrl+C to cancel\n────\n"].map(String::from).into();
         say(&mut d, &["/model nope"]);
         d.tick(T0 + 60, true).unwrap();
         assert!(answers()[0].starts_with("nova: /model nope: it wants a choice from a menu"));
-        assert_eq!(lead.keys.borrow().last().map(String::as_str), Some("esc t9"));
+        assert_eq!(hc.keys.borrow().last().map(String::as_str), Some("esc t9"));
         assert_eq!((d.store.pending().unwrap(), d.store.lost().unwrap()), (0, 0));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -944,14 +944,14 @@ mod tests {
     #[test]
     fn the_owner_s_message_is_answered_when_its_turn_is_over() {
         use crate::wechat::Inbound;
-        let (mut d, lead, _, dir) = daemon("the_owner_s_message_is_answered_when_its_turn_is_over");
+        let (mut d, hc, _, dir) = daemon("the_owner_s_message_is_answered_when_its_turn_is_over");
         d.answer = answered;
         let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
-        let say = |d: &mut Daemon<FakeLead, FakeNotifier>, id: &str, text: &str| {
+        let say = |d: &mut Daemon<FakeHc, FakeNotifier>, id: &str, text: &str| {
             let got = [Inbound { id: id.into(), from: "o1".into(), text: text.into(), media: vec![], context: None, at_ms: None }];
             d.store.heard(&link, "", &got, T0).unwrap();
         };
-        let reply = |d: &Daemon<FakeLead, FakeNotifier>, id: &str| -> Option<String> {
+        let reply = |d: &Daemon<FakeHc, FakeNotifier>, id: &str| -> Option<String> {
             d.store.conn.query_row("SELECT reply FROM deliveries WHERE message_id = ?1", [format!("wechat/{id}")], |r| r.get(0)).unwrap()
         };
         let folder = dir.join(".pi/agent/sessions/--tmp-example--");
@@ -960,20 +960,20 @@ mod tests {
             serde_json::json!({"type": "message", "message": {"role": role, "stopReason": stop, "content": [{"type": "text", "text": text}]}}).to_string()
         };
         let write = |lines: &[String]| std::fs::write(folder.join("s1.jsonl"), lines.join("\n") + "\n").unwrap();
-        lead.at("t9");
-        *lead.turn.borrow_mut() = 3;
+        hc.at("t9");
+        *hc.turn.borrow_mut() = 3;
         say(&mut d, "11", "who are you?");
         d.tick(T0, true).unwrap();
-        let envelope = lead.sent.borrow()[0].1.clone();
+        let envelope = hc.sent.borrow()[0].1.clone();
         assert_eq!(reply(&d, "11").as_deref(), Some("waiting"));
         assert!(d.awaiting());
         // Its turn going on, though the file has words: nothing yet.
         write(&[line("user", "", &envelope), line("assistant", "toolUse", "let me see")]);
-        lead.agent.borrow_mut().insert("nova".into(), ("pi".into(), "working".into()));
+        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "working".into()));
         d.answer_turns(T0 + 1).unwrap();
         // Over (hc's turn went up, done), the file has its end: answered, once.
-        lead.agent.borrow_mut().insert("nova".into(), ("pi".into(), "done".into()));
-        *lead.turn.borrow_mut() = 4;
+        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "done".into()));
+        *hc.turn.borrow_mut() = 4;
         d.answer_turns(T0 + 2).unwrap();
         assert!(answers().is_empty(), "no end in the file yet");
         write(&[line("user", "", &envelope), line("assistant", "toolUse", "let me see"), line("assistant", "stop", "I am nova.")]);
@@ -985,14 +985,14 @@ mod tests {
         // Stopped: nothing said; the terminal gone: lost, and told.
         say(&mut d, "12", "long job");
         d.tick(T0 + 15, true).unwrap();
-        let envelope = lead.sent.borrow()[1].1.clone();
+        let envelope = hc.sent.borrow()[1].1.clone();
         write(&[line("user", "", &envelope), line("assistant", "aborted", "")]);
-        *lead.turn.borrow_mut() = 5;
+        *hc.turn.borrow_mut() = 5;
         d.answer_turns(T0 + 16).unwrap();
         assert_eq!((reply(&d, "12").as_deref(), answers().len()), (Some("stopped"), 0));
         say(&mut d, "13", "and then?");
         d.tick(T0 + 30, true).unwrap();
-        lead.at("t10");
+        hc.at("t10");
         d.answer_turns(T0 + 31).unwrap();
         assert_eq!(reply(&d, "13").as_deref(), Some("lost"));
         assert_eq!(answers(), ["nova: nova stopped before it answered your last message"]);
@@ -1002,7 +1002,7 @@ mod tests {
         d.answer_turns(T0 + 45 + 12 * 3600 + 1).unwrap();
         assert_eq!(reply(&d, "14").as_deref(), Some("expired"));
         // Another harness: not waited on.
-        lead.agent.borrow_mut().insert("nova".into(), ("claude".into(), "done".into()));
+        hc.agent.borrow_mut().insert("nova".into(), ("claude".into(), "done".into()));
         say(&mut d, "15", "hi");
         d.tick(T0 + 60, true).unwrap();
         assert_eq!(reply(&d, "15"), None);
@@ -1014,13 +1014,13 @@ mod tests {
     fn a_stopped_daemon_starts_nothing() {
         static STOPPED: AtomicBool = AtomicBool::new(true);
         let dir = crate::test_dir("a_stopped_daemon_starts_nothing");
-        let lead = FakeLead::default();
-        lead.at("t9");
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), lead.clone(), FakeNotifier::default(), &STOPPED, Box::new(|_| {})).unwrap();
+        let hc = FakeHc::default();
+        hc.at("t9");
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &STOPPED, Box::new(|_| {})).unwrap();
         remind(&mut d, "drink water", None, None);
         remind(&mut d, "port up", Some("1m"), Some(("true", "x")));
         d.tick(T0 + 60, true).unwrap();
-        assert!(lead.sent.borrow().is_empty() && d.running.is_empty());
+        assert!(hc.sent.borrow().is_empty() && d.running.is_empty());
         assert_eq!(d.store.due(T0 + 60).unwrap().len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1042,8 +1042,8 @@ mod tests {
 
     #[test]
     fn runs_checks_two_at_a_time() {
-        let (mut d, lead, _, dir) = daemon("runs_checks_two_at_a_time");
-        lead.at("t9");
+        let (mut d, hc, _, dir) = daemon("runs_checks_two_at_a_time");
+        hc.at("t9");
         for i in 0..3 {
             remind(&mut d, &format!("check {i}"), Some("1m"), Some(("sleep 0.3; echo new", "old")));
         }
@@ -1051,12 +1051,12 @@ mod tests {
         // Not waiting: the plain one goes at once, two checks start.
         d.tick(T0 + 60, false).unwrap();
         assert_eq!(d.running.len(), MAX_CHECKS);
-        assert_eq!(lead.sent.borrow().len(), 1);
-        assert!(lead.sent.borrow()[0].1.contains("plain"));
+        assert_eq!(hc.sent.borrow().len(), 1);
+        assert!(hc.sent.borrow()[0].1.contains("plain"));
         // Waiting: the third runs once a slot is free, all three report.
         d.tick(T0 + 60, true).unwrap();
         assert!(d.running.is_empty());
-        let sent = lead.sent.borrow().iter().map(|(_, t)| t.matches("trigger=check_changed").count()).sum::<usize>();
+        let sent = hc.sent.borrow().iter().map(|(_, t)| t.matches("trigger=check_changed").count()).sum::<usize>();
         assert_eq!(sent, 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
