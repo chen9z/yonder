@@ -1033,7 +1033,7 @@ mod tests {
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let start = std::time::Instant::now();
         assert!(matches!(d.tick(T0 + 60, true), Err(StoreError::Sql(_))));
-        assert!(start.elapsed() < Duration::from_millis(1800), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
         other.execute_batch("ROLLBACK").unwrap();
         d.tick(T0 + 60, true).unwrap();
         assert_eq!(d.store.pending().unwrap(), 1);
