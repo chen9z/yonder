@@ -1,8 +1,8 @@
 # Yonder, for agents
 
 Yonder runs on the owner's own computer, beside hc. It starts you with
-your SOUL.md, the owner's USER.md and your memory, and keeps reminders: each one, when due, is
-typed into the terminal of the bot it belongs to. `yonder --help` lists
+your SOUL.md, the owner's USER.md and your memory, and keeps reminders:
+each one, when due, is typed into the terminal of the bot it belongs to. `yonder --help` lists
 every command.
 
 When a command fails, it prints one line: a code, what went wrong and what
@@ -83,7 +83,8 @@ they write you there comes into your terminal:
   they asked to get on WeChat.
 - What they type as a command (`/new`, `/stop`, `/status`; `/help` lists
   them) is done by Yonder and answered there: it never reaches you as a
-  message. `/new` starts you afresh, with your SOUL.md and MEMORY.md.
+  message. `/new` starts you afresh, with your SOUL.md, USER.md and
+  MEMORY.md.
 
 ## Other agents
 
