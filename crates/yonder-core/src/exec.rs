@@ -32,16 +32,15 @@ pub fn label(bot: &str) -> String {
 pub const SOUL: &str = "SOUL.md";
 pub const MEMORY: &str = "MEMORY.md";
 
-/// The size a persistent bot's `MEMORY.md` should stay under (K1): it all
+/// The size a bot's `MEMORY.md` should stay under (K1): it all
 /// goes into the system prompt at every start. Over it, the bot is asked
 /// at its start to trim the file itself (`memory_over`); nothing is
 /// trimmed for it.
 pub const MEMORY_LIMIT: usize = 25 * 1024;
 
-/// For a persistent bot whose `memory` is over `MEMORY_LIMIT`, what it is
-/// told first.
-pub fn memory_over(def: &BotDef, memory: &str) -> Option<String> {
-    (def.kind == BotKind::Persistent && memory.len() > MEMORY_LIMIT).then(|| {
+/// For a bot whose `memory` is over `MEMORY_LIMIT`, what it is told first.
+pub fn memory_over(memory: &str) -> Option<String> {
+    (memory.len() > MEMORY_LIMIT).then(|| {
         format!(
             "Your MEMORY.md is {} KiB, over the {} KiB it should stay under. Before anything else this session, trim it yourself: drop what is stale, merge what repeats, move details into files beside it and keep MEMORY.md the index.\n\n",
             memory.len().div_ceil(1024),
@@ -114,7 +113,7 @@ pub fn reads_files(harness: &str) -> bool {
 /// is, and puts what it is given one after another with a blank line.
 pub const MEMORY_HEADING: &str = "## MEMORY.md";
 
-/// How a persistent bot keeps its two files.
+/// How a bot keeps its two files.
 const KEEPING: &str = include_str!("memory.md");
 
 /// What a bot is told at its start, added to its system prompt: who it
@@ -126,31 +125,18 @@ const KEEPING: &str = include_str!("memory.md");
 pub fn context(def: &BotDef, soul: (&Path, &str), memory: (&Path, &str), manual: &str) -> String {
     let name = &def.name;
     let shown = |text: &str| if text.trim().is_empty() { "(empty)".to_string() } else { text.trim_end().to_string() };
-    let memory_part = match def.kind {
-        BotKind::Persistent => format!(
-            "- MEMORY.md ({}): what you have learned and want to keep. Change it whenever you see fit, with nobody to ask.\n",
-            memory.0.display()
-        ),
-        BotKind::Oneoff => format!(
-            "- MEMORY.md ({}): you are started for one job at a time, so you keep none; put what is worth keeping in your report instead.\n",
-            memory.0.display()
-        ),
-    };
     let head = format!(
         "# You are {name}\n\n{description}\n\n\
          You are {name}, one of the owner's agents, run by Yonder in an hc terminal. These files are yours:\n\n\
          - SOUL.md ({soul_path}): who you are: your role, your character, how you work, what you will not do. It is the owner's word: change it only when the owner tells you to.\n\
-         {memory_part}\n\
+         - MEMORY.md ({memory_path}): what you have learned and want to keep. Change it whenever you see fit, with nobody to ask.\n\n\
          {over}Edit them directly with your own tools. What follows is what they held when you started; what you change is read at your next start.",
         description = def.description,
-        over = memory_over(def, memory.1).unwrap_or_default(),
+        over = memory_over(memory.1).unwrap_or_default(),
         soul_path = soul.0.display(),
+        memory_path = memory.0.display(),
     );
-    let head = match def.kind {
-        BotKind::Persistent => format!("{head}\n\n{}", KEEPING.trim_end()),
-        BotKind::Oneoff => head,
-    };
-    let text = format!("{head}\n\n---\n\n{}\n\n---\n\n## SOUL.md", manual.trim_end());
+    let text = format!("{head}\n\n{}\n\n---\n\n{}\n\n---\n\n## SOUL.md", KEEPING.trim_end(), manual.trim_end());
     if reads_files(&def.harness) {
         text
     } else {
@@ -366,16 +352,13 @@ mod tests {
         assert!(text.contains("SOUL.md (/tmp/example/bots/ops/SOUL.md)") && text.contains("read at your next start"), "{text}");
         assert!(!text.contains("I keep the homelab up") && !text.contains("## MEMORY.md"), "{text}");
         assert!(text.ends_with("\n\n---\n\n# Manual\n\n---\n\n## SOUL.md"), "{text}");
-        let mut once = d.clone();
-        once.kind = BotKind::Oneoff;
-        assert!(context(&once, (Path::new("/s"), ""), (Path::new("/m"), ""), "").contains("you keep none"));
         assert!(!text.contains("trim it yourself"));
     }
 
-    /// A persistent bot is told how to keep its files, after where they
-    /// are and before the manual and what they hold; a oneoff one is not.
+    /// Every bot, persistent or oneoff, is told how to keep its files,
+    /// after where they are and before the manual and what they hold.
     #[test]
-    fn a_persistent_bot_is_told_how_to_keep_its_memory() {
+    fn every_bot_is_told_how_to_keep_its_memory() {
         let own = (Path::new("/s"), "who\n");
         for harness in ["pi", "codex"] {
             let text = context(&def(harness), own, (Path::new("/m"), ""), "# Manual\n");
@@ -386,12 +369,13 @@ mod tests {
         }
         let mut once = def("codex");
         once.kind = BotKind::Oneoff;
-        assert!(!context(&once, own, (Path::new("/m"), ""), "").contains("Keeping your memory"));
+        let text = context(&once, own, (Path::new("/m"), ""), "");
+        assert!(text.contains("## Keeping your memory") && text.contains("MEMORY.md (/m): what you have learned"), "{text}");
     }
 
-    /// K1: a persistent bot whose MEMORY.md is over 25 KiB is asked at its
-    /// start to trim it, before its files; at the limit, or a oneoff one,
-    /// is not.
+    /// K1: a bot whose MEMORY.md is over 25 KiB, persistent or oneoff, is
+    /// asked at its start to trim it, before its files; at the limit it is
+    /// not.
     #[test]
     fn a_memory_over_the_limit_is_to_be_trimmed() {
         let d = def("pi");
@@ -403,7 +387,7 @@ mod tests {
         assert!(!context(&d, soul, (Path::new("/m"), &at), "").contains("trim it yourself"));
         let mut once = d.clone();
         once.kind = BotKind::Oneoff;
-        assert!(!context(&once, soul, (Path::new("/m"), &memory), "").contains("trim it yourself"));
+        assert!(context(&once, soul, (Path::new("/m"), &memory), "").contains("trim it yourself"));
     }
 
     #[test]

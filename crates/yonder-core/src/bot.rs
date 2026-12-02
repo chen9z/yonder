@@ -148,8 +148,7 @@ pub fn load(dir: &Path) -> Bot {
         },
     }
     let memory = bot.files.iter().find(|(f, _)| *f == "MEMORY.md").and_then(|(_, p)| std::fs::metadata(p).ok());
-    if let (Some(def), Some(m)) = (&bot.def, memory)
-        && def.kind == BotKind::Persistent
+    if let (Some(_), Some(m)) = (&bot.def, memory)
         && m.len() > crate::exec::MEMORY_LIMIT as u64
     {
         let limit = crate::exec::MEMORY_LIMIT / 1024;
@@ -606,8 +605,8 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    /// K1: a persistent bot's MEMORY.md over 25 KiB is a warning, not an
-    /// error; a oneoff one's is nothing.
+    /// K1: a bot's MEMORY.md over 25 KiB, persistent or oneoff, is a
+    /// warning, not an error.
     #[test]
     fn a_memory_over_the_limit_is_warned_of() {
         let home = crate::test_dir("bot-memory-limit");
@@ -621,7 +620,7 @@ mod tests {
         }
         let warned = |b: &str| find(&bots, b).unwrap().problems.into_iter().filter(|p| p.message.starts_with("MEMORY.md")).collect::<Vec<_>>();
         assert_eq!(warned("trainer"), [warning("MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start".into())]);
-        assert!(warned("ops").is_empty());
+        assert_eq!(warned("ops"), [warning("MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start".into())]);
         std::fs::write(bots.join("trainer/MEMORY.md"), &big[1..]).unwrap();
         assert!(warned("trainer").is_empty());
         std::fs::remove_dir_all(home).unwrap();
