@@ -1,4 +1,4 @@
-//! A computer to log in to, for tests and for trying the phone app: an SSH
+//! A computer to log in to, for tests: an SSH
 //! server in this process that takes one user with a password (also as
 //! macOS asks for it, keyboard-interactive) or with a key in its
 //! `authorized_keys`, and runs every command in a [`Session`]'s
