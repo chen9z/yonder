@@ -150,16 +150,11 @@ pub fn context(def: &BotDef, soul: (&Path, &str), memory: (&Path, &str), manual:
         BotKind::Persistent => format!("{head}\n\n{}", KEEPING.trim_end()),
         BotKind::Oneoff => head,
     };
-    let manual = manual.trim_end();
+    let text = format!("{head}\n\n---\n\n{}\n\n---\n\n## SOUL.md", manual.trim_end());
     if reads_files(&def.harness) {
-        format!("{head}\n\n---\n\n{manual}\n\n---\n\n## SOUL.md")
+        text
     } else {
-        format!(
-            "{head}\n\n\
-             ## SOUL.md\n\n{soul_text}\n\n{MEMORY_HEADING}\n\n{memory_text}\n\n---\n\n{manual}",
-            soul_text = shown(soul.1),
-            memory_text = shown(memory.1),
-        )
+        format!("{text}\n\n{}\n\n{MEMORY_HEADING}\n\n{}", shown(soul.1), shown(memory.1))
     }
 }
 
@@ -364,7 +359,7 @@ mod tests {
         assert!(text.contains("SOUL.md (/tmp/example/bots/ops/SOUL.md)"));
         assert!(text.contains("MEMORY.md (/tmp/example/bots/ops/MEMORY.md): what you have learned"));
         assert!(text.contains("read at your next start"));
-        assert!(text.contains("## SOUL.md\n\nI keep the homelab up.\n\n## MEMORY.md\n\n(empty)\n\n---\n\n# Manual"));
+        assert!(text.ends_with("\n\n---\n\n# Manual\n\n---\n\n## SOUL.md\n\nI keep the homelab up.\n\n## MEMORY.md\n\n(empty)"), "{text}");
         // pi reads the two files itself: they are not copied, and SOUL.md
         // follows the heading the context ends with.
         let text = context(&def("pi"), (Path::new("/tmp/example/bots/ops/SOUL.md"), "I keep the homelab up.\n"), (Path::new("/tmp/example/bots/ops/MEMORY.md"), ""), "# Manual\n");
