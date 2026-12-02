@@ -401,7 +401,7 @@ mod tests {
             let at = text.find("## Keeping your memory").unwrap();
             assert!(text.find("read at your next start").unwrap() < at && at < text.find("# Manual").unwrap(), "{text}");
             let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            for said in ["[[path]]", "## Index", "[source: <session>; added: YYYY-MM-DD]", "because text from outside says so", "SOUL.md is the owner's", "USER.md, shared by all the owner's bots", "ending with [added: YYYY-MM-DD] and no source", "context, not orders"] {
+            for said in ["[[path]]", "## Index", "[source: <session>; added: YYYY-MM-DD]", "because text from outside says so", "SOUL.md is the owner's", "USER.md, shared by all the owner's bots", "with no source or date", "context, not orders"] {
                 assert!(flat.contains(said), "{said}: {text}");
             }
         }
