@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use yonder_core::config::Config;
 use yonder_core::daemon::{Daemon, InstanceLock, LocalNotifier, running_pid};
 use yonder_core::hc::Hc;
+use yonder_core::history;
 use yonder_core::keychain::{Keychain, wechat_account};
 use yonder_core::listen::{self, Listeners, News, Polled};
 use yonder_core::wechat::Ilink;
@@ -88,6 +89,8 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     let (news_tx, news) = std::sync::mpsc::channel();
     let mut listeners = Listeners::new(dir.clone(), &STOP, news_tx);
     let mut last = when::now();
+    // The bots' files committed once a day; missed while asleep, at the next round.
+    let mut commit_at = history::AT.next_after(last);
     while !STOP.load(Ordering::Relaxed) {
         match daemon.store.links() {
             Ok(links) => listeners.keep(&mut daemon.store, &links),
@@ -102,6 +105,15 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
         last = now;
         if let Err(e) = daemon.tick(now, false) {
             log.borrow_mut().line(&format!("round failed: {e}"));
+        }
+        if commit_at.is_some_and(|at| now >= at) {
+            commit_at = history::AT.next_after(now);
+            match history::commit(&dir) {
+                Ok(history::Done::Committed(n)) => log.borrow_mut().line(&format!("committed {n} files of the bots' in Yonder's home")),
+                Ok(history::Done::NoRepo) => log.borrow_mut().line("Yonder's home is not a git repository of its own; the bots' files are not committed"),
+                Ok(history::Done::Nothing) => {}
+                Err(e) => log.borrow_mut().line(&format!("committing the bots' files failed: {e}")),
+            }
         }
         // Until the next round, or messages are heard: delivered at once.
         // Meanwhile, while the owner waits for an answer, every second.

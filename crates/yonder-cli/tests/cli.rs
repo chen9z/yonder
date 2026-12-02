@@ -609,7 +609,7 @@ fn bots_are_made_listed_and_checked() {
     let l = Ledger::new("bots_are_made_listed_and_checked");
     let bots = l.0.join("bots");
     l.ok(&["bot", "new", "trainer", "--kind", "persistent", "--harness", "codex"]);
-    for f in ["bot.toml", "SOUL.md", "MEMORY.md"] {
+    for f in ["bot.toml", "SOUL.md", "memory/MEMORY.md"] {
         assert!(bots.join("trainer").join(f).is_file(), "{f}");
     }
     let again = l.run(&["bot", "new", "trainer"]);
@@ -748,9 +748,10 @@ fn bots_get_hc_templates_that_run_bot_exec() {
 
 /// `bot exec`, as a template runs it in a terminal: the terminal labelled
 /// with the bot's name and labels, the context (who it is, the manual) in
-/// run/<name>.md for the harness's system prompt, and for pi its SOUL.md
-/// and MEMORY.md themselves after it, `YONDER_BOT`, its cwd; MEMORY.md
-/// made if missing. One elsewhere does not start.
+/// run/<name>.md for the harness's system prompt, and for pi its SOUL.md,
+/// the owner's USER.md and its memory/MEMORY.md themselves after it,
+/// `YONDER_BOT`, its cwd; USER.md and memory/MEMORY.md made if missing.
+/// One elsewhere does not start.
 #[test]
 fn bot_exec_gives_the_harness_its_context() {
     use std::os::unix::fs::PermissionsExt;
@@ -772,13 +773,14 @@ fn bot_exec_gives_the_harness_its_context() {
     assert_eq!(code, Some(0), "{err}");
     let context = l.0.join("run/ops.md");
     let said = std::fs::read_to_string(&got).unwrap();
-    let (soul, memory) = (l.0.join("bots/ops/SOUL.md"), l.0.join("bots/ops/MEMORY.md"));
+    let (soul, user, memory) = (l.0.join("bots/ops/SOUL.md"), l.0.join("USER.md"), l.0.join("bots/ops/memory/MEMORY.md"));
     assert_eq!(
         said,
         format!(
-            "--model|m-1|--append-system-prompt|{}|--append-system-prompt|{}|--append-system-prompt|## MEMORY.md|--append-system-prompt|{}|ops|{}|",
+            "--model|m-1|--append-system-prompt|{}|--append-system-prompt|{}|--append-system-prompt|## USER.md|--append-system-prompt|{}|--append-system-prompt|## MEMORY.md|--append-system-prompt|{}|ops|{}|",
             context.display(),
             soul.display(),
+            user.display(),
             memory.display(),
             std::fs::canonicalize(&work).unwrap().display()
         )
@@ -787,10 +789,11 @@ fn bot_exec_gives_the_harness_its_context() {
     let text = std::fs::read_to_string(&context).unwrap();
     assert!(text.starts_with("# You are ops\n\nhomelab ops\n"), "{text}");
     assert!(!text.contains("I keep the homelab up.") && text.ends_with("\n\n---\n\n## SOUL.md"), "{text}");
-    assert!(text.contains(&format!("MEMORY.md ({})", l.0.join("bots/ops/MEMORY.md").display())), "{text}");
+    assert!(text.contains(&format!("MEMORY.md ({})", memory.display())) && text.contains(&format!("USER.md ({})", user.display())), "{text}");
     assert!(text.contains("# Yonder, for agents"), "{text}");
     assert_eq!(std::fs::metadata(&context).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(std::fs::read_to_string(l.0.join("bots/ops/MEMORY.md")).unwrap(), "");
+    assert_eq!(std::fs::read_to_string(&memory).unwrap(), "# Memory: ops\n\n## Index\n");
+    assert_eq!(std::fs::read_to_string(&user).unwrap(), "");
     // Outside a terminal it still starts, and says reminders won't find it;
     // a label hc refuses is the same.
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env[..1]);

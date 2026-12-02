@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core（`hc`）里，多机器、多 CLI、agent 互发消息是 herdr 现成的；Yonder 只补它没有的：提醒（各投各的 bot）、bot 的定义和 `SOUL.md` / `MEMORY.md`（经 hc 模板和 `yonder bot exec` 放进系统提示词），个人微信（owner 在微信里和 bot 说话，`yonder wechat`），以及手机 app。不做什么、为什么这样做见 `docs/adr/`。
+Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core（`hc`）里，多机器、多 CLI、agent 互发消息是 herdr 现成的；Yonder 只补它没有的：提醒（各投各的 bot）、bot 的定义和 `SOUL.md` / `USER.md` / `memory/MEMORY.md`（经 hc 模板和 `yonder bot exec` 放进系统提示词），个人微信（owner 在微信里和 bot 说话，`yonder wechat`），以及手机 app。不做什么、为什么这样做见 `docs/adr/`。
 
 ## 代码地图
 

@@ -56,7 +56,7 @@ const CHECK_FOR: &str = "7d";
 const CHECK_FOR_MAX: i64 = 90 * 86400;
 
 #[derive(Parser)]
-#[command(name = "yonder", version, about = "Reminders for your bots, and the bots' SOUL.md and MEMORY.md, on hc")]
+#[command(name = "yonder", version, about = "Reminders for your bots, and the bots' SOUL.md, USER.md and memory, on hc")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -101,8 +101,8 @@ enum Cmd {
 
 #[derive(Subcommand)]
 enum BotCmd {
-    /// Make a bot's directory: a commented bot.toml, and empty SOUL.md and
-    /// MEMORY.md for it to fill; then its hc template.
+    /// Make a bot's directory: a commented bot.toml, an empty SOUL.md and
+    /// memory/MEMORY.md for it to fill; then its hc template.
     New {
         name: String,
         #[arg(long, default_value = "persistent", value_parser = ["persistent", "oneoff"])]
@@ -131,8 +131,8 @@ enum BotCmd {
         live: bool,
     },
     /// Write each bot's hc template (~/.config/herdr-core/templates/<name>.md),
-    /// so hc run <name>, Herdr and the app start it with its SOUL.md and
-    /// MEMORY.md; all bots if none are named. Templates Yonder did not
+    /// so hc run <name>, Herdr and the app start it with its SOUL.md,
+    /// USER.md and memory; all bots if none are named. Templates Yonder did not
     /// write are left alone; its own for bots no longer defined go.
     Templates {
         names: Vec<String>,
@@ -812,12 +812,16 @@ fn read_secret(prompt: &str) -> std::io::Result<String> {
     Ok(line.strip_suffix('\n').map(String::from).unwrap_or(line))
 }
 
-/// A bot's file, made empty if it is not there (for it to fill), and
-/// what it holds.
-fn own_file(path: &std::path::Path) -> Result<String, Fail> {
+/// A file the bot fills, made with `first` (and its folder) if it is not
+/// there, and what it holds.
+fn own_file(path: &std::path::Path, first: &str) -> Result<String, Fail> {
+    use std::io::Write;
     let io = |e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", path.display()), hint: "check its permissions" };
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).map_err(io)?;
+    }
     match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(_) => Ok(String::new()),
+        Ok(mut f) => f.write_all(first.as_bytes()).map(|()| first.to_owned()).map_err(io),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::read_to_string(path).map_err(io),
         Err(e) => Err(io(e)),
     }
@@ -825,7 +829,7 @@ fn own_file(path: &std::path::Path) -> Result<String, Fail> {
 
 /// Becomes the bot's harness: labels its terminal, writes its context
 /// (`exec::context`) to `run/<name>.md` in Yonder's home and adds it (and
-/// for pi its SOUL.md and MEMORY.md) to the harness's system prompt, with
+/// for pi its SOUL.md, USER.md and memory/MEMORY.md) to the harness's system prompt, with
 /// its env from the keychain and
 /// `YONDER_BOT`, in its cwd. Returns only on failure.
 fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Result<(), Fail> {
@@ -847,9 +851,11 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
             }
         }
     }
-    let (soul_path, memory_path) = (b.dir.join(exec::SOUL), b.dir.join(exec::MEMORY));
-    let (soul, memory) = (own_file(&soul_path)?, own_file(&memory_path)?);
-    let text = exec::context(def, (&soul_path, &soul), (&memory_path, &memory), MANUAL);
+    let (soul_path, user_path, memory_path) = (b.dir.join(exec::SOUL), home.join(exec::USER), exec::memory_path(&b.dir));
+    let soul = own_file(&soul_path, "")?;
+    let user = own_file(&user_path, "")?;
+    let memory = own_file(&memory_path, &bot::new_memory(name))?;
+    let text = exec::context(def, (&soul_path, &soul), (&user_path, &user), (&memory_path, &memory), MANUAL);
     let run = home.join("run");
     let file = run.join(format!("{name}.md"));
     let io = |e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", file.display()), hint: "check the permissions of Yonder's home" };
@@ -868,7 +874,7 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
         }
         None => eprintln!("warning: {name}: not in an hc terminal; reminders for it will not find it"),
     }
-    let (argv, warnings) = exec::harness_argv(def, &file, &text, (&soul_path, &memory_path));
+    let (argv, warnings) = exec::harness_argv(def, &file, &text, [&soul_path, &user_path, &memory_path]);
     for w in warnings {
         eprintln!("warning: {name}: {w}");
     }

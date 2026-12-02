@@ -1,7 +1,7 @@
 # Yonder, for agents
 
 Yonder runs on the owner's own computer, beside hc. It starts you with
-your SOUL.md and MEMORY.md, and keeps reminders: each one, when due, is
+your SOUL.md, the owner's USER.md and your memory, and keeps reminders: each one, when due, is
 typed into the terminal of the bot it belongs to. `yonder --help` lists
 every command.
 
@@ -96,11 +96,13 @@ they write you there comes into your terminal:
 The others run in hc terminals too: `hc ls` lists them, `hc send <address>
 "..."` writes to one, and what they send you comes as `<hc from="...">...</hc>`.
 
-## Your SOUL.md and MEMORY.md
+## Your SOUL.md, USER.md and memory
 
-MEMORY.md is yours to change, directly, whenever you learn something;
-SOUL.md only when the owner tells you to. How to keep them is in your
-system prompt. Changes are read at your next start.
+Your memory (memory/MEMORY.md and the files beside it) is yours to
+change, directly, whenever you learn something; USER.md is shared by all
+the owner's bots, any of you may change it; SOUL.md only when the owner
+tells you to. How to keep them is in your system prompt. Changes are
+read at your next start.
 
 When a command fails, it prints one line: a code, what went wrong and what
 to do next, such as `not_found: no reminder R-0009; see yonder remind ls --all`.

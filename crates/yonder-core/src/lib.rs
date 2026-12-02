@@ -15,6 +15,7 @@ pub mod daemon;
 pub mod exec;
 pub mod firing;
 pub mod hc;
+pub mod history;
 pub mod home;
 pub mod inbox;
 pub mod keychain;

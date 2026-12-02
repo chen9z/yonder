@@ -1,5 +1,6 @@
-//! Bot definitions: `<home>/bots/<name>/bot.toml`, with its `SOUL.md`
-//! and `MEMORY.md` beside it (the bot's own, which it changes itself). Reading one never
+//! Bot definitions: `<home>/bots/<name>/bot.toml`, with the owner's
+//! `SOUL.md` beside it and the bot's memory in `memory/` (its own, which
+//! it changes itself; `memory/MEMORY.md` the entry point). Reading one never
 //! fails: what is wrong with it is a list of problems, so one broken
 //! definition never hides the others. Yonder only writes a new bot's
 //! files (`create`, each made anew, never over one there); it never
@@ -11,7 +12,7 @@ use std::path::{Path, PathBuf};
 use yonder_model::{BotDef, BotKind};
 
 /// The files a bot's directory may hold, in the order they are shown.
-pub const FILES: &[&str] = &["bot.toml", "SOUL.md", "MEMORY.md"];
+pub const FILES: &[&str] = &["bot.toml", "SOUL.md", "memory/MEMORY.md"];
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
 const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels"];
@@ -147,12 +148,15 @@ pub fn load(dir: &Path) -> Bot {
             Err(e) => bot.problems.push(error(format!("reading bot.toml: {e}"))),
         },
     }
-    let memory = bot.files.iter().find(|(f, _)| *f == "MEMORY.md").and_then(|(_, p)| std::fs::metadata(p).ok());
+    let memory = bot.files.iter().find(|(f, _)| *f == "memory/MEMORY.md").and_then(|(_, p)| std::fs::metadata(p).ok());
     if let (Some(_), Some(m)) = (&bot.def, memory)
         && m.len() > crate::exec::MEMORY_LIMIT as u64
     {
         let limit = crate::exec::MEMORY_LIMIT / 1024;
-        bot.problems.push(warning(format!("MEMORY.md is {} KiB, over {limit} KiB; it is asked to trim it at its next start", m.len().div_ceil(1024))));
+        bot.problems.push(warning(format!("memory/MEMORY.md is {} KiB, over {limit} KiB; it is asked to trim it at its next start", m.len().div_ceil(1024))));
+    }
+    if bot.def.is_some() && regular(&dir.join("MEMORY.md")) {
+        bot.problems.push(warning("MEMORY.md beside bot.toml is not read; the bot's memory is memory/MEMORY.md".into()));
     }
     bot
 }
@@ -198,7 +202,8 @@ pub fn find(bots: &Path, name: &str) -> Result<Bot, BotError> {
 }
 
 /// A new bot `name` in `home`'s `bots/`: its directory, a commented
-/// `bot.toml`, and empty `SOUL.md` and `MEMORY.md`. A new home is made
+/// `bot.toml`, an empty `SOUL.md`, and `memory/MEMORY.md` with only its
+/// title and index heading. A new home is made
 /// as `home::ensure` makes it. Never over one that exists, nor through a
 /// symbolic link.
 pub fn create(home: &Path, name: &str, kind: BotKind, harness: Option<&str>) -> Result<PathBuf, BotError> {
@@ -219,10 +224,19 @@ pub fn create(home: &Path, name: &str, kind: BotKind, harness: Option<&str>) -> 
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(BotError::Exists(name.into(), dir)),
         Err(e) => return Err(io(&dir, e)),
     }
-    for (file, text) in [("bot.toml", template(name, kind, harness)), ("SOUL.md", String::new()), ("MEMORY.md", String::new())] {
+    for (file, text) in [("bot.toml", template(name, kind, harness)), ("SOUL.md", String::new())] {
         write_new(&dir.join(file), &text)?;
     }
+    let memory = crate::exec::memory_path(&dir);
+    let folder = memory.parent().expect("memory/MEMORY.md has a folder");
+    std::fs::create_dir(folder).map_err(|e| io(folder, e))?;
+    write_new(&memory, &new_memory(name))?;
     Ok(dir)
+}
+
+/// What a bot's memory starts with: its title and the index, empty.
+pub fn new_memory(name: &str) -> String {
+    format!("# Memory: {name}\n\n## Index\n")
 }
 
 /// `text` in a file made at `path`; an error if anything is there already
@@ -605,8 +619,8 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    /// K1: a bot's MEMORY.md over 25 KiB, persistent or oneoff, is a
-    /// warning, not an error.
+    /// K1: a bot's memory/MEMORY.md over 25 KiB, persistent or oneoff, is
+    /// a warning, not an error; so is a MEMORY.md left beside bot.toml.
     #[test]
     fn a_memory_over_the_limit_is_warned_of() {
         let home = crate::test_dir("bot-memory-limit");
@@ -616,13 +630,16 @@ mod tests {
         create(&home, "ops", BotKind::Oneoff, Some("pi")).unwrap();
         let big = "x".repeat(crate::exec::MEMORY_LIMIT + 1);
         for b in ["trainer", "ops"] {
-            std::fs::write(bots.join(b).join("MEMORY.md"), &big).unwrap();
+            std::fs::write(bots.join(b).join("memory/MEMORY.md"), &big).unwrap();
         }
-        let warned = |b: &str| find(&bots, b).unwrap().problems.into_iter().filter(|p| p.message.starts_with("MEMORY.md")).collect::<Vec<_>>();
-        assert_eq!(warned("trainer"), [warning("MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start".into())]);
-        assert_eq!(warned("ops"), [warning("MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start".into())]);
-        std::fs::write(bots.join("trainer/MEMORY.md"), &big[1..]).unwrap();
+        let warned = |b: &str| find(&bots, b).unwrap().problems.into_iter().filter(|p| p.message.contains("MEMORY.md")).collect::<Vec<_>>();
+        let over = warning("memory/MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start".into());
+        assert_eq!(warned("trainer"), std::slice::from_ref(&over));
+        assert_eq!(warned("ops"), [over]);
+        std::fs::write(bots.join("trainer/memory/MEMORY.md"), &big[1..]).unwrap();
         assert!(warned("trainer").is_empty());
+        std::fs::write(bots.join("trainer/MEMORY.md"), "old").unwrap();
+        assert_eq!(warned("trainer"), [warning("MEMORY.md beside bot.toml is not read; the bot's memory is memory/MEMORY.md".into())]);
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -657,9 +674,10 @@ mod tests {
         let home = crate::test_dir("bots");
         let bots = home.join("bots");
         let dir = create(&home, "trainer", BotKind::Persistent, Some("codex")).unwrap();
-        for f in ["bot.toml", "SOUL.md", "MEMORY.md"] {
+        for f in ["bot.toml", "SOUL.md", "memory/MEMORY.md"] {
             assert!(dir.join(f).is_file(), "{f}");
         }
+        assert_eq!(std::fs::read_to_string(dir.join("memory/MEMORY.md")).unwrap(), "# Memory: trainer\n\n## Index\n");
         assert!(matches!(create(&home, "trainer", BotKind::Oneoff, None), Err(BotError::Exists(..))));
         assert!(matches!(create(&home, "Trainer", BotKind::Oneoff, None), Err(BotError::BadName(_))));
         // Fresh: only cwd is missing (and the description is a placeholder).
