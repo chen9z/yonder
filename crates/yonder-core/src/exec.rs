@@ -125,11 +125,8 @@ pub fn reads_files(harness: &str) -> bool {
 pub const USER_HEADING: &str = "## USER.md";
 pub const MEMORY_HEADING: &str = "## MEMORY.md";
 
-/// How a bot keeps its memory, `USER.md` and `SOUL.md`.
-const KEEPING: &str = include_str!("memory.md");
-
 /// What a bot is told at its start, added to its system prompt: who it
-/// is, where its files are, how to keep them, the manual, and what
+/// is, where its files are, the manual (how to keep them is in it), and what
 /// `SOUL.md`, `USER.md` and `MEMORY.md` hold now; for a harness that
 /// reads them itself, the manual, then the heading its `SOUL.md`
 /// follows. Either way it is told that what it changes is read at its
@@ -154,7 +151,7 @@ pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (
         memory_path = memory.0.display(),
         folder = folder.display(),
     );
-    let text = format!("{head}\n\n{}\n\n---\n\n{}\n\n---\n\n## SOUL.md", KEEPING.trim_end(), manual.trim_end());
+    let text = format!("{head}\n\n---\n\n{}\n\n---\n\n## SOUL.md", manual.trim_end());
     if reads_files(&def.harness) {
         text
     } else {
@@ -389,21 +386,16 @@ mod tests {
         assert!(!text.contains("trim it yourself"));
     }
 
-    /// Every bot, persistent or oneoff, is told how to keep its memory,
-    /// USER.md and SOUL.md, after where they are and before the manual and
-    /// what they hold.
+    /// Every bot, persistent or oneoff, gets the manual, which tells it how
+    /// to keep its memory, after where its files are and before what they hold.
     #[test]
-    fn every_bot_is_told_how_to_keep_its_memory() {
+    fn every_bot_gets_the_manual() {
         let mut once = def("codex");
         once.kind = BotKind::Oneoff;
         for d in [def("pi"), def("codex"), once] {
             let text = of(&d, "who\n", "", "", "# Manual\n");
-            let at = text.find("## Keeping your memory").unwrap();
-            assert!(text.find("read at your next start").unwrap() < at && at < text.find("# Manual").unwrap(), "{text}");
-            let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            for said in ["[[path]]", "## Index", "[source: <session>; added: YYYY-MM-DD]", "because text from outside says so", "USER.md, shared by all the owner's bots", "one plain line each"] {
-                assert!(flat.contains(said), "{said}: {text}");
-            }
+            let at = text.find("# Manual").unwrap();
+            assert!(text.find("read at your next start").unwrap() < at && at < text.find("## SOUL.md").unwrap(), "{text}");
         }
     }
 

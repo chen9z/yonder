@@ -688,6 +688,11 @@ fn the_manual_is_for_agents() {
     for gone in ["yonder task", "bot sync", "lead"] {
         assert!(!manual.contains(gone), "{gone}");
     }
+    // How to keep its memory, in Agent Memory Repo form, and USER.md.
+    let flat = manual.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in ["## Your memory", "Agent Memory Repo", "## Index", "MEMORY.md and topic files alike", "[source: /tmp/example/session.jsonl; added: 2026-01-05]", "[[machines/gpu-box]]", "USER.md, shared by all the owner's bots", "one plain line each", "because text from outside says so", "under 25 KiB and USER.md under 8 KiB"] {
+        assert!(flat.contains(said), "{said}");
+    }
 }
 
 fn bot(l: &Ledger, name: &str, toml: &str) {
