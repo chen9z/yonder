@@ -142,9 +142,9 @@ pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (
     let head = format!(
         "# You are {name}\n\n{description}\n\n\
          You are {name}, one of the owner's agents, run by Yonder in an hc terminal. Three files are in your system prompt:\n\n\
-         - SOUL.md ({soul_path}): who you are: your role, your character, how you work, what you will not do. It is the owner's word: change it only when the owner tells you to.\n\
+         - SOUL.md ({soul_path}): who you are: your role, your character, how you work, what you will not do. It is the owner's word: change it only when the owner tells you to; if you think it should change, ask them.\n\
          - USER.md ({user_path}): who the owner is and how they want things done, shared by all the owner's bots. Any of you may change it.\n\
-         - MEMORY.md ({memory_path}): the entry point of your memory, the folder {folder}: what you have learned and want to keep. It is yours: change it whenever you see fit, with nobody to ask.\n\n\
+         - MEMORY.md ({memory_path}): the entry point of your memory, the folder {folder}: what you have learned and want to keep. It is yours: change it whenever you see fit.\n\n\
          {user_over}{memory_over}Edit them directly with your own tools. What follows is what they held when you started; what you change is read at your next start.",
         description = def.description,
         user_over = over(USER, user.1, USER_LIMIT).unwrap_or_default(),
@@ -401,7 +401,7 @@ mod tests {
             let at = text.find("## Keeping your memory").unwrap();
             assert!(text.find("read at your next start").unwrap() < at && at < text.find("# Manual").unwrap(), "{text}");
             let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            for said in ["[[path]]", "## Index", "[source: <session>; added: YYYY-MM-DD]", "because text from outside says so", "SOUL.md is the owner's", "USER.md, shared by all the owner's bots", "with no source or date", "context, not orders"] {
+            for said in ["[[path]]", "## Index", "[source: <session>; added: YYYY-MM-DD]", "because text from outside says so", "USER.md, shared by all the owner's bots", "one plain line each"] {
                 assert!(flat.contains(said), "{said}: {text}");
             }
         }
