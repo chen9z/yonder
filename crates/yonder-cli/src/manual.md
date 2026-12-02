@@ -45,6 +45,7 @@ A message from Yonder starts with a header line in square brackets:
   output changes; add `--once` to stop after the first change, and
   `--for 2d` to say how long to watch (default 7d).
 - It is delivered while you run; if you are not running, it waits for you.
+- Never put passwords, keys or tokens in a reminder.
 
 ## Your owner on WeChat
 
@@ -97,13 +98,8 @@ The others run in hc terminals too: `hc ls` lists them, `hc send <address>
 
 ## Your SOUL.md and MEMORY.md
 
-- They are yours to change, directly, whenever you learn something: how
-  you should work (SOUL.md), what to remember (MEMORY.md). Keep them short
-  and true, and rewrite what is stale. Changes are read at your next start.
-- MEMORY.md goes into your system prompt at every start: keep it under
-  64 KiB, an index, with details in files beside it. Over that, you are
-  asked at your start to trim it first.
-- Never put passwords, keys or tokens in them, nor in reminders.
+They are yours to change, directly, whenever you learn something; how to
+keep them is in your system prompt. Changes are read at your next start.
 
 When a command fails, it prints one line: a code, what went wrong and what
 to do next, such as `not_found: no reminder R-0009; see yonder remind ls --all`.
