@@ -98,8 +98,9 @@ The others run in hc terminals too: `hc ls` lists them, `hc send <address>
 
 ## Your SOUL.md and MEMORY.md
 
-They are yours to change, directly, whenever you learn something; how to
-keep them is in your system prompt. Changes are read at your next start.
+MEMORY.md is yours to change, directly, whenever you learn something;
+SOUL.md only when the owner tells you to. How to keep them is in your
+system prompt. Changes are read at your next start.
 
 When a command fails, it prints one line: a code, what went wrong and what
 to do next, such as `not_found: no reminder R-0009; see yonder remind ls --all`.

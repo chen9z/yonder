@@ -2,7 +2,7 @@
 
 跑在自己电脑上的个人 agent 底座。agent 跑在 [herdr](https://github.com/herdrdev/herdr-app) 里：多台机器、多种 CLI（pi、codex、Claude Code）、agent 之间互发消息，herdr 都已经有了。Yonder 只补它没有的：
 
-- **bot**：`~/.yonder/bots/<名字>/` 里的 `bot.toml`（机器、目录、harness、模型、env）、`SOUL.md`（它是谁）和 `MEMORY.md`（它记住的）。hc 从 Yonder 写的模板起它，两个文件放进它的系统提示词，由它自己随时改。
+- **bot**：`~/.yonder/bots/<名字>/` 里的 `bot.toml`（机器、目录、harness、模型、env）、`SOUL.md`（它是谁）和 `MEMORY.md`（它记住的）。hc 从 Yonder 写的模板起它，两个文件放进它的系统提示词；`MEMORY.md` 由它自己随时改，`SOUL.md` 只在 owner 说了才改。
 - **提醒**：每条提醒属于一个 bot，到点由后台的 `yonder daemon` 投进那个 bot 的终端；可以带一条检查命令，变了才提醒。
 - **个人微信**：bot 绑定个人微信，owner 在微信里说的话投进它的终端，pi、codex 那一轮的回答自动发回；收发文字、图片和文件，`/new`、`/stop` 这类命令在微信里直接用。
 - **手机 app**（Android）：经 SSH 连上电脑的 herdr，看 agent、和它对话、接着在终端里干活。

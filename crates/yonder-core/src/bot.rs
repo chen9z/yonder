@@ -606,7 +606,7 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    /// K1: a persistent bot's MEMORY.md over 64 KiB is a warning, not an
+    /// K1: a persistent bot's MEMORY.md over 25 KiB is a warning, not an
     /// error; a oneoff one's is nothing.
     #[test]
     fn a_memory_over_the_limit_is_warned_of() {
@@ -620,7 +620,7 @@ mod tests {
             std::fs::write(bots.join(b).join("MEMORY.md"), &big).unwrap();
         }
         let warned = |b: &str| find(&bots, b).unwrap().problems.into_iter().filter(|p| p.message.starts_with("MEMORY.md")).collect::<Vec<_>>();
-        assert_eq!(warned("trainer"), [warning("MEMORY.md is 65 KiB, over 64 KiB; it is asked to trim it at its next start".into())]);
+        assert_eq!(warned("trainer"), [warning("MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start".into())]);
         assert!(warned("ops").is_empty());
         std::fs::write(bots.join("trainer/MEMORY.md"), &big[1..]).unwrap();
         assert!(warned("trainer").is_empty());
