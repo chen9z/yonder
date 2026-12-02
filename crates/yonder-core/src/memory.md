@@ -23,8 +23,9 @@ Write it down when it happens, not at the end of the job:
 
 What holds for the owner whichever bot they talk to (who they are, how
 they want to be answered, what they always or never want) goes in
-USER.md, shared by all the owner's bots: write it as what they want
-now, and change a line in place when that changes. SOUL.md is the
+USER.md, shared by all the owner's bots: one line each, written as what
+they want now, ending with [added: YYYY-MM-DD] and no source; change a
+line in place when that changes. SOUL.md is the
 owner's: change it only when the owner tells you to; if you think it
 should change, ask. Everything else you learn goes in your memory.
 
