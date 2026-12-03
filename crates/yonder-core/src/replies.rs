@@ -11,8 +11,10 @@
 //! ends a turn: pi's assistant message with `stopReason` `stop` (`toolUse`
 //! is a step on the way; `error` and `aborted` end it too), codex's
 //! assistant message not in its `commentary` phase (`final_answer`), or
-//! its `turn_aborted` event (stopped), as seen in their files (pi 1.7.0,
-//! codex-cli 0.172.0). A message that
+//! its `turn_aborted` event (stopped), agy's `PLANNER_RESPONSE` done
+//! without tool calls (`CANCELED`: stopped) or its `ERROR_MESSAGE`, as
+//! seen in their files (pi 1.7.0, codex-cli 0.172.0, agy 1.5.22; agy
+//! writes nothing for a turn whose request failed). A message that
 //! came while one was being answered (pi takes it into the same turn) is
 //! answered with it, by the one answer at the end.
 
@@ -129,6 +131,15 @@ fn events(h: Harness, text: &str) -> Vec<Event> {
                 }
             }
             Harness::Codex if v["type"] == "event_msg" && v["payload"]["type"] == "turn_aborted" => out.push(Event::End(Said::Stopped)),
+            Harness::Agy => match (v["type"].as_str(), v["status"].as_str()) {
+                (Some("USER_INPUT"), _) => out.push(Event::In(v["content"].as_str().unwrap_or("").to_owned())),
+                (Some("PLANNER_RESPONSE"), Some("CANCELED")) => out.push(Event::End(Said::Stopped)),
+                (Some("PLANNER_RESPONSE"), Some("DONE")) if v["tool_calls"].as_array().is_none_or(Vec::is_empty) => {
+                    out.push(Event::End(Said::Answer(v["content"].as_str().unwrap_or("").to_owned())))
+                }
+                (Some("ERROR_MESSAGE"), _) => out.push(Event::End(Said::Failed(first_line(v["error"].as_str().or(v["content"].as_str()).unwrap_or(""))))),
+                _ => {}
+            },
             _ => {}
         }
     }
@@ -170,28 +181,36 @@ pub fn answers(h: Harness, text: &str, ids: &[&str]) -> Found {
 
 /// Where the harnesses keep their sessions: pi's `~/.pi/agent/sessions`
 /// (a folder per working directory), codex's `~/.codex/sessions` (a
-/// folder per day).
+/// folder per day), agy's `~/.gemini/antigravity-cli/brain`
+/// (`<conversation>/.system_generated/logs/transcript_full.jsonl`).
 #[derive(Clone, Debug)]
 pub struct Sessions {
     pub pi: PathBuf,
     pub codex: PathBuf,
+    pub agy: PathBuf,
 }
+
+/// The file of agy's that has a conversation whole.
+const AGY_FILE: &str = "transcript_full.jsonl";
 
 impl Sessions {
     pub fn under(home: &Path) -> Sessions {
-        Sessions { pi: home.join(".pi/agent/sessions"), codex: home.join(".codex/sessions") }
+        Sessions { pi: home.join(".pi/agent/sessions"), codex: home.join(".codex/sessions"), agy: home.join(".gemini/antigravity-cli/brain") }
     }
 
     /// The session files of `h` written since `since`, newest first.
     pub fn files(&self, h: Harness, since: SystemTime) -> Vec<PathBuf> {
-        let depth = match h {
-            Harness::Pi => 2,
-            Harness::Codex => 4,
+        let (root, depth) = match h {
+            Harness::Pi => (&self.pi, 2),
+            Harness::Codex => (&self.codex, 4),
+            Harness::Agy => (&self.agy, 4),
             Harness::Other => return Vec::new(),
         };
-        let root = if h == Harness::Pi { &self.pi } else { &self.codex };
         let mut files = Vec::new();
         walk(root, depth, since, &mut files);
+        if h == Harness::Agy {
+            files.retain(|(p, _)| p.file_name().is_some_and(|n| n == AGY_FILE));
+        }
         files.sort_by_key(|f| std::cmp::Reverse(f.1));
         files.into_iter().map(|(p, _)| p).collect()
     }
@@ -465,6 +484,32 @@ mod tests {
         assert!(answers(Harness::Other, &text, &["111"]).answered.is_empty());
     }
 
+    /// agy 1.5.22's transcript_full.jsonl (cut down): what it says on the
+    /// way has tool calls, its answer none.
+    #[test]
+    fn agy_s_answer_is_its_response_without_tool_calls() {
+        let step = |kind: &str, status: &str, extra: serde_json::Value| {
+            let mut v = serde_json::json!({"step_index": 0, "source": "MODEL", "type": kind, "status": status, "created_at": "2026-12-03T01:21:09Z"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v.to_string()
+        };
+        let asked = |id: &str, text: &str| step("USER_INPUT", "DONE", serde_json::json!({"content": format!("<USER_REQUEST>\n{}\n</USER_REQUEST>", env(id, text))}));
+        let text = file(&[
+            asked("111", "status?"),
+            step("SYSTEM_MESSAGE", "DONE", serde_json::json!({"content": "rules"})),
+            step("PLANNER_RESPONSE", "DONE", serde_json::json!({"content": "checking", "tool_calls": [{"name": "run_command"}]})),
+            step("GENERIC", "DONE", serde_json::json!({"content": "Command exited with code 0."})),
+            step("PLANNER_RESPONSE", "DONE", serde_json::json!({"content": "all green"})),
+        ]);
+        assert_eq!(answers(Harness::Agy, &text, &["111"]).answered, [answer(&["111"], "all green")]);
+        let stopped = file(&[asked("222", "sleep 60"), step("PLANNER_RESPONSE", "CANCELED", serde_json::json!({}))]);
+        assert_eq!(answers(Harness::Agy, &stopped, &["222"]).answered[0].said, Said::Stopped);
+        let failed = file(&[asked("333", "hi"), step("ERROR_MESSAGE", "DONE", serde_json::json!({"error": "API error (attempt 1): connection reset"}))]);
+        assert_eq!(answers(Harness::Agy, &failed, &["333"]).answered[0].said, Said::Failed("API error (attempt 1): connection reset".into()));
+        // A request that failed is not written: the message stays open.
+        assert_eq!(answers(Harness::Agy, &file(&[asked("444", "hi")]), &["444"]).open, ["444"]);
+    }
+
     #[test]
     fn what_the_owner_is_sent() {
         assert_eq!(text_of("nova", &Said::Answer("  hi \n".into())).unwrap(), "hi");
@@ -493,6 +538,11 @@ mod tests {
         assert_eq!(files.iter().map(|f| f.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["new.jsonl", "old.jsonl"]);
         assert!(s.files(Harness::Pi, SystemTime::now() + Duration::from_secs(60)).is_empty());
         assert!(s.files(Harness::Codex, since).is_empty());
+        let logs = s.agy.join("c1/.system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("transcript_full.jsonl"), "").unwrap();
+        std::fs::write(logs.join("transcript.jsonl"), "").unwrap();
+        assert_eq!(s.files(Harness::Agy, since), [logs.join("transcript_full.jsonl")]);
         let found = look(Harness::Pi, &files, &["111", "222", "333"]);
         assert_eq!(found, Found { answered: vec![answer(&["111"], "A")], open: vec!["222".into()] });
         std::fs::remove_dir_all(dir).unwrap();

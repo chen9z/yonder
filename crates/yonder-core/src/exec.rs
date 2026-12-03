@@ -15,7 +15,15 @@
 //! context and once for each of the three files, which pi reads again at
 //! every new session; `claude --append-system-prompt-file <file>`, `codex
 //! -c developer_instructions="..."` (added to its own instructions, not
-//! instead of them). codex also needs `--no-daemon` under hc.
+//! instead of them). codex also needs `--no-daemon` under hc. agy 1.5.22
+//! has no such flag: it reads the `AGENTS.md` of each folder it is given
+//! with `--add-dir` (a link too), by their paths' order, again at every
+//! turn; so its context and links to the three files are four folders of
+//! rules (`write_context`). It is started with every permission given
+//! (`--dangerously-skip-permissions`, unless its args say `--mode`) and its
+//! cwd trusted for the session (`--settings`, which saves nothing), as
+//! given and as resolved: agy names it by where its links lead (`/tmp`
+//! is `/private/tmp` on macOS).
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -113,10 +121,52 @@ pub fn ours(text: &str) -> bool {
 /// themselves, again at every new session (`/new`, `/reload`): pi, whose
 /// `--append-system-prompt` takes a file, can be given more than once,
 /// and is read again when a session is made (pi 1.7.0's source:
-/// `cli/args.js`, `core/resource-loader.js`). The others get them copied
-/// into the context as they are at the start.
+/// `cli/args.js`, `core/resource-loader.js`); agy, from the links to them
+/// (`AGY_RULES`). The others get them copied into the context as they are
+/// at the start.
 pub fn reads_files(harness: &str) -> bool {
-    program(harness) == "pi"
+    matches!(program(harness), "pi" | "agy")
+}
+
+/// agy's folders of rules, in a bot's own folder in `run/`, in the order
+/// agy reads them: the context, and links to `SOUL.md`, `USER.md` and
+/// `MEMORY.md`, each as the folder's `AGENTS.md`.
+pub const AGY_RULES: [&str; 4] = ["1-yonder", "2-soul", "3-user", "4-memory"];
+const AGY_FILE: &str = "AGENTS.md";
+
+/// Writes `text`, the context of bot `name` running `harness`, to `run`
+/// (made `0700`, the file `0600`, anything there before replaced): for
+/// agy as its rules in `run/<name>/` (`AGY_RULES`), the three files of
+/// `own` linked, and the folder returned; for another harness, to
+/// `run/<name>.md`, returned.
+pub fn write_context(run: &Path, name: &str, harness: &str, text: &str, own: [&Path; 3]) -> std::io::Result<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let folder = |dir: &Path| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    let fresh = |file: &Path| match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    folder(run)?;
+    let agy = program(harness) == "agy";
+    let (out, file) = if agy {
+        let dir = run.join(name);
+        for (rules, target) in AGY_RULES[1..].iter().zip(own) {
+            let link = dir.join(rules).join(AGY_FILE);
+            folder(&dir.join(rules))?;
+            fresh(&link)?;
+            std::os::unix::fs::symlink(target, &link)?;
+        }
+        folder(&dir.join(AGY_RULES[0]))?;
+        (dir.clone(), dir.join(AGY_RULES[0]).join(AGY_FILE))
+    } else {
+        let file = run.join(format!("{name}.md"));
+        (file.clone(), file)
+    };
+    fresh(&file)?;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?;
+    f.write_all(text.as_bytes())?;
+    Ok(out)
 }
 
 /// What comes before `USER.md` and before `MEMORY.md` when the harness
@@ -129,7 +179,7 @@ pub const MEMORY_HEADING: &str = "## MEMORY.md";
 /// is, where its files are, the manual (how to keep them is in it), and what
 /// `SOUL.md`, `USER.md` and `MEMORY.md` hold now; for a harness that
 /// reads them itself, the manual, then the heading its `SOUL.md`
-/// follows. Either way it is told that what it changes is read at its
+/// follows (agy, the manual alone). Either way it is told that what it changes is read at its
 /// next start (the owner's wording, 2026-11-30), though pi reads them
 /// again at a new session too.
 pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (&Path, &str), manual: &str) -> String {
@@ -151,11 +201,11 @@ pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (
         memory_path = memory.0.display(),
         folder = folder.display(),
     );
-    let text = format!("{head}\n\n---\n\n{}\n\n---\n\n## SOUL.md", manual.trim_end());
-    if reads_files(&def.harness) {
-        text
-    } else {
-        format!("{text}\n\n{}\n\n{USER_HEADING}\n\n{}\n\n{MEMORY_HEADING}\n\n{}", shown(soul.1), shown(user.1), shown(memory.1))
+    let text = format!("{head}\n\n---\n\n{}", manual.trim_end());
+    match program(&def.harness) {
+        "agy" => text,
+        "pi" => format!("{text}\n\n---\n\n## SOUL.md"),
+        _ => format!("{text}\n\n---\n\n## SOUL.md\n\n{}\n\n{USER_HEADING}\n\n{}\n\n{MEMORY_HEADING}\n\n{}", shown(soul.1), shown(user.1), shown(memory.1)),
     }
 }
 
@@ -173,17 +223,18 @@ pub fn model_args(harness: &str, model: Option<&str>) -> (Vec<String>, Option<St
     };
     let flag = match program(harness) {
         "codex" => "-m",
-        "pi" | "claude" => "--model",
+        "pi" | "claude" | "agy" => "--model",
         _ => return (Vec::new(), Some(format!("harness {harness} is not known to take a model; model {model} is not passed"))),
     };
     (vec![flag.into(), model.into()], None)
 }
 
-/// The arguments that add the context (written at `file`, holding `text`)
-/// to `harness`'s system prompt, and for pi the bot's `SOUL.md`,
-/// `USER.md` and `MEMORY.md` (`own`) after it, the last two each after
-/// its heading; for another harness, none and a warning.
-pub fn context_args(harness: &str, file: &Path, text: &str, own: [&Path; 3]) -> (Vec<String>, Option<String>) {
+/// The arguments that add the context (written at `file`, holding `text`,
+/// by `write_context`) to `harness`'s system prompt, and for pi the bot's
+/// `SOUL.md`, `USER.md` and `MEMORY.md` (`own`) after it, the last two
+/// each after its heading; for agy, its folders of rules, and its cwd
+/// (`trusted`) trusted; for another harness, none and a warning.
+pub fn context_args(harness: &str, file: &Path, text: &str, own: [&Path; 3], trusted: &[PathBuf]) -> (Vec<String>, Option<String>) {
     let file = file.display().to_string();
     match program(harness) {
         "pi" => {
@@ -193,18 +244,28 @@ pub fn context_args(harness: &str, file: &Path, text: &str, own: [&Path; 3]) -> 
         }
         "claude" => (vec!["--append-system-prompt-file".into(), file], None),
         "codex" => (vec!["-c".into(), format!("developer_instructions={}", crate::bot::toml_string(text))], None),
+        "agy" => {
+            let mut args: Vec<String> = AGY_RULES.iter().flat_map(|r| ["--add-dir".to_string(), Path::new(&file).join(r).display().to_string()]).collect();
+            args.extend(["--settings".into(), serde_json::json!({ "trustedWorkspaces": trusted.iter().map(|p| p.display().to_string()).collect::<Vec<_>>() }).to_string()]);
+            (args, None)
+        }
         _ => (Vec::new(), Some(format!("harness {harness} is not known to take a system prompt; it starts without its SOUL.md, USER.md and MEMORY.md"))),
     }
 }
 
-/// The harness, `--no-daemon` for codex (unless its args have it), its
-/// model's arguments, its context's, then its own `args`; and warnings.
-pub fn harness_argv(def: &BotDef, file: &Path, text: &str, own: [&Path; 3]) -> (Vec<String>, Vec<String>) {
+/// The harness, `--no-daemon` for codex (unless its args have it),
+/// `--dangerously-skip-permissions` for agy (unless its args have it or a
+/// `--mode`), its model's arguments, its context's, then its own `args`;
+/// and warnings.
+pub fn harness_argv(def: &BotDef, file: &Path, text: &str, own: [&Path; 3], trusted: &[PathBuf]) -> (Vec<String>, Vec<String>) {
     let (model, w1) = model_args(&def.harness, def.model.as_deref());
-    let (context, w2) = context_args(&def.harness, file, text, own);
+    let (context, w2) = context_args(&def.harness, file, text, own, trusted);
     let mut argv = vec![def.harness.clone()];
-    if program(&def.harness) == "codex" && !def.args.iter().any(|a| a == "--no-daemon") {
-        argv.push("--no-daemon".into());
+    let has = |flag: &str| def.args.iter().any(|a| a == flag || a.starts_with(&format!("{flag}=")));
+    match program(&def.harness) {
+        "codex" if !has("--no-daemon") => argv.push("--no-daemon".into()),
+        "agy" if !has("--dangerously-skip-permissions") && !has("--mode") => argv.push("--dangerously-skip-permissions".into()),
+        _ => {}
     }
     argv.extend(model);
     argv.extend(context);
@@ -323,7 +384,7 @@ mod tests {
         let file = Path::new("/tmp/example/run/ops.md");
         let own = [Path::new("/tmp/example/bots/ops/SOUL.md"), Path::new("/tmp/example/USER.md"), Path::new("/tmp/example/bots/ops/memory/MEMORY.md")];
         let text = "say \"hi\"\nthen \\ stop";
-        let harness_argv = |def: &BotDef, file, text| harness_argv(def, file, text, own);
+        let harness_argv = |def: &BotDef, file, text| harness_argv(def, file, text, own, &[PathBuf::from("/tmp/example/bots/ops")]);
         assert_eq!(
             harness_argv(&def("pi"), file, text).0,
             [
@@ -356,6 +417,37 @@ mod tests {
         let (argv, warnings) = harness_argv(&other, file, text);
         assert_eq!(argv, ["/bin/sh", "--x"]);
         assert_eq!(warnings.len(), 2);
+        let mut agy = def("agy");
+        agy.model = Some("flash".into());
+        let rules = Path::new("/tmp/example/run/ops");
+        let (argv, warnings) = harness_argv(&agy, rules, text);
+        let mut want: Vec<String> = ["agy", "--dangerously-skip-permissions", "--model", "flash"].map(String::from).into();
+        for r in ["1-yonder", "2-soul", "3-user", "4-memory"] {
+            want.extend(["--add-dir".into(), format!("/tmp/example/run/ops/{r}")]);
+        }
+        want.extend([r#"--settings"#, r#"{"trustedWorkspaces":["/tmp/example/bots/ops"]}"#, "--x"].map(String::from));
+        assert_eq!(argv, want);
+        assert!(warnings.is_empty());
+        agy.args = vec!["--mode=plan".into()];
+        assert!(!harness_argv(&agy, rules, text).0.iter().any(|a| a == "--dangerously-skip-permissions"));
+    }
+
+    /// agy's rules: the context, and links to the three files, each a
+    /// folder's AGENTS.md; written again over what was there.
+    #[test]
+    fn agy_gets_its_context_and_links_to_its_files() {
+        let dir = crate::test_dir("exec-agy-rules");
+        let (soul, user, memory) = (dir.join("SOUL.md"), dir.join("USER.md"), dir.join("MEMORY.md"));
+        let run = dir.join("run");
+        for _ in 0..2 {
+            assert_eq!(write_context(&run, "ops", "agy", "who", [&soul, &user, &memory]).unwrap(), run.join("ops"));
+        }
+        assert_eq!(std::fs::read_to_string(run.join("ops/1-yonder/AGENTS.md")).unwrap(), "who");
+        for (r, f) in [("2-soul", &soul), ("3-user", &user), ("4-memory", &memory)] {
+            assert_eq!(&std::fs::read_link(run.join("ops").join(r).join("AGENTS.md")).unwrap(), f);
+        }
+        assert_eq!(write_context(&run, "ops", "pi", "who", [&soul, &user, &memory]).unwrap(), run.join("ops.md"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     const SOUL_AT: &str = "/tmp/example/bots/ops/SOUL.md";
@@ -384,6 +476,9 @@ mod tests {
         assert!(!text.contains("I keep the homelab up") && !text.contains("Answers in short") && !text.contains("## MEMORY.md"), "{text}");
         assert!(text.ends_with("\n\n---\n\n# Manual\n\n---\n\n## SOUL.md"), "{text}");
         assert!(!text.contains("trim it yourself"));
+        // agy reads them from links of their own: the manual ends it.
+        let text = of(&def("agy"), "I keep the homelab up.\n", "", "", "# Manual\n");
+        assert!(text.ends_with("\n\n---\n\n# Manual") && !text.contains("I keep the homelab up"), "{text}");
     }
 
     /// Every bot, persistent or oneoff, gets the manual, which tells it how
@@ -392,10 +487,10 @@ mod tests {
     fn every_bot_gets_the_manual() {
         let mut once = def("codex");
         once.kind = BotKind::Oneoff;
-        for d in [def("pi"), def("codex"), once] {
+        for d in [def("pi"), def("codex"), def("agy"), once] {
             let text = of(&d, "who\n", "", "", "# Manual\n");
             let at = text.find("# Manual").unwrap();
-            assert!(text.find("read at your next start").unwrap() < at && at < text.find("## SOUL.md").unwrap(), "{text}");
+            assert!(text.find("read at your next start").unwrap() < at && at <= text.find("## SOUL.md").unwrap_or(at), "{text}");
         }
     }
 

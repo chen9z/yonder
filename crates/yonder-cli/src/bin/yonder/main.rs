@@ -828,13 +828,11 @@ fn own_file(path: &std::path::Path, first: &str) -> Result<String, Fail> {
 }
 
 /// Becomes the bot's harness: labels its terminal, writes its context
-/// (`exec::context`) to `run/<name>.md` in Yonder's home and adds it (and
-/// for pi its SOUL.md, USER.md and memory/MEMORY.md) to the harness's system prompt, with
-/// its env from the keychain and
-/// `YONDER_BOT`, in its cwd. Returns only on failure.
+/// (`exec::context`) to `run/` in Yonder's home (`exec::write_context`)
+/// and adds it (and for pi and agy its SOUL.md, USER.md and
+/// memory/MEMORY.md) to the harness's system prompt, with its env from
+/// the keychain and `YONDER_BOT`, in its cwd. Returns only on failure.
 fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Result<(), Fail> {
-    use std::io::Write;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     use std::os::unix::process::CommandExt;
     let b = bot::find(bots, name)?;
     let def = valid(&b)?;
@@ -857,13 +855,14 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     let memory = own_file(&memory_path, &bot::new_memory(name))?;
     let text = exec::context(def, (&soul_path, &soul), (&user_path, &user), (&memory_path, &memory), MANUAL);
     let run = home.join("run");
-    let file = run.join(format!("{name}.md"));
-    let io = |e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", file.display()), hint: "check the permissions of Yonder's home" };
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&run).map_err(io)?;
-    let _ = std::fs::remove_file(&file);
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file).map_err(io)?;
-    out.write_all(text.as_bytes()).map_err(io)?;
-    drop(out);
+    let own = [soul_path.as_path(), &user_path, &memory_path];
+    let file = exec::write_context(&run, name, &def.harness, &text, own)
+        .map_err(|e| Fail { code: "home", msg: format!("{}: {e}", run.display()), hint: "check the permissions of Yonder's home" })?;
+    let cwd = exec::cwd(def, std::env::var_os("HOME").as_ref()).map_err(|e| Fail { code: "bad_input", msg: e, hint: "fix cwd in its bot.toml" })?;
+    let here = match &cwd {
+        Some(cwd) => cwd.clone(),
+        None => std::env::current_dir().map_err(|e| Fail { code: "home", msg: format!("the current directory: {e}"), hint: "start it from a directory that exists" })?,
+    };
     match std::env::var("HC_TERMINAL_ID").ok().filter(|t| !t.is_empty()) {
         Some(terminal) => {
             let mut labels = vec![exec::label(name)];
@@ -874,7 +873,9 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
         }
         None => eprintln!("warning: {name}: not in an hc terminal; reminders for it will not find it"),
     }
-    let (argv, warnings) = exec::harness_argv(def, &file, &text, [&soul_path, &user_path, &memory_path]);
+    let mut trusted = vec![here.clone()];
+    trusted.extend(here.canonicalize().ok().filter(|real| *real != here));
+    let (argv, warnings) = exec::harness_argv(def, &file, &text, own, &trusted);
     for w in warnings {
         eprintln!("warning: {name}: {w}");
     }
@@ -885,7 +886,6 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     if let Some(id) = &def.memory_id {
         command.env("NMEM_AGENT_ID", id);
     }
-    let cwd = exec::cwd(def, std::env::var_os("HOME").as_ref()).map_err(|e| Fail { code: "bad_input", msg: e, hint: "fix cwd in its bot.toml" })?;
     if let Some(cwd) = cwd {
         command.current_dir(cwd);
     }

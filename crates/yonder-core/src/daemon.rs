@@ -7,7 +7,7 @@
 //! A command from a bot's owner (`/new`, `firing::COMMAND`) is done in
 //! its place in the queue, alone (`commands`), and answered on WeChat:
 //! at once when its bot is not running, while its messages wait.
-//! The owner's message to a bot in pi or codex is answered on WeChat with
+//! The owner's message to a bot in pi, codex or agy is answered on WeChat with
 //! what the bot last said in the turn it started (`replies`), looked for
 //! each round and every second while one waits (`answer_turns`).
 //! Also the lock that keeps yonderd to one instance.
@@ -316,7 +316,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     }
 
     /// Sends `claimed`, envelopes, to `on` in one message. The owner's
-    /// messages among them, to a pi or codex, wait for their answer.
+    /// messages among them, to a pi, codex or agy, wait for their answer.
     fn send_to(&mut self, bot: &str, on: &Running, claimed: &[Delivery], now: i64) -> Result<(), StoreError> {
         let to = on.address.clone();
         let text = claimed.iter().map(|d| d.body.as_str()).collect::<Vec<_>>().join(SEPARATOR);

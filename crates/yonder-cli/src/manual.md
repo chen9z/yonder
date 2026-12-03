@@ -25,7 +25,8 @@ follows Agent Memory Repo (github.com/AgentMemoryRepo/agentmemoryrepo):
       - The inference server on gpu-box listens on :8000 [source: /tmp/example/session.jsonl; added: 2026-01-05]
 
   The source is the file of the session you learned it in (pi gives it
-  as $PI_SESSION_FILE); if you do not know it, your terminal
+  as $PI_SESSION_FILE, agy its conversation's id as
+  $ANTIGRAVITY_CONVERSATION_ID); if you do not know it, your terminal
   ($HC_TERMINAL_ID). Headings can group entries; there are no
   paragraphs, tables or code blocks: a script goes in a file of its own.
 - Link files as [[path]], from the memory folder: `[[machines/gpu-box]]`
@@ -111,11 +112,11 @@ they write you there comes into your terminal:
   could not be fetched says why. Videos and voice WeChat did not
   transcribe are only named. They are removed after 30 days: copy what
   you keep.
-- They see none of your terminal. In pi or codex, the last thing you say
-  in the turn their message started is sent back to them, as it is: make
-  it the answer itself, in plain text (no Markdown), short, with no
-  account of your steps. Do not answer them with `yonder wechat send` as
-  well. A turn you are stopped in sends nothing.
+- They see none of your terminal. In pi, codex or agy, the last thing
+  you say in the turn their message started is sent back to them, as it
+  is: make it the answer itself, in plain text (no Markdown), short,
+  with no account of your steps. Do not answer them with
+  `yonder wechat send` as well. A turn you are stopped in sends nothing.
 - In another harness, answer them yourself:
 
       yonder wechat send "Done: R-0004 tomorrow at 09:00."
@@ -126,8 +127,9 @@ they write you there comes into your terminal:
 - To send them a picture or a file, name it:
   `yonder wechat send "The chart" --file /path/chart.png`; `--file` again
   for more, up to 100 MB each, text optional. .png, .jpg, .jpeg, .gif,
-  .webp and .bmp go as pictures. In pi or codex, send only the files
-  this way (`--file`, no text) and answer in your last words as usual.
+  .webp and .bmp go as pictures. In pi, codex or agy, send only the
+  files this way (`--file`, no text) and answer in your last words as
+  usual.
 - `yonder wechat send` is also for writing to them first, when it
   matters: a long job done or stuck, a result they wait for, a reminder
   they asked to get on WeChat.
