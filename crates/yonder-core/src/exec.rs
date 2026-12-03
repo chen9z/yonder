@@ -62,11 +62,14 @@ pub fn memory_path(dir: &Path) -> PathBuf {
 pub const MEMORY_LIMIT: usize = 25 * 1024;
 pub const USER_LIMIT: usize = 8 * 1024;
 
-/// For a `file` whose `text` is over `limit`, what the bot is told first.
+/// For a `file` whose `text` is over `limit`, what the bot is told first:
+/// what is too much moves to its topic files, or for `USER.md`, which has
+/// none, to its own memory.
 pub fn over(file: &str, text: &str, limit: usize) -> Option<String> {
+    let moved = if file == USER { "move what is not for every bot into your own memory" } else { "move details into topic files" };
     (text.len() > limit).then(|| {
         format!(
-            "Your {file} is {} KiB, over the {} KiB it should stay under. Before anything else this session, trim it yourself: drop what is stale, merge what repeats, move details elsewhere.\n\n",
+            "Your {file} is {} KiB, over the {} KiB it should stay under. Before anything else this session, trim it yourself: drop what is stale, merge what repeats, {moved}.\n\n",
             text.len().div_ceil(1024),
             limit / 1024
         )
@@ -569,6 +572,8 @@ mod tests {
         assert!(of(&once, "", "", &big, "").contains("trim it yourself"));
         let user = "x".repeat(USER_LIMIT + 1);
         assert!(of(&d, "", &user, "", "").contains("Your USER.md is 9 KiB, over the 8 KiB it should stay under."));
+        assert!(of(&d, "", &user, "", "").contains("move what is not for every bot into your own memory"));
+        assert!(of(&d, "", "", &big, "").contains("move details into topic files"));
         assert!(!of(&d, "", &user[1..], "", "").contains("trim it yourself"));
     }
 

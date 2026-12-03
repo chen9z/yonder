@@ -26,9 +26,9 @@ follows Agent Memory Repo (github.com/AgentMemoryRepo/agentmemoryrepo):
 
   The source is the file of the session you learned it in (pi gives it
   as $PI_SESSION_FILE, agy its conversation's id as
-  $ANTIGRAVITY_CONVERSATION_ID); if you do not know it, your terminal
-  ($HC_TERMINAL_ID). Headings can group entries; there are no
-  paragraphs, tables or code blocks: a script goes in a file of its own.
+  $ANTIGRAVITY_CONVERSATION_ID); if you do not know it, leave source
+  out. Headings can group entries; there are no paragraphs, tables or
+  code blocks: a script goes in a file of its own.
 - Link files as [[path]], from the memory folder: `[[machines/gpu-box]]`
   for a Markdown file, `[[procedures/deploy.sh]]` for any other. Keep a
   thing in one place and link to it from elsewhere; when you move or
