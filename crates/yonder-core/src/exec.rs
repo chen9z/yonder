@@ -8,7 +8,8 @@
 //! harness reads them itself) and becomes its
 //! harness with that context added to its system prompt, its env values
 //! from the keychain, `YONDER_BOT=<name>`, in its cwd. Bots on this
-//! computer only, for now.
+//! computer only: one elsewhere is worked through hc
+//! (`hc exec --on`, `hc file`) by a bot here.
 //!
 //! How each harness takes the context, as tried (pi, Claude Code 2.1.323,
 //! codex-cli 0.172.0): `pi --append-system-prompt <file>`, once for the
@@ -363,7 +364,7 @@ pub fn cwd(def: &BotDef, home: Option<&OsString>) -> Result<Option<PathBuf>, Str
 
 /// Why `def` cannot start here: on another machine (not yet).
 pub fn not_here(def: &BotDef) -> Option<String> {
-    (def.machine != "local").then(|| format!("{} runs on {}: Yonder starts bots on this computer only, for now", def.name, def.machine))
+    (def.machine != "local").then(|| format!("{} runs on {}: Yonder starts bots on this computer only", def.name, def.machine))
 }
 
 /// What starting `def` needs beyond its definition: it is on this
