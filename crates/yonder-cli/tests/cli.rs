@@ -796,6 +796,14 @@ fn bot_exec_gives_the_harness_its_context() {
     assert!(text.contains(&format!("MEMORY.md ({})", memory.display())) && text.contains(&format!("USER.md ({})", user.display())), "{text}");
     assert!(text.contains("# Yonder, for agents"), "{text}");
     assert_eq!(std::fs::metadata(&context).unwrap().permissions().mode() & 0o777, 0o600);
+    // The manual's part on WeChat only for a bot linked there.
+    assert!(!text.contains("## Your owner on WeChat"), "{text}");
+    let mut store = yonder_core::store::Store::open(&l.0).unwrap();
+    store.link("ops", "b1@im.bot", "o1@im.wechat", "https://ilinkai.weixin.qq.com", 0).unwrap();
+    let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
+    assert_eq!(code, Some(0), "{err}");
+    let text = std::fs::read_to_string(&context).unwrap();
+    assert!(text.contains("## Your owner on WeChat") && text.contains("kind=message via=wechat"), "{text}");
     assert_eq!(std::fs::read_to_string(&memory).unwrap(), "# Memory: ops\n\n## Index\n");
     assert_eq!(std::fs::read_to_string(&user).unwrap(), "");
     // Outside a terminal it still starts, and says reminders won't find it;

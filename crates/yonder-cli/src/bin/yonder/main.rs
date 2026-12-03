@@ -24,6 +24,8 @@ use yonder_model::{BotDef, Reminder};
 /// What agents are told about Yonder: `yonder manual`, and the end of the
 /// context `yonder bot exec` gives a bot.
 const MANUAL: &str = include_str!("../../manual.md");
+/// The part of the manual only a bot linked to WeChat gets.
+const MANUAL_WECHAT: &str = include_str!("../../manual-wechat.md");
 
 /// `print!` and `println!` that drop what they print once stdout is closed
 /// (`yonder ctl status | head -1`): the command still does all it does and
@@ -340,7 +342,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Wechat(WechatCmd::Ls { json }) => return wechat_cmd::ls(json),
         Cmd::Wechat(WechatCmd::Unlink { name }) => return wechat_cmd::unlink(&name),
         Cmd::Manual => {
-            print!("{MANUAL}");
+            print!("{MANUAL}\n{MANUAL_WECHAT}");
             return Ok(());
         }
         cmd => cmd,
@@ -824,7 +826,8 @@ fn own_file(path: &std::path::Path, first: &str) -> Result<String, Fail> {
 }
 
 /// Becomes the bot's harness: labels its terminal, writes its context
-/// (`exec::context`) to `run/` in Yonder's home (`exec::write_context`)
+/// (`exec::context`, the manual's part on WeChat only if it is linked
+/// there) to `run/` in Yonder's home (`exec::write_context`)
 /// and adds it (and for pi and agy its SOUL.md, USER.md and
 /// memory/MEMORY.md) to the harness's system prompt, with its env from
 /// the keychain and `YONDER_BOT`, in its cwd. Returns only on failure.
@@ -849,7 +852,15 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     let soul = own_file(&soul_path, "")?;
     let user = own_file(&user_path, "")?;
     let memory = own_file(&memory_path, &bot::new_memory(name))?;
-    let text = exec::context(def, (&soul_path, &soul), (&user_path, &user), (&memory_path, &memory), MANUAL);
+    let linked = match Store::open(home).and_then(|s| s.link_of(name)) {
+        Ok(link) => link.is_some_and(|l| l.state == "linked"),
+        Err(e) => {
+            eprintln!("warning: {name}: whether it is linked to WeChat is not known ({e}); it starts without the manual's part on WeChat");
+            false
+        }
+    };
+    let manual = if linked { format!("{MANUAL}\n{MANUAL_WECHAT}") } else { MANUAL.to_owned() };
+    let text = exec::context(def, (&soul_path, &soul), (&user_path, &user), (&memory_path, &memory), &manual);
     let run = home.join("run");
     let own = [soul_path.as_path(), &user_path, &memory_path];
     let file = exec::write_context(&run, name, &def.harness, &text, own)

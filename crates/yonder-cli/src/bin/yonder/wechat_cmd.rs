@@ -83,6 +83,7 @@ pub fn link(name: &str) -> Result<(), Fail> {
                 store.link(name, &l.account, &l.owner, &l.base, yonder_core::when::now())?;
                 println!("{name} linked to WeChat: only the account that scanned reaches it, and it answers only that one");
                 println!("the daemon hears it within a round; write to it from WeChat");
+                println!("if {name} is running, restart it: how to talk with you on WeChat is read at its start");
                 return Ok(());
             }
             Scan::Other(status) => return Err(Fail { code: "wechat_refused", msg: format!("WeChat says {status:?}"), hint: "try again" }),

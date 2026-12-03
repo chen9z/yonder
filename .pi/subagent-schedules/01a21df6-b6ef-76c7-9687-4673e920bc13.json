@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "jobs": [
+    {
+      "id": "KC-9N59iiT",
+      "name": "Check 23:50 daily commit",
+      "description": "Check 23:50 daily commit",
+      "schedule": "2026-12-03T15:55:00.000Z",
+      "scheduleType": "once",
+      "subagent_type": "general-purpose",
+      "prompt": "只读检查，不要改任何文件。Yonder 的 daemon 每天本地时间 23:50 会在 ~/.yonder（一个 git 仓库）里提交 bots/ 和 USER.md。请核对今晚这次是否发生：\n1. `grep -n 'committed\\|committing' ~/.yonder/logs/yonderd.log | tail -5`，看有没有今天 23:50 之后（日志时间是 UTC，即 15:50Z 之后）的 \"committed N files of the bots' in Yonder's home\" 或失败行。\n2. `git -C ~/.yonder log --oneline -3 --stat` 和 `git -C ~/.yonder status --short`：最新一条应是 \"bots: daily commit (N files)\"，至少包含 USER.md；status 里 bots/ 和 USER.md 不应再有未提交改动。\n用中文简短回报：发生了没有、提交了哪些文件、有没有异常，附原样的命令输出。",
+      "isolated": false,
+      "enabled": true,
+      "createdAt": "2026-12-03T02:57:51.899Z",
+      "runCount": 0
+    }
+  ]
+}
