@@ -25,7 +25,8 @@
 //!
 //! Each harness starts with every permission given, unless the bot's args
 //! say otherwise (`PERMISSIONS`): a bot works on its own, with nobody at its
-//! terminal to approve. codex also starts with its own memories off: a
+//! terminal to approve. codex also starts without asking anything else
+//! first (`CODEX_FLAGS`, `CODEX_CONFIG`), with its own memories off: a
 //! bot's memory is its `memory/`.
 
 use std::ffi::{OsStr, OsString};
@@ -265,17 +266,25 @@ pub const PERMISSIONS: [(&str, &str, &[&str]); 3] = [
     ("agy", "--dangerously-skip-permissions", &["--mode"]),
 ];
 
-/// The harness; for codex `--no-daemon` and its memories off, each unless
-/// its args have it; every permission (`PERMISSIONS`); its model's
-/// arguments, its context's, then its own `args`; and warnings.
+/// What codex starts with, each unless a bot's args have it: no daemon
+/// under hc; its hooks run without the trust it asks for when they are
+/// new or changed; its own memories off; no offer to update it at the
+/// start (codex-cli 0.172.0, as tried: each of the two asks stops a
+/// start with nobody at the terminal).
+pub const CODEX_FLAGS: [&str; 2] = ["--no-daemon", "--dangerously-bypass-hook-trust"];
+pub const CODEX_CONFIG: [&str; 2] = ["features.memories=false", "check_for_update_on_startup=false"];
+
+/// The harness; for codex `CODEX_FLAGS`; every permission
+/// (`PERMISSIONS`); for codex `CODEX_CONFIG`; its model's arguments,
+/// its context's, then its own `args`; and warnings.
 pub fn harness_argv(def: &BotDef, file: &Path, text: &str, own: [&Path; 3], trusted: &[PathBuf]) -> (Vec<String>, Vec<String>) {
     let (model, w1) = model_args(&def.harness, def.model.as_deref());
     let (context, w2) = context_args(&def.harness, file, text, own, trusted);
     let mut argv = vec![def.harness.clone()];
     let has = |flag: &str| def.args.iter().any(|a| a == flag || a.starts_with(&format!("{flag}=")));
     let program = program(&def.harness);
-    if program == "codex" && !has("--no-daemon") {
-        argv.push("--no-daemon".into());
+    if program == "codex" {
+        argv.extend(CODEX_FLAGS.iter().filter(|f| !has(f)).map(|f| f.to_string()));
     }
     if let Some((_, all, instead)) = PERMISSIONS.iter().find(|(p, ..)| *p == program)
         && !has(all)
@@ -283,8 +292,13 @@ pub fn harness_argv(def: &BotDef, file: &Path, text: &str, own: [&Path; 3], trus
     {
         argv.push(all.to_string());
     }
-    if program == "codex" && !def.args.iter().any(|a| a.starts_with("features.memories=")) {
-        argv.extend(["-c".into(), "features.memories=false".into()]);
+    if program == "codex" {
+        for setting in CODEX_CONFIG {
+            let key = setting.split_once('=').map_or(setting, |(k, _)| k);
+            if !def.args.iter().any(|a| a.starts_with(&format!("{key}="))) {
+                argv.extend(["-c".into(), setting.into()]);
+            }
+        }
     }
     argv.extend(model);
     argv.extend(context);
@@ -434,9 +448,12 @@ mod tests {
             [
                 "codex",
                 "--no-daemon",
+                "--dangerously-bypass-hook-trust",
                 "--dangerously-bypass-approvals-and-sandbox",
                 "-c",
                 "features.memories=false",
+                "-c",
+                "check_for_update_on_startup=false",
                 "-m",
                 "m-1",
                 "-c",
@@ -449,7 +466,8 @@ mod tests {
         codex.args = vec!["--no-daemon".into(), "-a".into(), "on-request".into(), "-c".into(), "features.memories=true".into()];
         let argv = harness_argv(&codex, file, text).0;
         assert_eq!(argv.iter().filter(|a| *a == "--no-daemon").count(), 1);
-        assert!(!argv.iter().any(|a| a.starts_with("--dangerously") || a == "features.memories=false"), "{argv:?}");
+        assert!(!argv.iter().any(|a| a.starts_with("--dangerously-bypass-approvals") || a == "features.memories=false"), "{argv:?}");
+        assert!(argv.iter().any(|a| a == "--dangerously-bypass-hook-trust") && argv.iter().any(|a| a == "check_for_update_on_startup=false"), "{argv:?}");
         let mut claude = def("claude");
         claude.args = vec!["--permission-mode=plan".into()];
         assert!(!harness_argv(&claude, file, text).0.iter().any(|a| a.starts_with("--dangerously")));
