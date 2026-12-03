@@ -36,9 +36,11 @@ const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
 /// Error kinds of `terminal.send` (`hc schema`) raised before anything is
 /// typed: no such terminal or machine (checked on an isolated core),
 /// bad parameters, and `--if` not matching (its hint says "nothing was
-/// typed"). Others, `finished` and `blocked` among them, are not known to
-/// come before typing, so they count as maybe arrived.
-pub const REFUSED_BEFORE_TYPING: &[&str] = &["not_found", "machine_unknown", "invalid_params", "status_mismatch"];
+/// typed"), and the terminal `blocked` on a question (hc 0.1.22: exit 9,
+/// nothing on its screen, as tried 2026-12-03). Others, `finished` among
+/// them, are not known to come before typing, so they count as maybe
+/// arrived.
+pub const REFUSED_BEFORE_TYPING: &[&str] = &["not_found", "machine_unknown", "invalid_params", "status_mismatch", "blocked"];
 
 /// A bot's terminal, running it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -391,7 +393,7 @@ mod tests {
             assert!(matches!(o(Ok((exit(4), kind(k)))), Err(SendError::NotSent(_))), "{k}");
         }
         // Not known to come before typing, or no kind at all: maybe arrived.
-        for k in ["timeout", "blocked", "finished", "cancelled", "unavailable", "config", "internal", "something_new"] {
+        for k in ["timeout", "finished", "cancelled", "unavailable", "config", "internal", "something_new"] {
             assert!(matches!(o(Ok((exit(11), kind(k)))), Err(SendError::Unknown(_))), "{k}");
         }
         let no_kind = br#"{"error":{"message":"no terminal"}}"#.to_vec();

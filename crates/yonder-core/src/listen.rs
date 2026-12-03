@@ -196,7 +196,9 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
     };
     let _ = store.set_busy_timeout(LEDGER_WAIT);
     say(format!("listening to {bot}'s WeChat"));
-    let mut tidied = std::time::Instant::now() - Duration::from_secs(86_400);
+    // None: not yet (an Instant a day back is before the clock's start on a
+    // computer up less than a day, and panics).
+    let mut tidied: Option<std::time::Instant> = None;
     let (mut wait, mut trouble) = (RETRY_FIRST, String::new());
     let pause = |until: std::time::Instant| {
         while !stopped() && std::time::Instant::now() < until {
@@ -204,8 +206,8 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
         }
     };
     while !stopped() {
-        if tidied.elapsed() >= Duration::from_secs(86_400) {
-            tidied = std::time::Instant::now();
+        if tidied.is_none_or(|t| t.elapsed() >= Duration::from_secs(86_400)) {
+            tidied = Some(std::time::Instant::now());
             match inbox::tidy(&home, &bot, when::now()) {
                 Ok(0) => {}
                 Ok(n) => say(format!("removed {n} days of {bot}'s WeChat pictures and files, older than {} days", inbox::KEEP_DAYS)),
