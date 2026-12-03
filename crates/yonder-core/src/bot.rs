@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use yonder_model::{BotDef, BotKind};
+use yonder_model::BotDef;
 
 /// The files a bot's directory may hold, in the order they are shown.
 pub const FILES: &[&str] = &["bot.toml", "SOUL.md", "memory/MEMORY.md"];
@@ -206,7 +206,7 @@ pub fn find(bots: &Path, name: &str) -> Result<Bot, BotError> {
 /// title and index heading. A new home is made
 /// as `home::ensure` makes it. Never over one that exists, nor through a
 /// symbolic link.
-pub fn create(home: &Path, name: &str, kind: BotKind, harness: Option<&str>) -> Result<PathBuf, BotError> {
+pub fn create(home: &Path, name: &str, harness: Option<&str>) -> Result<PathBuf, BotError> {
     if !valid_name(name) {
         return Err(BotError::BadName(name.into()));
     }
@@ -224,7 +224,7 @@ pub fn create(home: &Path, name: &str, kind: BotKind, harness: Option<&str>) -> 
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(BotError::Exists(name.into(), dir)),
         Err(e) => return Err(io(&dir, e)),
     }
-    for (file, text) in [("bot.toml", template(name, kind, harness)), ("SOUL.md", String::new())] {
+    for (file, text) in [("bot.toml", template(name, harness)), ("SOUL.md", String::new())] {
         write_new(&dir.join(file), &text)?;
     }
     let memory = crate::exec::memory_path(&dir);
@@ -249,23 +249,17 @@ fn write_new(path: &Path, text: &str) -> Result<(), BotError> {
 
 /// The `bot.toml` that `create` writes. Its keys are at the top level, so
 /// a line added at the end (such as `cwd = ...`) is one of them.
-fn template(name: &str, kind: BotKind, harness: Option<&str>) -> String {
+fn template(name: &str, harness: Option<&str>) -> String {
     let harness = toml_string(harness.unwrap_or(""));
-    let cwd = match kind {
-        BotKind::Persistent => "required for a persistent bot",
-        BotKind::Oneoff => "a oneoff bot may leave it out: it works where its terminal starts",
-    };
     format!(
         "# The bot {name}. Check it with: yonder bot check {name}\n\
          name = \"{name}\"\n\
          description = \"{PLACEHOLDER}what {name} does, in one line\"\n\
-         # persistent | oneoff\n\
-         kind = \"{kind}\"\n\
          # local, or an hc machine name\n\
          machine = \"local\"\n\
          # codex | pi | claude | another program\n\
          harness = {harness}\n\
-         # Where it works; {cwd}.\n\
+         # Where it works; left out, where its terminal starts.\n\
          # cwd = \"~/bots/{name}\"\n\
          # model = \"\"\n\
          # args = []\n\
@@ -366,7 +360,6 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     };
     let name = string("name", true);
     let description = string("description", true);
-    let kind_word = string("kind", true);
     let machine = string("machine", false);
     let cwd = string("cwd", false).filter(|c| !c.trim().is_empty());
     let harness = string("harness", true);
@@ -401,18 +394,11 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     if description.as_deref().is_some_and(|d| d.starts_with(PLACEHOLDER)) {
         problems.push(warning("description is still the placeholder bot new wrote".into()));
     }
-    let kind = kind_word.as_deref().and_then(|k| {
-        let kind = BotKind::parse(k);
-        if kind.is_none() {
-            problems.push(error(format!("kind {k:?} is not persistent or oneoff")));
-        }
-        kind
-    });
     if let Some(cwd) = cwd.as_deref().filter(|c| !c.starts_with('/') && !c.starts_with("~/")) {
         problems.push(error(format!("cwd {cwd:?} is neither absolute nor under ~/")));
     }
-    if kind == Some(BotKind::Persistent) && cwd.is_none() {
-        problems.push(error("a persistent bot needs cwd, where it works".into()));
+    if table.contains_key("kind") {
+        problems.push(warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into()));
     }
     for (i, var) in env.iter().enumerate() {
         if let Some(p) = env_problem(var) {
@@ -440,11 +426,10 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
         problems.push(warning(format!("unknown field {key}, left alone")));
     }
 
-    let def = match (name, description, kind, harness) {
-        (Some(name), Some(description), Some(kind), Some(harness)) if !problems.iter().any(|p| p.level == Level::Error) => Some(BotDef {
+    let def = match (name, description, harness) {
+        (Some(name), Some(description), Some(harness)) if !problems.iter().any(|p| p.level == Level::Error) => Some(BotDef {
             name,
             description,
-            kind,
             machine: machine.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "local".into()),
             cwd,
             harness,
@@ -466,7 +451,7 @@ mod tests {
         problems.iter().filter(|p| p.level == Level::Error).map(|p| p.message.as_str()).collect()
     }
 
-    const TRAINER: &str = "name = \"trainer\"\ndescription = \"GPU training\"\nkind = \"persistent\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\n";
+    const TRAINER: &str = "name = \"trainer\"\ndescription = \"GPU training\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\n";
 
     #[test]
     fn names() {
@@ -493,7 +478,7 @@ mod tests {
         let (def, problems) = parse("trainer", &text);
         assert_eq!(problems, []);
         let def = def.unwrap();
-        assert_eq!((def.kind, def.machine.as_str(), def.cwd.as_deref()), (BotKind::Persistent, "gpu-box", Some("~/bots/trainer")));
+        assert_eq!((def.machine.as_str(), def.cwd.as_deref()), ("gpu-box", Some("~/bots/trainer")));
         assert_eq!((def.args, def.env), (vec!["--no-daemon".to_owned()], vec!["EXAMPLE_API_KEY".to_owned()]));
         // Left out: local.
         assert_eq!(parse("trainer", TRAINER).0.unwrap().machine, "local");
@@ -504,19 +489,21 @@ mod tests {
         let (def, problems) = parse("trainer", "kind = \"daemon\"\nname = \"ops\"\nenv = [\"PATH\", \"x\"]\n");
         assert!(def.is_none());
         let said_all = errors(&problems);
-        for said in ["description is required", "harness is required", "\"daemon\" is not persistent", "not its directory's name", "env PATH", "env \"x\""] {
+        for said in ["description is required", "harness is required", "not its directory's name", "env PATH", "env \"x\""] {
             assert!(said_all.iter().any(|e| e.contains(said)), "{said}: {said_all:?}");
         }
-        let (_, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\nharness = \"pi\"\n");
-        assert_eq!(errors(&problems), ["a persistent bot needs cwd, where it works"]);
+        // kind, from before: said to be left alone.
+        let (def, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\nharness = \"pi\"\n");
+        assert!(def.is_some_and(|d| d.cwd.is_none()));
+        assert_eq!(problems, [warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into())]);
         for cwd in ["work/x", "~", "~nova/x", "./x"] {
             let (def, problems) = parse("trainer", &TRAINER.replace("~/bots/trainer", cwd));
             assert!(def.is_none(), "{cwd}");
             assert_eq!(errors(&problems), [format!("cwd {cwd:?} is neither absolute nor under ~/").as_str()]);
         }
-        let (def, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nkind = \"oneoff\"\nharness = \"pi\"\n");
+        let (def, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nharness = \"pi\"\n");
         assert_eq!((def.is_some(), problems.len()), (true, 0));
-        let (_, problems) = parse("ops", "name = 3\ndescription = \"\"\nkind = \"oneoff\"\nharness = \"pi\"\nargs = \"-x\"\n");
+        let (_, problems) = parse("ops", "name = 3\ndescription = \"\"\nharness = \"pi\"\nargs = \"-x\"\n");
         assert_eq!(errors(&problems), ["name must be a string", "description is required, and empty", "args must be a list of strings"]);
     }
 
@@ -591,8 +578,8 @@ mod tests {
         // Somewhere else, a good definition: never read through a link.
         let elsewhere = home.join("elsewhere/ops");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        std::fs::write(elsewhere.join("bot.toml"), "name = \"ops\"\ndescription = \"x\"\nkind = \"oneoff\"\nharness = \"pi\"\n").unwrap();
-        create(&home, "trainer", BotKind::Oneoff, Some("pi")).unwrap();
+        std::fs::write(elsewhere.join("bot.toml"), "name = \"ops\"\ndescription = \"x\"\nharness = \"pi\"\n").unwrap();
+        create(&home, "trainer", Some("pi")).unwrap();
         symlink(&elsewhere, bots.join("ops")).unwrap();
         std::fs::create_dir(bots.join("nova")).unwrap();
         symlink(elsewhere.join("bot.toml"), bots.join("nova/bot.toml")).unwrap();
@@ -613,21 +600,21 @@ mod tests {
         symlink(&bots, other.join("bots")).unwrap();
         assert!(matches!(list(&other.join("bots")), Err(BotError::Link(_))));
         assert!(matches!(find(&other.join("bots"), "trainer"), Err(BotError::Link(_))));
-        assert!(matches!(create(&other, "homelab", BotKind::Oneoff, None), Err(BotError::Link(_))));
+        assert!(matches!(create(&other, "homelab", None), Err(BotError::Link(_))));
         assert!(!bots.join("homelab").exists());
         std::fs::remove_dir_all(other).unwrap();
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    /// K1: a bot's memory/MEMORY.md over 25 KiB, persistent or oneoff, is
+    /// K1: a bot's memory/MEMORY.md over 25 KiB, with a cwd or not, is
     /// a warning, not an error; so is a MEMORY.md left beside bot.toml.
     #[test]
     fn a_memory_over_the_limit_is_warned_of() {
         let home = crate::test_dir("bot-memory-limit");
         let bots = home.join("bots");
-        create(&home, "trainer", BotKind::Persistent, Some("codex")).unwrap();
+        create(&home, "trainer", Some("codex")).unwrap();
         std::fs::write(bots.join("trainer/bot.toml"), TRAINER).unwrap();
-        create(&home, "ops", BotKind::Oneoff, Some("pi")).unwrap();
+        create(&home, "ops", Some("pi")).unwrap();
         let big = "x".repeat(crate::exec::MEMORY_LIMIT + 1);
         for b in ["trainer", "ops"] {
             std::fs::write(bots.join(b).join("memory/MEMORY.md"), &big).unwrap();
@@ -664,7 +651,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::test_dir("bot-new-home");
         let home = dir.join("home");
-        create(&home, "trainer", BotKind::Persistent, None).unwrap();
+        create(&home, "trainer", None).unwrap();
         assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -673,24 +660,19 @@ mod tests {
     fn new_bots_are_listed_and_never_written_over() {
         let home = crate::test_dir("bots");
         let bots = home.join("bots");
-        let dir = create(&home, "trainer", BotKind::Persistent, Some("codex")).unwrap();
+        let dir = create(&home, "trainer", Some("codex")).unwrap();
         for f in ["bot.toml", "SOUL.md", "memory/MEMORY.md"] {
             assert!(dir.join(f).is_file(), "{f}");
         }
         assert_eq!(std::fs::read_to_string(dir.join("memory/MEMORY.md")).unwrap(), "# Memory: trainer\n\n## Index\n");
-        assert!(matches!(create(&home, "trainer", BotKind::Oneoff, None), Err(BotError::Exists(..))));
-        assert!(matches!(create(&home, "Trainer", BotKind::Oneoff, None), Err(BotError::BadName(_))));
-        // Fresh: only cwd is missing (and the description is a placeholder).
-        let bot = find(&bots, "trainer").unwrap();
-        assert_eq!(errors(&bot.problems), ["a persistent bot needs cwd, where it works"]);
-        let toml = dir.join("bot.toml");
-        let text = std::fs::read_to_string(&toml).unwrap() + "cwd = \"/tmp/example\"\n";
-        std::fs::write(&toml, text).unwrap();
+        assert!(matches!(create(&home, "trainer", None), Err(BotError::Exists(..))));
+        assert!(matches!(create(&home, "Trainer", None), Err(BotError::BadName(_))));
+        // Fresh: good (the description a placeholder), with no cwd.
         let bot = find(&bots, "trainer").unwrap();
         assert!(!bot.invalid(), "{:?}", bot.problems);
         assert_eq!(bot.def.unwrap().harness, "codex");
-        // A oneoff one needs no cwd; with no --harness, it needs one.
-        create(&home, "ops", BotKind::Oneoff, None).unwrap();
+        // With no --harness, it needs one.
+        create(&home, "ops", None).unwrap();
         assert_eq!(errors(&find(&bots, "ops").unwrap().problems), ["harness is required, and empty"]);
         // A broken one is listed with the others.
         std::fs::create_dir(bots.join("broken")).unwrap();

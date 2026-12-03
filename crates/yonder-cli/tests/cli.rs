@@ -38,7 +38,7 @@ impl Ledger {
         let dir = self.0.join("bots/nova");
         if !dir.exists() {
             std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("bot.toml"), "name = \"nova\"\ndescription = \"the owner's own\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n").unwrap();
+            std::fs::write(dir.join("bot.toml"), "name = \"nova\"\ndescription = \"the owner's own\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n").unwrap();
         }
     }
 
@@ -293,7 +293,7 @@ fn yonderd_delivers_each_to_its_bot() {
     let l = Ledger::new("yonderd_delivers_each_to_its_bot");
     let now = when::now();
     l.ok(&["remind", "set", "喝水", "--in", "1m"]);
-    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"codex\"\n");
+    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\ncwd = \"/tmp/example\"\nharness = \"codex\"\n");
     let set = l.ok(&["remind", "set", "看磁盘", "--in", "1m", "--to", "ops"]);
     assert!(set.starts_with("R-0002 set for ops: 看磁盘"), "{set}");
     let nobody = l.cmd(&["remind", "set", "x", "--in", "1m"]).env_remove("YONDER_BOT").output().unwrap();
@@ -608,17 +608,15 @@ fn everything_is_in_the_yonder_home() {
 fn bots_are_made_listed_and_checked() {
     let l = Ledger::new("bots_are_made_listed_and_checked");
     let bots = l.0.join("bots");
-    l.ok(&["bot", "new", "trainer", "--kind", "persistent", "--harness", "codex"]);
+    l.ok(&["bot", "new", "trainer", "--harness", "codex"]);
     for f in ["bot.toml", "SOUL.md", "memory/MEMORY.md"] {
         assert!(bots.join("trainer").join(f).is_file(), "{f}");
     }
     let again = l.run(&["bot", "new", "trainer"]);
     assert!(!again.status.success() && stderr(&again).starts_with("bot_exists: "), "{}", stderr(&again));
 
-    let check = l.run(&["bot", "check", "trainer"]);
-    let said = String::from_utf8_lossy(&check.stdout);
-    assert_eq!(check.status.code(), Some(1));
-    assert!(said.contains("error: trainer: a persistent bot needs cwd"), "{said}");
+    let said = l.ok(&["bot", "check", "trainer"]);
+    assert!(said.contains("warning: trainer: description is still the placeholder") && !said.contains("error:"), "{said}");
     let toml = bots.join("trainer/bot.toml");
     let text = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(&toml, format!("{text}cwd = \"/tmp/example\"\ncolour = \"red\"\n")).unwrap();
@@ -629,10 +627,10 @@ fn bots_are_made_listed_and_checked() {
     std::fs::create_dir_all(bots.join("broken")).unwrap();
     std::fs::write(bots.join("broken/bot.toml"), "name = \"broken\"\nkind = ").unwrap();
     std::fs::create_dir_all(bots.join("ops")).unwrap();
-    std::fs::write(bots.join("ops/bot.toml"), "name = \"nova\"\ndescription = \"x\"\nkind = \"oneoff\"\nharness = \"pi\"\n").unwrap();
+    std::fs::write(bots.join("ops/bot.toml"), "name = \"nova\"\ndescription = \"x\"\nharness = \"pi\"\n").unwrap();
     let listed = l.ok(&["bot", "ls"]);
     assert!(listed.lines().any(|line| line.starts_with("broken ") && line.contains("invalid") && line.contains("line 2")), "{listed}");
-    assert!(listed.lines().any(|line| line.starts_with("trainer ") && line.contains("persistent") && line.contains("codex")), "{listed}");
+    assert!(listed.lines().any(|line| line.starts_with("trainer ") && line.contains("local") && line.contains("codex")), "{listed}");
     let all = l.json(&["bot", "ls", "--json"]);
     let valid: Vec<_> = all.iter().map(|b| (b["name"].as_str().unwrap(), b["valid"].as_bool().unwrap())).collect();
     assert_eq!(valid, [("broken", false), ("ops", false), ("trainer", true)]);
@@ -642,7 +640,8 @@ fn bots_are_made_listed_and_checked() {
     assert!(said.contains("error: ops: name \"nova\" is not its directory's name"), "{said}");
 
     let shown: serde_json::Value = serde_json::from_str(&l.ok(&["bot", "show", "trainer", "--json"])).unwrap();
-    assert_eq!((shown["name"].as_str(), shown["kind"].as_str(), shown["cwd"].as_str()), (Some("trainer"), Some("persistent"), Some("/tmp/example")));
+    assert_eq!((shown["name"].as_str(), shown["cwd"].as_str()), (Some("trainer"), Some("/tmp/example")));
+    assert!(shown.get("kind").is_none());
     assert_eq!(shown["files"]["bot.toml"].as_str().map(std::path::PathBuf::from), Some(toml));
     let missing = l.run(&["bot", "show", "nova"]);
     assert!(!missing.status.success() && stderr(&missing).starts_with("not_found: "), "{}", stderr(&missing));
@@ -715,9 +714,9 @@ fn bots_get_hc_templates_that_run_bot_exec() {
     let l = Ledger::new("bots_get_hc_templates_that_run_bot_exec");
     let home = l.0.join("someone");
     let dir = home.join(".config/herdr-core/templates");
-    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"codex\"\n");
-    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
-    bot(&l, "scout", "name = \"scout\"\ndescription = \"looks\"\nkind = \"oneoff\"\nharness = \"pi\"\n");
+    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\ncwd = \"/tmp/example\"\nharness = \"codex\"\n");
+    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
+    bot(&l, "scout", "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\"\n");
     std::fs::create_dir_all(&dir).unwrap();
     // The owner's own scout template, and Yonder's for a bot since gone.
     std::fs::write(dir.join("scout.md"), "---\nname: scout\ncommand: pi\n---\nlook around\n").unwrap();
@@ -771,7 +770,7 @@ fn bot_exec_gives_the_harness_its_context() {
     std::fs::set_permissions(bin.join("pi"), PermissionsExt::from_mode(0o755)).unwrap();
     let profile = l.0.join("profile");
     std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
-    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"pi\"\nmodel = \"m-1\"\nlabels = [\"where=homelab\"]\n", work.display()));
+    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"homelab ops\"\ncwd = \"{}\"\nharness = \"pi\"\nmodel = \"m-1\"\nlabels = [\"where=homelab\"]\n", work.display()));
     std::fs::write(l.0.join("bots/ops/SOUL.md"), "I keep the homelab up.\n").unwrap();
     let env = [("ENV", profile.to_str().unwrap()), ("HC_TERMINAL_ID", "t5")];
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
@@ -805,7 +804,7 @@ fn bot_exec_gives_the_harness_its_context() {
     assert!(code == Some(0) && err.contains("warning: ops: not in an hc terminal"), "{err}");
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &[env[0], env[1], ("FAKE_HC_LABEL_ERROR", "not_found")]);
     assert!(code == Some(0) && err.contains("warning: ops: its terminal is not labelled"), "{err}");
-    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nkind = \"persistent\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
+    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
     let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &env);
     assert!(code == Some(1) && err.starts_with("not_here: trainer runs on gpu-box"), "{err}");
 }
@@ -829,7 +828,7 @@ fn bot_exec_finds_hc_where_it_is_installed() {
     std::fs::set_permissions(bin.join("pi"), PermissionsExt::from_mode(0o755)).unwrap();
     let profile = l.0.join("profile");
     std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
-    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"homelab ops\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"pi\"\n", work.display()));
+    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"homelab ops\"\ncwd = \"{}\"\nharness = \"pi\"\n", work.display()));
     let run = |home: &std::path::Path| {
         l.cmd(&["bot", "exec", "ops"]).env_remove("YONDER_HC").env("HOME", home).env("PATH", "/usr/bin:/bin").env("ENV", &profile).env("HC_TERMINAL_ID", "t5").output().unwrap()
     };
@@ -859,7 +858,7 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
     std::fs::create_dir(&work).unwrap();
     let got = l.0.join("got");
     let toml = format!(
-        "name = \"{name}\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\nargs = [\"-c\", \"printf '%s|%s|%s' \\\"$EXAMPLE_API_KEY\\\" \\\"$NMEM_AGENT_ID\\\" \\\"$PWD\\\" > {}\"]\nmemory_id = \"m-1\"\nenv = [\"EXAMPLE_API_KEY\"]\n",
+        "name = \"{name}\"\ndescription = \"x\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\nargs = [\"-c\", \"printf '%s|%s|%s' \\\"$EXAMPLE_API_KEY\\\" \\\"$NMEM_AGENT_ID\\\" \\\"$PWD\\\" > {}\"]\nmemory_id = \"m-1\"\nenv = [\"EXAMPLE_API_KEY\"]\n",
         work.display(),
         got.display()
     );
@@ -905,7 +904,7 @@ fn harnesses_are_found_by_the_login_shell() {
     std::fs::set_permissions(bin.join("harness-x"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let profile = l.0.join("profile");
     std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
-    let toml = format!("name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"{}\"\nharness = \"harness-x\"\nmodel = \"m-1\"\nargs = [\"a b\", \"$HOME\"]\n", work.display());
+    let toml = format!("name = \"ops\"\ndescription = \"x\"\ncwd = \"{}\"\nharness = \"harness-x\"\nmodel = \"m-1\"\nargs = [\"a b\", \"$HOME\"]\n", work.display());
     bot(&l, "ops", &toml);
     // sh as a login shell reads $ENV when interactive.
     let env = [("ENV", profile.to_str().unwrap()), ("HC_TERMINAL_ID", "t5")];
@@ -1017,7 +1016,7 @@ fn a_bot_linked_to_wechat_hears_its_owner_and_answers() {
         let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", "dev.yonder.bots.test", "-a", &account]).output();
     };
     forget();
-    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
+    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
     let ilink = FakeIlink::start();
     let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str()), ("YONDER_BOT", name.as_str())];
     let run = |args: &[&str]| {
@@ -1184,7 +1183,7 @@ fn the_daemon_delivers_what_wechat_brings_at_once() {
         let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", "dev.yonder.bots.test", "-a", &account]).output();
     };
     forget();
-    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
+    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
     let ilink = FakeIlink::start();
     let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str())];
     ilink.answer("ilink/bot/get_bot_qrcode", &[r#"{"ret":0,"qrcode":"q2","qrcode_img_content":"{URL}q?qrcode=q2"}"#]);
@@ -1237,7 +1236,7 @@ fn wechat_commands_are_done_and_answered() {
         let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", "dev.yonder.bots.test", "-a", &account]).output();
     };
     forget();
-    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\nkind = \"persistent\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
+    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
     let ilink = FakeIlink::start();
     let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str())];
     ilink.answer("ilink/bot/get_bot_qrcode", &[r#"{"ret":0,"qrcode":"q3","qrcode_img_content":"{URL}q?qrcode=q3"}"#]);

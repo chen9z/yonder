@@ -19,7 +19,7 @@ use yonder_core::keychain::{self, Keychain, KeychainError};
 use yonder_core::redact::excerpt;
 use yonder_core::when::{self, Rule};
 use yonder_core::{NewReminder, Store, StoreError, check_exec, daemon, home, service, store};
-use yonder_model::{BotDef, BotKind, Reminder};
+use yonder_model::{BotDef, Reminder};
 
 /// What agents are told about Yonder: `yonder manual`, and the end of the
 /// context `yonder bot exec` gives a bot.
@@ -105,8 +105,6 @@ enum BotCmd {
     /// memory/MEMORY.md for it to fill; then its hc template.
     New {
         name: String,
-        #[arg(long, default_value = "persistent", value_parser = ["persistent", "oneoff"])]
-        kind: String,
         /// The program it runs in: codex, pi, claude or another.
         #[arg(long)]
         harness: Option<String>,
@@ -538,9 +536,8 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
     let home = store::home_dir()?;
     let bots = home::bots_dir(&home);
     match cmd {
-        BotCmd::New { name, kind, harness } => {
-            let kind = BotKind::parse(&kind).expect("clap allows only the kinds");
-            let dir = bot::create(&home, &name, kind, harness.as_deref())?;
+        BotCmd::New { name, harness } => {
+            let dir = bot::create(&home, &name, harness.as_deref())?;
             println!("{name} made: {}", dir.display());
             println!("next: fill in {} (and SOUL.md beside it), then yonder bot templates {name}", dir.join("bot.toml").display());
         }
@@ -555,7 +552,7 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
             for b in all.iter().filter(|_| !json) {
                 let files = b.files.iter().map(|(f, _)| *f).collect::<Vec<_>>().join(" ");
                 match &b.def {
-                    Some(d) => println!("{:<16}  {:<10}  {:<10}  {:<8}  {files}", b.name, d.kind, d.machine, d.harness),
+                    Some(d) => println!("{:<16}  {:<10}  {:<8}  {files}", b.name, d.machine, d.harness),
                     None => println!("{:<16}  invalid     {}", b.name, first_error(b)),
                 }
             }
@@ -571,7 +568,6 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
                 let none = || "-".to_owned();
                 for (key, value) in [
                     ("description", d.description.clone()),
-                    ("kind", d.kind.to_string()),
                     ("machine", d.machine.clone()),
                     ("cwd", d.cwd.clone().unwrap_or_else(none)),
                     ("harness", d.harness.clone()),

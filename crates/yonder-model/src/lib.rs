@@ -40,12 +40,6 @@ words! {
     ReminderState { Active = "active", Fired = "fired", Cancelled = "cancelled", Expired = "expired" }
 }
 
-words! {
-    /// `persistent`: runs on, in its own working directory, and keeps a
-    /// `MEMORY.md`. `oneoff`: started for one task, which says where.
-    BotKind { Persistent = "persistent", Oneoff = "oneoff" }
-}
-
 /// A bot as its `bot.toml` defines it, in `<home>/bots/<name>/`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BotDef {
@@ -53,10 +47,9 @@ pub struct BotDef {
     pub name: String,
     /// What it does, in one line.
     pub description: String,
-    pub kind: BotKind,
     /// `local`, or an hc machine name.
     pub machine: String,
-    /// Where it works; a persistent bot has one, a oneoff one may not.
+    /// Where it works; without one, where its terminal starts.
     pub cwd: Option<String>,
     /// The program it runs in: `codex`, `pi`, `claude` or another.
     pub harness: String,
@@ -124,8 +117,6 @@ mod tests {
             assert_eq!(json, format!("\"{s}\""));
         }
         assert_eq!(ReminderState::parse("closed"), None);
-        assert_eq!(BotKind::parse("oneoff"), Some(BotKind::Oneoff));
-        assert_eq!(BotKind::parse("daemon"), None);
     }
 
     #[test]

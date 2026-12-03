@@ -19,16 +19,19 @@
 //! has no such flag: it reads the `AGENTS.md` of each folder it is given
 //! with `--add-dir` (a link too), by their paths' order, again at every
 //! turn; so its context and links to the three files are four folders of
-//! rules (`write_context`). It is started with every permission given
-//! (`--dangerously-skip-permissions`, unless its args say `--mode`) and its
-//! cwd trusted for the session (`--settings`, which saves nothing), as
-//! given and as resolved: agy names it by where its links lead (`/tmp`
-//! is `/private/tmp` on macOS).
+//! rules (`write_context`). Its cwd is trusted for the session
+//! (`--settings`, which saves nothing), as given and as resolved: agy
+//! names it by where its links lead (`/tmp` is `/private/tmp` on macOS).
+//!
+//! Each harness starts with every permission given, unless the bot's args
+//! say otherwise (`PERMISSIONS`): a bot works on its own, with nobody at its
+//! terminal to approve. codex also starts with its own memories off: a
+//! bot's memory is its `memory/`.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use yonder_model::{BotDef, BotKind};
+use yonder_model::BotDef;
 
 use crate::hc::{HcBots, ThereFail};
 
@@ -253,19 +256,35 @@ pub fn context_args(harness: &str, file: &Path, text: &str, own: [&Path; 3], tru
     }
 }
 
-/// The harness, `--no-daemon` for codex (unless its args have it),
-/// `--dangerously-skip-permissions` for agy (unless its args have it or a
-/// `--mode`), its model's arguments, its context's, then its own `args`;
-/// and warnings.
+/// For each harness, the flag that gives it every permission, and the
+/// flags in a bot's args that say how it asks instead (codex-cli 0.172.0,
+/// Claude Code 2.1.323, agy 1.5.22 `--help`).
+pub const PERMISSIONS: [(&str, &str, &[&str]); 3] = [
+    ("codex", "--dangerously-bypass-approvals-and-sandbox", &["-a", "--ask-for-approval", "-s", "--sandbox", "--approve-for-me"]),
+    ("claude", "--dangerously-skip-permissions", &["--permission-mode"]),
+    ("agy", "--dangerously-skip-permissions", &["--mode"]),
+];
+
+/// The harness; for codex `--no-daemon` and its memories off, each unless
+/// its args have it; every permission (`PERMISSIONS`); its model's
+/// arguments, its context's, then its own `args`; and warnings.
 pub fn harness_argv(def: &BotDef, file: &Path, text: &str, own: [&Path; 3], trusted: &[PathBuf]) -> (Vec<String>, Vec<String>) {
     let (model, w1) = model_args(&def.harness, def.model.as_deref());
     let (context, w2) = context_args(&def.harness, file, text, own, trusted);
     let mut argv = vec![def.harness.clone()];
     let has = |flag: &str| def.args.iter().any(|a| a == flag || a.starts_with(&format!("{flag}=")));
-    match program(&def.harness) {
-        "codex" if !has("--no-daemon") => argv.push("--no-daemon".into()),
-        "agy" if !has("--dangerously-skip-permissions") && !has("--mode") => argv.push("--dangerously-skip-permissions".into()),
-        _ => {}
+    let program = program(&def.harness);
+    if program == "codex" && !has("--no-daemon") {
+        argv.push("--no-daemon".into());
+    }
+    if let Some((_, all, instead)) = PERMISSIONS.iter().find(|(p, ..)| *p == program)
+        && !has(all)
+        && !instead.iter().any(|f| has(f))
+    {
+        argv.push(all.to_string());
+    }
+    if program == "codex" && !def.args.iter().any(|a| a.starts_with("features.memories=")) {
+        argv.extend(["-c".into(), "features.memories=false".into()]);
     }
     argv.extend(model);
     argv.extend(context);
@@ -313,10 +332,10 @@ pub fn installed_hc(home: Option<&OsStr>) -> Option<PathBuf> {
 /// exits 11 if its argument is not a program the login shell finds.
 const LOGIN_CHECK: &str = r#""${SHELL:-/bin/sh}" -lic 'command -v "$1" > /dev/null 2>&1' yonder-bot "$1" || exit 11"#;
 
-/// Where a persistent bot works: its `cwd`, `~/` from `home`. None for a
-/// oneoff one, which works where its terminal starts.
+/// Where a bot works: its `cwd`, `~/` from `home`. None without one: it
+/// works where its terminal starts.
 pub fn cwd(def: &BotDef, home: Option<&OsString>) -> Result<Option<PathBuf>, String> {
-    let Some(cwd) = def.cwd.as_deref().filter(|_| def.kind == BotKind::Persistent) else {
+    let Some(cwd) = def.cwd.as_deref() else {
         return Ok(None);
     };
     match cwd.strip_prefix("~/") {
@@ -368,7 +387,6 @@ mod tests {
         BotDef {
             name: "ops".into(),
             description: "homelab ops".into(),
-            kind: BotKind::Persistent,
             machine: "local".into(),
             cwd: Some("~/bots/ops".into()),
             harness: harness.into(),
@@ -404,14 +422,37 @@ mod tests {
                 "--x"
             ]
         );
-        assert_eq!(harness_argv(&def("/opt/bin/claude"), file, text).0, ["/opt/bin/claude", "--append-system-prompt-file", "/tmp/example/run/ops.md", "--x"]);
+        assert_eq!(
+            harness_argv(&def("/opt/bin/claude"), file, text).0,
+            ["/opt/bin/claude", "--dangerously-skip-permissions", "--append-system-prompt-file", "/tmp/example/run/ops.md", "--x"]
+        );
         let mut codex = def("codex");
         codex.model = Some("m-1".into());
         let (argv, warnings) = harness_argv(&codex, file, text);
-        assert_eq!(argv, ["codex", "--no-daemon", "-m", "m-1", "-c", "developer_instructions=\"say \\\"hi\\\"\\u000Athen \\\\ stop\"", "--x"]);
+        assert_eq!(
+            argv,
+            [
+                "codex",
+                "--no-daemon",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "-c",
+                "features.memories=false",
+                "-m",
+                "m-1",
+                "-c",
+                "developer_instructions=\"say \\\"hi\\\"\\u000Athen \\\\ stop\"",
+                "--x"
+            ]
+        );
         assert!(warnings.is_empty());
-        codex.args = vec!["--no-daemon".into()];
-        assert_eq!(harness_argv(&codex, file, text).0.iter().filter(|a| *a == "--no-daemon").count(), 1);
+        // What its args say already, or say instead, is not added.
+        codex.args = vec!["--no-daemon".into(), "-a".into(), "on-request".into(), "-c".into(), "features.memories=true".into()];
+        let argv = harness_argv(&codex, file, text).0;
+        assert_eq!(argv.iter().filter(|a| *a == "--no-daemon").count(), 1);
+        assert!(!argv.iter().any(|a| a.starts_with("--dangerously") || a == "features.memories=false"), "{argv:?}");
+        let mut claude = def("claude");
+        claude.args = vec!["--permission-mode=plan".into()];
+        assert!(!harness_argv(&claude, file, text).0.iter().any(|a| a.starts_with("--dangerously")));
         let mut other = def("/bin/sh");
         other.model = Some("m-1".into());
         let (argv, warnings) = harness_argv(&other, file, text);
@@ -481,12 +522,12 @@ mod tests {
         assert!(text.ends_with("\n\n---\n\n# Manual") && !text.contains("I keep the homelab up"), "{text}");
     }
 
-    /// Every bot, persistent or oneoff, gets the manual, which tells it how
+    /// Every bot, with a cwd or not, gets the manual, which tells it how
     /// to keep its memory, after where its files are and before what they hold.
     #[test]
     fn every_bot_gets_the_manual() {
         let mut once = def("codex");
-        once.kind = BotKind::Oneoff;
+        once.cwd = None;
         for d in [def("pi"), def("codex"), def("agy"), once] {
             let text = of(&d, "who\n", "", "", "# Manual\n");
             let at = text.find("# Manual").unwrap();
@@ -495,7 +536,7 @@ mod tests {
     }
 
     /// K1: a MEMORY.md over 25 KiB or a USER.md over 8 KiB, the bot
-    /// persistent or oneoff, is to be trimmed first; at the limit it is not.
+    /// with a cwd or not, is to be trimmed first; at the limit it is not.
     #[test]
     fn a_memory_over_the_limit_is_to_be_trimmed() {
         let d = def("pi");
@@ -505,7 +546,7 @@ mod tests {
         assert!(ask < text.find("## SOUL.md").unwrap());
         assert!(!of(&d, "", "", &at, "").contains("trim it yourself"));
         let mut once = d.clone();
-        once.kind = BotKind::Oneoff;
+        once.cwd = None;
         assert!(of(&once, "", "", &big, "").contains("trim it yourself"));
         let user = "x".repeat(USER_LIMIT + 1);
         assert!(of(&d, "", &user, "", "").contains("Your USER.md is 9 KiB, over the 8 KiB it should stay under."));
@@ -528,14 +569,14 @@ mod tests {
     }
 
     #[test]
-    fn cwds_are_a_persistent_bots_own() {
+    fn a_bot_works_in_its_cwd() {
         let home = OsString::from("/tmp/example");
         assert_eq!(cwd(&def("pi"), Some(&home)).unwrap(), Some(PathBuf::from("/tmp/example/bots/ops")));
         assert!(cwd(&def("pi"), None).is_err());
         let mut abs = def("pi");
         abs.cwd = Some("/srv/ops".into());
         assert_eq!(cwd(&abs, None).unwrap(), Some(PathBuf::from("/srv/ops")));
-        abs.kind = BotKind::Oneoff;
+        abs.cwd = None;
         assert_eq!(cwd(&abs, None).unwrap(), None);
         let mut far = def("pi");
         far.machine = "gpu-box".into();
