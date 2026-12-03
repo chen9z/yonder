@@ -158,7 +158,104 @@ pub fn load(dir: &Path) -> Bot {
     if bot.def.is_some() && regular(&dir.join("MEMORY.md")) {
         bot.problems.push(warning("MEMORY.md beside bot.toml is not read; the bot's memory is memory/MEMORY.md".into()));
     }
+    if bot.def.is_some() {
+        let folder = dir.join(crate::exec::MEMORY_DIR);
+        let mut files = Vec::new();
+        notes(&folder, 4, &mut files);
+        files.sort();
+        for file in files {
+            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+            let off = off_form(&folder, &text);
+            if let Some((line, what)) = off.first() {
+                let name = file.strip_prefix(dir).unwrap_or(&file).display();
+                let more = if off.len() > 1 { format!(" ({} more lines off the form)", off.len() - 1) } else { String::new() };
+                bot.problems.push(warning(format!("{name}:{line}: {what}{more}; the manual says how notes are kept")));
+            }
+        }
+    }
     bot
+}
+
+/// The Markdown files in `dir` and the folders under it, `depth` deep,
+/// none through a link.
+fn notes(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let Ok(kind) = e.file_type() else { continue };
+        let path = e.path();
+        if kind.is_dir() && depth > 1 {
+            notes(&path, depth - 1, out);
+        } else if kind.is_file() && path.extension().is_some_and(|x| x == "md") {
+            out.push(path);
+        }
+    }
+}
+
+/// Where a note in memory folder `folder` is off the form the manual
+/// gives (Agent Memory Repo): each line after a heading one entry,
+/// `- ... [added: YYYY-MM-DD]` (the index's without), no paragraphs,
+/// tables or code blocks, and each `[[link]]` to a file there. Line
+/// numbers from 1.
+pub fn off_form(folder: &Path, text: &str) -> Vec<(usize, String)> {
+    let mut off = Vec::new();
+    let mut index = false;
+    for (i, line) in text.lines().enumerate() {
+        let n = i + 1;
+        if line.starts_with('#') {
+            index = line.trim_end() == "## Index";
+            continue;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        let what = if line.trim_start().starts_with("```") {
+            Some("a code block")
+        } else if line.starts_with('|') {
+            Some("a table")
+        } else if !line.starts_with("- ") {
+            Some("not one entry a line")
+        } else if !index && !dated(line) {
+            Some("an entry without [added: YYYY-MM-DD] at its end")
+        } else {
+            None
+        };
+        if let Some(what) = what {
+            off.push((n, what.to_string()));
+        }
+        for link in links(line) {
+            let file = if Path::new(link).extension().is_some() { link.to_string() } else { format!("{link}.md") };
+            if !folder.join(&file).is_file() {
+                off.push((n, format!("[[{link}]] is not a file in the memory folder")));
+            }
+        }
+    }
+    off.sort_by_key(|(n, _)| *n);
+    off
+}
+
+/// Whether an entry ends `added: YYYY-MM-DD]`.
+fn dated(line: &str) -> bool {
+    let Some(rest) = line.trim_end().strip_suffix(']') else { return false };
+    let date = rest.get(rest.len().saturating_sub(10)..).unwrap_or("");
+    let shape = date.len() == 10 && date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    shape && rest[..rest.len() - 10].ends_with("added: ")
+}
+
+/// The `[[links]]` in `line` outside `code`.
+fn links(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    for (i, part) in line.split('`').enumerate() {
+        if i % 2 == 1 {
+            continue;
+        }
+        let mut rest = part;
+        while let Some(at) = rest.find("[[") {
+            let Some(end) = rest[at + 2..].find("]]") else { break };
+            out.push(&rest[at + 2..at + 2 + end]);
+            rest = &rest[at + 2 + end + 2..];
+        }
+    }
+    out
 }
 
 /// Every bot in `bots` (`home::bots_dir`), by name; none if it isn't there.
@@ -615,7 +712,7 @@ mod tests {
         create(&home, "trainer", Some("codex")).unwrap();
         std::fs::write(bots.join("trainer/bot.toml"), TRAINER).unwrap();
         create(&home, "ops", Some("pi")).unwrap();
-        let big = "x".repeat(crate::exec::MEMORY_LIMIT + 1);
+        let big = format!("- {} [added: 2026-01-05]", "x".repeat(crate::exec::MEMORY_LIMIT - 21));
         for b in ["trainer", "ops"] {
             std::fs::write(bots.join(b).join("memory/MEMORY.md"), &big).unwrap();
         }
@@ -623,10 +720,32 @@ mod tests {
         let over = warning("memory/MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start".into());
         assert_eq!(warned("trainer"), std::slice::from_ref(&over));
         assert_eq!(warned("ops"), [over]);
-        std::fs::write(bots.join("trainer/memory/MEMORY.md"), &big[1..]).unwrap();
+        std::fs::write(bots.join("trainer/memory/MEMORY.md"), big.replacen("xx", "x", 1)).unwrap();
         assert!(warned("trainer").is_empty());
         std::fs::write(bots.join("trainer/MEMORY.md"), "old").unwrap();
         assert_eq!(warned("trainer"), [warning("MEMORY.md beside bot.toml is not read; the bot's memory is memory/MEMORY.md".into())]);
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// A note off the manual's form is warned of, at its first line off,
+    /// once a file.
+    #[test]
+    fn notes_off_the_form_are_warned_of() {
+        let home = crate::test_dir("bot-memory-form");
+        let bots = home.join("bots");
+        create(&home, "trainer", Some("codex")).unwrap();
+        std::fs::write(bots.join("trainer/bot.toml"), TRAINER).unwrap();
+        let memory = bots.join("trainer/memory");
+        std::fs::create_dir(memory.join("machines")).unwrap();
+        std::fs::write(memory.join("machines/gpu-box.md"), "# gpu-box\n\n- 2 GPUs [source: /tmp/example/s.jsonl; added: 2026-01-05]\n").unwrap();
+        std::fs::write(memory.join("MEMORY.md"), "# Memory: trainer\n\n- see `[[x]]` [added: 2026-01-05]\n\n## Index\n- [[machines/gpu-box]]\n").unwrap();
+        let warned = || find(&bots, "trainer").unwrap().problems.into_iter().map(|p| p.message).filter(|m| m.contains("manual")).collect::<Vec<_>>();
+        assert!(warned().is_empty(), "{:?}", warned());
+        let bad = "# gpu-box\n\nA paragraph.\n| a | b |\n- no date\n- [[gone]] [added: 2026-01-05]\n";
+        std::fs::write(memory.join("machines/gpu-box.md"), bad).unwrap();
+        assert_eq!(warned(), ["memory/machines/gpu-box.md:3: not one entry a line (3 more lines off the form); the manual says how notes are kept"]);
+        let off: Vec<String> = off_form(&memory, bad).into_iter().map(|(n, w)| format!("{n} {w}")).collect();
+        assert_eq!(off, ["3 not one entry a line", "4 a table", "5 an entry without [added: YYYY-MM-DD] at its end", "6 [[gone]] is not a file in the memory folder"]);
         std::fs::remove_dir_all(home).unwrap();
     }
 
