@@ -15,6 +15,19 @@
       "runCount": 1,
       "lastStatus": "success",
       "lastRun": "2026-12-03T15:55:28.925Z"
+    },
+    {
+      "id": "EjGv44XjSr",
+      "name": "Check whitelist daily commit",
+      "description": "Check whitelist daily commit",
+      "schedule": "2026-12-05T15:55:00.000Z",
+      "scheduleType": "once",
+      "subagent_type": "general-purpose",
+      "prompt": "Read-only check of Yonder's daily commit, which ran at 23:50 local (15:50Z) today for the first time with a whitelist. Do not change, commit or restart anything. Run:\n\ndate; date -u\ngrep -n 'committed\\|committing\\|not committed' ~/.yonder/logs/yonderd.log | tail -5\ngit -C ~/.yonder log --oneline -3\ngit -C ~/.yonder show --stat --format='%h %s %ci' HEAD | head -30\ngit -C ~/.yonder status --short\n\nExpected: if anything in the whitelist changed today, a log line from today 15:50Z \"committed N files of the bots' in Yonder's home\" and a HEAD commit \"bots: daily commit (N files)\" whose files are all USER.md or bots/<name>/{bot.toml,SOUL.md,memory/...,scripts/...}; nothing like bots/*/reports/ or *.bak. If nothing changed, no log line and no new commit is also fine. Any \"failed\" or \"not committed: ... is over 1024 KiB\" line is worth reporting. Report in Chinese, short: what the log says, what the commit contains, whether any file outside the whitelist got in, and status output. Quote the raw outputs.",
+      "isolated": false,
+      "enabled": true,
+      "createdAt": "2026-12-04T16:42:46.993Z",
+      "runCount": 0
     }
   ]
 }

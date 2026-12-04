@@ -59,6 +59,9 @@ pub struct BotDef {
     pub memory_id: Option<String>,
     /// Names of the environment variables it gets; their values are never here.
     pub env: Vec<String>,
+    /// Started again by yonderd whenever it has no live terminal.
+    #[serde(default)]
+    pub keep: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

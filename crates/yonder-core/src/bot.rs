@@ -15,7 +15,7 @@ use yonder_model::BotDef;
 pub const FILES: &[&str] = &["bot.toml", "SOUL.md", "memory/MEMORY.md"];
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
-const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels"];
+const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels", "keep"];
 
 /// The most `labels` a bot may have, and the longest value of one.
 pub const MAX_LABELS: usize = 16;
@@ -486,6 +486,14 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     let args = strings("args");
     let env = strings("env");
     let mut labels = strings("labels");
+    let keep = match table.get("keep") {
+        None => false,
+        Some(toml::Value::Boolean(keep)) => *keep,
+        Some(_) => {
+            problems.push(error("keep must be true or false".into()));
+            false
+        }
+    };
 
     if !valid_name(dir_name) {
         problems.push(error(format!("the directory {dir_name:?} is not a bot name: ^[a-z][a-z0-9-]{{0,31}}$")));
@@ -543,6 +551,7 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
             args,
             memory_id,
             env,
+            keep,
         }),
         _ => None,
     };
@@ -712,7 +721,7 @@ mod tests {
         std::fs::remove_dir_all(home).unwrap();
     }
 
-    /// K1: a bot's memory/MEMORY.md over 25 KiB, with a cwd or not, is
+    /// K1: a bot's memory/MEMORY.md over 8 KiB, with a cwd or not, is
     /// a warning, not an error; so is a MEMORY.md left beside bot.toml.
     #[test]
     fn a_memory_over_the_limit_is_warned_of() {
@@ -726,7 +735,7 @@ mod tests {
             std::fs::write(bots.join(b).join("memory/MEMORY.md"), &big).unwrap();
         }
         let warned = |b: &str| find(&bots, b).unwrap().problems.into_iter().filter(|p| p.message.contains("MEMORY.md")).collect::<Vec<_>>();
-        let over = warning("memory/MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start".into());
+        let over = warning("memory/MEMORY.md is 9 KiB, over 8 KiB; it is asked to trim it at its next start".into());
         assert_eq!(warned("trainer"), std::slice::from_ref(&over));
         assert_eq!(warned("ops"), [over]);
         std::fs::write(bots.join("trainer/memory/MEMORY.md"), big.replacen("xx", "x", 1)).unwrap();

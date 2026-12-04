@@ -79,6 +79,13 @@ pub trait Deliver {
     fn interrupt(&mut self, to: &str) -> Result<String, String>;
     /// Presses Esc in terminal `to`.
     fn escape(&mut self, to: &str) -> Result<(), String>;
+    /// The bots with `keep = true`.
+    fn kept(&self) -> Vec<String>;
+    /// Starts `bot` from its hc template, in a terminal of its own; the
+    /// terminal's address.
+    fn start(&mut self, bot: &str) -> Result<String, String>;
+    /// Whether terminal `at` is live.
+    fn alive(&mut self, at: &str) -> Result<bool, String>;
 }
 
 /// Why a send did not surely go through.
@@ -177,6 +184,26 @@ impl Deliver for Hc {
 
     fn escape(&mut self, to: &str) -> Result<(), String> {
         self.call(&["keys", to, "esc"], LOOK_TIMEOUT).map(drop).map_err(|e| e.to_string())
+    }
+
+    fn kept(&self) -> Vec<String> {
+        let bots = crate::bot::list(&self.bots).unwrap_or_default();
+        bots.into_iter().filter(|b| b.def.as_ref().is_some_and(|d| d.keep)).map(|b| b.name).collect()
+    }
+
+    // Not `--keep`: a terminal hc brings back after a restart of its core
+    // may come back as a shell, with the bot's label, to be typed into.
+    fn start(&mut self, bot: &str) -> Result<String, String> {
+        let out = self.call(&["run", "--json", "--bg", "--no-parent", bot], SEND_TIMEOUT).map_err(|e| e.to_string())?;
+        json_line(&out, "address").and_then(|a| a.as_str().map(String::from)).ok_or_else(|| format!("hc run: no address in {:?}", first_line(&out)))
+    }
+
+    fn alive(&mut self, at: &str) -> Result<bool, String> {
+        match self.call(&["get", "--json", at], LOOK_TIMEOUT) {
+            Ok(out) => Ok(json_line(&out, "state").and_then(|s| s.as_str().map(|s| s == "live")).unwrap_or(false)),
+            Err(SendError::NotSent(e)) if e.contains(": not_found:") => Ok(false),
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 

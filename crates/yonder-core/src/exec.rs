@@ -59,7 +59,7 @@ pub fn memory_path(dir: &Path) -> PathBuf {
 /// The sizes `MEMORY.md` and `USER.md` should stay under (K1): they go
 /// into the system prompt at every start. Over one, the bot is asked at
 /// its start to trim it itself (`over`); nothing is trimmed for it.
-pub const MEMORY_LIMIT: usize = 25 * 1024;
+pub const MEMORY_LIMIT: usize = 8 * 1024;
 pub const USER_LIMIT: usize = 8 * 1024;
 
 /// For a `file` whose `text` is over `limit`, what the bot is told first:
@@ -470,6 +470,7 @@ mod tests {
             args: vec!["--x".into()],
             memory_id: None,
             env: vec![],
+            keep: false,
         }
     }
 
@@ -615,14 +616,14 @@ mod tests {
         }
     }
 
-    /// K1: a MEMORY.md over 25 KiB or a USER.md over 8 KiB, the bot
+    /// K1: a MEMORY.md or a USER.md over 8 KiB, the bot
     /// with a cwd or not, is to be trimmed first; at the limit it is not.
     #[test]
     fn a_memory_over_the_limit_is_to_be_trimmed() {
         let d = def("pi");
         let (big, at) = ("x".repeat(MEMORY_LIMIT + 1), "x".repeat(MEMORY_LIMIT));
         let text = of(&d, "", "", &big, "");
-        let ask = text.find("Your MEMORY.md is 26 KiB, over the 25 KiB it should stay under. Before anything else this session, trim it yourself").unwrap();
+        let ask = text.find("Your MEMORY.md is 9 KiB, over the 8 KiB it should stay under. Before anything else this session, trim it yourself").unwrap();
         assert!(ask < text.find("## SOUL.md").unwrap());
         assert!(!of(&d, "", "", &at, "").contains("trim it yourself"));
         let mut once = d.clone();

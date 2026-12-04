@@ -111,6 +111,29 @@ pub struct Daemon<D: Deliver, N: Notifier> {
     unanswered: HashMap<i64, Instant>,
     /// Whether an owner's message waits for its answer.
     awaiting: bool,
+    /// The bots with `keep = true`, as of the last round.
+    kept: Vec<String>,
+    /// Each of them with no live terminal: what yonderd did about it.
+    keeping: HashMap<String, Keeping>,
+}
+
+/// A bot with `keep = true` and no live terminal. Yonderd starts it
+/// from its template; while that terminal is live it starts no other
+/// (the bot labels it on starting, and is then found and forgotten
+/// here). A terminal gone without the bot coming up, or a start that
+/// failed, is tried again after a wait doubling from a minute to half an
+/// hour. Kept only in memory: a yonderd started anew starts from no tries.
+struct Keeping {
+    /// The terminal yonderd started, while it may still come up.
+    started: Option<String>,
+    tries: u32,
+    /// Not to start another before.
+    next: i64,
+}
+
+/// The wait after the `tries`th start: 1 minute, doubling, at most 30.
+fn keep_wait(tries: u32) -> i64 {
+    (60i64 << tries.saturating_sub(1).min(5)).min(1800)
 }
 
 impl<D: Deliver, N: Notifier> Daemon<D, N> {
@@ -129,7 +152,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let answer = crate::listen::answer;
         let sessions = Sessions::under(Path::new(&std::env::var_os("HOME").unwrap_or_default()));
         let (unanswered, awaiting) = (HashMap::new(), true);
-        Ok(Daemon { store, to, notifier, log, stop, running: HashSet::new(), done_tx, done_rx, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, awaiting })
+        Ok(Daemon { store, to, notifier, log, stop, running: HashSet::new(), done_tx, done_rx, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, awaiting, kept: Vec::new(), keeping: HashMap::new() })
     }
 
     /// Whether an owner's message waits for its answer (as of the last
@@ -156,9 +179,54 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         if self.stopping() {
             return Ok(());
         }
+        self.keep_up(now);
         self.deliver(now)?;
         self.answer_turns(now)?;
         self.store.set_meta("last_tick_at", &format_utc(now))
+    }
+
+    /// Starts each bot with `keep = true` that has no live terminal (see
+    /// `Keeping`).
+    fn keep_up(&mut self, now: i64) {
+        self.kept = self.to.kept();
+        self.keeping.retain(|b, _| self.kept.contains(b));
+        for bot in self.kept.clone() {
+            if self.stopping() {
+                return;
+            }
+            match self.to.find(&bot) {
+                Ok(Some(on)) => {
+                    if self.keeping.remove(&bot).is_some() {
+                        (self.log)(&format!("{bot} is up at {}", on.address));
+                    }
+                    continue;
+                }
+                // Delivery says why.
+                Err(_) => continue,
+                Ok(None) => {}
+            }
+            let k = self.keeping.entry(bot.clone()).or_insert(Keeping { started: None, tries: 0, next: now });
+            if let Some(at) = k.started.clone() {
+                match self.to.alive(&at) {
+                    Ok(false) => k.started = None,
+                    // Still coming up, or not known now.
+                    _ => continue,
+                }
+            }
+            if now < k.next {
+                continue;
+            }
+            k.tries += 1;
+            let wait = keep_wait(k.tries);
+            k.next = now + wait;
+            match self.to.start(&bot) {
+                Ok(at) => {
+                    (self.log)(&format!("started {bot} at {at}: keep = true, and it had no live terminal"));
+                    k.started = Some(at);
+                }
+                Err(e) => (self.log)(&format!("starting {bot} failed: {e}; trying again in {wait}s")),
+            }
+        }
     }
 
     /// Once `stop` is set: waits for the running checks, which end at once,
@@ -280,7 +348,8 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let mut on = match self.to.find(bot) {
             Ok(Some(on)) => on,
             Ok(None) => {
-                let answered = self.answer_not_running(bot, now)?;
+                // One kept up is being started: its commands wait for it too.
+                let answered = if self.kept.iter().any(|b| b == bot) { 0 } else { self.answer_not_running(bot, now)? };
                 let waiting = waiting - answered;
                 if waiting > 0 {
                     self.trouble(bot, format!("{bot} has no live terminal ({}); {waiting} waiting", crate::exec::label(bot)));
@@ -661,6 +730,12 @@ mod tests {
         keys: Rc<RefCell<Vec<String>>>,
         /// hc's turn of every terminal.
         turn: Rc<RefCell<u64>>,
+        /// Bots with keep = true.
+        kept: Rc<RefCell<Vec<String>>>,
+        /// Bots started, in order.
+        started: Rc<RefCell<Vec<String>>>,
+        /// Live terminals among those started.
+        live: Rc<RefCell<Vec<String>>>,
     }
 
     impl FakeHc {
@@ -691,6 +766,18 @@ mod tests {
         fn escape(&mut self, to: &str) -> Result<(), String> {
             self.keys.borrow_mut().push(format!("esc {to}"));
             Ok(())
+        }
+        fn kept(&self) -> Vec<String> {
+            self.kept.borrow().clone()
+        }
+        fn start(&mut self, bot: &str) -> Result<String, String> {
+            self.started.borrow_mut().push(bot.into());
+            let at = format!("t{}", self.started.borrow().len());
+            self.live.borrow_mut().push(at.clone());
+            Ok(at)
+        }
+        fn alive(&mut self, at: &str) -> Result<bool, String> {
+            Ok(self.live.borrow().iter().any(|t| t == at))
         }
         fn send(&mut self, to: &str, text: &str) -> Result<Option<u64>, SendError> {
             let how = *self.how.borrow();
@@ -877,6 +964,54 @@ mod tests {
 
     fn answers() -> Vec<String> {
         ANSWERS.with(|a| std::mem::take(&mut *a.borrow_mut()))
+    }
+
+    /// A bot with keep = true and no live terminal is started; no other
+    /// while that terminal is live; once it is gone, again only after the
+    /// wait; once the bot is up, its tries start over. Meanwhile the
+    /// owner's commands wait for it with its messages.
+    #[test]
+    fn a_kept_bot_is_started_again() {
+        use crate::wechat::Inbound;
+        let (mut d, hc, _, dir) = daemon("a_kept_bot_is_started_again");
+        d.answer = answered;
+        hc.kept.borrow_mut().push("nova".into());
+        let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let got: Vec<Inbound> = ["hi", "/new"].iter().enumerate().map(|(i, t)| Inbound { id: i.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None }).collect();
+        d.store.heard(&link, "", &got, T0).unwrap();
+        d.tick(T0, true).unwrap();
+        assert_eq!(*hc.started.borrow(), ["nova"]);
+        assert!(answers().is_empty());
+        assert_eq!(d.store.pending().unwrap(), 2);
+        // Coming up: no other.
+        d.tick(T0 + 30, true).unwrap();
+        assert_eq!(hc.started.borrow().len(), 1);
+        // Gone without coming up: again a minute after the start.
+        hc.live.borrow_mut().clear();
+        d.tick(T0 + 45, true).unwrap();
+        assert_eq!(hc.started.borrow().len(), 1);
+        d.tick(T0 + 60, true).unwrap();
+        assert_eq!(hc.started.borrow().len(), 2);
+        hc.live.borrow_mut().clear();
+        d.tick(T0 + 150, true).unwrap();
+        assert_eq!(hc.started.borrow().len(), 2, "the second wait is two minutes");
+        d.tick(T0 + 180, true).unwrap();
+        assert_eq!(hc.started.borrow().len(), 3);
+        // Up: what waited goes; down again, started at once.
+        hc.at("t3");
+        d.tick(T0 + 190, true).unwrap();
+        assert_eq!(hc.sent.borrow().len(), 1);
+        hc.to.borrow_mut().clear();
+        hc.live.borrow_mut().clear();
+        d.tick(T0 + 200, true).unwrap();
+        assert_eq!(hc.started.borrow().len(), 4);
+        // No longer kept: left alone.
+        hc.kept.borrow_mut().clear();
+        hc.live.borrow_mut().clear();
+        d.tick(T0 + 4000, true).unwrap();
+        assert_eq!(hc.started.borrow().len(), 4);
+        assert_eq!((keep_wait(1), keep_wait(2), keep_wait(6), keep_wait(40)), (60, 120, 1800, 1800));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The owner's commands go in their place among its messages, each

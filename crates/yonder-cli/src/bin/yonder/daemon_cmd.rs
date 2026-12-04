@@ -126,6 +126,11 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             for f in too_big {
                 log.borrow_mut().line(&format!("not committed: {f} is over {} KiB", history::FILE_LIMIT / 1024));
             }
+            match history::push(&dir) {
+                Ok(Some(n)) => log.borrow_mut().line(&format!("pushed {n} commits of Yonder's home to its upstream")),
+                Ok(None) => {}
+                Err(e) => log.borrow_mut().line(&format!("pushing Yonder's home failed: {e}; tried again after the next day's commit")),
+            }
         }
         // Until the next round, or messages are heard: delivered at once.
         // Meanwhile, while the owner waits for an answer, every second.
