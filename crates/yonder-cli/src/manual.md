@@ -17,10 +17,10 @@ follows Agent Memory Repo (github.com/AgentMemoryRepo/agentmemoryrepo):
   the top only what every session needs, then `## Index`, linking
   everything else.
 - The rest goes in topic files, in folders as you see fit (for example
-  machines/, projects/, procedures/). Scripts and other files can sit
-  among them.
+  machines/, projects/, procedures/).
 - What you make for a job (reports, drafts, downloads) goes outside your
-  memory folder; what is worth keeping goes in it, never under /tmp.
+  memory and scripts folders; what is worth keeping goes in them, never
+  under /tmp.
 - In every Markdown file, MEMORY.md and topic files alike, each entry is
   one bullet on one line, with its metadata at the end:
 
@@ -30,9 +30,11 @@ follows Agent Memory Repo (github.com/AgentMemoryRepo/agentmemoryrepo):
   as $PI_SESSION_FILE, agy its conversation's id as
   $ANTIGRAVITY_CONVERSATION_ID); if you do not know it, leave source
   out. Headings can group entries; there are no paragraphs, tables or
-  code blocks: a script goes in a file of its own.
+  code blocks: a script goes in a file of its own, in scripts/ beside the
+  memory folder.
 - Link files as [[path]], from the memory folder: `[[machines/gpu-box]]`
-  for a Markdown file, `[[procedures/deploy.sh]]` for any other. Keep a
+  for a Markdown file, `[[procedures/brief.txt]]` for any other,
+  `[[../scripts/deploy.sh]]` for a script. Keep a
   thing in one place and link to it from elsewhere; when you move or
   rename a file, fix its links.
 - When something changes, change or drop its entry.

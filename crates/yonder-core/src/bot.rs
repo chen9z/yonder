@@ -163,7 +163,9 @@ pub fn load(dir: &Path) -> Bot {
         let mut files = Vec::new();
         notes(&folder, 4, &mut files);
         files.sort();
-        for file in &files {
+        let mut kept = files.clone();
+        notes(&dir.join("scripts"), 4, &mut kept);
+        for file in &kept {
             let name = file.strip_prefix(dir).unwrap_or(file).display();
             if std::fs::metadata(file).is_ok_and(|m| m.len() > crate::history::FILE_LIMIT) {
                 let limit = crate::history::FILE_LIMIT / 1024;
@@ -735,7 +737,8 @@ mod tests {
     }
 
     /// A note off the manual's form is warned of, at its first line off,
-    /// once a file; so is a file in memory/ too big to be committed.
+    /// once a file; so is a file in memory/ or scripts/ too big to be
+    /// committed.
     #[test]
     fn notes_off_the_form_are_warned_of() {
         let home = crate::test_dir("bot-memory-form");
@@ -753,10 +756,16 @@ mod tests {
         assert_eq!(warned(), ["memory/machines/gpu-box.md:3: not one entry a line (3 more lines off the form); the manual says how notes are kept"]);
         let off: Vec<String> = off_form(&memory, bad).into_iter().map(|(n, w)| format!("{n} {w}")).collect();
         assert_eq!(off, ["3 not one entry a line", "4 a table", "5 an entry without [added: YYYY-MM-DD] at its end", "6 [[gone]] is not a file in the memory folder"]);
-        std::fs::write(memory.join("machines/gpu-box.md"), "# gpu-box\n").unwrap();
-        std::fs::write(memory.join("machines/dump.json"), vec![b'x'; crate::history::FILE_LIMIT as usize + 1]).unwrap();
+        std::fs::write(memory.join("machines/gpu-box.md"), "# gpu-box\n- see [[../scripts/run.sh]] [added: 2026-01-05]\n").unwrap();
+        std::fs::create_dir(bots.join("trainer/scripts")).unwrap();
+        std::fs::write(bots.join("trainer/scripts/run.sh"), "echo\n").unwrap();
+        assert!(warned().is_empty(), "{:?}", warned());
+        let huge = vec![b'x'; crate::history::FILE_LIMIT as usize + 1];
+        std::fs::write(memory.join("machines/dump.json"), &huge).unwrap();
+        std::fs::write(bots.join("trainer/scripts/dump.bin"), &huge).unwrap();
         let big = find(&bots, "trainer").unwrap().problems.into_iter().map(|p| p.message).filter(|m| m.contains("KiB")).collect::<Vec<_>>();
-        assert_eq!(big, ["memory/machines/dump.json is over 1024 KiB; it is not committed with the day's history"]);
+        let over = |f: &str| format!("{f} is over 1024 KiB; it is not committed with the day's history");
+        assert_eq!(big, [over("memory/machines/dump.json"), over("scripts/dump.bin")]);
         std::fs::remove_dir_all(home).unwrap();
     }
 
