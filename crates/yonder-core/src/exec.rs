@@ -66,7 +66,11 @@ pub const USER_LIMIT: usize = 8 * 1024;
 /// what is too much moves to its topic files, or for `USER.md`, which has
 /// none, to its own memory.
 pub fn over(file: &str, text: &str, limit: usize) -> Option<String> {
-    let moved = if file == USER { "move what is not for every bot into your own memory" } else { "move details into topic files" };
+    let moved = if file == USER {
+        "move what is not for every bot into your own memory"
+    } else {
+        "move details into topic files"
+    };
     (text.len() > limit).then(|| {
         format!(
             "Your {file} is {} KiB, over the {} KiB it should stay under. Before anything else this session, trim it yourself: drop what is stale, merge what repeats, {moved}.\n\n",
@@ -93,7 +97,12 @@ pub fn sh_quote(s: &str) -> String {
 /// The shell line a bot's template runs: `exec <yonder> bot exec <name>`,
 /// with Yonder's home and keychain service if they are not the defaults
 /// (a terminal has hc's environment, not this shell's).
-pub fn template_command(yonder: &Path, name: &str, home: Option<&Path>, service: Option<&str>) -> String {
+pub fn template_command(
+    yonder: &Path,
+    name: &str,
+    home: Option<&Path>,
+    service: Option<&str>,
+) -> String {
     let mut line = String::from("exec ");
     if home.is_some() || service.is_some() {
         line.push_str("env ");
@@ -104,7 +113,10 @@ pub fn template_command(yonder: &Path, name: &str, home: Option<&Path>, service:
             line += &format!("YONDER_KEYCHAIN_SERVICE={} ", sh_quote(service));
         }
     }
-    line += &format!("{} bot exec {name}", sh_quote(&yonder.display().to_string()));
+    line += &format!(
+        "{} bot exec {name}",
+        sh_quote(&yonder.display().to_string())
+    );
     line
 }
 
@@ -122,7 +134,9 @@ pub fn ours(text: &str) -> bool {
     let Some(rest) = text.strip_prefix("---\n") else {
         return false;
     };
-    rest.lines().take_while(|l| l.trim_end() != "---").any(|l| l.trim_end() == MARK)
+    rest.lines()
+        .take_while(|l| l.trim_end() != "---")
+        .any(|l| l.trim_end() == MARK)
 }
 
 /// Whether `harness` reads `SOUL.md`, `USER.md` and `MEMORY.md` from the files
@@ -147,10 +161,21 @@ const AGY_FILE: &str = "AGENTS.md";
 /// agy as its rules in `run/<name>/` (`AGY_RULES`), the three files of
 /// `own` linked, and the folder returned; for another harness, to
 /// `run/<name>.md`, returned.
-pub fn write_context(run: &Path, name: &str, harness: &str, text: &str, own: [&Path; 3]) -> std::io::Result<PathBuf> {
+pub fn write_context(
+    run: &Path,
+    name: &str,
+    harness: &str,
+    text: &str,
+    own: [&Path; 3],
+) -> std::io::Result<PathBuf> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-    let folder = |dir: &Path| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+    let folder = |dir: &Path| {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+    };
     let fresh = |file: &Path| match std::fs::remove_file(file) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -172,7 +197,11 @@ pub fn write_context(run: &Path, name: &str, harness: &str, text: &str, own: [&P
         (file.clone(), file)
     };
     fresh(&file)?;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)?;
     f.write_all(text.as_bytes())?;
     Ok(out)
 }
@@ -190,9 +219,21 @@ pub const MEMORY_HEADING: &str = "## MEMORY.md";
 /// follows (agy, the manual alone). Either way it is told that what it changes is read at its
 /// next start (the owner's wording, 2026-11-30), though pi reads them
 /// again at a new session too.
-pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (&Path, &str), manual: &str) -> String {
+pub fn context(
+    def: &BotDef,
+    soul: (&Path, &str),
+    user: (&Path, &str),
+    memory: (&Path, &str),
+    manual: &str,
+) -> String {
     let name = &def.name;
-    let shown = |text: &str| if text.trim().is_empty() { "(empty)".to_string() } else { text.trim_end().to_string() };
+    let shown = |text: &str| {
+        if text.trim().is_empty() {
+            "(empty)".to_string()
+        } else {
+            text.trim_end().to_string()
+        }
+    };
     let folder = memory.0.parent().unwrap_or(memory.0);
     let head = format!(
         "# You are {name}\n\n{description}\n\n\
@@ -213,13 +254,21 @@ pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (
     match program(&def.harness) {
         "agy" => text,
         "pi" => format!("{text}\n\n---\n\n## SOUL.md"),
-        _ => format!("{text}\n\n---\n\n## SOUL.md\n\n{}\n\n{USER_HEADING}\n\n{}\n\n{MEMORY_HEADING}\n\n{}", shown(soul.1), shown(user.1), shown(memory.1)),
+        _ => format!(
+            "{text}\n\n---\n\n## SOUL.md\n\n{}\n\n{USER_HEADING}\n\n{}\n\n{MEMORY_HEADING}\n\n{}",
+            shown(soul.1),
+            shown(user.1),
+            shown(memory.1)
+        ),
     }
 }
 
 /// The program name of `harness`: `pi` for `/opt/bin/pi`.
 fn program(harness: &str) -> &str {
-    Path::new(harness).file_name().and_then(|n| n.to_str()).unwrap_or(harness)
+    Path::new(harness)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(harness)
 }
 
 /// The arguments that give `harness` its `model`: `codex -m <model>`,
@@ -232,7 +281,14 @@ pub fn model_args(harness: &str, model: Option<&str>) -> (Vec<String>, Option<St
     let flag = match program(harness) {
         "codex" => "-m",
         "pi" | "claude" | "agy" => "--model",
-        _ => return (Vec::new(), Some(format!("harness {harness} is not known to take a model; model {model} is not passed"))),
+        _ => {
+            return (
+                Vec::new(),
+                Some(format!(
+                    "harness {harness} is not known to take a model; model {model} is not passed"
+                )),
+            );
+        }
     };
     (vec![flag.into(), model.into()], None)
 }
@@ -242,22 +298,60 @@ pub fn model_args(harness: &str, model: Option<&str>) -> (Vec<String>, Option<St
 /// `SOUL.md`, `USER.md` and `MEMORY.md` (`own`) after it, the last two
 /// each after its heading; for agy, its folders of rules, and its cwd
 /// (`trusted`) trusted; for another harness, none and a warning.
-pub fn context_args(harness: &str, file: &Path, text: &str, own: [&Path; 3], trusted: &[PathBuf]) -> (Vec<String>, Option<String>) {
+pub fn context_args(
+    harness: &str,
+    file: &Path,
+    text: &str,
+    own: [&Path; 3],
+    trusted: &[PathBuf],
+) -> (Vec<String>, Option<String>) {
     let file = file.display().to_string();
     match program(harness) {
         "pi" => {
             let [soul, user, memory] = own.map(|p| p.display().to_string());
-            let parts = [file, soul, USER_HEADING.into(), user, MEMORY_HEADING.into(), memory];
-            (parts.into_iter().flat_map(|p| ["--append-system-prompt".to_string(), p]).collect(), None)
+            let parts = [
+                file,
+                soul,
+                USER_HEADING.into(),
+                user,
+                MEMORY_HEADING.into(),
+                memory,
+            ];
+            (
+                parts
+                    .into_iter()
+                    .flat_map(|p| ["--append-system-prompt".to_string(), p])
+                    .collect(),
+                None,
+            )
         }
         "claude" => (vec!["--append-system-prompt-file".into(), file], None),
-        "codex" => (vec!["-c".into(), format!("developer_instructions={}", crate::bot::toml_string(text))], None),
+        "codex" => (
+            vec![
+                "-c".into(),
+                format!("developer_instructions={}", crate::bot::toml_string(text)),
+            ],
+            None,
+        ),
         "agy" => {
-            let mut args: Vec<String> = AGY_RULES.iter().flat_map(|r| ["--add-dir".to_string(), Path::new(&file).join(r).display().to_string()]).collect();
+            let mut args: Vec<String> = AGY_RULES
+                .iter()
+                .flat_map(|r| {
+                    [
+                        "--add-dir".to_string(),
+                        Path::new(&file).join(r).display().to_string(),
+                    ]
+                })
+                .collect();
             args.extend(["--settings".into(), serde_json::json!({ "trustedWorkspaces": trusted.iter().map(|p| p.display().to_string()).collect::<Vec<_>>() }).to_string()]);
             (args, None)
         }
-        _ => (Vec::new(), Some(format!("harness {harness} is not known to take a system prompt; it starts without its SOUL.md, USER.md and MEMORY.md"))),
+        _ => (
+            Vec::new(),
+            Some(format!(
+                "harness {harness} is not known to take a system prompt; it starts without its SOUL.md, USER.md and MEMORY.md"
+            )),
+        ),
     }
 }
 
@@ -265,8 +359,22 @@ pub fn context_args(harness: &str, file: &Path, text: &str, own: [&Path; 3], tru
 /// flags in a bot's args that say how it asks instead (codex-cli 0.172.0,
 /// Claude Code 2.1.323, agy 1.5.22 `--help`).
 pub const PERMISSIONS: [(&str, &str, &[&str]); 3] = [
-    ("codex", "--dangerously-bypass-approvals-and-sandbox", &["-a", "--ask-for-approval", "-s", "--sandbox", "--approve-for-me"]),
-    ("claude", "--dangerously-skip-permissions", &["--permission-mode"]),
+    (
+        "codex",
+        "--dangerously-bypass-approvals-and-sandbox",
+        &[
+            "-a",
+            "--ask-for-approval",
+            "-s",
+            "--sandbox",
+            "--approve-for-me",
+        ],
+    ),
+    (
+        "claude",
+        "--dangerously-skip-permissions",
+        &["--permission-mode"],
+    ),
     ("agy", "--dangerously-skip-permissions", &["--mode"]),
 ];
 
@@ -276,19 +384,37 @@ pub const PERMISSIONS: [(&str, &str, &[&str]); 3] = [
 /// start (codex-cli 0.172.0, as tried: each of the two asks stops a
 /// start with nobody at the terminal).
 pub const CODEX_FLAGS: [&str; 2] = ["--no-daemon", "--dangerously-bypass-hook-trust"];
-pub const CODEX_CONFIG: [&str; 2] = ["features.memories=false", "check_for_update_on_startup=false"];
+pub const CODEX_CONFIG: [&str; 2] = [
+    "features.memories=false",
+    "check_for_update_on_startup=false",
+];
 
 /// The harness; for codex `CODEX_FLAGS`; every permission
 /// (`PERMISSIONS`); for codex `CODEX_CONFIG`; its model's arguments,
 /// its context's, then its own `args`; and warnings.
-pub fn harness_argv(def: &BotDef, file: &Path, text: &str, own: [&Path; 3], trusted: &[PathBuf]) -> (Vec<String>, Vec<String>) {
+pub fn harness_argv(
+    def: &BotDef,
+    file: &Path,
+    text: &str,
+    own: [&Path; 3],
+    trusted: &[PathBuf],
+) -> (Vec<String>, Vec<String>) {
     let (model, w1) = model_args(&def.harness, def.model.as_deref());
     let (context, w2) = context_args(&def.harness, file, text, own, trusted);
     let mut argv = vec![def.harness.clone()];
-    let has = |flag: &str| def.args.iter().any(|a| a == flag || a.starts_with(&format!("{flag}=")));
+    let has = |flag: &str| {
+        def.args
+            .iter()
+            .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
+    };
     let program = program(&def.harness);
     if program == "codex" {
-        argv.extend(CODEX_FLAGS.iter().filter(|f| !has(f)).map(|f| f.to_string()));
+        argv.extend(
+            CODEX_FLAGS
+                .iter()
+                .filter(|f| !has(f))
+                .map(|f| f.to_string()),
+        );
     }
     if let Some((_, all, instead)) = PERMISSIONS.iter().find(|(p, ..)| *p == program)
         && !has(all)
@@ -320,7 +446,9 @@ pub const LOGIN_EXEC: &str = r#"exec "${SHELL:-/bin/sh}" -lic 'exec "$@"' yonder
 
 /// `argv`, run through `LOGIN_EXEC`.
 pub fn login_exec(argv: Vec<String>) -> Vec<String> {
-    let mut wrapped: Vec<String> = ["/bin/sh", "-c", LOGIN_EXEC, "yonder-bot"].map(String::from).into();
+    let mut wrapped: Vec<String> = ["/bin/sh", "-c", LOGIN_EXEC, "yonder-bot"]
+        .map(String::from)
+        .into();
     wrapped.extend(argv);
     wrapped
 }
@@ -342,13 +470,18 @@ fn executable(file: &Path) -> bool {
 /// interactive shell started in a process group of its own in a terminal
 /// stops there (seen in a real hc terminal: nothing within 10 s).
 pub fn installed_hc(home: Option<&OsStr>) -> Option<PathBuf> {
-    let home = home.filter(|h| !h.is_empty()).map(|h| Path::new(h).join(".local/bin/hc"));
-    home.into_iter().chain([PathBuf::from("/opt/homebrew/bin/hc")]).find(|p| executable(p))
+    let home = home
+        .filter(|h| !h.is_empty())
+        .map(|h| Path::new(h).join(".local/bin/hc"));
+    home.into_iter()
+        .chain([PathBuf::from("/opt/homebrew/bin/hc")])
+        .find(|p| executable(p))
 }
 
 /// `hc exec`'s startup check, in the same login shell as `LOGIN_EXEC`:
 /// exits 11 if its argument is not a program the login shell finds.
-const LOGIN_CHECK: &str = r#""${SHELL:-/bin/sh}" -lic 'command -v "$1" > /dev/null 2>&1' yonder-bot "$1" || exit 11"#;
+const LOGIN_CHECK: &str =
+    r#""${SHELL:-/bin/sh}" -lic 'command -v "$1" > /dev/null 2>&1' yonder-bot "$1" || exit 11"#;
 
 /// Where a bot works: its `cwd`, `~/` from `home`. None without one: it
 /// works where its terminal starts.
@@ -358,7 +491,9 @@ pub fn cwd(def: &BotDef, home: Option<&OsString>) -> Result<Option<PathBuf>, Str
     };
     match cwd.strip_prefix("~/") {
         Some(rest) => {
-            let home = home.filter(|h| !h.is_empty()).ok_or("cwd is under ~/, and HOME is not set")?;
+            let home = home
+                .filter(|h| !h.is_empty())
+                .ok_or("cwd is under ~/, and HOME is not set")?;
             Ok(Some(Path::new(home).join(rest)))
         }
         None => Ok(Some(PathBuf::from(cwd))),
@@ -367,7 +502,12 @@ pub fn cwd(def: &BotDef, home: Option<&OsString>) -> Result<Option<PathBuf>, Str
 
 /// Why `def` cannot start here: on another machine (not yet).
 pub fn not_here(def: &BotDef) -> Option<String> {
-    (def.machine != "local").then(|| format!("{} runs on {}: Yonder starts bots on this computer only", def.name, def.machine))
+    (def.machine != "local").then(|| {
+        format!(
+            "{} runs on {}: Yonder starts bots on this computer only",
+            def.name, def.machine
+        )
+    })
 }
 
 /// What starting `def` needs beyond its definition: it is on this
@@ -383,15 +523,24 @@ pub fn check_live(def: &BotDef, home: Option<&OsString>, hc: &HcBots) -> Vec<Str
         return vec![format!("harness {:?} cannot start with -", def.harness)];
     }
     match cwd(def, home) {
-        Ok(Some(cwd)) if !cwd.is_dir() => wrong.push(format!("cwd {} is not a directory here", cwd.display())),
+        Ok(Some(cwd)) if !cwd.is_dir() => {
+            wrong.push(format!("cwd {} is not a directory here", cwd.display()))
+        }
         Ok(_) => {}
         Err(e) => wrong.push(e),
     }
-    let argv: Vec<String> = ["/bin/sh", "-c", LOGIN_CHECK, "yonder-bot", &def.harness].map(String::from).into();
+    let argv: Vec<String> = ["/bin/sh", "-c", LOGIN_CHECK, "yonder-bot", &def.harness]
+        .map(String::from)
+        .into();
     match hc.check_there(None, &argv) {
         Ok(()) => {}
-        Err(ThereFail::Harness) => wrong.push(format!("harness {} is not found here (in PATH, or an executable absolute path)", def.harness)),
-        Err(ThereFail::Machine(why) | ThereFail::Other(why)) => wrong.push(format!("the check here failed: {why}")),
+        Err(ThereFail::Harness) => wrong.push(format!(
+            "harness {} is not found here (in PATH, or an executable absolute path)",
+            def.harness
+        )),
+        Err(ThereFail::Machine(why) | ThereFail::Other(why)) => {
+            wrong.push(format!("the check here failed: {why}"))
+        }
         Err(ThereFail::Cwd) => wrong.push("the check here failed: no directory to run in".into()),
     }
     wrong
@@ -418,9 +567,21 @@ mod tests {
     #[test]
     fn each_harness_gets_its_context_its_own_way() {
         let file = Path::new("/tmp/example/run/ops.md");
-        let own = [Path::new("/tmp/example/bots/ops/SOUL.md"), Path::new("/tmp/example/USER.md"), Path::new("/tmp/example/bots/ops/memory/MEMORY.md")];
+        let own = [
+            Path::new("/tmp/example/bots/ops/SOUL.md"),
+            Path::new("/tmp/example/USER.md"),
+            Path::new("/tmp/example/bots/ops/memory/MEMORY.md"),
+        ];
         let text = "say \"hi\"\nthen \\ stop";
-        let harness_argv = |def: &BotDef, file, text| harness_argv(def, file, text, own, &[PathBuf::from("/tmp/example/bots/ops")]);
+        let harness_argv = |def: &BotDef, file, text| {
+            harness_argv(
+                def,
+                file,
+                text,
+                own,
+                &[PathBuf::from("/tmp/example/bots/ops")],
+            )
+        };
         assert_eq!(
             harness_argv(&def("pi"), file, text).0,
             [
@@ -442,7 +603,13 @@ mod tests {
         );
         assert_eq!(
             harness_argv(&def("/opt/bin/claude"), file, text).0,
-            ["/opt/bin/claude", "--dangerously-skip-permissions", "--append-system-prompt-file", "/tmp/example/run/ops.md", "--x"]
+            [
+                "/opt/bin/claude",
+                "--dangerously-skip-permissions",
+                "--append-system-prompt-file",
+                "/tmp/example/run/ops.md",
+                "--x"
+            ]
         );
         let mut codex = def("codex");
         codex.model = Some("m-1".into());
@@ -467,14 +634,37 @@ mod tests {
         );
         assert!(warnings.is_empty());
         // What its args say already, or say instead, is not added.
-        codex.args = vec!["--no-daemon".into(), "-a".into(), "on-request".into(), "-c".into(), "features.memories=true".into()];
+        codex.args = vec![
+            "--no-daemon".into(),
+            "-a".into(),
+            "on-request".into(),
+            "-c".into(),
+            "features.memories=true".into(),
+        ];
         let argv = harness_argv(&codex, file, text).0;
         assert_eq!(argv.iter().filter(|a| *a == "--no-daemon").count(), 1);
-        assert!(!argv.iter().any(|a| a.starts_with("--dangerously-bypass-approvals") || a == "features.memories=false"), "{argv:?}");
-        assert!(argv.iter().any(|a| a == "--dangerously-bypass-hook-trust") && argv.iter().any(|a| a == "check_for_update_on_startup=false"), "{argv:?}");
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a.starts_with("--dangerously-bypass-approvals")
+                    || a == "features.memories=false"),
+            "{argv:?}"
+        );
+        assert!(
+            argv.iter().any(|a| a == "--dangerously-bypass-hook-trust")
+                && argv
+                    .iter()
+                    .any(|a| a == "check_for_update_on_startup=false"),
+            "{argv:?}"
+        );
         let mut claude = def("claude");
         claude.args = vec!["--permission-mode=plan".into()];
-        assert!(!harness_argv(&claude, file, text).0.iter().any(|a| a.starts_with("--dangerously")));
+        assert!(
+            !harness_argv(&claude, file, text)
+                .0
+                .iter()
+                .any(|a| a.starts_with("--dangerously"))
+        );
         let mut other = def("/bin/sh");
         other.model = Some("m-1".into());
         let (argv, warnings) = harness_argv(&other, file, text);
@@ -484,15 +674,29 @@ mod tests {
         agy.model = Some("flash".into());
         let rules = Path::new("/tmp/example/run/ops");
         let (argv, warnings) = harness_argv(&agy, rules, text);
-        let mut want: Vec<String> = ["agy", "--dangerously-skip-permissions", "--model", "flash"].map(String::from).into();
+        let mut want: Vec<String> = ["agy", "--dangerously-skip-permissions", "--model", "flash"]
+            .map(String::from)
+            .into();
         for r in ["1-yonder", "2-soul", "3-user", "4-memory"] {
             want.extend(["--add-dir".into(), format!("/tmp/example/run/ops/{r}")]);
         }
-        want.extend([r#"--settings"#, r#"{"trustedWorkspaces":["/tmp/example/bots/ops"]}"#, "--x"].map(String::from));
+        want.extend(
+            [
+                r#"--settings"#,
+                r#"{"trustedWorkspaces":["/tmp/example/bots/ops"]}"#,
+                "--x",
+            ]
+            .map(String::from),
+        );
         assert_eq!(argv, want);
         assert!(warnings.is_empty());
         agy.args = vec!["--mode=plan".into()];
-        assert!(!harness_argv(&agy, rules, text).0.iter().any(|a| a == "--dangerously-skip-permissions"));
+        assert!(
+            !harness_argv(&agy, rules, text)
+                .0
+                .iter()
+                .any(|a| a == "--dangerously-skip-permissions")
+        );
     }
 
     /// agy's rules: the context, and links to the three files, each a
@@ -500,16 +704,32 @@ mod tests {
     #[test]
     fn agy_gets_its_context_and_links_to_its_files() {
         let dir = crate::test_dir("exec-agy-rules");
-        let (soul, user, memory) = (dir.join("SOUL.md"), dir.join("USER.md"), dir.join("MEMORY.md"));
+        let (soul, user, memory) = (
+            dir.join("SOUL.md"),
+            dir.join("USER.md"),
+            dir.join("MEMORY.md"),
+        );
         let run = dir.join("run");
         for _ in 0..2 {
-            assert_eq!(write_context(&run, "ops", "agy", "who", [&soul, &user, &memory]).unwrap(), run.join("ops"));
+            assert_eq!(
+                write_context(&run, "ops", "agy", "who", [&soul, &user, &memory]).unwrap(),
+                run.join("ops")
+            );
         }
-        assert_eq!(std::fs::read_to_string(run.join("ops/1-yonder/AGENTS.md")).unwrap(), "who");
+        assert_eq!(
+            std::fs::read_to_string(run.join("ops/1-yonder/AGENTS.md")).unwrap(),
+            "who"
+        );
         for (r, f) in [("2-soul", &soul), ("3-user", &user), ("4-memory", &memory)] {
-            assert_eq!(&std::fs::read_link(run.join("ops").join(r).join("AGENTS.md")).unwrap(), f);
+            assert_eq!(
+                &std::fs::read_link(run.join("ops").join(r).join("AGENTS.md")).unwrap(),
+                f
+            );
         }
-        assert_eq!(write_context(&run, "ops", "pi", "who", [&soul, &user, &memory]).unwrap(), run.join("ops.md"));
+        assert_eq!(
+            write_context(&run, "ops", "pi", "who", [&soul, &user, &memory]).unwrap(),
+            run.join("ops.md")
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -518,14 +738,30 @@ mod tests {
     const MEMORY_AT: &str = "/tmp/example/bots/ops/memory/MEMORY.md";
 
     fn of<'a>(d: &BotDef, soul: &'a str, user: &'a str, memory: &'a str, manual: &str) -> String {
-        context(d, (Path::new(SOUL_AT), soul), (Path::new(USER_AT), user), (Path::new(MEMORY_AT), memory), manual)
+        context(
+            d,
+            (Path::new(SOUL_AT), soul),
+            (Path::new(USER_AT), user),
+            (Path::new(MEMORY_AT), memory),
+            manual,
+        )
     }
 
     #[test]
     fn the_context_says_who_it_is_and_where_its_files_are() {
-        let text = of(&def("codex"), "I keep the homelab up.\n", "Answers in short lines.\n", "", "# Manual\n");
+        let text = of(
+            &def("codex"),
+            "I keep the homelab up.\n",
+            "Answers in short lines.\n",
+            "",
+            "# Manual\n",
+        );
         assert!(text.starts_with("# You are ops\n\nhomelab ops\n\n"));
-        assert!(text.contains(&format!("SOUL.md ({SOUL_AT})")) && text.contains(&format!("USER.md ({USER_AT})")), "{text}");
+        assert!(
+            text.contains(&format!("SOUL.md ({SOUL_AT})"))
+                && text.contains(&format!("USER.md ({USER_AT})")),
+            "{text}"
+        );
         assert!(text.contains(&format!("MEMORY.md ({MEMORY_AT}): the entry point of your memory, the folder /tmp/example/bots/ops/memory")), "{text}");
         assert!(text.contains("read at your next start"));
         assert!(
@@ -534,14 +770,41 @@ mod tests {
         );
         // pi reads the three files itself: they are not copied, and SOUL.md
         // follows the heading the context ends with.
-        let text = of(&def("pi"), "I keep the homelab up.\n", "Answers in short lines.\n", "", "# Manual\n");
-        assert!(text.contains(&format!("SOUL.md ({SOUL_AT})")) && text.contains("read at your next start"), "{text}");
-        assert!(!text.contains("I keep the homelab up") && !text.contains("Answers in short") && !text.contains("## MEMORY.md"), "{text}");
-        assert!(text.ends_with("\n\n---\n\n# Manual\n\n---\n\n## SOUL.md"), "{text}");
+        let text = of(
+            &def("pi"),
+            "I keep the homelab up.\n",
+            "Answers in short lines.\n",
+            "",
+            "# Manual\n",
+        );
+        assert!(
+            text.contains(&format!("SOUL.md ({SOUL_AT})"))
+                && text.contains("read at your next start"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("I keep the homelab up")
+                && !text.contains("Answers in short")
+                && !text.contains("## MEMORY.md"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("\n\n---\n\n# Manual\n\n---\n\n## SOUL.md"),
+            "{text}"
+        );
         assert!(!text.contains("trim it yourself"));
         // agy reads them from links of their own: the manual ends it.
-        let text = of(&def("agy"), "I keep the homelab up.\n", "", "", "# Manual\n");
-        assert!(text.ends_with("\n\n---\n\n# Manual") && !text.contains("I keep the homelab up"), "{text}");
+        let text = of(
+            &def("agy"),
+            "I keep the homelab up.\n",
+            "",
+            "",
+            "# Manual\n",
+        );
+        assert!(
+            text.ends_with("\n\n---\n\n# Manual") && !text.contains("I keep the homelab up"),
+            "{text}"
+        );
     }
 
     /// Every bot, with a cwd or not, gets the manual, which tells it how
@@ -553,7 +816,11 @@ mod tests {
         for d in [def("pi"), def("codex"), def("agy"), once] {
             let text = of(&d, "who\n", "", "", "# Manual\n");
             let at = text.find("# Manual").unwrap();
-            assert!(text.find("read at your next start").unwrap() < at && at <= text.find("## SOUL.md").unwrap_or(at), "{text}");
+            assert!(
+                text.find("read at your next start").unwrap() < at
+                    && at <= text.find("## SOUL.md").unwrap_or(at),
+                "{text}"
+            );
         }
     }
 
@@ -571,8 +838,14 @@ mod tests {
         once.cwd = None;
         assert!(of(&once, "", "", &big, "").contains("trim it yourself"));
         let user = "x".repeat(USER_LIMIT + 1);
-        assert!(of(&d, "", &user, "", "").contains("Your USER.md is 9 KiB, over the 8 KiB it should stay under."));
-        assert!(of(&d, "", &user, "", "").contains("move what is not for every bot into your own memory"));
+        assert!(
+            of(&d, "", &user, "", "")
+                .contains("Your USER.md is 9 KiB, over the 8 KiB it should stay under.")
+        );
+        assert!(
+            of(&d, "", &user, "", "")
+                .contains("move what is not for every bot into your own memory")
+        );
         assert!(of(&d, "", "", &big, "").contains("move details into topic files"));
         assert!(!of(&d, "", &user[1..], "", "").contains("trim it yourself"));
     }
@@ -580,22 +853,38 @@ mod tests {
     #[test]
     fn templates_run_bot_exec_and_are_known_by_their_mark() {
         let yonder = Path::new("/tmp/example/bin/yonder");
-        assert_eq!(template_command(yonder, "ops", None, None), "exec '/tmp/example/bin/yonder' bot exec ops");
         assert_eq!(
-            template_command(yonder, "ops", Some(Path::new("/tmp/it's")), Some("dev.yonder.test")),
+            template_command(yonder, "ops", None, None),
+            "exec '/tmp/example/bin/yonder' bot exec ops"
+        );
+        assert_eq!(
+            template_command(
+                yonder,
+                "ops",
+                Some(Path::new("/tmp/it's")),
+                Some("dev.yonder.test")
+            ),
             "exec env YONDER_HOME='/tmp/it'\\''s' YONDER_KEYCHAIN_SERVICE='dev.yonder.test' '/tmp/example/bin/yonder' bot exec ops"
         );
         let t = template("ops", "homelab\nops", "exec x");
-        assert_eq!(t, "---\nname: ops\ndescription: homelab ops\ngenerated-by: yonder\ncommand: exec x\n---\n");
+        assert_eq!(
+            t,
+            "---\nname: ops\ndescription: homelab ops\ngenerated-by: yonder\ncommand: exec x\n---\n"
+        );
         assert!(ours(&t));
-        assert!(!ours("---\nname: scout\ncommand: x\n---\ngenerated-by: yonder\n"));
+        assert!(!ours(
+            "---\nname: scout\ncommand: x\n---\ngenerated-by: yonder\n"
+        ));
         assert!(!ours("generated-by: yonder\n"));
     }
 
     #[test]
     fn a_bot_works_in_its_cwd() {
         let home = OsString::from("/tmp/example");
-        assert_eq!(cwd(&def("pi"), Some(&home)).unwrap(), Some(PathBuf::from("/tmp/example/bots/ops")));
+        assert_eq!(
+            cwd(&def("pi"), Some(&home)).unwrap(),
+            Some(PathBuf::from("/tmp/example/bots/ops"))
+        );
         assert!(cwd(&def("pi"), None).is_err());
         let mut abs = def("pi");
         abs.cwd = Some("/srv/ops".into());
@@ -614,12 +903,25 @@ mod tests {
         let dir = crate::test_dir("exec-login");
         let out = dir.join("out");
         let tricky = ["a b", "$HOME", "'q'", "\"d\"", "`x`; echo no", "*"];
-        let mut argv = vec!["/bin/sh".to_string(), "-c".into(), r#"for a in "$@"; do printf '[%s]' "$a"; done > "$0""#.into(), out.display().to_string()];
+        let mut argv = vec![
+            "/bin/sh".to_string(),
+            "-c".into(),
+            r#"for a in "$@"; do printf '[%s]' "$a"; done > "$0""#.into(),
+            out.display().to_string(),
+        ];
         argv.extend(tricky.map(String::from));
         let wrapped = login_exec(argv);
-        let status = std::process::Command::new(&wrapped[0]).args(&wrapped[1..]).env("SHELL", "/bin/sh").stdin(std::process::Stdio::null()).status().unwrap();
+        let status = std::process::Command::new(&wrapped[0])
+            .args(&wrapped[1..])
+            .env("SHELL", "/bin/sh")
+            .stdin(std::process::Stdio::null())
+            .status()
+            .unwrap();
         assert!(status.success());
-        assert_eq!(std::fs::read_to_string(&out).unwrap(), "[a b][$HOME]['q'][\"d\"][`x`; echo no][*]");
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "[a b][$HOME]['q'][\"d\"][`x`; echo no][*]"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -59,7 +59,9 @@ pub struct Service {
 
 impl Default for Service {
     fn default() -> Service {
-        Service { label: "dev.yonder.daemon".into() }
+        Service {
+            label: "dev.yonder.daemon".into(),
+        }
     }
 }
 
@@ -76,7 +78,9 @@ pub enum ConfigError {
 impl Config {
     /// `config.toml` in Yonder's home, if there is a home.
     pub fn default_path() -> Option<PathBuf> {
-        crate::home::dir().ok().map(|home| crate::home::config_path(&home))
+        crate::home::dir()
+            .ok()
+            .map(|home| crate::home::config_path(&home))
     }
 
     /// The config at `default_path`, or the defaults.
@@ -94,7 +98,10 @@ impl Config {
         let config: Config =
             toml::from_str(&text).map_err(|e| ConfigError::Parse(path.into(), e))?;
         if !(1..=3600).contains(&config.daemon.tick_secs) {
-            return Err(ConfigError::Invalid(path.into(), "daemon.tick_secs must be 1 to 3600"));
+            return Err(ConfigError::Invalid(
+                path.into(),
+                "daemon.tick_secs must be 1 to 3600",
+            ));
         }
         Ok(config)
     }
@@ -169,7 +176,10 @@ mod tests {
     #[test]
     fn expands_home() {
         let home = Path::new("/tmp/example");
-        assert_eq!(expand_home("~/bots/ops", home), Path::new("/tmp/example/bots/ops"));
+        assert_eq!(
+            expand_home("~/bots/ops", home),
+            Path::new("/tmp/example/bots/ops")
+        );
         assert_eq!(expand_home("~", home), home);
         assert_eq!(expand_home("/srv/x", home), Path::new("/srv/x"));
     }

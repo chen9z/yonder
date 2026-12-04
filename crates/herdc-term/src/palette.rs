@@ -20,7 +20,11 @@ impl Rgb {
     /// Two thirds of the way to `toward` kept: how dim text is drawn.
     pub fn mix(self, toward: Rgb, amount: f32) -> Rgb {
         let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
-        Rgb(m(self.0, toward.0), m(self.1, toward.1), m(self.2, toward.2))
+        Rgb(
+            m(self.0, toward.0),
+            m(self.1, toward.1),
+            m(self.2, toward.2),
+        )
     }
 }
 
@@ -38,8 +42,8 @@ impl Default for Palette {
     /// Herdr's shipped `atom-one-dark`.
     fn default() -> Self {
         let ansi = [
-            "#454c59", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf", "#767676", "#e06c75",
-            "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+            "#454c59", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+            "#767676", "#e06c75", "#98c379", "#e5c07b", "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
         ];
         Palette {
             foreground: Rgb(0xab, 0xb2, 0xbf),

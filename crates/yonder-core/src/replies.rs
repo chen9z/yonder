@@ -60,7 +60,10 @@ pub struct Found {
 impl Found {
     /// Every id it has, answered or open.
     pub fn ids(&self) -> impl Iterator<Item = &String> {
-        self.answered.iter().flat_map(|a| a.ids.iter()).chain(self.open.iter())
+        self.answered
+            .iter()
+            .flat_map(|a| a.ids.iter())
+            .chain(self.open.iter())
     }
 }
 
@@ -75,7 +78,12 @@ enum Event {
 pub fn ids_in(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| l.strip_prefix(MARK))
-        .filter_map(|rest| rest.split([' ', ']']).next().filter(|id| !id.is_empty()).map(String::from))
+        .filter_map(|rest| {
+            rest.split([' ', ']'])
+                .next()
+                .filter(|id| !id.is_empty())
+                .map(String::from)
+        })
         .collect()
 }
 
@@ -86,19 +94,30 @@ fn texts(content: &serde_json::Value, kinds: &[&str]) -> String {
         return s.to_owned();
     }
     let parts = content.as_array().into_iter().flatten();
-    let texts: Vec<&str> = parts.filter(|p| p["type"].as_str().is_some_and(|t| kinds.contains(&t))).filter_map(|p| p["text"].as_str()).collect();
+    let texts: Vec<&str> = parts
+        .filter(|p| p["type"].as_str().is_some_and(|t| kinds.contains(&t)))
+        .filter_map(|p| p["text"].as_str())
+        .collect();
     texts.join("\n")
 }
 
 /// The first line of `text`; an API's error (`429 {"error":{"message":
 /// "..."}}`, as pi writes it) its status and message only.
 fn first_line(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("no reason given");
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("no reason given");
     let said = line.find('{').and_then(|at| {
         let v: serde_json::Value = serde_json::from_str(&line[at..]).ok()?;
         let message = v["error"]["message"].as_str().or(v["message"].as_str())?;
         let status = line[..at].trim();
-        Some(if status.is_empty() { message.to_owned() } else { format!("{status}: {message}") })
+        Some(if status.is_empty() {
+            message.to_owned()
+        } else {
+            format!("{status}: {message}")
+        })
     });
     said.as_deref().unwrap_or(line).chars().take(300).collect()
 }
@@ -107,7 +126,9 @@ fn first_line(text: &str) -> String {
 fn events(h: Harness, text: &str) -> Vec<Event> {
     let mut out = Vec::new();
     for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         match h {
             Harness::Pi if v["type"] == "message" => {
                 let m = &v["message"];
@@ -115,7 +136,9 @@ fn events(h: Harness, text: &str) -> Vec<Event> {
                     Some("user") => out.push(Event::In(texts(&m["content"], &["text"]))),
                     Some("assistant") => match m["stopReason"].as_str() {
                         Some("toolUse") => {}
-                        Some("error") => out.push(Event::End(Said::Failed(first_line(m["errorMessage"].as_str().unwrap_or(""))))),
+                        Some("error") => out.push(Event::End(Said::Failed(first_line(
+                            m["errorMessage"].as_str().unwrap_or(""),
+                        )))),
                         Some("aborted") => out.push(Event::End(Said::Stopped)),
                         _ => out.push(Event::End(Said::Answer(texts(&m["content"], &["text"])))),
                     },
@@ -126,18 +149,32 @@ fn events(h: Harness, text: &str) -> Vec<Event> {
                 let p = &v["payload"];
                 match p["role"].as_str() {
                     Some("user") => out.push(Event::In(texts(&p["content"], &["input_text"]))),
-                    Some("assistant") if p["phase"] != "commentary" => out.push(Event::End(Said::Answer(texts(&p["content"], &["output_text"])))),
+                    Some("assistant") if p["phase"] != "commentary" => out.push(Event::End(
+                        Said::Answer(texts(&p["content"], &["output_text"])),
+                    )),
                     _ => {}
                 }
             }
-            Harness::Codex if v["type"] == "event_msg" && v["payload"]["type"] == "turn_aborted" => out.push(Event::End(Said::Stopped)),
+            Harness::Codex
+                if v["type"] == "event_msg" && v["payload"]["type"] == "turn_aborted" =>
+            {
+                out.push(Event::End(Said::Stopped))
+            }
             Harness::Agy => match (v["type"].as_str(), v["status"].as_str()) {
-                (Some("USER_INPUT"), _) => out.push(Event::In(v["content"].as_str().unwrap_or("").to_owned())),
-                (Some("PLANNER_RESPONSE"), Some("CANCELED")) => out.push(Event::End(Said::Stopped)),
-                (Some("PLANNER_RESPONSE"), Some("DONE")) if v["tool_calls"].as_array().is_none_or(Vec::is_empty) => {
-                    out.push(Event::End(Said::Answer(v["content"].as_str().unwrap_or("").to_owned())))
+                (Some("USER_INPUT"), _) => {
+                    out.push(Event::In(v["content"].as_str().unwrap_or("").to_owned()))
                 }
-                (Some("ERROR_MESSAGE"), _) => out.push(Event::End(Said::Failed(first_line(v["error"].as_str().or(v["content"].as_str()).unwrap_or(""))))),
+                (Some("PLANNER_RESPONSE"), Some("CANCELED")) => out.push(Event::End(Said::Stopped)),
+                (Some("PLANNER_RESPONSE"), Some("DONE"))
+                    if v["tool_calls"].as_array().is_none_or(Vec::is_empty) =>
+                {
+                    out.push(Event::End(Said::Answer(
+                        v["content"].as_str().unwrap_or("").to_owned(),
+                    )))
+                }
+                (Some("ERROR_MESSAGE"), _) => out.push(Event::End(Said::Failed(first_line(
+                    v["error"].as_str().or(v["content"].as_str()).unwrap_or(""),
+                )))),
                 _ => {}
             },
             _ => {}
@@ -160,7 +197,10 @@ pub fn answers(h: Harness, text: &str, ids: &[&str]) -> Found {
                 if let Some(said) = end.take()
                     && !asked.is_empty()
                 {
-                    found.answered.push(Answered { ids: std::mem::take(&mut asked), said });
+                    found.answered.push(Answered {
+                        ids: std::mem::take(&mut asked),
+                        said,
+                    });
                 }
                 for id in ids_in(&text) {
                     if ids.contains(&id.as_str()) && seen.insert(id.clone()) {
@@ -195,7 +235,11 @@ const AGY_FILE: &str = "transcript_full.jsonl";
 
 impl Sessions {
     pub fn under(home: &Path) -> Sessions {
-        Sessions { pi: home.join(".pi/agent/sessions"), codex: home.join(".codex/sessions"), agy: home.join(".gemini/antigravity-cli/brain") }
+        Sessions {
+            pi: home.join(".pi/agent/sessions"),
+            codex: home.join(".codex/sessions"),
+            agy: home.join(".gemini/antigravity-cli/brain"),
+        }
     }
 
     /// The session files of `h` written since `since`, newest first.
@@ -218,7 +262,9 @@ impl Sessions {
 
 /// The `.jsonl` files `depth` folders down from `dir` changed since `since`.
 fn walk(dir: &Path, depth: usize, since: SystemTime, out: &mut Vec<(PathBuf, SystemTime)>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let path = e.path();
         let Ok(meta) = e.metadata() else { continue };
@@ -245,7 +291,9 @@ pub fn look(h: Harness, files: &[PathBuf], ids: &[&str]) -> Found {
         if left.is_empty() {
             break;
         }
-        let Ok(text) = std::fs::read_to_string(file) else { continue };
+        let Ok(text) = std::fs::read_to_string(file) else {
+            continue;
+        };
         if !left.iter().any(|id| text.contains(&format!("{MARK}{id} "))) {
             continue;
         }
@@ -272,7 +320,10 @@ pub fn text_of(bot: &str, said: &Said) -> Option<String> {
             while !t.is_char_boundary(end) {
                 end -= 1;
             }
-            Some(format!("{}\n…(the rest is in {bot}'s terminal)", t[..end].trim_end()))
+            Some(format!(
+                "{}\n…(the rest is in {bot}'s terminal)",
+                t[..end].trim_end()
+            ))
         }
         Said::Answer(t) => Some(t.trim().to_owned()),
     }
@@ -333,7 +384,14 @@ impl Store {
 
     /// Moves the answers of `ids` from `from` to `to` (with `why`); how
     /// many moved. One already moved on is left as it is.
-    pub fn move_answers(&mut self, ids: &[i64], from: &str, to: &str, why: Option<&str>, now: i64) -> Result<usize> {
+    pub fn move_answers(
+        &mut self,
+        ids: &[i64],
+        from: &str,
+        to: &str,
+        why: Option<&str>,
+        now: i64,
+    ) -> Result<usize> {
         let tx = self.conn.transaction()?;
         let mut moved = 0;
         for id in ids {
@@ -367,19 +425,29 @@ mod tests {
         if let Some(s) = stop {
             m["stopReason"] = s.into();
         }
-        serde_json::json!({"type": "message", "id": "a1", "parentId": "a0", "message": m}).to_string()
+        serde_json::json!({"type": "message", "id": "a1", "parentId": "a0", "message": m})
+            .to_string()
     }
 
     fn user(text: &str) -> String {
-        pi("user", None, serde_json::json!([{"type": "text", "text": text}]))
+        pi(
+            "user",
+            None,
+            serde_json::json!([{"type": "text", "text": text}]),
+        )
     }
 
     fn said(stop: &str, text: &str) -> String {
-        pi("assistant", Some(stop), serde_json::json!([{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": text}]))
+        pi(
+            "assistant",
+            Some(stop),
+            serde_json::json!([{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": text}]),
+        )
     }
 
     fn file(lines: &[String]) -> String {
-        let mut text = r#"{"type":"session","version":3,"id":"s1","cwd":"/tmp/example"}"#.to_string();
+        let mut text =
+            r#"{"type":"session","version":3,"id":"s1","cwd":"/tmp/example"}"#.to_string();
         for l in lines {
             text += "\n";
             text += l;
@@ -388,7 +456,10 @@ mod tests {
     }
 
     fn answer(ids: &[&str], text: &str) -> Answered {
-        Answered { ids: ids.iter().map(|s| s.to_string()).collect(), said: Said::Answer(text.into()) }
+        Answered {
+            ids: ids.iter().map(|s| s.to_string()).collect(),
+            said: Said::Answer(text.into()),
+        }
     }
 
     #[test]
@@ -409,13 +480,23 @@ mod tests {
             said("stop", "earlier"),
             user(&env("111", "who are you?")),
             said("toolUse", "let me look"),
-            pi("toolResult", None, serde_json::json!([{"type": "text", "text": "ok"}])),
+            pi(
+                "toolResult",
+                None,
+                serde_json::json!([{"type": "text", "text": "ok"}]),
+            ),
             said("stop", "I am nova."),
             user("[yonder kind=remind id=r1]\nwater"),
             said("stop", "drunk"),
         ]);
         let found = answers(Harness::Pi, &text, &["111"]);
-        assert_eq!(found, Found { answered: vec![answer(&["111"], "I am nova.")], open: vec![] });
+        assert_eq!(
+            found,
+            Found {
+                answered: vec![answer(&["111"], "I am nova.")],
+                open: vec![]
+            }
+        );
     }
 
     /// Two in one message, then one that came while it worked (pi takes it
@@ -424,15 +505,40 @@ mod tests {
     #[test]
     fn what_comes_in_during_a_turn_is_answered_with_it() {
         let both = format!("{}\n\n---\n\n{}", env("111", "a"), env("222", "b"));
-        let text = file(&[user(&both), said("toolUse", "on it"), user(&env("333", "also c")), said("stop", "a, b and c")]);
-        assert_eq!(answers(Harness::Pi, &text, &["111", "222", "333"]).answered, [answer(&["111", "222", "333"], "a, b and c")]);
+        let text = file(&[
+            user(&both),
+            said("toolUse", "on it"),
+            user(&env("333", "also c")),
+            said("stop", "a, b and c"),
+        ]);
+        assert_eq!(
+            answers(Harness::Pi, &text, &["111", "222", "333"]).answered,
+            [answer(&["111", "222", "333"], "a, b and c")]
+        );
         let going = file(&[user(&env("111", "a")), said("toolUse", "on it")]);
-        assert_eq!(answers(Harness::Pi, &going, &["111"]), Found { answered: vec![], open: vec!["111".into()] });
+        assert_eq!(
+            answers(Harness::Pi, &going, &["111"]),
+            Found {
+                answered: vec![],
+                open: vec!["111".into()]
+            }
+        );
         // Each turn its own: the second message came after the first's end.
-        let two = file(&[user(&env("111", "a")), said("stop", "A"), user(&env("222", "b")), said("stop", "B")]);
-        assert_eq!(answers(Harness::Pi, &two, &["111", "222"]).answered, [answer(&["111"], "A"), answer(&["222"], "B")]);
+        let two = file(&[
+            user(&env("111", "a")),
+            said("stop", "A"),
+            user(&env("222", "b")),
+            said("stop", "B"),
+        ]);
+        assert_eq!(
+            answers(Harness::Pi, &two, &["111", "222"]).answered,
+            [answer(&["111"], "A"), answer(&["222"], "B")]
+        );
         // Not looked for: left alone.
-        assert_eq!(answers(Harness::Pi, &two, &["222"]).answered, [answer(&["222"], "B")]);
+        assert_eq!(
+            answers(Harness::Pi, &two, &["222"]).answered,
+            [answer(&["222"], "B")]
+        );
     }
 
     /// A retry that worked replaces the error; one that did not, or a stop,
@@ -440,16 +546,37 @@ mod tests {
     #[test]
     fn a_turn_ends_in_an_error_or_a_stop_too() {
         let failed = pi("assistant", Some("error"), serde_json::json!([]));
-        let failed = failed.replace(r#""stopReason":"error""#, r#""stopReason":"error","errorMessage":"429 too many\ndetails""#);
-        let text = file(&[user(&env("111", "a")), failed.clone(), said("stop", "fine now")]);
-        assert_eq!(answers(Harness::Pi, &text, &["111"]).answered, [answer(&["111"], "fine now")]);
+        let failed = failed.replace(
+            r#""stopReason":"error""#,
+            r#""stopReason":"error","errorMessage":"429 too many\ndetails""#,
+        );
+        let text = file(&[
+            user(&env("111", "a")),
+            failed.clone(),
+            said("stop", "fine now"),
+        ]);
+        assert_eq!(
+            answers(Harness::Pi, &text, &["111"]).answered,
+            [answer(&["111"], "fine now")]
+        );
         let text = file(&[user(&env("111", "a")), failed]);
-        assert_eq!(answers(Harness::Pi, &text, &["111"]).answered[0].said, Said::Failed("429 too many".into()));
+        assert_eq!(
+            answers(Harness::Pi, &text, &["111"]).answered[0].said,
+            Said::Failed("429 too many".into())
+        );
         // An API's error, as pi wrote one: its status and message.
-        assert_eq!(first_line(r#"429 {"error":{"message":"session limit, resets 3pm","type":"rate_limit_error"},"type":"error"}"#), "429: session limit, resets 3pm");
+        assert_eq!(
+            first_line(
+                r#"429 {"error":{"message":"session limit, resets 3pm","type":"rate_limit_error"},"type":"error"}"#
+            ),
+            "429: session limit, resets 3pm"
+        );
         assert_eq!(first_line("{not json"), "{not json");
         let text = file(&[user(&env("111", "a")), said("aborted", "")]);
-        assert_eq!(answers(Harness::Pi, &text, &["111"]).answered[0].said, Said::Stopped);
+        assert_eq!(
+            answers(Harness::Pi, &text, &["111"]).answered[0].said,
+            Said::Stopped
+        );
     }
 
     /// codex 0.172.0's rollout (cut down): its `commentary` is on the way,
@@ -469,10 +596,18 @@ mod tests {
             item("user", None, "input_text", &env("111", "status?")),
             item("assistant", Some("commentary"), "output_text", "checking"),
             r#"{"type":"response_item","payload":{"type":"function_call","name":"exec"}}"#.into(),
-            item("assistant", Some("final_answer"), "output_text", "all green"),
+            item(
+                "assistant",
+                Some("final_answer"),
+                "output_text",
+                "all green",
+            ),
             r#"{"type":"event_msg","payload":{"type":"task_complete"}}"#.into(),
         ]);
-        assert_eq!(answers(Harness::Codex, &text, &["111"]).answered, [answer(&["111"], "all green")]);
+        assert_eq!(
+            answers(Harness::Codex, &text, &["111"]).answered,
+            [answer(&["111"], "all green")]
+        );
         // Stopped (`/stop`, Esc): its turn_aborted ends it.
         let stopped = file(&[
             item("user", None, "input_text", &env("222", "sleep 60")),
@@ -480,7 +615,10 @@ mod tests {
             item("developer", None, "input_text", "<turn_aborted>"),
             r#"{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"x"}}"#.into(),
         ]);
-        assert_eq!(answers(Harness::Codex, &stopped, &["222"]).answered[0].said, Said::Stopped);
+        assert_eq!(
+            answers(Harness::Codex, &stopped, &["222"]).answered[0].said,
+            Said::Stopped
+        );
         assert!(answers(Harness::Other, &text, &["111"]).answered.is_empty());
     }
 
@@ -490,34 +628,91 @@ mod tests {
     fn agy_s_answer_is_its_response_without_tool_calls() {
         let step = |kind: &str, status: &str, extra: serde_json::Value| {
             let mut v = serde_json::json!({"step_index": 0, "source": "MODEL", "type": kind, "status": status, "created_at": "2026-12-03T01:21:09Z"});
-            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            v.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
             v.to_string()
         };
-        let asked = |id: &str, text: &str| step("USER_INPUT", "DONE", serde_json::json!({"content": format!("<USER_REQUEST>\n{}\n</USER_REQUEST>", env(id, text))}));
+        let asked = |id: &str, text: &str| {
+            step(
+                "USER_INPUT",
+                "DONE",
+                serde_json::json!({"content": format!("<USER_REQUEST>\n{}\n</USER_REQUEST>", env(id, text))}),
+            )
+        };
         let text = file(&[
             asked("111", "status?"),
-            step("SYSTEM_MESSAGE", "DONE", serde_json::json!({"content": "rules"})),
-            step("PLANNER_RESPONSE", "DONE", serde_json::json!({"content": "checking", "tool_calls": [{"name": "run_command"}]})),
-            step("GENERIC", "DONE", serde_json::json!({"content": "Command exited with code 0."})),
-            step("PLANNER_RESPONSE", "DONE", serde_json::json!({"content": "all green"})),
+            step(
+                "SYSTEM_MESSAGE",
+                "DONE",
+                serde_json::json!({"content": "rules"}),
+            ),
+            step(
+                "PLANNER_RESPONSE",
+                "DONE",
+                serde_json::json!({"content": "checking", "tool_calls": [{"name": "run_command"}]}),
+            ),
+            step(
+                "GENERIC",
+                "DONE",
+                serde_json::json!({"content": "Command exited with code 0."}),
+            ),
+            step(
+                "PLANNER_RESPONSE",
+                "DONE",
+                serde_json::json!({"content": "all green"}),
+            ),
         ]);
-        assert_eq!(answers(Harness::Agy, &text, &["111"]).answered, [answer(&["111"], "all green")]);
-        let stopped = file(&[asked("222", "sleep 60"), step("PLANNER_RESPONSE", "CANCELED", serde_json::json!({}))]);
-        assert_eq!(answers(Harness::Agy, &stopped, &["222"]).answered[0].said, Said::Stopped);
-        let failed = file(&[asked("333", "hi"), step("ERROR_MESSAGE", "DONE", serde_json::json!({"error": "API error (attempt 1): connection reset"}))]);
-        assert_eq!(answers(Harness::Agy, &failed, &["333"]).answered[0].said, Said::Failed("API error (attempt 1): connection reset".into()));
+        assert_eq!(
+            answers(Harness::Agy, &text, &["111"]).answered,
+            [answer(&["111"], "all green")]
+        );
+        let stopped = file(&[
+            asked("222", "sleep 60"),
+            step("PLANNER_RESPONSE", "CANCELED", serde_json::json!({})),
+        ]);
+        assert_eq!(
+            answers(Harness::Agy, &stopped, &["222"]).answered[0].said,
+            Said::Stopped
+        );
+        let failed = file(&[
+            asked("333", "hi"),
+            step(
+                "ERROR_MESSAGE",
+                "DONE",
+                serde_json::json!({"error": "API error (attempt 1): connection reset"}),
+            ),
+        ]);
+        assert_eq!(
+            answers(Harness::Agy, &failed, &["333"]).answered[0].said,
+            Said::Failed("API error (attempt 1): connection reset".into())
+        );
         // A request that failed is not written: the message stays open.
-        assert_eq!(answers(Harness::Agy, &file(&[asked("444", "hi")]), &["444"]).open, ["444"]);
+        assert_eq!(
+            answers(Harness::Agy, &file(&[asked("444", "hi")]), &["444"]).open,
+            ["444"]
+        );
     }
 
     #[test]
     fn what_the_owner_is_sent() {
-        assert_eq!(text_of("nova", &Said::Answer("  hi \n".into())).unwrap(), "hi");
-        assert_eq!(text_of("nova", &Said::Answer(" ".into())).unwrap(), "(nova finished without a word)");
-        assert_eq!(text_of("nova", &Said::Failed("429".into())).unwrap(), "nova failed: 429");
+        assert_eq!(
+            text_of("nova", &Said::Answer("  hi \n".into())).unwrap(),
+            "hi"
+        );
+        assert_eq!(
+            text_of("nova", &Said::Answer(" ".into())).unwrap(),
+            "(nova finished without a word)"
+        );
+        assert_eq!(
+            text_of("nova", &Said::Failed("429".into())).unwrap(),
+            "nova failed: 429"
+        );
         assert_eq!(text_of("nova", &Said::Stopped), None);
         let long = text_of("nova", &Said::Answer("好".repeat(3000))).unwrap();
-        assert!(long.len() < MAX_ANSWER + 60 && long.ends_with("…(the rest is in nova's terminal)"));
+        assert!(
+            long.len() < MAX_ANSWER + 60 && long.ends_with("…(the rest is in nova's terminal)")
+        );
     }
 
     /// Files are found by their harness's layout and when they changed,
@@ -529,22 +724,48 @@ mod tests {
         let s = Sessions::under(&dir);
         let folder = s.pi.join("--tmp-example--");
         std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("old.jsonl"), file(&[user(&env("111", "a")), said("stop", "A")])).unwrap();
+        std::fs::write(
+            folder.join("old.jsonl"),
+            file(&[user(&env("111", "a")), said("stop", "A")]),
+        )
+        .unwrap();
         std::thread::sleep(Duration::from_millis(20));
-        std::fs::write(folder.join("new.jsonl"), file(&[user(&env("222", "b")), said("toolUse", "hm")])).unwrap();
+        std::fs::write(
+            folder.join("new.jsonl"),
+            file(&[user(&env("222", "b")), said("toolUse", "hm")]),
+        )
+        .unwrap();
         std::fs::write(folder.join("notes.txt"), "x").unwrap();
         let since = SystemTime::now() - Duration::from_secs(60);
         let files = s.files(Harness::Pi, since);
-        assert_eq!(files.iter().map(|f| f.file_name().unwrap().to_str().unwrap()).collect::<Vec<_>>(), ["new.jsonl", "old.jsonl"]);
-        assert!(s.files(Harness::Pi, SystemTime::now() + Duration::from_secs(60)).is_empty());
+        assert_eq!(
+            files
+                .iter()
+                .map(|f| f.file_name().unwrap().to_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["new.jsonl", "old.jsonl"]
+        );
+        assert!(
+            s.files(Harness::Pi, SystemTime::now() + Duration::from_secs(60))
+                .is_empty()
+        );
         assert!(s.files(Harness::Codex, since).is_empty());
         let logs = s.agy.join("c1/.system_generated/logs");
         std::fs::create_dir_all(&logs).unwrap();
         std::fs::write(logs.join("transcript_full.jsonl"), "").unwrap();
         std::fs::write(logs.join("transcript.jsonl"), "").unwrap();
-        assert_eq!(s.files(Harness::Agy, since), [logs.join("transcript_full.jsonl")]);
+        assert_eq!(
+            s.files(Harness::Agy, since),
+            [logs.join("transcript_full.jsonl")]
+        );
         let found = look(Harness::Pi, &files, &["111", "222", "333"]);
-        assert_eq!(found, Found { answered: vec![answer(&["111"], "A")], open: vec!["222".into()] });
+        assert_eq!(
+            found,
+            Found {
+                answered: vec![answer(&["111"], "A")],
+                open: vec!["222".into()]
+            }
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

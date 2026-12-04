@@ -2,9 +2,9 @@
 //! streams on their own channels. Any byte pipe works (an SSH exec channel,
 //! `hc connect`'s stdio), so the transport stays outside.
 
-use crate::frame::{self, AUTOMATIC_INPUT, CLOSE, CREDIT, DATA, FACTS, FOCUS, RESIZE};
 use crate::Error;
-use serde_json::{json, Value};
+use crate::frame::{self, AUTOMATIC_INPUT, CLOSE, CREDIT, DATA, FACTS, FOCUS, RESIZE};
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,7 +28,10 @@ const BEHIND: Duration = Duration::from_secs(1);
 pub enum Item {
     Data(Vec<u8>),
     /// The terminal's grid changed (observers that asked for notifications).
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     /// The core ended the stream; the payload says why (`{"reason":"exited",...}`).
     Closed(Value),
     /// The connection dropped. The program most likely still runs: reattach later.
@@ -79,26 +82,43 @@ impl Client {
         writer.flush().await?;
         // One line, not whatever a login shell prints instead (endless).
         let mut line = Vec::new();
-        (&mut reader).take(HELLO).read_until(b'\n', &mut line).await?;
+        (&mut reader)
+            .take(HELLO)
+            .read_until(b'\n', &mut line)
+            .await?;
         if line.is_empty() {
             return Err(Error::Lost);
         }
         if !line.ends_with(b"\n") && line.len() as u64 >= HELLO {
-            return Err(Error::Protocol("not a core: its first line never ends".into()));
+            return Err(Error::Protocol(
+                "not a core: its first line never ends".into(),
+            ));
         }
-        let reply: Value = serde_json::from_slice(&line)
-            .map_err(|_| Error::Protocol(format!("not a core: {}", String::from_utf8_lossy(&line).trim())))?;
+        let reply: Value = serde_json::from_slice(&line).map_err(|_| {
+            Error::Protocol(format!(
+                "not a core: {}",
+                String::from_utf8_lossy(&line).trim()
+            ))
+        })?;
         if let Some(error) = reply.get("error") {
             return Err(Error::rpc("hello", error));
         }
         let hello = reply.get("result").cloned().unwrap_or(Value::Null);
         if hello["framed"] != true {
-            return Err(Error::Protocol("the core did not switch to framed mode".into()));
+            return Err(Error::Protocol(
+                "the core did not switch to framed mode".into(),
+            ));
         }
 
         let (out, mut frames) = mpsc::unbounded_channel::<Vec<u8>>();
         let (lost_tx, lost) = watch::channel(false);
-        let shared = Arc::new(Shared { hello, out, routes: Mutex::default(), next_id: AtomicU64::new(1), lost });
+        let shared = Arc::new(Shared {
+            hello,
+            out,
+            routes: Mutex::default(),
+            next_id: AtomicU64::new(1),
+            lost,
+        });
 
         tokio::spawn(async move {
             while let Some(bytes) = frames.recv().await {
@@ -120,7 +140,9 @@ impl Client {
                         break;
                     }
                 };
-                let Some(shared) = routes.upgrade() else { break };
+                let Some(shared) = routes.upgrade() else {
+                    break;
+                };
                 shared.dispatch(frame);
             }
             if let Some(shared) = routes.upgrade() {
@@ -138,7 +160,9 @@ impl Client {
     }
 
     pub fn has_feature(&self, feature: &str) -> bool {
-        self.shared.hello["features"].as_array().is_some_and(|f| f.iter().any(|x| x == feature))
+        self.shared.hello["features"]
+            .as_array()
+            .is_some_and(|f| f.iter().any(|x| x == feature))
     }
 
     pub fn is_closed(&self) -> bool {
@@ -155,7 +179,12 @@ impl Client {
         self.call_timeout(method, params, CALL_TIMEOUT).await
     }
 
-    pub async fn call_timeout(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, Error> {
+    pub async fn call_timeout(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         {
@@ -197,7 +226,11 @@ impl Client {
         let automatic = self.has_feature("automatic_input") && result["automatic_input"] == true;
         let mut stream = self.open_stream(channel, automatic);
         stream.pace = request.pace.map(|rate| Mutex::new(Pace::new(rate)));
-        Ok(Attached { stream, terminal: result["terminal"].clone(), resize_notifications: result["resize_notifications"] == true })
+        Ok(Attached {
+            stream,
+            terminal: result["terminal"].clone(),
+            resize_notifications: result["resize_notifications"] == true,
+        })
     }
 
     /// Subscribes to terminal facts: the snapshot (`seq`, `terminals`) and
@@ -224,7 +257,13 @@ impl Client {
         if automatic_input {
             routes.automatic_input.insert(channel);
         }
-        Stream { client: self.clone(), channel, rx, ended: AtomicBool::new(false), pace: None }
+        Stream {
+            client: self.clone(),
+            channel,
+            rx,
+            ended: AtomicBool::new(false),
+            pace: None,
+        }
     }
 
     fn send(&self, channel: u32, kind: u8, payload: &[u8]) {
@@ -233,15 +272,22 @@ impl Client {
 }
 
 fn channel_of(result: &Value) -> Result<u32, Error> {
-    result["channel"].as_u64().map(|c| c as u32).ok_or_else(|| Error::Protocol(format!("no channel in {result}")))
+    result["channel"]
+        .as_u64()
+        .map(|c| c as u32)
+        .ok_or_else(|| Error::Protocol(format!("no channel in {result}")))
 }
 
 impl Shared {
     fn dispatch(&self, frame: frame::Frame) {
         let mut routes = self.routes.lock().unwrap();
         if frame.channel == 0 {
-            let Ok(message) = serde_json::from_slice::<Value>(&frame.payload) else { return };
-            let Some(id) = message.get("id").and_then(Value::as_u64) else { return };
+            let Ok(message) = serde_json::from_slice::<Value>(&frame.payload) else {
+                return;
+            };
+            let Some(id) = message.get("id").and_then(Value::as_u64) else {
+                return;
+            };
             if let Some(tx) = routes.replies.remove(&id) {
                 let _ = tx.send(match message.get("error") {
                     Some(e) => Err(e.clone()),
@@ -356,14 +402,21 @@ struct Pace {
 
 impl Pace {
     fn new(rate: usize) -> Self {
-        Pace { rate: rate.max(1) as f64, owed: 0, allowed: 0.0, at: tokio::time::Instant::now(), starved: None }
+        Pace {
+            rate: rate.max(1) as f64,
+            owed: 0,
+            allowed: 0.0,
+            at: tokio::time::Instant::now(),
+            starved: None,
+        }
     }
 
     /// Owes `read` more; what may be paid now: in pieces of 16 KiB at
     /// least (or all that's owed), so the core sends no crumbs.
     fn pay(&mut self, read: usize) -> usize {
         let now = tokio::time::Instant::now();
-        self.allowed = (self.allowed + now.duration_since(self.at).as_secs_f64() * self.rate).min(ATTACH_CREDIT as f64);
+        self.allowed = (self.allowed + now.duration_since(self.at).as_secs_f64() * self.rate)
+            .min(ATTACH_CREDIT as f64);
         self.at = now;
         self.owed += read;
         if self.owed >= ATTACH_CREDIT / 2 {
@@ -386,7 +439,9 @@ impl Pace {
 
     /// How long until what's owed may be paid (None: nothing owed).
     fn due(&self) -> Option<Duration> {
-        (self.owed > 0).then(|| Duration::from_secs_f64(((self.piece() as f64 - self.allowed) / self.rate).max(0.0)))
+        (self.owed > 0).then(|| {
+            Duration::from_secs_f64(((self.piece() as f64 - self.allowed) / self.rate).max(0.0))
+        })
     }
 }
 
@@ -437,7 +492,12 @@ impl Stream {
     /// the core holds for it is behind the screen (up to 4 MiB of it). A
     /// stream attached again starts at the screen as it is.
     pub fn behind(&self) -> bool {
-        self.pace.as_ref().is_some_and(|p| p.lock().unwrap().starved.is_some_and(|t| t.elapsed() > BEHIND))
+        self.pace.as_ref().is_some_and(|p| {
+            p.lock()
+                .unwrap()
+                .starved
+                .is_some_and(|t| t.elapsed() > BEHIND)
+        })
     }
 
     /// Keys a person typed.
@@ -452,12 +512,24 @@ impl Stream {
         if bytes.is_empty() {
             return;
         }
-        let tagged = self.client.shared.routes.lock().unwrap().automatic_input.contains(&self.channel);
-        self.client.send(self.channel, if tagged { AUTOMATIC_INPUT } else { DATA }, bytes);
+        let tagged = self
+            .client
+            .shared
+            .routes
+            .lock()
+            .unwrap()
+            .automatic_input
+            .contains(&self.channel);
+        self.client.send(
+            self.channel,
+            if tagged { AUTOMATIC_INPUT } else { DATA },
+            bytes,
+        );
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
-        self.client.send(self.channel, RESIZE, &frame::size_payload(cols, rows));
+        self.client
+            .send(self.channel, RESIZE, &frame::size_payload(cols, rows));
     }
 
     pub fn focus(&self, focused: bool) {
@@ -465,7 +537,8 @@ impl Stream {
     }
 
     pub fn facts(&self, display: &Value) {
-        self.client.send(self.channel, FACTS, display.to_string().as_bytes());
+        self.client
+            .send(self.channel, FACTS, display.to_string().as_bytes());
     }
 
     fn credit(&self, read: usize) {
@@ -474,7 +547,8 @@ impl Stream {
             None => read,
         };
         if n > 0 {
-            self.client.send(self.channel, CREDIT, &(n as u32).to_le_bytes());
+            self.client
+                .send(self.channel, CREDIT, &(n as u32).to_le_bytes());
         }
     }
 

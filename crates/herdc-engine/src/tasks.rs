@@ -14,7 +14,9 @@ impl Session {
         (Arc::new(Self(tx)), Tasks(rx))
     }
 
-    pub(crate) fn tasks(&self) -> Tasks { Tasks(self.0.subscribe()) }
+    pub(crate) fn tasks(&self) -> Tasks {
+        Tasks(self.0.subscribe())
+    }
 
     pub(crate) fn close(&self) {
         self.0.send_replace(true);
@@ -25,7 +27,9 @@ impl Tasks {
     pub(crate) fn spawn(&self, work: impl Future<Output = ()> + Send + 'static) {
         let mut stop = self.0.clone();
         tokio::spawn(async move {
-            if *stop.borrow() { return; }
+            if *stop.borrow() {
+                return;
+            }
             tokio::select! {
                 biased;
                 _ = stop.changed() => {}

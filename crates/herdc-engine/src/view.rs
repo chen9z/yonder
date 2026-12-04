@@ -174,11 +174,21 @@ pub struct Action {
 
 impl Note {
     pub fn info(title: impl Into<String>, body: impl Into<String>) -> Note {
-        Note { title: title.into(), body: Some(body.into()), level: "info", action: None, alert: None, toast: true }
+        Note {
+            title: title.into(),
+            body: Some(body.into()),
+            level: "info",
+            action: None,
+            alert: None,
+            toast: true,
+        }
     }
 
     pub fn error(title: impl Into<String>, body: impl Into<String>) -> Note {
-        Note { level: "error", ..Note::info(title, body) }
+        Note {
+            level: "error",
+            ..Note::info(title, body)
+        }
     }
 }
 
@@ -196,11 +206,18 @@ impl View {
     }
 
     pub fn tab(&self, id: &str) -> Option<&TabView> {
-        self.spaces.iter().flat_map(|s| &s.tabs).find(|t| t.id == id)
+        self.spaces
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .find(|t| t.id == id)
     }
 
     pub fn pane(&self, id: &str) -> Option<&PaneView> {
-        self.spaces.iter().flat_map(|s| &s.tabs).flat_map(|t| &t.panes).find(|p| p.pane == id)
+        self.spaces
+            .iter()
+            .flat_map(|s| &s.tabs)
+            .flat_map(|t| &t.panes)
+            .find(|p| p.pane == id)
     }
 
     pub fn terminal(&self, address: &str) -> Option<&Value> {
@@ -223,14 +240,28 @@ mod word {
 
     #[derive(Deserialize)]
     #[serde(rename_all = "snake_case")]
-    enum Saved { Idle, Working, Blocked, Error, Done, Ready, Loading, Unavailable }
+    enum Saved {
+        Idle,
+        Working,
+        Blocked,
+        Error,
+        Done,
+        Ready,
+        Loading,
+        Unavailable,
+    }
 
     impl Saved {
         fn word(self) -> &'static str {
             match self {
-                Self::Idle => "idle", Self::Working => "working", Self::Blocked => "blocked",
-                Self::Error => "error", Self::Done => "done", Self::Ready => "ready",
-                Self::Loading => "loading", Self::Unavailable => "unavailable",
+                Self::Idle => "idle",
+                Self::Working => "working",
+                Self::Blocked => "blocked",
+                Self::Error => "error",
+                Self::Done => "done",
+                Self::Ready => "ready",
+                Self::Loading => "loading",
+                Self::Unavailable => "unavailable",
             }
         }
     }
@@ -247,12 +278,13 @@ mod word {
 ///
 /// From herdr-app `src/terminal.rs`, Apache-2.0.
 pub fn shown_title(title: &str) -> &str {
-    let spinner = |c: char| {
-        matches!(c, '\u{2800}'..='\u{28ff}' | '\u{00b7}' | '\u{2722}' | '\u{2733}' | '\u{2736}' | '\u{273b}' | '\u{273d}' | '\u{25d0}'..='\u{25d3}')
-    };
+    let spinner = |c: char| matches!(c, '\u{2800}'..='\u{28ff}' | '\u{00b7}' | '\u{2722}' | '\u{2733}' | '\u{2736}' | '\u{273b}' | '\u{273d}' | '\u{25d0}'..='\u{25d3}');
     let rest = title.trim_start_matches(|c: char| spinner(c) || c.is_whitespace());
     let led = title.len() - rest.len();
-    if rest.is_empty() || !title[..led].chars().any(spinner) || !title[..led].ends_with(char::is_whitespace) {
+    if rest.is_empty()
+        || !title[..led].chars().any(spinner)
+        || !title[..led].ends_with(char::is_whitespace)
+    {
         title
     } else {
         rest
@@ -300,8 +332,23 @@ mod tests {
                 panes: Vec::new(),
             }],
         };
-        let machine = Machine { name: None, state: "connected".into(), layout: "ready", error: None, host: Some("mac".into()) };
-        let view = View { link: Link::Connected { core: "mac".into(), version: "0.1.18".into() }, home: "/home/me".into(), machines: vec![machine], spaces: vec![space], ..View::default() };
+        let machine = Machine {
+            name: None,
+            state: "connected".into(),
+            layout: "ready",
+            error: None,
+            host: Some("mac".into()),
+        };
+        let view = View {
+            link: Link::Connected {
+                core: "mac".into(),
+                version: "0.1.18".into(),
+            },
+            home: "/home/me".into(),
+            machines: vec![machine],
+            spaces: vec![space],
+            ..View::default()
+        };
         let kept = serde_json::to_string(&view).unwrap();
         assert_eq!(serde_json::from_str::<View>(&kept).unwrap(), view);
     }

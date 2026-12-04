@@ -18,23 +18,26 @@ pub mod tools;
 mod view;
 mod viewer;
 
-pub use commands::{find as find_command, Arg, Command, COMMANDS};
-pub use exec::{exec, folder_info, Ran};
-pub use geometry::{nearest, rects, seams, Rect, Seam};
-pub use view::{shown_title, Action, AgentView, Focused, Link, Machine, Note, PaneView, SpaceView, TabView, View};
-pub use viewer::{Info, Mode, Viewer, HISTORY};
+pub use commands::{Arg, COMMANDS, Command, find as find_command};
+pub use exec::{Ran, exec, folder_info};
+pub use geometry::{Rect, Seam, nearest, rects, seams};
+pub use view::{
+    Action, AgentView, Focused, Link, Machine, Note, PaneView, SpaceView, TabView, View,
+    shown_title,
+};
 use viewer::Seat;
+pub use viewer::{HISTORY, Info, Mode, Viewer};
 
 use commands::Reply;
 use herdc_wire::{Client, Item};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use state::{Here, Job, Outlets, State};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
+use tokio::sync::{Notify, broadcast, mpsc, oneshot, watch};
 
 pub type Connecting = Pin<Box<dyn Future<Output = Result<Client, String>> + Send>>;
 /// Dials the core: called again after every loss, with backoff.
@@ -74,10 +77,17 @@ impl Engine {
         let (notes, _) = broadcast::channel(64);
         let (clients_tx, clients) = watch::channel(None);
         let redial = Arc::new(Notify::new());
-        let out = Outlets { view: view_tx, notes: notes.clone(), clients: clients_tx };
+        let out = Outlets {
+            view: view_tx,
+            notes: notes.clone(),
+            clients: clients_tx,
+        };
         let mut state = State::new(jobs.clone(), out, options.store, tasks.clone());
         state.display = options.display;
-        let here = Arc::new(Mutex::new(Here { size: options.size, ..Here::default() }));
+        let here = Arc::new(Mutex::new(Here {
+            size: options.size,
+            ..Here::default()
+        }));
         state.here = here.clone();
 
         let weak = jobs.downgrade();
@@ -102,7 +112,16 @@ impl Engine {
             state.save_view(true);
         });
         tasks.spawn(line(weak, connect, redial.clone()));
-        Engine { session, jobs, view, notes, clients, redial, here, shown: Arc::new(watch::Sender::new(true)) }
+        Engine {
+            session,
+            jobs,
+            view,
+            notes,
+            clients,
+            redial,
+            here,
+            shown: Arc::new(watch::Sender::new(true)),
+        }
     }
 
     /// Stops this session, including work retained by other handles.
@@ -116,7 +135,9 @@ impl Engine {
         let (tx, rx) = oneshot::channel();
         let (name, reply) = (name.to_owned(), Reply::new(tx));
         self.job(move |s| s.run(&name, args, reply));
-        let result = rx.await.unwrap_or_else(|_| Err("the engine stopped".into()));
+        let result = rx
+            .await
+            .unwrap_or_else(|_| Err("the engine stopped".into()));
         self.settled().await;
         result
     }
@@ -198,8 +219,14 @@ impl Engine {
     /// meanwhile can look alive for a minute (until its keepalives fail),
     /// so one that doesn't answer at once is dialed again.
     pub async fn check(&self) {
-        let Some(core) = self.client() else { return self.redial() };
-        if core.call_timeout("server.status", json!({}), Duration::from_secs(3)).await.is_err() {
+        let Some(core) = self.client() else {
+            return self.redial();
+        };
+        if core
+            .call_timeout("server.status", json!({}), Duration::from_secs(3))
+            .await
+            .is_err()
+        {
             self.redial();
         }
     }
@@ -232,14 +259,28 @@ impl Engine {
     pub fn first_mode(&self, address: &str, take: bool) -> Mode {
         let here = self.here.lock().unwrap();
         match here.size {
-            Some((cols, rows)) if take || here.started.contains(address) => Mode::Type { cols, rows },
+            Some((cols, rows)) if take || here.started.contains(address) => {
+                Mode::Type { cols, rows }
+            }
             _ => Mode::Watch,
         }
     }
 
     /// A viewer for a terminal, on this engine's line.
     pub fn viewer(&self, address: &str, mode: Mode, palette: herdc_term::Palette) -> Viewer {
-        Viewer::open(Seat { tasks: self.session.tasks(), clients: self.clients(), view: self.view.clone(), here: self.here.clone(), shown: self.shown.subscribe() }, address, mode, palette, Value::Null)
+        Viewer::open(
+            Seat {
+                tasks: self.session.tasks(),
+                clients: self.clients(),
+                view: self.view.clone(),
+                here: self.here.clone(),
+                shown: self.shown.subscribe(),
+            },
+            address,
+            mode,
+            palette,
+            Value::Null,
+        )
     }
 
     fn job(&self, job: impl FnOnce(&mut State) + Send + 'static) {
@@ -278,7 +319,9 @@ async fn line(jobs: mpsc::WeakUnboundedSender<Job>, connect: Connector, redial: 
             probed = async { tokio::join!(exec::home(&client), exec::headless(&client)) } => Some(probed),
             _ = redial.notified() => None,
         };
-        let Some((home, headless)) = probed else { continue };
+        let Some((home, headless)) = probed else {
+            continue;
+        };
         let c = client.clone();
         if !send(Box::new(move |s| {
             s.here.lock().unwrap().headless = Some(headless);
@@ -312,7 +355,10 @@ async fn line(jobs: mpsc::WeakUnboundedSender<Job>, connect: Connector, redial: 
                 };
                 let mut bytes = Vec::new();
                 let mut over = None;
-                for item in item.into_iter().chain(std::iter::from_fn(|| stream.try_next())) {
+                for item in item
+                    .into_iter()
+                    .chain(std::iter::from_fn(|| stream.try_next()))
+                {
                     match item {
                         Item::Data(b) => bytes.extend(b),
                         Item::Resize { .. } => {}
@@ -353,7 +399,9 @@ mod lifecycle_tests {
     async fn stopped(mut view: watch::Receiver<Arc<View>>) {
         tokio::time::timeout(Duration::from_secs(2), async {
             while view.changed().await.is_ok() {}
-        }).await.expect("session must release the publisher");
+        })
+        .await
+        .expect("session must release the publisher");
     }
 
     #[tokio::test]
@@ -372,18 +420,30 @@ mod lifecycle_tests {
         drop(clone);
         stopped(view).await;
         tokio::time::timeout(Duration::from_secs(2), async {
-            while weak.upgrade().is_some() { tokio::task::yield_now().await; }
-        }).await.expect("pending connector must be dropped");
+            while weak.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("pending connector must be dropped");
     }
 
     #[tokio::test]
     async fn explicit_close_stops_retained_handles_and_rejects_commands() {
-        let engine = Engine::start(Arc::new(|| Box::pin(std::future::pending())), Options::default());
+        let engine = Engine::start(
+            Arc::new(|| Box::pin(std::future::pending())),
+            Options::default(),
+        );
         let other = engine.clone();
         let view = engine.watch();
         engine.close();
         stopped(view).await;
-        let result = tokio::time::timeout(Duration::from_secs(2), other.run("space.new", serde_json::json!({}))).await.unwrap();
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            other.run("space.new", serde_json::json!({})),
+        )
+        .await
+        .unwrap();
         assert!(result.is_err());
     }
 }

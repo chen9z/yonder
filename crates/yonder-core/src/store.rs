@@ -29,7 +29,11 @@ pub enum StoreError {
     #[error("no {0} {1}")]
     NotFound(&'static str, String),
     #[error("{id} is {state}, not {want}")]
-    WrongState { id: String, state: String, want: &'static str },
+    WrongState {
+        id: String,
+        state: String,
+        want: &'static str,
+    },
     #[error("{0} is empty")]
     Empty(&'static str),
     #[error("a check needs a repeat rule")]
@@ -115,7 +119,9 @@ impl Store {
 
     #[cfg(test)]
     fn version(&self) -> Result<i64> {
-        Ok(self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+        Ok(self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
 
     /// How long to wait for another writer before giving up.
@@ -138,7 +144,9 @@ impl Store {
             return Err(StoreError::Empty("the bot it is for"));
         }
         let now = format_utc(now);
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = next_id(&tx, "reminders", "R")?;
         let (cmd, hash) = new.check.clone().unzip();
         let until = new.check.as_ref().and(new.check_until).map(format_utc);
@@ -188,14 +196,25 @@ impl Store {
     }
 
     pub fn cancel_reminder(&mut self, id: &str, now: i64) -> Result<Reminder> {
-        self.change_active(id, "state = ?2", ReminderState::Cancelled.as_str().into(), now)
+        self.change_active(
+            id,
+            "state = ?2",
+            ReminderState::Cancelled.as_str().into(),
+            now,
+        )
     }
 
     fn change_active(&mut self, id: &str, set: &str, value: String, now: i64) -> Result<Reminder> {
-        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let r = get_reminder(&tx, id)?;
         if r.state != ReminderState::Active {
-            return Err(StoreError::WrongState { id: r.id, state: r.state.to_string(), want: "active" });
+            return Err(StoreError::WrongState {
+                id: r.id,
+                state: r.state.to_string(),
+                want: "active",
+            });
         }
         tx.execute(
             &format!("UPDATE reminders SET {set}, updated_at = ?3 WHERE id = ?1"),
@@ -211,7 +230,9 @@ impl Store {
             "SELECT {REMINDER_COLS} FROM reminders {filter}
              ORDER BY max(next_fire_at, coalesce(snooze_until, next_fire_at)), id"
         ))?;
-        let reminders = stmt.query_map(args, reminder_row)?.collect::<rusqlite::Result<_>>()?;
+        let reminders = stmt
+            .query_map(args, reminder_row)?
+            .collect::<rusqlite::Result<_>>()?;
         Ok(reminders)
     }
 }
@@ -227,7 +248,9 @@ fn wal(conn: &Connection) -> Result<()> {
     let until = Instant::now() + OPEN_WAIT;
     loop {
         match conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get::<_, String>(0)) {
-            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy && Instant::now() < until => {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy && Instant::now() < until =>
+            {
                 std::thread::sleep(Duration::from_millis(5));
             }
             done => return done.map(drop).map_err(Into::into),
@@ -265,14 +288,24 @@ pub(crate) fn next_id(conn: &Connection, table: &str, prefix: &str) -> Result<St
 }
 
 pub(crate) fn get_reminder(conn: &Connection, id: &str) -> Result<Reminder> {
-    conn.query_row(&format!("SELECT {REMINDER_COLS} FROM reminders WHERE id = ?1"), [id], reminder_row)
-        .optional()?
-        .ok_or_else(|| StoreError::NotFound("reminder", id.into()))
+    conn.query_row(
+        &format!("SELECT {REMINDER_COLS} FROM reminders WHERE id = ?1"),
+        [id],
+        reminder_row,
+    )
+    .optional()?
+    .ok_or_else(|| StoreError::NotFound("reminder", id.into()))
 }
 
 fn word<T>(row: &Row, i: usize, parse: fn(&str) -> Option<T>) -> rusqlite::Result<T> {
     let s: String = row.get(i)?;
-    parse(&s).ok_or_else(|| rusqlite::Error::FromSqlConversionFailure(i, Type::Text, format!("unknown state {s:?}").into()))
+    parse(&s).ok_or_else(|| {
+        rusqlite::Error::FromSqlConversionFailure(
+            i,
+            Type::Text,
+            format!("unknown state {s:?}").into(),
+        )
+    })
 }
 
 fn reminder_row(r: &Row) -> rusqlite::Result<Reminder> {
@@ -320,7 +353,9 @@ mod tests {
                     let (dir, start) = (dir.clone(), start.clone());
                     std::thread::spawn(move || {
                         start.wait();
-                        Store::open(&dir).map(|s| s.version().unwrap()).map_err(|e| format!("{e:?}"))
+                        Store::open(&dir)
+                            .map(|s| s.version().unwrap())
+                            .map_err(|e| format!("{e:?}"))
                     })
                 })
                 .collect();
@@ -344,13 +379,21 @@ mod tests {
     }
 
     fn count(s: &Store, table: &str) -> i64 {
-        s.conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        s.conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap()
     }
 
     #[test]
     fn opens_in_wal_mode() {
         let (s, dir) = store("opens_in_wal_mode");
-        let pragma = |name: &str| s.conn.query_row(&format!("PRAGMA {name}"), [], |r| r.get::<_, rusqlite::types::Value>(0)).unwrap();
+        let pragma = |name: &str| {
+            s.conn
+                .query_row(&format!("PRAGMA {name}"), [], |r| {
+                    r.get::<_, rusqlite::types::Value>(0)
+                })
+                .unwrap()
+        };
         use rusqlite::types::Value::{Integer, Text};
         assert_eq!(pragma("journal_mode"), Text("wal".into()));
         assert_eq!(pragma("foreign_keys"), Integer(1));
@@ -368,12 +411,28 @@ mod tests {
     /// Each table's columns and the ledger's indexes, as SQLite has them.
     fn shape(conn: &Connection) -> Vec<String> {
         let mut stmt = conn.prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").unwrap();
-        let objects: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|o| o.unwrap()).collect();
+        let objects: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|o| o.unwrap())
+            .collect();
         let mut shape = Vec::new();
         for (kind, name) in objects {
-            let mut cols = conn.prepare(&format!("SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('{name}')")).unwrap();
+            let mut cols = conn
+                .prepare(&format!(
+                    "SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('{name}')"
+                ))
+                .unwrap();
             let cols: Vec<String> = cols
-                .query_map([], |r| Ok(format!("{} {} {} {:?}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, Option<String>>(3)?)))
+                .query_map([], |r| {
+                    Ok(format!(
+                        "{} {} {} {:?}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, bool>(2)?,
+                        r.get::<_, Option<String>>(3)?
+                    ))
+                })
                 .unwrap()
                 .map(|c| c.unwrap())
                 .collect();
@@ -404,15 +463,26 @@ mod tests {
         let mut s = Store::open(&dir).unwrap();
         assert_eq!(s.version().unwrap(), VERSION);
         let r = s.reminder("R-0001").unwrap();
-        assert_eq!((r.check_cmd.as_deref(), r.bot.as_deref()), (Some("uptime"), Some("ops")));
+        assert_eq!(
+            (r.check_cmd.as_deref(), r.bot.as_deref()),
+            (Some("uptime"), Some("ops"))
+        );
         assert_eq!(s.reminder("R-0002").unwrap().bot, None);
         let rows: Vec<String> = {
             let mut stmt = s.conn.prepare("SELECT id || ' ' || coalesce(reminder_id, '-') || ' ' || coalesce(reply, '-') || ' ' || coalesce(reply_turn, '-') FROM deliveries ORDER BY id").unwrap();
-            stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+            stmt.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
         };
         assert_eq!(rows, ["1 R-0001 - -", "2 - waiting 3"]);
         assert_eq!(s.meta("last_tick_at").unwrap().as_deref(), Some("z"));
-        let fk: i64 = s.conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
+        let fk: i64 = s
+            .conn
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
         assert_eq!(fk, 0);
         // Deliveries still point at reminders, and new ones go on from the last id.
         assert!(s.conn.execute("INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0009', 'time', 'c', 'x', 't')", []).is_err());
@@ -420,7 +490,19 @@ mod tests {
         assert_eq!(s.conn.last_insert_rowid(), 3);
         let (new, new_dir) = store("a_version_10_ledger_is_brought_up_to_date_new");
         assert_eq!(shape(&s.conn), shape(&new.conn));
-        s.add_reminder(&NewReminder { content: "next".into(), next_fire_at: 0, every: None, check: None, check_once: false, check_until: None, bot: "ops".into() }, 0).unwrap();
+        s.add_reminder(
+            &NewReminder {
+                content: "next".into(),
+                next_fire_at: 0,
+                every: None,
+                check: None,
+                check_once: false,
+                check_until: None,
+                bot: "ops".into(),
+            },
+            0,
+        )
+        .unwrap();
         drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(new_dir).unwrap();
@@ -430,7 +512,8 @@ mod tests {
     fn refuses_a_ledger_too_old_to_bring_up_to_date() {
         let dir = crate::test_dir("refuses_a_ledger_too_old_to_bring_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
-        conn.execute_batch("CREATE TABLE reminders (id TEXT PRIMARY KEY);").unwrap();
+        conn.execute_batch("CREATE TABLE reminders (id TEXT PRIMARY KEY);")
+            .unwrap();
         conn.pragma_update(None, "user_version", 9).unwrap();
         drop(conn);
         assert!(matches!(Store::open(&dir), Err(StoreError::TooOld(9))));
@@ -449,15 +532,34 @@ mod tests {
     #[test]
     fn redacts_what_it_stores() {
         let (mut s, dir) = store("redacts_what_it_stores");
-        let r = s.add_reminder(&once("HF_TOKEN=hf_abcdefgh expires; rotate sk-1234567890abcdefghijklmno", T0 + 60), T0).unwrap();
+        let r = s
+            .add_reminder(
+                &once(
+                    "HF_TOKEN=hf_abcdefgh expires; rotate sk-1234567890abcdefghijklmno",
+                    T0 + 60,
+                ),
+                T0,
+            )
+            .unwrap();
         assert_eq!(r.content, "HF_TOKEN=[REDACTED] expires; rotate [REDACTED]");
-        let raw: String = s.conn.query_row("SELECT content FROM reminders", [], |r| r.get(0)).unwrap();
+        let raw: String = s
+            .conn
+            .query_row("SELECT content FROM reminders", [], |r| r.get(0))
+            .unwrap();
         assert!(!raw.contains("sk-"));
         // Long ones and ones for nobody are not kept.
         let long = once(&"x".repeat(MAX_CONTENT + 1), T0);
-        assert!(matches!(s.add_reminder(&long, T0), Err(StoreError::TooLong(_, n)) if n == MAX_CONTENT + 1));
-        let nobody = NewReminder { bot: " ".into(), ..once("water", T0) };
-        assert!(matches!(s.add_reminder(&nobody, T0), Err(StoreError::Empty(_))));
+        assert!(
+            matches!(s.add_reminder(&long, T0), Err(StoreError::TooLong(_, n)) if n == MAX_CONTENT + 1)
+        );
+        let nobody = NewReminder {
+            bot: " ".into(),
+            ..once("water", T0)
+        };
+        assert!(matches!(
+            s.add_reminder(&nobody, T0),
+            Err(StoreError::Empty(_))
+        ));
         assert_eq!(count(&s, "reminders"), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -468,7 +570,13 @@ mod tests {
         let r = s.add_reminder(&once("drink water", T0 + 120), T0).unwrap();
         assert_eq!((r.id.as_str(), r.state), ("R-0001", ReminderState::Active));
         assert_eq!(r.next_fire_at, "2026-11-26T04:47:22Z");
-        let ids = |s: &Store, t| s.due(t).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let ids = |s: &Store, t| {
+            s.due(t)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.id)
+                .collect::<Vec<_>>()
+        };
         assert!(ids(&s, T0).is_empty());
         assert_eq!(ids(&s, T0 + 120), ["R-0001"]);
         assert_eq!(ids(&s, T0 + 180), ["R-0001"]);
@@ -483,11 +591,23 @@ mod tests {
         s.cancel_reminder("R-0001", T0 + 20).unwrap();
         assert!(ids(&s, T0 + 7200).is_empty());
         assert!(s.reminders(false).unwrap().is_empty());
-        assert_eq!(s.reminders(true).unwrap()[0].state, ReminderState::Cancelled);
+        assert_eq!(
+            s.reminders(true).unwrap()[0].state,
+            ReminderState::Cancelled
+        );
         let again = s.snooze("R-0001", T0 + 9000, T0 + 30);
-        assert!(matches!(again, Err(StoreError::WrongState { .. })), "{again:?}");
-        assert_eq!(s.reminder("R-0001").unwrap().snooze_until.as_deref(), Some("2026-11-26T05:45:22Z"));
-        assert!(matches!(s.cancel_reminder("R-0002", T0), Err(StoreError::NotFound("reminder", _))));
+        assert!(
+            matches!(again, Err(StoreError::WrongState { .. })),
+            "{again:?}"
+        );
+        assert_eq!(
+            s.reminder("R-0001").unwrap().snooze_until.as_deref(),
+            Some("2026-11-26T05:45:22Z")
+        );
+        assert!(matches!(
+            s.cancel_reminder("R-0002", T0),
+            Err(StoreError::NotFound("reminder", _))
+        ));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -513,13 +633,24 @@ mod tests {
         assert_eq!(r.bot.as_deref(), Some("trainer"));
 
         // A check without a rule: nothing written.
-        let no_rule = NewReminder { every: None, ..new.clone() };
-        assert!(matches!(s.add_reminder(&no_rule, T0), Err(StoreError::CheckNeedsEvery)));
+        let no_rule = NewReminder {
+            every: None,
+            ..new.clone()
+        };
+        assert!(matches!(
+            s.add_reminder(&no_rule, T0),
+            Err(StoreError::CheckNeedsEvery)
+        ));
         assert_eq!(count(&s, "reminders"), 1);
 
         // Soonest first.
         s.add_reminder(&once("sooner", T0 + 60), T0).unwrap();
-        let order: Vec<_> = s.reminders(false).unwrap().into_iter().map(|r| r.id).collect();
+        let order: Vec<_> = s
+            .reminders(false)
+            .unwrap()
+            .into_iter()
+            .map(|r| r.id)
+            .collect();
         assert_eq!(order, ["R-0002", "R-0001"]);
         std::fs::remove_dir_all(dir).unwrap();
     }

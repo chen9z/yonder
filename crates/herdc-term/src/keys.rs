@@ -32,10 +32,26 @@ pub struct Mods {
 }
 
 impl Mods {
-    pub const NONE: Mods = Mods { shift: false, alt: false, ctrl: false };
-    pub const CTRL: Mods = Mods { shift: false, alt: false, ctrl: true };
-    pub const ALT: Mods = Mods { shift: false, alt: true, ctrl: false };
-    pub const SHIFT: Mods = Mods { shift: true, alt: false, ctrl: false };
+    pub const NONE: Mods = Mods {
+        shift: false,
+        alt: false,
+        ctrl: false,
+    };
+    pub const CTRL: Mods = Mods {
+        shift: false,
+        alt: false,
+        ctrl: true,
+    };
+    pub const ALT: Mods = Mods {
+        shift: false,
+        alt: true,
+        ctrl: false,
+    };
+    pub const SHIFT: Mods = Mods {
+        shift: true,
+        alt: false,
+        ctrl: false,
+    };
 
     fn any(self) -> bool {
         self.shift || self.alt || self.ctrl
@@ -76,13 +92,22 @@ pub fn encode(key: Key, mods: Mods, modes: Modes) -> Vec<u8> {
     let kitty = modes.kitty & (kitty::DISAMBIGUATE | kitty::ALL_AS_ESCAPES) != 0;
     let all = modes.kitty & kitty::ALL_AS_ESCAPES != 0;
     let csi_u = |code: u32, mods: Mods| -> Vec<u8> {
-        if mods.any() { format!("\x1b[{code};{}u", mods.param()) } else { format!("\x1b[{code}u") }.into_bytes()
+        if mods.any() {
+            format!("\x1b[{code};{}u", mods.param())
+        } else {
+            format!("\x1b[{code}u")
+        }
+        .into_bytes()
     };
     match key {
         Key::Char(c) => {
             if kitty && (all || mods.ctrl || mods.alt) {
                 // Kitty reports the unshifted key; shift stays a modifier.
-                let base = if mods.shift { c.to_lowercase().next().unwrap_or(c) } else { c };
+                let base = if mods.shift {
+                    c.to_lowercase().next().unwrap_or(c)
+                } else {
+                    c
+                };
                 return csi_u(base as u32, mods);
             }
             let mut out = Vec::new();
@@ -117,7 +142,11 @@ pub fn encode(key: Key, mods: Mods, modes: Modes) -> Vec<u8> {
         Key::PageDown => tilde(6, mods),
         Key::F(n @ 1..=4) => {
             let letter = b"PQRS"[n as usize - 1];
-            if mods.any() { format!("\x1b[1;{}{}", mods.param(), letter as char).into_bytes() } else { vec![0x1b, b'O', letter] }
+            if mods.any() {
+                format!("\x1b[1;{}{}", mods.param(), letter as char).into_bytes()
+            } else {
+                vec![0x1b, b'O', letter]
+            }
         }
         Key::F(n @ 5..=12) => tilde([15, 17, 18, 19, 20, 21, 23, 24][n as usize - 5], mods),
         Key::F(_) => Vec::new(),
@@ -156,14 +185,28 @@ fn cursor(letter: u8, mods: Mods, modes: Modes) -> Vec<u8> {
 }
 
 fn tilde(code: u8, mods: Mods) -> Vec<u8> {
-    if mods.any() { format!("\x1b[{code};{}~", mods.param()) } else { format!("\x1b[{code}~") }.into_bytes()
+    if mods.any() {
+        format!("\x1b[{code};{}~", mods.param())
+    } else {
+        format!("\x1b[{code}~")
+    }
+    .into_bytes()
 }
 
 /// Pasted text: bracketed when the program asked, line ends as Enter. Any
 /// ESC inside is dropped so a paste can't end the bracket early.
 pub fn paste(text: &str, modes: Modes) -> Vec<u8> {
-    let body: String = text.replace("\r\n", "\r").replace('\n', "\r").chars().filter(|c| *c != '\x1b').collect();
-    if modes.bracketed_paste { format!("\x1b[200~{body}\x1b[201~").into_bytes() } else { body.into_bytes() }
+    let body: String = text
+        .replace("\r\n", "\r")
+        .replace('\n', "\r")
+        .chars()
+        .filter(|c| *c != '\x1b')
+        .collect();
+    if modes.bracketed_paste {
+        format!("\x1b[200~{body}\x1b[201~").into_bytes()
+    } else {
+        body.into_bytes()
+    }
 }
 
 /// A wheel turn of `lines` (positive: up) at a cell: what to send the
@@ -185,7 +228,13 @@ pub fn wheel(lines: i32, col: u16, row: u16, modes: Modes) -> Option<Vec<u8>> {
         return Some(one.repeat(n));
     }
     if modes.alt_screen && modes.alternate_scroll {
-        let key = if modes.app_cursor { if up { b"\x1bOA" } else { b"\x1bOB" } } else if up { b"\x1b[A" } else { b"\x1b[B" };
+        let key = if modes.app_cursor {
+            if up { b"\x1bOA" } else { b"\x1bOB" }
+        } else if up {
+            b"\x1b[A"
+        } else {
+            b"\x1b[B"
+        };
         return Some(key.repeat(n));
     }
     None
@@ -233,10 +282,16 @@ mod tests {
         for (key, mods, want) in cases {
             assert_eq!(s(encode(key, mods, m)), want, "{key:?} {mods:?}");
         }
-        let app = Modes { app_cursor: true, ..m };
+        let app = Modes {
+            app_cursor: true,
+            ..m
+        };
         assert_eq!(s(encode(Key::Up, Mods::NONE, app)), "\x1bOA");
         assert_eq!(s(encode(Key::Left, Mods::NONE, app)), "\x1bOD");
-        let kitty = Modes { kitty: kitty::DISAMBIGUATE, ..m };
+        let kitty = Modes {
+            kitty: kitty::DISAMBIGUATE,
+            ..m
+        };
         assert_eq!(s(encode(Key::Escape, Mods::NONE, kitty)), "\x1b[27u");
         assert_eq!(s(encode(Key::Char('\\'), Mods::CTRL, kitty)), "\x1b[92;5u");
     }
@@ -244,7 +299,11 @@ mod tests {
     #[test]
     fn modifiers_on_special_keys() {
         let m = Modes::default();
-        let ctrl_shift = Mods { ctrl: true, shift: true, alt: false };
+        let ctrl_shift = Mods {
+            ctrl: true,
+            shift: true,
+            alt: false,
+        };
         assert_eq!(s(encode(Key::Right, ctrl_shift, m)), "\x1b[1;6C");
         assert_eq!(s(encode(Key::Tab, Mods::SHIFT, m)), "\x1b[Z");
         assert_eq!(s(encode(Key::PageDown, Mods::NONE, m)), "\x1b[6~");
@@ -253,11 +312,17 @@ mod tests {
         assert_eq!(s(encode(Key::F(2), Mods::CTRL, m)), "\x1b[1;5Q");
         assert_eq!(s(encode(Key::Char('['), Mods::CTRL, m)), "\x1b");
         assert_eq!(s(encode(Key::Char('?'), Mods::CTRL, m)), "\x7f");
-        let all = Modes { kitty: kitty::DISAMBIGUATE | kitty::ALL_AS_ESCAPES, ..m };
+        let all = Modes {
+            kitty: kitty::DISAMBIGUATE | kitty::ALL_AS_ESCAPES,
+            ..m
+        };
         assert_eq!(s(encode(Key::Enter, Mods::NONE, all)), "\x1b[13u");
         assert_eq!(s(encode(Key::Char('a'), Mods::NONE, all)), "\x1b[97u");
         assert_eq!(s(encode(Key::Char('A'), Mods::SHIFT, all)), "\x1b[97;2u");
-        let kitty = Modes { kitty: kitty::DISAMBIGUATE, ..m };
+        let kitty = Modes {
+            kitty: kitty::DISAMBIGUATE,
+            ..m
+        };
         assert_eq!(s(encode(Key::Enter, Mods::NONE, kitty)), "\r");
         assert_eq!(s(encode(Key::Enter, Mods::SHIFT, kitty)), "\x1b[13;2u");
         assert_eq!(s(encode(Key::Char('a'), Mods::NONE, kitty)), "a");
@@ -267,18 +332,32 @@ mod tests {
     fn pastes_bracket_and_cannot_escape() {
         let m = Modes::default();
         assert_eq!(s(paste("a\nb", m)), "a\rb");
-        let b = Modes { bracketed_paste: true, ..m };
-        assert_eq!(s(paste("x\x1b[201~y\r\n", b)), "\x1b[200~x[201~y\r\x1b[201~");
+        let b = Modes {
+            bracketed_paste: true,
+            ..m
+        };
+        assert_eq!(
+            s(paste("x\x1b[201~y\r\n", b)),
+            "\x1b[200~x[201~y\r\x1b[201~"
+        );
     }
 
     #[test]
     fn the_wheel_goes_where_the_program_wants_it() {
         let m = Modes::default();
         assert_eq!(wheel(2, 0, 0, m), None);
-        let sgr = Modes { mouse: true, sgr_mouse: true, ..m };
+        let sgr = Modes {
+            mouse: true,
+            sgr_mouse: true,
+            ..m
+        };
         assert_eq!(s(wheel(1, 4, 9, sgr).unwrap()), "\x1b[<64;5;10M");
         assert_eq!(s(wheel(-1, 0, 0, sgr).unwrap()), "\x1b[<65;1;1M");
-        let alt = Modes { alt_screen: true, alternate_scroll: true, ..m };
+        let alt = Modes {
+            alt_screen: true,
+            alternate_scroll: true,
+            ..m
+        };
         assert_eq!(s(wheel(-2, 0, 0, alt).unwrap()), "\x1b[B\x1b[B");
     }
 
@@ -286,7 +365,11 @@ mod tests {
     fn a_tap_clicks_only_where_the_program_wants_the_mouse() {
         let m = Modes::default();
         assert_eq!(click(3, 4, m), None);
-        let sgr = Modes { mouse: true, sgr_mouse: true, ..m };
+        let sgr = Modes {
+            mouse: true,
+            sgr_mouse: true,
+            ..m
+        };
         assert_eq!(s(click(3, 4, sgr).unwrap()), "\x1b[<0;4;5M\x1b[<0;4;5m");
         let x10 = Modes { mouse: true, ..m };
         assert_eq!(click(0, 0, x10).unwrap(), b"\x1b[M !!\x1b[M#!!");

@@ -31,7 +31,13 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { user: "me".into(), password: "open sesame".into(), keyboard_only: false, listen: "127.0.0.1:0".into(), host_key: None }
+        Options {
+            user: "me".into(),
+            password: "open sesame".into(),
+            keyboard_only: false,
+            listen: "127.0.0.1:0".into(),
+            host_key: None,
+        }
     }
 }
 
@@ -56,7 +62,10 @@ struct Server {
 impl server::Server for Server {
     type Handler = Self;
     fn new_client(&mut self, _: Option<std::net::SocketAddr>) -> Self {
-        Server { stdins: Arc::default(), ..self.clone() }
+        Server {
+            stdins: Arc::default(),
+            ..self.clone()
+        }
     }
 }
 
@@ -70,13 +79,19 @@ impl Server {
     }
 
     fn reject(&self) -> Auth {
-        Auth::Reject { proceed_with_methods: Some(self.methods()), partial_success: false }
+        Auth::Reject {
+            proceed_with_methods: Some(self.methods()),
+            partial_success: false,
+        }
     }
 
     /// The keys in the session home's `~/.ssh/authorized_keys`.
     fn authorized(&self) -> Vec<PublicKey> {
-        let text = std::fs::read_to_string(self.home.join(".ssh/authorized_keys")).unwrap_or_default();
-        text.lines().filter_map(|l| PublicKey::from_openssh(l.trim()).ok()).collect()
+        let text =
+            std::fs::read_to_string(self.home.join(".ssh/authorized_keys")).unwrap_or_default();
+        text.lines()
+            .filter_map(|l| PublicKey::from_openssh(l.trim()).ok())
+            .collect()
     }
 }
 
@@ -88,7 +103,9 @@ impl server::Handler for Server {
     }
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        let ok = !self.options.keyboard_only && user == self.options.user && password == self.options.password;
+        let ok = !self.options.keyboard_only
+            && user == self.options.user
+            && password == self.options.password;
         Ok(if ok { Auth::Accept } else { self.reject() })
     }
 
@@ -105,23 +122,47 @@ impl server::Handler for Server {
                 prompts: Cow::Owned(vec![(Cow::Borrowed("Password:"), false)]),
             }),
             Some(mut answers) => {
-                let ok = user == self.options.user && answers.next().is_some_and(|a| &a[..] == self.options.password.as_bytes());
+                let ok = user == self.options.user
+                    && answers
+                        .next()
+                        .is_some_and(|a| &a[..] == self.options.password.as_bytes());
                 Ok(if ok { Auth::Accept } else { Auth::reject() })
             }
         }
     }
 
-    async fn auth_publickey(&mut self, user: &str, key: server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
-        let ours = self.authorized().iter().any(|k| k.key_data() == key.public_key.key_data());
-        Ok(if user == self.options.user && ours { Auth::Accept } else { Auth::reject() })
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<Auth, Self::Error> {
+        let ours = self
+            .authorized()
+            .iter()
+            .any(|k| k.key_data() == key.public_key.key_data());
+        Ok(if user == self.options.user && ours {
+            Auth::Accept
+        } else {
+            Auth::reject()
+        })
     }
 
-    async fn channel_open_session(&mut self, _: Channel<Msg>, reply: server::ChannelOpenHandle, _: &mut server::Session) -> Result<(), Self::Error> {
+    async fn channel_open_session(
+        &mut self,
+        _: Channel<Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
         reply.accept().await;
         Ok(())
     }
 
-    async fn exec_request(&mut self, channel: ChannelId, line: &[u8], session: &mut server::Session) -> Result<(), Self::Error> {
+    async fn exec_request(
+        &mut self,
+        channel: ChannelId,
+        line: &[u8],
+        session: &mut server::Session,
+    ) -> Result<(), Self::Error> {
         let line = String::from_utf8_lossy(line).into_owned();
         let spawned = tokio::process::Command::new("sh")
             .arg("-c")
@@ -139,7 +180,10 @@ impl server::Handler for Server {
             session.channel_failure(channel)?;
             return Ok(());
         };
-        self.stdins.lock().await.insert(channel, child.stdin.take().unwrap());
+        self.stdins
+            .lock()
+            .await
+            .insert(channel, child.stdin.take().unwrap());
         let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
         let handle = session.handle();
         session.channel_success(channel)?;
@@ -160,7 +204,12 @@ impl server::Handler for Server {
                 }
             }
             let _ = errors.await;
-            let code = child.wait().await.ok().and_then(|s| s.code()).unwrap_or(255) as u32;
+            let code = child
+                .wait()
+                .await
+                .ok()
+                .and_then(|s| s.code())
+                .unwrap_or(255) as u32;
             let _ = handle.exit_status_request(channel, code).await;
             let _ = handle.eof(channel).await;
             let _ = handle.close(channel).await;
@@ -168,14 +217,23 @@ impl server::Handler for Server {
         Ok(())
     }
 
-    async fn data(&mut self, channel: ChannelId, data: &[u8], _: &mut server::Session) -> Result<(), Self::Error> {
+    async fn data(
+        &mut self,
+        channel: ChannelId,
+        data: &[u8],
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
         if let Some(stdin) = self.stdins.lock().await.get_mut(&channel) {
             let _ = stdin.write_all(data).await;
         }
         Ok(())
     }
 
-    async fn channel_eof(&mut self, channel: ChannelId, _: &mut server::Session) -> Result<(), Self::Error> {
+    async fn channel_eof(
+        &mut self,
+        channel: ChannelId,
+        _: &mut server::Session,
+    ) -> Result<(), Self::Error> {
         self.stdins.lock().await.remove(&channel);
         Ok(())
     }
@@ -183,15 +241,27 @@ impl server::Handler for Server {
 
 /// Serves `session` over SSH until the runtime ends.
 pub async fn serve(session: &Session, options: Options) -> std::io::Result<Computer> {
-    let kept = options.host_key.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|k| PrivateKey::from_openssh(k).ok());
+    let kept = options
+        .host_key
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|k| PrivateKey::from_openssh(k).ok());
     let host_key = kept.unwrap_or_else(|| {
         let made = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).expect("a host key");
         if let Some(path) = &options.host_key {
-            let _ = std::fs::write(path, made.to_openssh(russh::keys::ssh_key::LineEnding::LF).expect("an OpenSSH key").as_bytes());
+            let _ = std::fs::write(
+                path,
+                made.to_openssh(russh::keys::ssh_key::LineEnding::LF)
+                    .expect("an OpenSSH key")
+                    .as_bytes(),
+            );
         }
         made
     });
-    let fingerprint = host_key.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let fingerprint = host_key
+        .public_key()
+        .fingerprint(HashAlg::Sha256)
+        .to_string();
     let config = Arc::new(server::Config {
         keys: vec![host_key],
         auth_rejection_time: std::time::Duration::from_millis(10),
@@ -207,9 +277,17 @@ pub async fn serve(session: &Session, options: Options) -> std::io::Result<Compu
     let link = bin.join("herdr-core");
     if !link.exists() {
         #[cfg(unix)]
-        std::os::unix::fs::symlink(std::fs::canonicalize(&session.bin).unwrap_or(session.bin.clone()), &link)?;
+        std::os::unix::fs::symlink(
+            std::fs::canonicalize(&session.bin).unwrap_or(session.bin.clone()),
+            &link,
+        )?;
     }
-    let mut server = Server { options: Arc::new(options), env: Arc::new(session.env()), home: session.home(), stdins: Arc::default() };
+    let mut server = Server {
+        options: Arc::new(options),
+        env: Arc::new(session.env()),
+        home: session.home(),
+        stdins: Arc::default(),
+    };
     tokio::spawn(async move {
         let _ = server.run_on_socket(config, &socket).await;
     });

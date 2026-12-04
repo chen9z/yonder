@@ -5,11 +5,21 @@
 
 pub fn check(commands: &[String]) -> Vec<String> {
     let posix = "for c; do unalias -- \"$c\" 2>/dev/null; command -v \"$c\" >/dev/null 2>&1 && printf 'herdr-has:%s\\n' \"$c\"; done";
-    in_shell(posix, "for c in $argv[2..]; command -v $c >/dev/null 2>&1; and printf 'herdr-has:%s\\n' $c; end", posix, commands.to_vec())
+    in_shell(
+        posix,
+        "for c in $argv[2..]; command -v $c >/dev/null 2>&1; and printf 'herdr-has:%s\\n' $c; end",
+        posix,
+        commands.to_vec(),
+    )
 }
 
 pub fn launch(command: Vec<String>) -> Vec<String> {
-    in_shell("\"$@\"; exec \"$0\" -li", "command $argv[2..]; exec $argv[1] -li", "\"$@\"; exec \"${SHELL:-sh}\" -i", command)
+    in_shell(
+        "\"$@\"; exec \"$0\" -li",
+        "command $argv[2..]; exec $argv[1] -li",
+        "\"$@\"; exec \"${SHELL:-sh}\" -i",
+        command,
+    )
 }
 
 /// Select the shell there, not the viewer's shell. The core may have started

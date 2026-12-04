@@ -15,14 +15,28 @@ use yonder_model::BotDef;
 pub const FILES: &[&str] = &["bot.toml", "SOUL.md", "memory/MEMORY.md"];
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
-const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels"];
+const KNOWN: &[&str] = &[
+    "name",
+    "description",
+    "kind",
+    "machine",
+    "cwd",
+    "harness",
+    "model",
+    "args",
+    "memory_id",
+    "env",
+    "labels",
+];
 
 /// The most `labels` a bot may have, and the longest value of one.
 pub const MAX_LABELS: usize = 16;
 pub const MAX_LABEL_VALUE: usize = 256;
 
 /// Variables a bot's `env` may not name: the system's, and Yonder's own.
-const RESERVED_ENV: &[&str] = &["PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "TERM", "LANG", "TZ"];
+const RESERVED_ENV: &[&str] = &[
+    "PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "TERM", "LANG", "TZ",
+];
 const RESERVED_ENV_PREFIXES: &[&str] = &["YONDER_", "LC_", "DYLD_", "LD_"];
 
 /// What `bot new` writes in `description`, to be said over.
@@ -110,12 +124,20 @@ pub fn valid_name(name: &str) -> bool {
 /// `^[A-Z_][A-Z0-9_]*$`, and none of the reserved names.
 pub fn env_problem(name: &str) -> Option<String> {
     let mut chars = name.chars();
-    let well_formed = chars.next().is_some_and(|c| c.is_ascii_uppercase() || c == '_')
+    let well_formed = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_uppercase() || c == '_')
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
     if !well_formed {
-        Some(format!("env {name:?} is not a variable name: use A-Z, 0-9 and _, not starting with a digit"))
-    } else if RESERVED_ENV.contains(&name) || RESERVED_ENV_PREFIXES.iter().any(|p| name.starts_with(p)) {
-        Some(format!("env {name} is the system's or Yonder's own; a bot cannot be given it"))
+        Some(format!(
+            "env {name:?} is not a variable name: use A-Z, 0-9 and _, not starting with a digit"
+        ))
+    } else if RESERVED_ENV.contains(&name)
+        || RESERVED_ENV_PREFIXES.iter().any(|p| name.starts_with(p))
+    {
+        Some(format!(
+            "env {name} is the system's or Yonder's own; a bot cannot be given it"
+        ))
     } else {
         None
     }
@@ -129,26 +151,52 @@ fn is_link(path: &Path) -> bool {
 /// The bot in `dir`. A directory or `bot.toml` that is a symbolic link is
 /// not read: the bot is invalid.
 pub fn load(dir: &Path) -> Bot {
-    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut bot = Bot { name, dir: dir.into(), def: None, labels: Vec::new(), problems: Vec::new(), files: Vec::new() };
+    let name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut bot = Bot {
+        name,
+        dir: dir.into(),
+        def: None,
+        labels: Vec::new(),
+        problems: Vec::new(),
+        files: Vec::new(),
+    };
     if is_link(dir) {
-        bot.problems.push(error("the bot's directory is a symbolic link; it is not read".into()));
+        bot.problems.push(error(
+            "the bot's directory is a symbolic link; it is not read".into(),
+        ));
         return bot;
     }
     let regular = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
-    bot.files = FILES.iter().map(|f| (*f, dir.join(f))).filter(|(_, p)| regular(p)).collect();
+    bot.files = FILES
+        .iter()
+        .map(|f| (*f, dir.join(f)))
+        .filter(|(_, p)| regular(p))
+        .collect();
     let path = dir.join("bot.toml");
     match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bot.problems.push(error("no bot.toml".into())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            bot.problems.push(error("no bot.toml".into()))
+        }
         Err(e) => bot.problems.push(error(format!("reading bot.toml: {e}"))),
-        Ok(m) if m.file_type().is_symlink() => bot.problems.push(error("bot.toml is a symbolic link; it is not read".into())),
-        Ok(m) if !m.file_type().is_file() => bot.problems.push(error("bot.toml is not a regular file; it is not read".into())),
+        Ok(m) if m.file_type().is_symlink() => bot
+            .problems
+            .push(error("bot.toml is a symbolic link; it is not read".into())),
+        Ok(m) if !m.file_type().is_file() => bot.problems.push(error(
+            "bot.toml is not a regular file; it is not read".into(),
+        )),
         Ok(_) => match std::fs::read_to_string(&path) {
             Ok(text) => (bot.def, bot.labels, bot.problems) = read(&bot.name, &text),
             Err(e) => bot.problems.push(error(format!("reading bot.toml: {e}"))),
         },
     }
-    let memory = bot.files.iter().find(|(f, _)| *f == "memory/MEMORY.md").and_then(|(_, p)| std::fs::metadata(p).ok());
+    let memory = bot
+        .files
+        .iter()
+        .find(|(f, _)| *f == "memory/MEMORY.md")
+        .and_then(|(_, p)| std::fs::metadata(p).ok());
     if let (Some(_), Some(m)) = (&bot.def, memory)
         && m.len() > crate::exec::MEMORY_LIMIT as u64
     {
@@ -156,7 +204,9 @@ pub fn load(dir: &Path) -> Bot {
         bot.problems.push(warning(format!("memory/MEMORY.md is {} KiB, over {limit} KiB; it is asked to trim it at its next start", m.len().div_ceil(1024))));
     }
     if bot.def.is_some() && regular(&dir.join("MEMORY.md")) {
-        bot.problems.push(warning("MEMORY.md beside bot.toml is not read; the bot's memory is memory/MEMORY.md".into()));
+        bot.problems.push(warning(
+            "MEMORY.md beside bot.toml is not read; the bot's memory is memory/MEMORY.md".into(),
+        ));
     }
     if bot.def.is_some() {
         let folder = dir.join(crate::exec::MEMORY_DIR);
@@ -167,16 +217,29 @@ pub fn load(dir: &Path) -> Bot {
             let name = file.strip_prefix(dir).unwrap_or(file).display();
             if std::fs::metadata(file).is_ok_and(|m| m.len() > crate::history::FILE_LIMIT) {
                 let limit = crate::history::FILE_LIMIT / 1024;
-                bot.problems.push(warning(format!("{name} is over {limit} KiB; it is not committed with the day's history")));
+                bot.problems.push(warning(format!(
+                    "{name} is over {limit} KiB; it is not committed with the day's history"
+                )));
             }
         }
-        for file in files.iter().filter(|f| f.extension().is_some_and(|x| x == "md")) {
-            let Ok(text) = std::fs::read_to_string(file) else { continue };
+        for file in files
+            .iter()
+            .filter(|f| f.extension().is_some_and(|x| x == "md"))
+        {
+            let Ok(text) = std::fs::read_to_string(file) else {
+                continue;
+            };
             let off = off_form(&folder, &text);
             if let Some((line, what)) = off.first() {
                 let name = file.strip_prefix(dir).unwrap_or(file).display();
-                let more = if off.len() > 1 { format!(" ({} more lines off the form)", off.len() - 1) } else { String::new() };
-                bot.problems.push(warning(format!("{name}:{line}: {what}{more}; the manual says how notes are kept")));
+                let more = if off.len() > 1 {
+                    format!(" ({} more lines off the form)", off.len() - 1)
+                } else {
+                    String::new()
+                };
+                bot.problems.push(warning(format!(
+                    "{name}:{line}: {what}{more}; the manual says how notes are kept"
+                )));
             }
         }
     }
@@ -186,7 +249,9 @@ pub fn load(dir: &Path) -> Bot {
 /// The files in `dir` and the folders under it, `depth` deep, none
 /// through a link.
 fn notes(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     for e in entries.flatten() {
         let Ok(kind) = e.file_type() else { continue };
         let path = e.path();
@@ -230,7 +295,11 @@ pub fn off_form(folder: &Path, text: &str) -> Vec<(usize, String)> {
             off.push((n, what.to_string()));
         }
         for link in links(line) {
-            let file = if Path::new(link).extension().is_some() { link.to_string() } else { format!("{link}.md") };
+            let file = if Path::new(link).extension().is_some() {
+                link.to_string()
+            } else {
+                format!("{link}.md")
+            };
             if !folder.join(&file).is_file() {
                 off.push((n, format!("[[{link}]] is not a file in the memory folder")));
             }
@@ -242,9 +311,18 @@ pub fn off_form(folder: &Path, text: &str) -> Vec<(usize, String)> {
 
 /// Whether an entry ends `added: YYYY-MM-DD]`.
 fn dated(line: &str) -> bool {
-    let Some(rest) = line.trim_end().strip_suffix(']') else { return false };
+    let Some(rest) = line.trim_end().strip_suffix(']') else {
+        return false;
+    };
     let date = rest.get(rest.len().saturating_sub(10)..).unwrap_or("");
-    let shape = date.len() == 10 && date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
+    let shape = date.len() == 10
+        && date.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
     shape && rest[..rest.len() - 10].ends_with("added: ")
 }
 
@@ -257,7 +335,9 @@ fn links(line: &str) -> Vec<&str> {
         }
         let mut rest = part;
         while let Some(at) = rest.find("[[") {
-            let Some(end) = rest[at + 2..].find("]]") else { break };
+            let Some(end) = rest[at + 2..].find("]]") else {
+                break;
+            };
             out.push(&rest[at + 2..at + 2 + end]);
             rest = &rest[at + 2 + end + 2..];
         }
@@ -281,7 +361,9 @@ pub fn list(bots: &Path) -> Result<Vec<Bot>, BotError> {
     for entry in entries {
         let entry = entry.map_err(|e| BotError::Io(bots.into(), e))?;
         let hidden = entry.file_name().to_string_lossy().starts_with('.');
-        let kind = entry.file_type().map_err(|e| BotError::Io(entry.path(), e))?;
+        let kind = entry
+            .file_type()
+            .map_err(|e| BotError::Io(entry.path(), e))?;
         if !hidden && (kind.is_dir() || kind.is_symlink()) {
             found.push(load(&entry.path()));
         }
@@ -325,10 +407,15 @@ pub fn create(home: &Path, name: &str, harness: Option<&str>) -> Result<PathBuf,
     let dir = bots.join(name);
     match std::fs::create_dir(&dir) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(BotError::Exists(name.into(), dir)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(BotError::Exists(name.into(), dir));
+        }
         Err(e) => return Err(io(&dir, e)),
     }
-    for (file, text) in [("bot.toml", template(name, harness)), ("SOUL.md", String::new())] {
+    for (file, text) in [
+        ("bot.toml", template(name, harness)),
+        ("SOUL.md", String::new()),
+    ] {
         write_new(&dir.join(file), &text)?;
     }
     let memory = crate::exec::memory_path(&dir);
@@ -347,8 +434,13 @@ pub fn new_memory(name: &str) -> String {
 /// (a file, or a link), which is left as it is.
 fn write_new(path: &Path, text: &str) -> Result<(), BotError> {
     use std::io::Write;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e| BotError::Io(path.into(), e))?;
-    file.write_all(text.as_bytes()).map_err(|e| BotError::Io(path.into(), e))
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| BotError::Io(path.into(), e))?;
+    file.write_all(text.as_bytes())
+        .map_err(|e| BotError::Io(path.into(), e))
 }
 
 /// The `bot.toml` that `create` writes. Its keys are at the top level, so
@@ -392,11 +484,17 @@ pub fn toml_string(s: &str) -> String {
 }
 
 fn error(message: String) -> Problem {
-    Problem { level: Level::Error, message }
+    Problem {
+        level: Level::Error,
+        message,
+    }
 }
 
 fn warning(message: String) -> Problem {
-    Problem { level: Level::Warning, message }
+    Problem {
+        level: Level::Warning,
+        message,
+    }
 }
 
 /// What is wrong with the label `item` (`key=value`) of `labels`, if anything.
@@ -405,21 +503,33 @@ pub fn label_problem(item: &str) -> Option<String> {
         return Some(format!("labels {item:?} has no =: write key=value"));
     };
     let mut chars = key.chars();
-    let well_formed = chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    let well_formed = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && key.len() <= 64
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
+        && chars
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'));
     if key.is_empty() {
         Some(format!("labels {item:?} has no key before ="))
     } else if !well_formed {
-        Some(format!("labels {item:?}: the key {key:?} is not ^[a-z0-9][a-z0-9._-]{{0,63}}$"))
+        Some(format!(
+            "labels {item:?}: the key {key:?} is not ^[a-z0-9][a-z0-9._-]{{0,63}}$"
+        ))
     } else if key.starts_with("yonder.") {
-        Some(format!("labels {item:?}: keys starting yonder. are Yonder's own"))
+        Some(format!(
+            "labels {item:?}: keys starting yonder. are Yonder's own"
+        ))
     } else if value.is_empty() {
         Some(format!("labels {item:?} has no value after ="))
     } else if value.chars().any(char::is_control) {
-        Some(format!("labels {item:?}: the value has a control character"))
+        Some(format!(
+            "labels {item:?}: the value has a control character"
+        ))
     } else if value.len() > MAX_LABEL_VALUE {
-        Some(format!("labels {item:?}: the value is {} bytes, more than {MAX_LABEL_VALUE}", value.len()))
+        Some(format!(
+            "labels {item:?}: the value is {} bytes, more than {MAX_LABEL_VALUE}",
+            value.len()
+        ))
     } else {
         None
     }
@@ -438,10 +548,16 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     let table: toml::Table = match toml::from_str(text) {
         Ok(table) => table,
         Err(e) => {
-            let line = e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1);
+            let line = e
+                .span()
+                .map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1);
             let at = line.map_or(String::new(), |l| format!(" line {l}"));
             let said = e.message().lines().next().unwrap_or("not TOML").trim();
-            return (None, Vec::new(), vec![error(format!("bot.toml{at}: {said}"))]);
+            return (
+                None,
+                Vec::new(),
+                vec![error(format!("bot.toml{at}: {said}"))],
+            );
         }
     };
     let mut string = |key: &str, required: bool| -> Option<String> {
@@ -472,9 +588,10 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     let mut strings = |key: &str| -> Vec<String> {
         match table.get(key) {
             None => Vec::new(),
-            Some(toml::Value::Array(items)) if items.iter().all(toml::Value::is_str) => {
-                items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()
-            }
+            Some(toml::Value::Array(items)) if items.iter().all(toml::Value::is_str) => items
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect(),
             Some(_) => {
                 problems.push(error(format!("{key} must be a list of strings")));
                 Vec::new()
@@ -486,23 +603,41 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     let mut labels = strings("labels");
 
     if !valid_name(dir_name) {
-        problems.push(error(format!("the directory {dir_name:?} is not a bot name: ^[a-z][a-z0-9-]{{0,31}}$")));
+        problems.push(error(format!(
+            "the directory {dir_name:?} is not a bot name: ^[a-z][a-z0-9-]{{0,31}}$"
+        )));
     }
     if let Some(name) = &name {
         if !valid_name(name) {
-            problems.push(error(format!("name {name:?} is not a bot name: ^[a-z][a-z0-9-]{{0,31}}$")));
+            problems.push(error(format!(
+                "name {name:?} is not a bot name: ^[a-z][a-z0-9-]{{0,31}}$"
+            )));
         } else if name != dir_name {
-            problems.push(error(format!("name {name:?} is not its directory's name {dir_name:?}")));
+            problems.push(error(format!(
+                "name {name:?} is not its directory's name {dir_name:?}"
+            )));
         }
     }
-    if description.as_deref().is_some_and(|d| d.starts_with(PLACEHOLDER)) {
-        problems.push(warning("description is still the placeholder bot new wrote".into()));
+    if description
+        .as_deref()
+        .is_some_and(|d| d.starts_with(PLACEHOLDER))
+    {
+        problems.push(warning(
+            "description is still the placeholder bot new wrote".into(),
+        ));
     }
-    if let Some(cwd) = cwd.as_deref().filter(|c| !c.starts_with('/') && !c.starts_with("~/")) {
-        problems.push(error(format!("cwd {cwd:?} is neither absolute nor under ~/")));
+    if let Some(cwd) = cwd
+        .as_deref()
+        .filter(|c| !c.starts_with('/') && !c.starts_with("~/"))
+    {
+        problems.push(error(format!(
+            "cwd {cwd:?} is neither absolute nor under ~/"
+        )));
     }
     if table.contains_key("kind") {
-        problems.push(warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into()));
+        problems.push(warning(
+            "kind is no longer read: a bot works in its cwd, else where its terminal starts".into(),
+        ));
     }
     for (i, var) in env.iter().enumerate() {
         if let Some(p) = env_problem(var) {
@@ -513,14 +648,23 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     }
     let before = problems.len();
     if labels.len() > MAX_LABELS {
-        problems.push(error(format!("labels has {} items, more than {MAX_LABELS}", labels.len())));
+        problems.push(error(format!(
+            "labels has {} items, more than {MAX_LABELS}",
+            labels.len()
+        )));
     }
     for (i, item) in labels.iter().enumerate() {
         let key = item.split_once('=').map(|(k, _)| k);
         if let Some(p) = label_problem(item) {
             problems.push(error(p));
-        } else if labels[..i].iter().any(|l| l.split_once('=').map(|(k, _)| k) == key) {
-            problems.push(error(format!("labels {item:?}: the key {} is there twice", key.unwrap_or_default())));
+        } else if labels[..i]
+            .iter()
+            .any(|l| l.split_once('=').map(|(k, _)| k) == key)
+        {
+            problems.push(error(format!(
+                "labels {item:?}: the key {} is there twice",
+                key.unwrap_or_default()
+            )));
         }
     }
     if problems.len() > before {
@@ -531,17 +675,23 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     }
 
     let def = match (name, description, harness) {
-        (Some(name), Some(description), Some(harness)) if !problems.iter().any(|p| p.level == Level::Error) => Some(BotDef {
-            name,
-            description,
-            machine: machine.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "local".into()),
-            cwd,
-            harness,
-            model,
-            args,
-            memory_id,
-            env,
-        }),
+        (Some(name), Some(description), Some(harness))
+            if !problems.iter().any(|p| p.level == Level::Error) =>
+        {
+            Some(BotDef {
+                name,
+                description,
+                machine: machine
+                    .filter(|m| !m.trim().is_empty())
+                    .unwrap_or_else(|| "local".into()),
+                cwd,
+                harness,
+                model,
+                args,
+                memory_id,
+                env,
+            })
+        }
         _ => None,
     };
     (def, labels, problems)
@@ -552,17 +702,36 @@ mod tests {
     use super::*;
 
     fn errors(problems: &[Problem]) -> Vec<&str> {
-        problems.iter().filter(|p| p.level == Level::Error).map(|p| p.message.as_str()).collect()
+        problems
+            .iter()
+            .filter(|p| p.level == Level::Error)
+            .map(|p| p.message.as_str())
+            .collect()
     }
 
     const TRAINER: &str = "name = \"trainer\"\ndescription = \"GPU training\"\ncwd = \"~/bots/trainer\"\nharness = \"codex\"\n";
 
     #[test]
     fn names() {
-        for good in ["trainer", "ops", "a", "nova-2", "a234567890123456789012345678901b"] {
+        for good in [
+            "trainer",
+            "ops",
+            "a",
+            "nova-2",
+            "a234567890123456789012345678901b",
+        ] {
             assert!(valid_name(good), "{good}");
         }
-        for bad in ["", "Trainer", "2ops", "-ops", "ops_1", "a2345678901234567890123456789012c", "nova.x", "../ops"] {
+        for bad in [
+            "",
+            "Trainer",
+            "2ops",
+            "-ops",
+            "ops_1",
+            "a2345678901234567890123456789012c",
+            "nova.x",
+            "../ops",
+        ] {
             assert!(!valid_name(bad), "{bad}");
         }
     }
@@ -571,52 +740,116 @@ mod tests {
     fn env_names() {
         assert_eq!(env_problem("EXAMPLE_API_KEY"), None);
         assert_eq!(env_problem("_X1"), None);
-        for bad in ["example", "1X", "A-B", "", "PATH", "HOME", "SHELL", "YONDER_HOME", "LC_ALL", "DYLD_INSERT_LIBRARIES"] {
+        for bad in [
+            "example",
+            "1X",
+            "A-B",
+            "",
+            "PATH",
+            "HOME",
+            "SHELL",
+            "YONDER_HOME",
+            "LC_ALL",
+            "DYLD_INSERT_LIBRARIES",
+        ] {
             assert!(env_problem(bad).is_some(), "{bad}");
         }
     }
 
     #[test]
     fn a_whole_definition() {
-        let text = format!("{TRAINER}model = \"m1\"\nargs = [\"--no-daemon\"]\nmemory_id = \"trainer\"\nenv = [\"EXAMPLE_API_KEY\"]\nmachine = \"gpu-box\"\n");
+        let text = format!(
+            "{TRAINER}model = \"m1\"\nargs = [\"--no-daemon\"]\nmemory_id = \"trainer\"\nenv = [\"EXAMPLE_API_KEY\"]\nmachine = \"gpu-box\"\n"
+        );
         let (def, problems) = parse("trainer", &text);
         assert_eq!(problems, []);
         let def = def.unwrap();
-        assert_eq!((def.machine.as_str(), def.cwd.as_deref()), ("gpu-box", Some("~/bots/trainer")));
-        assert_eq!((def.args, def.env), (vec!["--no-daemon".to_owned()], vec!["EXAMPLE_API_KEY".to_owned()]));
+        assert_eq!(
+            (def.machine.as_str(), def.cwd.as_deref()),
+            ("gpu-box", Some("~/bots/trainer"))
+        );
+        assert_eq!(
+            (def.args, def.env),
+            (
+                vec!["--no-daemon".to_owned()],
+                vec!["EXAMPLE_API_KEY".to_owned()]
+            )
+        );
         // Left out: local.
         assert_eq!(parse("trainer", TRAINER).0.unwrap().machine, "local");
     }
 
     #[test]
     fn what_is_wrong_is_said_one_by_one() {
-        let (def, problems) = parse("trainer", "kind = \"daemon\"\nname = \"ops\"\nenv = [\"PATH\", \"x\"]\n");
+        let (def, problems) = parse(
+            "trainer",
+            "kind = \"daemon\"\nname = \"ops\"\nenv = [\"PATH\", \"x\"]\n",
+        );
         assert!(def.is_none());
         let said_all = errors(&problems);
-        for said in ["description is required", "harness is required", "not its directory's name", "env PATH", "env \"x\""] {
-            assert!(said_all.iter().any(|e| e.contains(said)), "{said}: {said_all:?}");
+        for said in [
+            "description is required",
+            "harness is required",
+            "not its directory's name",
+            "env PATH",
+            "env \"x\"",
+        ] {
+            assert!(
+                said_all.iter().any(|e| e.contains(said)),
+                "{said}: {said_all:?}"
+            );
         }
         // kind, from before: said to be left alone.
-        let (def, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\nharness = \"pi\"\n");
+        let (def, problems) = parse(
+            "ops",
+            "name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\nharness = \"pi\"\n",
+        );
         assert!(def.is_some_and(|d| d.cwd.is_none()));
-        assert_eq!(problems, [warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into())]);
+        assert_eq!(
+            problems,
+            [warning(
+                "kind is no longer read: a bot works in its cwd, else where its terminal starts"
+                    .into()
+            )]
+        );
         for cwd in ["work/x", "~", "~nova/x", "./x"] {
             let (def, problems) = parse("trainer", &TRAINER.replace("~/bots/trainer", cwd));
             assert!(def.is_none(), "{cwd}");
-            assert_eq!(errors(&problems), [format!("cwd {cwd:?} is neither absolute nor under ~/").as_str()]);
+            assert_eq!(
+                errors(&problems),
+                [format!("cwd {cwd:?} is neither absolute nor under ~/").as_str()]
+            );
         }
-        let (def, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nharness = \"pi\"\n");
+        let (def, problems) = parse(
+            "ops",
+            "name = \"ops\"\ndescription = \"x\"\nharness = \"pi\"\n",
+        );
         assert_eq!((def.is_some(), problems.len()), (true, 0));
-        let (_, problems) = parse("ops", "name = 3\ndescription = \"\"\nharness = \"pi\"\nargs = \"-x\"\n");
-        assert_eq!(errors(&problems), ["name must be a string", "description is required, and empty", "args must be a list of strings"]);
+        let (_, problems) = parse(
+            "ops",
+            "name = 3\ndescription = \"\"\nharness = \"pi\"\nargs = \"-x\"\n",
+        );
+        assert_eq!(
+            errors(&problems),
+            [
+                "name must be a string",
+                "description is required, and empty",
+                "args must be a list of strings"
+            ]
+        );
     }
 
     #[test]
     fn labels_are_kept_in_order() {
-        let text = format!("{TRAINER}labels = [\"herdr.space=sp1\", \"where=homelab / ops\", \"a.b_c-9=x=y\"]\n");
+        let text = format!(
+            "{TRAINER}labels = [\"herdr.space=sp1\", \"where=homelab / ops\", \"a.b_c-9=x=y\"]\n"
+        );
         let (def, labels, problems) = read("trainer", &text);
         assert_eq!((def.is_some(), problems), (true, vec![]));
-        assert_eq!(labels, ["herdr.space=sp1", "where=homelab / ops", "a.b_c-9=x=y"]);
+        assert_eq!(
+            labels,
+            ["herdr.space=sp1", "where=homelab / ops", "a.b_c-9=x=y"]
+        );
         let (def, labels, problems) = read("trainer", TRAINER);
         assert_eq!((def.is_some(), labels.len(), problems.len()), (true, 0, 0));
         // 16, a 64-character key and a 256-byte value are allowed.
@@ -635,35 +868,66 @@ mod tests {
             ("[\"herdr.space\"]", "labels \"herdr.space\" has no ="),
             ("[\"=x\"]", "labels \"=x\" has no key"),
             ("[\"herdr.space=\"]", "labels \"herdr.space=\" has no value"),
-            ("[\"Herdr.space=x\"]", "labels \"Herdr.space=x\": the key \"Herdr.space\" is not"),
+            (
+                "[\"Herdr.space=x\"]",
+                "labels \"Herdr.space=x\": the key \"Herdr.space\" is not",
+            ),
             ("[\".x=1\"]", "the key \".x\" is not"),
             ("[\"a b=1\"]", "the key \"a b\" is not"),
-            ("[\"yonder.bot=evil\"]", "labels \"yonder.bot=evil\": keys starting yonder. are Yonder's own"),
-            ("[\"a=line\\nbreak\"]", "labels \"a=line\\nbreak\": the value has a control character"),
-            ("[\"a=tab\\there\"]", "labels \"a=tab\\there\": the value has a control character"),
-            ("[\"a=1\", \"a=2\"]", "labels \"a=2\": the key a is there twice"),
-            (&format!("[{}]", many.join(", ")), "labels has 17 items, more than 16"),
+            (
+                "[\"yonder.bot=evil\"]",
+                "labels \"yonder.bot=evil\": keys starting yonder. are Yonder's own",
+            ),
+            (
+                "[\"a=line\\nbreak\"]",
+                "labels \"a=line\\nbreak\": the value has a control character",
+            ),
+            (
+                "[\"a=tab\\there\"]",
+                "labels \"a=tab\\there\": the value has a control character",
+            ),
+            (
+                "[\"a=1\", \"a=2\"]",
+                "labels \"a=2\": the key a is there twice",
+            ),
+            (
+                &format!("[{}]", many.join(", ")),
+                "labels has 17 items, more than 16",
+            ),
             ("\"herdr.space=sp1\"", "labels must be a list of strings"),
             ("[\"a=1\", 2]", "labels must be a list of strings"),
         ];
         for (list, said) in cases {
             let (def, labels, problems) = read("trainer", &format!("{TRAINER}labels = {list}\n"));
             assert!(def.is_none() && labels.is_empty(), "{list}");
-            assert!(errors(&problems).iter().any(|e| e.contains(said)), "{list}: {said}: {problems:?}");
+            assert!(
+                errors(&problems).iter().any(|e| e.contains(said)),
+                "{list}: {said}: {problems:?}"
+            );
         }
         let long = format!("[\"k={}\"]", "v".repeat(MAX_LABEL_VALUE + 1));
         let (def, _, problems) = read("trainer", &format!("{TRAINER}labels = {long}\n"));
         assert!(def.is_none());
-        assert!(errors(&problems)[0].ends_with("the value is 257 bytes, more than 256"), "{problems:?}");
+        assert!(
+            errors(&problems)[0].ends_with("the value is 257 bytes, more than 256"),
+            "{problems:?}"
+        );
         let key = format!("[\"{}=v\"]", "k".repeat(65));
-        assert!(read("trainer", &format!("{TRAINER}labels = {key}\n")).0.is_none());
+        assert!(
+            read("trainer", &format!("{TRAINER}labels = {key}\n"))
+                .0
+                .is_none()
+        );
     }
 
     #[test]
     fn unknown_fields_only_warn() {
         let (def, problems) = parse("trainer", &format!("{TRAINER}colour = \"red\"\n"));
         assert!(def.is_some());
-        assert_eq!(problems, [warning("unknown field colour, left alone".into())]);
+        assert_eq!(
+            problems,
+            [warning("unknown field colour, left alone".into())]
+        );
     }
 
     #[test]
@@ -671,7 +935,11 @@ mod tests {
         let (def, problems) = parse("broken", "name = \"broken\"\nkind = \n");
         assert!(def.is_none());
         assert_eq!(problems.len(), 1);
-        assert!(problems[0].message.starts_with("bot.toml line 2: "), "{:?}", problems[0]);
+        assert!(
+            problems[0].message.starts_with("bot.toml line 2: "),
+            "{:?}",
+            problems[0]
+        );
     }
 
     #[test]
@@ -682,7 +950,11 @@ mod tests {
         // Somewhere else, a good definition: never read through a link.
         let elsewhere = home.join("elsewhere/ops");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        std::fs::write(elsewhere.join("bot.toml"), "name = \"ops\"\ndescription = \"x\"\nharness = \"pi\"\n").unwrap();
+        std::fs::write(
+            elsewhere.join("bot.toml"),
+            "name = \"ops\"\ndescription = \"x\"\nharness = \"pi\"\n",
+        )
+        .unwrap();
         create(&home, "trainer", Some("pi")).unwrap();
         symlink(&elsewhere, bots.join("ops")).unwrap();
         std::fs::create_dir(bots.join("nova")).unwrap();
@@ -690,21 +962,57 @@ mod tests {
         std::fs::create_dir(bots.join("gpu")).unwrap();
         std::fs::create_dir(bots.join("gpu/bot.toml")).unwrap();
         let all = list(&bots).unwrap();
-        let said: Vec<_> = all.iter().map(|b| (b.name.as_str(), b.def.is_some(), errors(&b.problems).join(""))).collect();
-        assert_eq!(said, [
-            ("gpu", false, "bot.toml is not a regular file; it is not read".to_owned()),
-            ("nova", false, "bot.toml is a symbolic link; it is not read".into()),
-            ("ops", false, "the bot's directory is a symbolic link; it is not read".into()),
-            ("trainer", true, String::new()),
-        ]);
-        assert!(all.iter().find(|b| b.name == "ops").unwrap().files.is_empty());
+        let said: Vec<_> = all
+            .iter()
+            .map(|b| {
+                (
+                    b.name.as_str(),
+                    b.def.is_some(),
+                    errors(&b.problems).join(""),
+                )
+            })
+            .collect();
+        assert_eq!(
+            said,
+            [
+                (
+                    "gpu",
+                    false,
+                    "bot.toml is not a regular file; it is not read".to_owned()
+                ),
+                (
+                    "nova",
+                    false,
+                    "bot.toml is a symbolic link; it is not read".into()
+                ),
+                (
+                    "ops",
+                    false,
+                    "the bot's directory is a symbolic link; it is not read".into()
+                ),
+                ("trainer", true, String::new()),
+            ]
+        );
+        assert!(
+            all.iter()
+                .find(|b| b.name == "ops")
+                .unwrap()
+                .files
+                .is_empty()
+        );
         assert!(find(&bots, "ops").unwrap().invalid());
         // bots/ itself a link: nothing is read through it, nothing made in it.
         let other = crate::test_dir("bot-links-home");
         symlink(&bots, other.join("bots")).unwrap();
         assert!(matches!(list(&other.join("bots")), Err(BotError::Link(_))));
-        assert!(matches!(find(&other.join("bots"), "trainer"), Err(BotError::Link(_))));
-        assert!(matches!(create(&other, "homelab", None), Err(BotError::Link(_))));
+        assert!(matches!(
+            find(&other.join("bots"), "trainer"),
+            Err(BotError::Link(_))
+        ));
+        assert!(matches!(
+            create(&other, "homelab", None),
+            Err(BotError::Link(_))
+        ));
         assert!(!bots.join("homelab").exists());
         std::fs::remove_dir_all(other).unwrap();
         std::fs::remove_dir_all(home).unwrap();
@@ -719,18 +1027,41 @@ mod tests {
         create(&home, "trainer", Some("codex")).unwrap();
         std::fs::write(bots.join("trainer/bot.toml"), TRAINER).unwrap();
         create(&home, "ops", Some("pi")).unwrap();
-        let big = format!("- {} [added: 2026-01-05]", "x".repeat(crate::exec::MEMORY_LIMIT - 21));
+        let big = format!(
+            "- {} [added: 2026-01-05]",
+            "x".repeat(crate::exec::MEMORY_LIMIT - 21)
+        );
         for b in ["trainer", "ops"] {
             std::fs::write(bots.join(b).join("memory/MEMORY.md"), &big).unwrap();
         }
-        let warned = |b: &str| find(&bots, b).unwrap().problems.into_iter().filter(|p| p.message.contains("MEMORY.md")).collect::<Vec<_>>();
-        let over = warning("memory/MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start".into());
+        let warned = |b: &str| {
+            find(&bots, b)
+                .unwrap()
+                .problems
+                .into_iter()
+                .filter(|p| p.message.contains("MEMORY.md"))
+                .collect::<Vec<_>>()
+        };
+        let over = warning(
+            "memory/MEMORY.md is 26 KiB, over 25 KiB; it is asked to trim it at its next start"
+                .into(),
+        );
         assert_eq!(warned("trainer"), std::slice::from_ref(&over));
         assert_eq!(warned("ops"), [over]);
-        std::fs::write(bots.join("trainer/memory/MEMORY.md"), big.replacen("xx", "x", 1)).unwrap();
+        std::fs::write(
+            bots.join("trainer/memory/MEMORY.md"),
+            big.replacen("xx", "x", 1),
+        )
+        .unwrap();
         assert!(warned("trainer").is_empty());
         std::fs::write(bots.join("trainer/MEMORY.md"), "old").unwrap();
-        assert_eq!(warned("trainer"), [warning("MEMORY.md beside bot.toml is not read; the bot's memory is memory/MEMORY.md".into())]);
+        assert_eq!(
+            warned("trainer"),
+            [warning(
+                "MEMORY.md beside bot.toml is not read; the bot's memory is memory/MEMORY.md"
+                    .into()
+            )]
+        );
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -744,19 +1075,63 @@ mod tests {
         std::fs::write(bots.join("trainer/bot.toml"), TRAINER).unwrap();
         let memory = bots.join("trainer/memory");
         std::fs::create_dir(memory.join("machines")).unwrap();
-        std::fs::write(memory.join("machines/gpu-box.md"), "# gpu-box\n\n- 2 GPUs [source: /tmp/example/s.jsonl; added: 2026-01-05]\n").unwrap();
+        std::fs::write(
+            memory.join("machines/gpu-box.md"),
+            "# gpu-box\n\n- 2 GPUs [source: /tmp/example/s.jsonl; added: 2026-01-05]\n",
+        )
+        .unwrap();
         std::fs::write(memory.join("MEMORY.md"), "# Memory: trainer\n\n- see `[[x]]` [added: 2026-01-05]\n\n## Index\n- [[machines/gpu-box]]\n").unwrap();
-        let warned = || find(&bots, "trainer").unwrap().problems.into_iter().map(|p| p.message).filter(|m| m.contains("manual")).collect::<Vec<_>>();
+        let warned = || {
+            find(&bots, "trainer")
+                .unwrap()
+                .problems
+                .into_iter()
+                .map(|p| p.message)
+                .filter(|m| m.contains("manual"))
+                .collect::<Vec<_>>()
+        };
         assert!(warned().is_empty(), "{:?}", warned());
-        let bad = "# gpu-box\n\nA paragraph.\n| a | b |\n- no date\n- [[gone]] [added: 2026-01-05]\n";
+        let bad =
+            "# gpu-box\n\nA paragraph.\n| a | b |\n- no date\n- [[gone]] [added: 2026-01-05]\n";
         std::fs::write(memory.join("machines/gpu-box.md"), bad).unwrap();
-        assert_eq!(warned(), ["memory/machines/gpu-box.md:3: not one entry a line (3 more lines off the form); the manual says how notes are kept"]);
-        let off: Vec<String> = off_form(&memory, bad).into_iter().map(|(n, w)| format!("{n} {w}")).collect();
-        assert_eq!(off, ["3 not one entry a line", "4 a table", "5 an entry without [added: YYYY-MM-DD] at its end", "6 [[gone]] is not a file in the memory folder"]);
+        assert_eq!(
+            warned(),
+            [
+                "memory/machines/gpu-box.md:3: not one entry a line (3 more lines off the form); the manual says how notes are kept"
+            ]
+        );
+        let off: Vec<String> = off_form(&memory, bad)
+            .into_iter()
+            .map(|(n, w)| format!("{n} {w}"))
+            .collect();
+        assert_eq!(
+            off,
+            [
+                "3 not one entry a line",
+                "4 a table",
+                "5 an entry without [added: YYYY-MM-DD] at its end",
+                "6 [[gone]] is not a file in the memory folder"
+            ]
+        );
         std::fs::write(memory.join("machines/gpu-box.md"), "# gpu-box\n").unwrap();
-        std::fs::write(memory.join("machines/dump.json"), vec![b'x'; crate::history::FILE_LIMIT as usize + 1]).unwrap();
-        let big = find(&bots, "trainer").unwrap().problems.into_iter().map(|p| p.message).filter(|m| m.contains("KiB")).collect::<Vec<_>>();
-        assert_eq!(big, ["memory/machines/dump.json is over 1024 KiB; it is not committed with the day's history"]);
+        std::fs::write(
+            memory.join("machines/dump.json"),
+            vec![b'x'; crate::history::FILE_LIMIT as usize + 1],
+        )
+        .unwrap();
+        let big = find(&bots, "trainer")
+            .unwrap()
+            .problems
+            .into_iter()
+            .map(|p| p.message)
+            .filter(|m| m.contains("KiB"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            big,
+            [
+                "memory/machines/dump.json is over 1024 KiB; it is not committed with the day's history"
+            ]
+        );
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -772,7 +1147,10 @@ mod tests {
         assert!(write_new(&dir.join("SOUL.md"), "ours").is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone's");
         write_new(&dir.join("MEMORY.md"), "ours").unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join("MEMORY.md")).unwrap(), "ours");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("MEMORY.md")).unwrap(),
+            "ours"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -782,7 +1160,10 @@ mod tests {
         let dir = crate::test_dir("bot-new-home");
         let home = dir.join("home");
         create(&home, "trainer", None).unwrap();
-        assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -794,22 +1175,45 @@ mod tests {
         for f in ["bot.toml", "SOUL.md", "memory/MEMORY.md"] {
             assert!(dir.join(f).is_file(), "{f}");
         }
-        assert_eq!(std::fs::read_to_string(dir.join("memory/MEMORY.md")).unwrap(), "# Memory: trainer\n\n## Index\n");
-        assert!(matches!(create(&home, "trainer", None), Err(BotError::Exists(..))));
-        assert!(matches!(create(&home, "Trainer", None), Err(BotError::BadName(_))));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("memory/MEMORY.md")).unwrap(),
+            "# Memory: trainer\n\n## Index\n"
+        );
+        assert!(matches!(
+            create(&home, "trainer", None),
+            Err(BotError::Exists(..))
+        ));
+        assert!(matches!(
+            create(&home, "Trainer", None),
+            Err(BotError::BadName(_))
+        ));
         // Fresh: good (the description a placeholder), with no cwd.
         let bot = find(&bots, "trainer").unwrap();
         assert!(!bot.invalid(), "{:?}", bot.problems);
         assert_eq!(bot.def.unwrap().harness, "codex");
         // With no --harness, it needs one.
         create(&home, "ops", None).unwrap();
-        assert_eq!(errors(&find(&bots, "ops").unwrap().problems), ["harness is required, and empty"]);
+        assert_eq!(
+            errors(&find(&bots, "ops").unwrap().problems),
+            ["harness is required, and empty"]
+        );
         // A broken one is listed with the others.
         std::fs::create_dir(bots.join("broken")).unwrap();
         std::fs::create_dir(bots.join(".git")).unwrap();
         std::fs::write(bots.join("notes.txt"), "").unwrap();
-        let names: Vec<_> = list(&bots).unwrap().into_iter().map(|b| (b.name, b.def.is_some())).collect();
-        assert_eq!(names, [("broken".to_owned(), false), ("ops".into(), false), ("trainer".into(), true)]);
+        let names: Vec<_> = list(&bots)
+            .unwrap()
+            .into_iter()
+            .map(|b| (b.name, b.def.is_some()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("broken".to_owned(), false),
+                ("ops".into(), false),
+                ("trainer".into(), true)
+            ]
+        );
         assert!(matches!(find(&bots, "nova"), Err(BotError::NotFound(_))));
         assert!(list(&home.join("nothing")).unwrap().is_empty());
         std::fs::remove_dir_all(home).unwrap();

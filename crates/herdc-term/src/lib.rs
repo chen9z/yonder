@@ -5,16 +5,16 @@
 pub mod keys;
 mod palette;
 
-pub use keys::{Key, Mods, Modes};
+pub use keys::{Key, Modes, Mods};
 pub use palette::{Palette, Rgb};
 
+use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Osc52, TermMode};
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Processor, StdSyncHandler};
-use alacritty_terminal::Term;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy)]
@@ -148,9 +148,23 @@ pub const SCROLLBACK: usize = 2000;
 impl Screen {
     pub fn new(cols: u16, rows: u16, palette: Palette) -> Screen {
         let events = Listener::default();
-        let config = Config { scrolling_history: SCROLLBACK, kitty_keyboard: true, osc52: Osc52::OnlyCopy, ..Default::default() };
-        let size = Size { cols: cols.max(1) as usize, rows: rows.max(1) as usize };
-        Screen { term: Term::new(config, &size, events.clone()), parser: Processor::new(), events, palette, cell: (9, 18) }
+        let config = Config {
+            scrolling_history: SCROLLBACK,
+            kitty_keyboard: true,
+            osc52: Osc52::OnlyCopy,
+            ..Default::default()
+        };
+        let size = Size {
+            cols: cols.max(1) as usize,
+            rows: rows.max(1) as usize,
+        };
+        Screen {
+            term: Term::new(config, &size, events.clone()),
+            parser: Processor::new(),
+            events,
+            palette,
+            cell: (9, 18),
+        }
     }
 
     pub fn cols(&self) -> u16 {
@@ -186,7 +200,9 @@ impl Screen {
                 Event::ClipboardStore(_, text) => fed.copied = Some(text),
                 Event::ColorRequest(index, format) => {
                     let Rgb(r, g, b) = self.color_at(index);
-                    fed.replies.extend(format(alacritty_terminal::vte::ansi::Rgb { r, g, b }).into_bytes());
+                    fed.replies.extend(
+                        format(alacritty_terminal::vte::ansi::Rgb { r, g, b }).into_bytes(),
+                    );
                 }
                 Event::TextAreaSizeRequest(format) => {
                     let size = WindowSize {
@@ -205,7 +221,10 @@ impl Screen {
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
         if (cols, rows) != (self.cols(), self.rows()) {
-            self.term.resize(Size { cols: cols.max(1) as usize, rows: rows.max(1) as usize });
+            self.term.resize(Size {
+                cols: cols.max(1) as usize,
+                rows: rows.max(1) as usize,
+            });
         }
     }
 
@@ -225,8 +244,14 @@ impl Screen {
             (TermMode::DISAMBIGUATE_ESC_CODES, keys::kitty::DISAMBIGUATE),
             (TermMode::REPORT_EVENT_TYPES, keys::kitty::EVENT_TYPES),
             (TermMode::REPORT_ALTERNATE_KEYS, keys::kitty::ALTERNATE_KEYS),
-            (TermMode::REPORT_ALL_KEYS_AS_ESC, keys::kitty::ALL_AS_ESCAPES),
-            (TermMode::REPORT_ASSOCIATED_TEXT, keys::kitty::ASSOCIATED_TEXT),
+            (
+                TermMode::REPORT_ALL_KEYS_AS_ESC,
+                keys::kitty::ALL_AS_ESCAPES,
+            ),
+            (
+                TermMode::REPORT_ASSOCIATED_TEXT,
+                keys::kitty::ASSOCIATED_TEXT,
+            ),
         ] {
             if m.contains(flag) {
                 kitty |= bit;
@@ -263,7 +288,9 @@ impl Screen {
             i if i == NamedColor::Background as usize => self.palette.background,
             i if i == NamedColor::Cursor as usize => self.palette.cursor,
             i if i == NamedColor::BrightForeground as usize => self.palette.foreground,
-            i if i == NamedColor::DimForeground as usize => self.palette.foreground.mix(self.palette.background, 0.33),
+            i if i == NamedColor::DimForeground as usize => {
+                self.palette.foreground.mix(self.palette.background, 0.33)
+            }
             i if (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&i) => {
                 let base = i - NamedColor::DimBlack as usize;
                 self.color_at(base).mix(self.palette.background, 0.33)
@@ -289,11 +316,16 @@ impl Screen {
         let foreground = self.color_at(NamedColor::Foreground as usize);
         for indexed in content.display_iter {
             let cell = indexed.cell;
-            if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+            if cell
+                .flags
+                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+            {
                 continue;
             }
             let row = indexed.point.line.0 + offset;
-            let Some(line) = usize::try_from(row).ok().and_then(|r| lines.get_mut(r)) else { continue };
+            let Some(line) = usize::try_from(row).ok().and_then(|r| lines.get_mut(r)) else {
+                continue;
+            };
             let col = indexed.point.column.0 as u16;
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let (mut fg, mut bg) = (self.resolve(cell.fg), self.resolve(cell.bg));
@@ -317,7 +349,13 @@ impl Screen {
             let simple = !wide && cell.c.is_ascii() && cell.zerowidth().is_none();
             let width = if wide { 2 } else { 1 };
             match line.runs.last_mut() {
-                Some(run) if simple && run.style == style && run.col + run.width == col && run.text.is_ascii() && run.width as usize == run.text.len() => {
+                Some(run)
+                    if simple
+                        && run.style == style
+                        && run.col + run.width == col
+                        && run.text.is_ascii()
+                        && run.width as usize == run.text.len() =>
+                {
                     run.text.push(if hidden { ' ' } else { cell.c });
                     run.width += 1;
                 }
@@ -327,20 +365,35 @@ impl Screen {
                     if let Some(extra) = cell.zerowidth() {
                         text.extend(extra);
                     }
-                    line.runs.push(Run { col, width, text, style });
+                    line.runs.push(Run {
+                        col,
+                        width,
+                        text,
+                        style,
+                    });
                 }
             }
         }
         // Blank default cells draw nothing.
         for line in &mut lines {
             for run in &mut line.runs {
-                if run.style.bg.is_none() && !run.style.underline && !run.style.strike && run.text.is_ascii() {
+                if run.style.bg.is_none()
+                    && !run.style.underline
+                    && !run.style.strike
+                    && run.text.is_ascii()
+                {
                     let kept = run.text.trim_end_matches(' ').len();
                     run.width -= (run.text.len() - kept) as u16;
                     run.text.truncate(kept);
                 }
             }
-            line.runs.retain(|r| r.width > 0 && (r.style.bg.is_some() || r.style.underline || r.style.strike || !r.text.trim().is_empty()));
+            line.runs.retain(|r| {
+                r.width > 0
+                    && (r.style.bg.is_some()
+                        || r.style.underline
+                        || r.style.strike
+                        || !r.text.trim().is_empty())
+            });
         }
         let shown = content.mode.contains(TermMode::SHOW_CURSOR) && content.display_offset == 0;
         let cursor = (shown && content.cursor.shape != CursorShape::Hidden)
@@ -352,7 +405,11 @@ impl Screen {
                     CursorShape::HollowBlock => CursorKind::Hollow,
                     _ => CursorKind::Block,
                 };
-                u16::try_from(row).ok().map(|row| Cursor { row, col: content.cursor.point.column.0 as u16, kind })
+                u16::try_from(row).ok().map(|row| Cursor {
+                    row,
+                    col: content.cursor.point.column.0 as u16,
+                    kind,
+                })
             })
             .flatten();
         Snapshot {
@@ -392,17 +449,24 @@ impl Screen {
         let offset = grid.display_offset() as i32;
         let (rows, cols) = (grid.screen_lines(), grid.columns());
         let mut found: Vec<Link> = Vec::new();
-        let mut add = |url: String, first: u16, last: u16| match found.iter_mut().find(|l| l.url == url) {
-            Some(l) => l.rows.1 = l.rows.1.max(last),
-            None => found.push(Link { url, rows: (first, last) }),
-        };
+        let mut add =
+            |url: String, first: u16, last: u16| match found.iter_mut().find(|l| l.url == url) {
+                Some(l) => l.rows.1 = l.rows.1.max(last),
+                None => found.push(Link {
+                    url,
+                    rows: (first, last),
+                }),
+            };
         // A line as written: its text, and the row each char is on.
         let (mut text, mut at) = (String::new(), Vec::<u16>::new());
         for row in 0..rows {
             let line = &grid[Line(row as i32 - offset)];
             for col in 0..cols {
                 let cell = &line[Column(col)];
-                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
                     continue;
                 }
                 if let Some(link) = cell.hyperlink().filter(|_| programs) {
@@ -436,10 +500,16 @@ impl Screen {
         let grid = self.term.grid();
         let top = grid.history_size().min(history) as i32;
         let start = Point::new(Line(-top), Column(0));
-        let end = Point::new(Line(grid.screen_lines() as i32 - 1), Column(grid.columns() - 1));
+        let end = Point::new(
+            Line(grid.screen_lines() as i32 - 1),
+            Column(grid.columns() - 1),
+        );
         let text = self.term.bounds_to_string(start, end);
         let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
-        let used = lines.iter().rposition(|l| !l.is_empty()).map_or(0, |i| i + 1);
+        let used = lines
+            .iter()
+            .rposition(|l| !l.is_empty())
+            .map_or(0, |i| i + 1);
         lines[..used].join("\n")
     }
 }
@@ -457,21 +527,40 @@ pub struct Link {
 pub fn web_addresses(text: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut from = 0;
-    while let Some(found) = ["http://", "https://"].iter().filter_map(|p| text[from..].find(p)).min() {
+    while let Some(found) = ["http://", "https://"]
+        .iter()
+        .filter_map(|p| text[from..].find(p))
+        .min()
+    {
         let start = from + found;
-        let mut end = text[start..].find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`' | '│' | '\u{0}')).map_or(text.len(), |e| start + e);
+        let mut end = text[start..]
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '`' | '│' | '\u{0}')
+            })
+            .map_or(text.len(), |e| start + e);
         loop {
             let url = &text[start..end];
             let trimmed = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '*']);
-            let unopened = |open: char, close: char| trimmed.ends_with(close) && trimmed.matches(close).count() > trimmed.matches(open).count();
-            let trimmed = if unopened('(', ')') || unopened('[', ']') || unopened('{', '}') { &trimmed[..trimmed.len() - 1] } else { trimmed };
+            let unopened = |open: char, close: char| {
+                trimmed.ends_with(close)
+                    && trimmed.matches(close).count() > trimmed.matches(open).count()
+            };
+            let trimmed = if unopened('(', ')') || unopened('[', ']') || unopened('{', '}') {
+                &trimmed[..trimmed.len() - 1]
+            } else {
+                trimmed
+            };
             if trimmed.len() == url.len() {
                 break;
             }
             end = start + trimmed.len();
         }
         // More than the scheme: a host at least.
-        if text[start..end].split_once("://").is_some_and(|(_, rest)| rest.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '[')) {
+        if text[start..end].split_once("://").is_some_and(|(_, rest)| {
+            rest.chars()
+                .next()
+                .is_some_and(|c| c.is_alphanumeric() || c == '[')
+        }) {
             out.push((start, end));
         }
         from = end.max(start + 1);
@@ -487,7 +576,10 @@ pub fn file_paths(text: &str) -> Vec<(usize, usize)> {
     // Chinese and Japanese prose runs into a name without a space: its
     // letters end one.
     let wide = |c: char| matches!(c, '\u{2e80}'..='\u{a4cf}' | '\u{ac00}'..='\u{d7af}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'..='\u{ffef}');
-    let part = |c: char| (c.is_alphanumeric() && !wide(c)) || matches!(c, '_' | '-' | '.' | '/' | '~' | '@' | '+' | ':');
+    let part = |c: char| {
+        (c.is_alphanumeric() && !wide(c))
+            || matches!(c, '_' | '-' | '.' | '/' | '~' | '@' | '+' | ':')
+    };
     let mut out = Vec::new();
     let mut from = None;
     // Runs of what a path is made of, each a candidate (a space ends the last).
@@ -515,7 +607,10 @@ pub fn file_paths(text: &str) -> Vec<(usize, usize)> {
         }
         let name = path.rsplit('/').next().unwrap_or(path);
         let named = name.rsplit_once('.').is_some_and(|(stem, ext)| {
-            !stem.trim_start_matches('.').is_empty() && (1..=10).contains(&ext.len()) && ext.starts_with(|c: char| c.is_ascii_alphabetic()) && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+            !stem.trim_start_matches('.').is_empty()
+                && (1..=10).contains(&ext.len())
+                && ext.starts_with(|c: char| c.is_ascii_alphabetic())
+                && ext.bytes().all(|b| b.is_ascii_alphanumeric())
         });
         if named && !path.contains(':') && (line || path.contains('/')) {
             out.push((start, start + run.len()));
@@ -529,11 +624,17 @@ pub fn file_paths(text: &str) -> Vec<(usize, usize)> {
 pub fn file_place(said: &str) -> (String, Option<u32>) {
     let mut path = said;
     let mut numbers = Vec::new();
-    while let Some((before, n)) = path.rsplit_once(':').filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
+    while let Some((before, n)) = path
+        .rsplit_once(':')
+        .filter(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    {
         numbers.push(n);
         path = before;
     }
-    let line = numbers.last().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+    let line = numbers
+        .last()
+        .and_then(|n| n.parse().ok())
+        .filter(|n| *n > 0);
     (path.trim_start_matches("./").to_owned(), line)
 }
 
@@ -543,14 +644,39 @@ mod tests {
 
     #[test]
     fn file_paths_are_named_with_a_folder_or_a_line() {
-        let found = |t: &str| file_paths(t).into_iter().map(|(a, b)| t[a..b].to_owned()).collect::<Vec<_>>();
-        assert_eq!(found("  --> src/workspace.rs:161:21"), ["src/workspace.rs:161:21"]);
-        assert_eq!(found("see main.rs:42. And ./a/b.py, too"), ["main.rs:42", "./a/b.py"]);
-        assert_eq!(found("Edited /tmp/x/notes.md (3 lines)"), ["/tmp/x/notes.md"]);
-        assert!(found("v0.167.1 example.com e.g. 1.5 ~/workspace/a.rs https://a.b/c.rs main.rs").is_empty(), "{:?}", found("v0.167.1 example.com e.g. 1.5 ~/workspace/a.rs https://a.b/c.rs main.rs"));
-        assert_eq!(found("和 wiki/ubuntu.md重复，改了app/src/main.rs：好"), ["wiki/ubuntu.md", "app/src/main.rs"]);
+        let found = |t: &str| {
+            file_paths(t)
+                .into_iter()
+                .map(|(a, b)| t[a..b].to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            found("  --> src/workspace.rs:161:21"),
+            ["src/workspace.rs:161:21"]
+        );
+        assert_eq!(
+            found("see main.rs:42. And ./a/b.py, too"),
+            ["main.rs:42", "./a/b.py"]
+        );
+        assert_eq!(
+            found("Edited /tmp/x/notes.md (3 lines)"),
+            ["/tmp/x/notes.md"]
+        );
+        assert!(
+            found("v0.167.1 example.com e.g. 1.5 ~/workspace/a.rs https://a.b/c.rs main.rs")
+                .is_empty(),
+            "{:?}",
+            found("v0.167.1 example.com e.g. 1.5 ~/workspace/a.rs https://a.b/c.rs main.rs")
+        );
+        assert_eq!(
+            found("和 wiki/ubuntu.md重复，改了app/src/main.rs：好"),
+            ["wiki/ubuntu.md", "app/src/main.rs"]
+        );
         assert_eq!(found("café/menü.rs:3"), ["café/menü.rs:3"]);
-        assert_eq!(file_place("./src/a.rs:42:7"), ("src/a.rs".to_owned(), Some(42)));
+        assert_eq!(
+            file_place("./src/a.rs:42:7"),
+            ("src/a.rs".to_owned(), Some(42))
+        );
         assert_eq!(file_place("/x/b.py"), ("/x/b.py".to_owned(), None));
     }
 
@@ -559,23 +685,52 @@ mod tests {
         // As a screen redrawn row by row has it: no wrap marked.
         let mut s = Screen::new(12, 3, Palette::default());
         s.feed(b"at /a/bc/def\x1b[2;1Hg.rs:40 ok\x1b[3;1Hhttps://x");
-        assert_eq!(s.file_paths(), [Link { url: "/a/bc/defg.rs:40".into(), rows: (0, 1) }]);
+        assert_eq!(
+            s.file_paths(),
+            [Link {
+                url: "/a/bc/defg.rs:40".into(),
+                rows: (0, 1)
+            }]
+        );
     }
 
     #[test]
     fn file_paths_on_screen_join_wrapped_lines() {
         let mut s = Screen::new(12, 4, Palette::default());
         s.feed(b"at crates/term/lib.rs:9 ok\r\n\x1b]8;;https://x.y/z.rs\x1b\\z\x1b]8;;\x1b\\");
-        assert_eq!(s.file_paths(), [Link { url: "crates/term/lib.rs:9".into(), rows: (0, 1) }]);
+        assert_eq!(
+            s.file_paths(),
+            [Link {
+                url: "crates/term/lib.rs:9".into(),
+                rows: (0, 1)
+            }]
+        );
     }
 
     #[test]
     fn web_addresses_lose_what_prose_puts_after_them() {
-        let found = |t: &str| web_addresses(t).into_iter().map(|(a, b)| t[a..b].to_owned()).collect::<Vec<_>>();
-        assert_eq!(found("see https://github.com/a/b/pull/7."), ["https://github.com/a/b/pull/7"]);
-        assert_eq!(found("(at http://localhost:3000/x)"), ["http://localhost:3000/x"]);
-        assert_eq!(found("https://en.wikipedia.org/wiki/Rust_(language), ok"), ["https://en.wikipedia.org/wiki/Rust_(language)"]);
-        assert_eq!(found("[docs](https://docs.rs/x) and 'http://a.b'"), ["https://docs.rs/x", "http://a.b"]);
+        let found = |t: &str| {
+            web_addresses(t)
+                .into_iter()
+                .map(|(a, b)| t[a..b].to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            found("see https://github.com/a/b/pull/7."),
+            ["https://github.com/a/b/pull/7"]
+        );
+        assert_eq!(
+            found("(at http://localhost:3000/x)"),
+            ["http://localhost:3000/x"]
+        );
+        assert_eq!(
+            found("https://en.wikipedia.org/wiki/Rust_(language), ok"),
+            ["https://en.wikipedia.org/wiki/Rust_(language)"]
+        );
+        assert_eq!(
+            found("[docs](https://docs.rs/x) and 'http://a.b'"),
+            ["https://docs.rs/x", "http://a.b"]
+        );
         assert!(found("http:// nothing https://").is_empty());
     }
 
@@ -584,13 +739,26 @@ mod tests {
         let mut s = Screen::new(20, 4, Palette::default());
         s.feed(b"go https://example.com/a/long/path now\r\nhttp://b.c");
         let links = s.links();
-        assert_eq!(links, [
-            Link { url: "https://example.com/a/long/path".into(), rows: (0, 1) },
-            Link { url: "http://b.c".into(), rows: (2, 2) },
-        ]);
+        assert_eq!(
+            links,
+            [
+                Link {
+                    url: "https://example.com/a/long/path".into(),
+                    rows: (0, 1)
+                },
+                Link {
+                    url: "http://b.c".into(),
+                    rows: (2, 2)
+                },
+            ]
+        );
         // A program's own link (OSC 8) is one too.
         s.feed(b"\r\n\x1b]8;;https://x.y/z\x1b\\here\x1b]8;;\x1b\\");
-        assert!(s.links().iter().any(|l| l.url == "https://x.y/z"), "{:?}", s.links());
+        assert!(
+            s.links().iter().any(|l| l.url == "https://x.y/z"),
+            "{:?}",
+            s.links()
+        );
     }
 
     #[test]
@@ -598,7 +766,11 @@ mod tests {
         let mut s = Screen::new(10, 3, Palette::default());
         s.feed(b"one\r\ntwo\r\nthree\r\nabcdefghijklmno\r\n");
         assert_eq!(s.text_with_history(100), "one\ntwo\nthree\nabcdefghijklmno");
-        assert_eq!(s.text_with_history(0), "abcdefghijklmno", "the screen holds both halves");
+        assert_eq!(
+            s.text_with_history(0),
+            "abcdefghijklmno",
+            "the screen holds both halves"
+        );
         assert_eq!(s.text_with_history(1), "three\nabcdefghijklmno");
     }
 
@@ -614,9 +786,19 @@ mod tests {
         assert_eq!(snap.text(), "hello red!\nnext\n\n");
         let runs = &snap.lines[0].runs;
         assert_eq!(runs[0].text, "hello");
-        assert_eq!((runs[1].text.as_str(), runs[1].col, runs[1].style.bold), ("red", 6, true));
+        assert_eq!(
+            (runs[1].text.as_str(), runs[1].col, runs[1].style.bold),
+            ("red", 6, true)
+        );
         assert_eq!(runs[1].style.fg, Palette::default().ansi[1]);
-        assert_eq!(snap.cursor, Some(Cursor { row: 1, col: 4, kind: CursorKind::Block }));
+        assert_eq!(
+            snap.cursor,
+            Some(Cursor {
+                row: 1,
+                col: 4,
+                kind: CursorKind::Block
+            })
+        );
     }
 
     #[test]
@@ -624,7 +806,12 @@ mod tests {
         let mut s = screen();
         s.feed("a中b".as_bytes());
         let runs = &s.snapshot().lines[0].runs;
-        assert_eq!(runs.iter().map(|r| (r.col, r.width, r.text.as_str())).collect::<Vec<_>>(), [(0, 1, "a"), (1, 2, "中"), (3, 1, "b")]);
+        assert_eq!(
+            runs.iter()
+                .map(|r| (r.col, r.width, r.text.as_str()))
+                .collect::<Vec<_>>(),
+            [(0, 1, "a"), (1, 2, "中"), (3, 1, "b")]
+        );
     }
 
     #[test]
@@ -646,7 +833,10 @@ mod tests {
         assert!(fed.bell);
         assert_eq!(fed.replies, b"\x1b[1;1R");
         let fed = s.feed(b"\x1b]11;?\x07");
-        assert_eq!(String::from_utf8(fed.replies).unwrap(), "\x1b]11;rgb:2121/2525/2b2b\x07");
+        assert_eq!(
+            String::from_utf8(fed.replies).unwrap(),
+            "\x1b]11;rgb:2121/2525/2b2b\x07"
+        );
     }
 
     #[test]

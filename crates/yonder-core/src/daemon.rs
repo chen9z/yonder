@@ -23,7 +23,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::check_exec::{self, CheckError, CheckOutput};
 use crate::commands::{self, Command, Harness, Plan};
-use crate::firing::{BATCH_BYTES, COMMAND, CheckJob, Delivery, Fired, Outcome, SEPARATOR, Step, Trigger};
+use crate::firing::{
+    BATCH_BYTES, COMMAND, CheckJob, Delivery, Fired, Outcome, SEPARATOR, Step, Trigger,
+};
 use crate::hc::{Deliver, Running, SendError};
 use crate::replies::{self, ANSWER_LIMIT, Said, Sessions, Waiting};
 use crate::store::{Store, StoreError};
@@ -79,10 +81,23 @@ impl Notifier for LocalNotifier {
         // Text as arguments, never inside the script.
         let mut command = std::process::Command::new("/usr/bin/osascript");
         command
-            .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run"])
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "display notification (item 2 of argv) with title (item 1 of argv)",
+                "-e",
+                "end run",
+            ])
             .args([title, text])
             .stderr(std::process::Stdio::null());
-        let _ = check_exec::capture(command, std::time::Duration::from_secs(5), 4096, self.stop, false);
+        let _ = check_exec::capture(
+            command,
+            std::time::Duration::from_secs(5),
+            4096,
+            self.stop,
+            false,
+        );
     }
 }
 
@@ -114,22 +129,47 @@ pub struct Daemon<D: Deliver, N: Notifier> {
 }
 
 impl<D: Deliver, N: Notifier> Daemon<D, N> {
-    pub fn new(mut store: Store, to: D, notifier: N, stop: &'static AtomicBool, mut log: Box<dyn FnMut(&str)>) -> Result<Self, StoreError> {
+    pub fn new(
+        mut store: Store,
+        to: D,
+        notifier: N,
+        stop: &'static AtomicBool,
+        mut log: Box<dyn FnMut(&str)>,
+    ) -> Result<Self, StoreError> {
         store.set_busy_timeout(LEDGER_WAIT)?;
         let lost = store.lose_sending()?;
         if lost > 0 {
-            log(&format!("{lost} deliveries were being sent when yonderd stopped; not sending them again"));
+            log(&format!(
+                "{lost} deliveries were being sent when yonderd stopped; not sending them again"
+            ));
         }
         let failed = store.fail_answering()?;
         if failed > 0 {
-            log(&format!("{failed} answers were being sent on WeChat when yonderd stopped; not sending them again"));
+            log(&format!(
+                "{failed} answers were being sent on WeChat when yonderd stopped; not sending them again"
+            ));
         }
         let (done_tx, done_rx) = channel();
         let batch_bytes = BATCH_BYTES;
         let answer = crate::listen::answer;
         let sessions = Sessions::under(Path::new(&std::env::var_os("HOME").unwrap_or_default()));
         let (unanswered, awaiting) = (HashMap::new(), true);
-        Ok(Daemon { store, to, notifier, log, stop, running: HashSet::new(), done_tx, done_rx, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, awaiting })
+        Ok(Daemon {
+            store,
+            to,
+            notifier,
+            log,
+            stop,
+            running: HashSet::new(),
+            done_tx,
+            done_rx,
+            trouble: HashMap::new(),
+            batch_bytes,
+            answer,
+            sessions,
+            unanswered,
+            awaiting,
+        })
     }
 
     /// Whether an owner's message waits for its answer (as of the last
@@ -203,9 +243,14 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         self.running.insert(job.id.clone());
         let (done, stop) = (self.done_tx.clone(), self.stop);
         std::thread::spawn(move || {
-            let run = || check_exec::run_until(&job.cmd, check_exec::TIMEOUT, check_exec::MAX_OUTPUT, stop);
-            let result = std::panic::catch_unwind(run)
-                .unwrap_or_else(|_| Err(CheckError::Spawn(std::io::Error::other("the check runner panicked"))));
+            let run = || {
+                check_exec::run_until(&job.cmd, check_exec::TIMEOUT, check_exec::MAX_OUTPUT, stop)
+            };
+            let result = std::panic::catch_unwind(run).unwrap_or_else(|_| {
+                Err(CheckError::Spawn(std::io::Error::other(
+                    "the check runner panicked",
+                )))
+            });
             let _ = done.send((job, result));
         });
     }
@@ -228,13 +273,19 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             } else {
                 self.done_rx.try_recv().ok()
             };
-            let Some((job, result)) = done else { return Ok(()) };
+            let Some((job, result)) = done else {
+                return Ok(());
+            };
             self.running.remove(&job.id);
             if self.stopping() {
                 return Ok(());
             }
             match &result {
-                Ok(out) => (self.log)(&format!("{} check ok, output hash {}", job.id, &out.hash[..12])),
+                Ok(out) => (self.log)(&format!(
+                    "{} check ok, output hash {}",
+                    job.id,
+                    &out.hash[..12]
+                )),
                 Err(e) => (self.log)(&format!("{} check failed: {e}", job.id)),
             }
             if let Some(fired) = self.store.finish_check(&job, &result, now)? {
@@ -254,7 +305,10 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             Trigger::CheckFailing => "Check failing: ",
             Trigger::CheckExpired => "Check over: ",
         };
-        self.notifier.notify(&format!("Yonder {}", f.reminder_id), &format!("{what}{}", f.content));
+        self.notifier.notify(
+            &format!("Yonder {}", f.reminder_id),
+            &format!("{what}{}", f.content),
+        );
     }
 
     /// What is pending, each bot's in one `hc send` of at most
@@ -272,8 +326,12 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
 
     fn deliver_to(&mut self, bot: &str, waiting: usize, now: i64) -> Result<(), StoreError> {
         if !self.to.known(bot) {
-            let lost = self.store.lose_pending(bot, &format!("no bot {bot}: it is not defined in bots/"))?;
-            (self.log)(&format!("lost {lost} for {bot}: no such bot in bots/, so nothing would ever take them"));
+            let lost = self
+                .store
+                .lose_pending(bot, &format!("no bot {bot}: it is not defined in bots/"))?;
+            (self.log)(&format!(
+                "lost {lost} for {bot}: no such bot in bots/, so nothing would ever take them"
+            ));
             self.trouble.remove(bot);
             return Ok(());
         }
@@ -283,7 +341,13 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 let answered = self.answer_not_running(bot, now)?;
                 let waiting = waiting - answered;
                 if waiting > 0 {
-                    self.trouble(bot, format!("{bot} has no live terminal ({}); {waiting} waiting", crate::exec::label(bot)));
+                    self.trouble(
+                        bot,
+                        format!(
+                            "{bot} has no live terminal ({}); {waiting} waiting",
+                            crate::exec::label(bot)
+                        ),
+                    );
                 }
                 return Ok(());
             }
@@ -298,9 +362,15 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             }
             let (claimed, too_big) = self.store.claim_pending(bot, self.batch_bytes)?;
             for d in &too_big {
-                (self.log)(&format!("lost {}: {} bytes, more than a message holds; not sending it", d.what, d.body.len()));
+                (self.log)(&format!(
+                    "lost {}: {} bytes, more than a message holds; not sending it",
+                    d.what,
+                    d.body.len()
+                ));
             }
-            let Some(first) = claimed.first() else { return Ok(()) };
+            let Some(first) = claimed.first() else {
+                return Ok(());
+            };
             if !first.body.starts_with(COMMAND) {
                 return self.send_to(bot, &on, &claimed, now);
             }
@@ -317,15 +387,30 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
 
     /// Sends `claimed`, envelopes, to `on` in one message. The owner's
     /// messages among them, to a pi, codex or agy, wait for their answer.
-    fn send_to(&mut self, bot: &str, on: &Running, claimed: &[Delivery], now: i64) -> Result<(), StoreError> {
+    fn send_to(
+        &mut self,
+        bot: &str,
+        on: &Running,
+        claimed: &[Delivery],
+        now: i64,
+    ) -> Result<(), StoreError> {
         let to = on.address.clone();
-        let text = claimed.iter().map(|d| d.body.as_str()).collect::<Vec<_>>().join(SEPARATOR);
-        let ids = claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>().join(", ");
+        let text = claimed
+            .iter()
+            .map(|d| d.body.as_str())
+            .collect::<Vec<_>>()
+            .join(SEPARATOR);
+        let ids = claimed
+            .iter()
+            .map(|d| d.what.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         match self.to.send(&to, &text) {
             Ok(turn) => {
                 self.store.settle(claimed, Outcome::Sent(&to), now)?;
                 if Harness::of(on.agent.as_deref()) != Harness::Other {
-                    self.store.await_answers(&claimed.iter().map(|d| d.id).collect::<Vec<_>>(), turn)?;
+                    self.store
+                        .await_answers(&claimed.iter().map(|d| d.id).collect::<Vec<_>>(), turn)?;
                     self.awaiting = true;
                 }
                 self.trouble.remove(bot);
@@ -337,7 +422,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             }
             Err(SendError::Unknown(e)) => {
                 self.store.settle(claimed, Outcome::Lost(&e), now)?;
-                (self.log)(&format!("lost {ids}: {e}; they may have arrived, so they are not sent again"));
+                (self.log)(&format!(
+                    "lost {ids}: {e}; they may have arrived, so they are not sent again"
+                ));
             }
         }
         Ok(())
@@ -349,8 +436,13 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let claimed = self.store.claim_commands(bot)?;
         for d in &claimed {
             let reply = match d.command() {
-                Some(c) if commands::plan(&c, Harness::Other) == Plan::Help => format!("{}\n({bot} is not running)", commands::help(bot, Harness::Other)),
-                Some(c) => format!("{c}: {bot} is not running; start it from Herdr or the app (messages to it wait for it)"),
+                Some(c) if commands::plan(&c, Harness::Other) == Plan::Help => format!(
+                    "{}\n({bot} is not running)",
+                    commands::help(bot, Harness::Other)
+                ),
+                Some(c) => format!(
+                    "{c}: {bot} is not running; start it from Herdr or the app (messages to it wait for it)"
+                ),
                 None => String::new(),
             };
             self.done(bot, d, &reply, Outcome::Sent("owner"), now)?;
@@ -361,7 +453,13 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     /// Does the owner's command `d` for `bot`, running at `on`, and answers.
     /// A command typed is `sent` to `on`; one only answered, to the owner;
     /// one that may have been typed when hc failed, `lost`.
-    fn command(&mut self, bot: &str, on: &Running, d: &Delivery, now: i64) -> Result<(), StoreError> {
+    fn command(
+        &mut self,
+        bot: &str,
+        on: &Running,
+        d: &Delivery,
+        now: i64,
+    ) -> Result<(), StoreError> {
         let Some(c) = d.command() else {
             return self.done(bot, d, "", Outcome::Lost("not a command (any longer)"), now);
         };
@@ -373,15 +471,29 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             Plan::Refuse(why) => why,
             Plan::Status => {
                 let screen = self.to.screen(at).unwrap_or_default();
-                let waiting = self.store.pending_bots()?.into_iter().find(|(b, _)| b == bot).map_or(0, |(_, n)| n);
-                commands::status(bot, at, on.agent.as_deref(), on.status.as_deref(), &screen, waiting)
+                let waiting = self
+                    .store
+                    .pending_bots()?
+                    .into_iter()
+                    .find(|(b, _)| b == bot)
+                    .map_or(0, |(_, n)| n);
+                commands::status(
+                    bot,
+                    at,
+                    on.agent.as_deref(),
+                    on.status.as_deref(),
+                    &screen,
+                    waiting,
+                )
             }
             Plan::Stop if on.busy() => match self.to.interrupt(at) {
                 Ok(outcome) => format!("{c}: {outcome}"),
                 Err(e) => format!("{c}: not stopped: {e}"),
             },
             Plan::Stop => format!("{c}: {bot} is not working"),
-            Plan::Type { .. } if on.busy() => format!("{c}: {bot} is working; /stop it first, or wait until it is done"),
+            Plan::Type { .. } if on.busy() => {
+                format!("{c}: {bot} is working; /stop it first, or wait until it is done")
+            }
             Plan::Type { text, done } => {
                 let before = self.to.screen(at).unwrap_or_default();
                 match self.to.send(at, &text) {
@@ -402,9 +514,18 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     }
 
     /// Settles command `d` as `outcome`, then says `reply` to its owner.
-    fn done(&mut self, bot: &str, d: &Delivery, reply: &str, outcome: Outcome, now: i64) -> Result<(), StoreError> {
+    fn done(
+        &mut self,
+        bot: &str,
+        d: &Delivery,
+        reply: &str,
+        outcome: Outcome,
+        now: i64,
+    ) -> Result<(), StoreError> {
         self.store.settle(std::slice::from_ref(d), outcome, now)?;
-        let name = d.command().map_or_else(|| d.what.clone(), |c| format!("/{}", c.name));
+        let name = d
+            .command()
+            .map_or_else(|| d.what.clone(), |c| format!("/{}", c.name));
         if let Outcome::Lost(why) = outcome {
             (self.log)(&format!("lost {name} for {bot}: {why}"));
         }
@@ -413,7 +534,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         }
         match (self.answer)(&mut self.store, bot, reply) {
             Ok(()) => (self.log)(&format!("did {name} for {bot}'s owner, and answered")),
-            Err(e) => (self.log)(&format!("did {name} for {bot}'s owner; the answer did not go: {e}")),
+            Err(e) => (self.log)(&format!(
+                "did {name} for {bot}'s owner; the answer did not go: {e}"
+            )),
         }
         Ok(())
     }
@@ -421,7 +544,14 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     /// What typing `typed` (command `c`) at `at` showed, as its answer:
     /// once it stays the same a while, or at `ANSWER_WAIT`. A menu it opened
     /// is closed again.
-    fn watch(&mut self, at: &str, before: &str, typed: &str, c: &Command, done: Option<&str>) -> String {
+    fn watch(
+        &mut self,
+        at: &str,
+        before: &str,
+        typed: &str,
+        c: &Command,
+        done: Option<&str>,
+    ) -> String {
         let (start, mut since, mut said) = (Instant::now(), Instant::now(), Vec::new());
         loop {
             let next = Instant::now() + LOOK_EVERY;
@@ -434,12 +564,20 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             let screen = self.to.screen(at).unwrap_or_default();
             if commands::menu(&screen) {
                 let _ = self.to.escape(at);
-                return format!("{c}: it wants a choice from a menu, which WeChat cannot use, so it was closed; is the name right?");
+                return format!(
+                    "{c}: it wants a choice from a menu, which WeChat cannot use, so it was closed; is the name right?"
+                );
             }
             let now = commands::said(before, &screen, typed);
             if now != said {
                 (said, since) = (now, Instant::now());
-            } else if since.elapsed() >= if said.is_empty() { NOTHING_SAID } else { SETTLED } {
+            } else if since.elapsed()
+                >= if said.is_empty() {
+                    NOTHING_SAID
+                } else {
+                    SETTLED
+                }
+            {
                 return commands::answer(c, &said, done, false);
             }
             if start.elapsed() >= ANSWER_WAIT {
@@ -470,48 +608,111 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         Ok(())
     }
 
-    fn answer_turns_of(&mut self, bot: &str, waiting: Vec<Waiting>, now: i64) -> Result<(), StoreError> {
+    fn answer_turns_of(
+        &mut self,
+        bot: &str,
+        waiting: Vec<Waiting>,
+        now: i64,
+    ) -> Result<(), StoreError> {
         let rows = |ws: &[Waiting]| ws.iter().map(|w| w.id).collect::<Vec<_>>();
-        let (old, waiting): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|w| now - w.sent_at > ANSWER_LIMIT.as_secs() as i64);
+        let (old, waiting): (Vec<_>, Vec<_>) = waiting
+            .into_iter()
+            .partition(|w| now - w.sent_at > ANSWER_LIMIT.as_secs() as i64);
         if !old.is_empty() {
-            let n = self.store.move_answers(&rows(&old), "waiting", "expired", Some("no answer in 12 hours"), now)?;
-            (self.log)(&format!("{n} of {bot}'s owner's messages got no answer in 12 hours; not waiting for it any longer"));
+            let n = self.store.move_answers(
+                &rows(&old),
+                "waiting",
+                "expired",
+                Some("no answer in 12 hours"),
+                now,
+            )?;
+            (self.log)(&format!(
+                "{n} of {bot}'s owner's messages got no answer in 12 hours; not waiting for it any longer"
+            ));
         }
         if waiting.is_empty() {
             return Ok(());
         }
         // hc not answering: looked at again in a second.
-        let Ok(on) = self.to.find(bot) else { return Ok(()) };
-        let (gone, waiting): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|w| on.as_ref().is_none_or(|o| o.address != w.to));
+        let Ok(on) = self.to.find(bot) else {
+            return Ok(());
+        };
+        let (gone, waiting): (Vec<_>, Vec<_>) = waiting
+            .into_iter()
+            .partition(|w| on.as_ref().is_none_or(|o| o.address != w.to));
         if !gone.is_empty() {
-            let n = self.store.move_answers(&rows(&gone), "waiting", "lost", Some("its terminal went before it answered"), now)?;
+            let n = self.store.move_answers(
+                &rows(&gone),
+                "waiting",
+                "lost",
+                Some("its terminal went before it answered"),
+                now,
+            )?;
             if n > 0 {
-                let what = if n == 1 { "your last message".to_string() } else { format!("your last {n} messages") };
-                self.tell(bot, &format!("{bot} stopped before it answered {what}"), &format!("{n} lost: {bot}'s terminal went before it answered"));
+                let what = if n == 1 {
+                    "your last message".to_string()
+                } else {
+                    format!("your last {n} messages")
+                };
+                self.tell(
+                    bot,
+                    &format!("{bot} stopped before it answered {what}"),
+                    &format!("{n} lost: {bot}'s terminal went before it answered"),
+                );
             }
         }
-        let Some(on) = on.filter(|on| !on.busy()) else { return Ok(()) };
-        let ended: Vec<Waiting> = waiting.into_iter().filter(|w| !matches!((w.turn, on.turn), (Some(t), Some(n)) if n <= t)).collect();
-        let Some(first) = ended.iter().map(|w| w.sent_at).min() else { return Ok(()) };
+        let Some(on) = on.filter(|on| !on.busy()) else {
+            return Ok(());
+        };
+        let ended: Vec<Waiting> = waiting
+            .into_iter()
+            .filter(|w| !matches!((w.turn, on.turn), (Some(t), Some(n)) if n <= t))
+            .collect();
+        let Some(first) = ended.iter().map(|w| w.sent_at).min() else {
+            return Ok(());
+        };
         let h = Harness::of(on.agent.as_deref());
-        let since = UNIX_EPOCH + Duration::from_secs((first.max(0) as u64).saturating_sub(FILE_SLACK));
+        let since =
+            UNIX_EPOCH + Duration::from_secs((first.max(0) as u64).saturating_sub(FILE_SLACK));
         let ids: Vec<&str> = ended.iter().map(|w| w.message.as_str()).collect();
-        let found = replies::look(h, &self.sessions.files(h, since.min(SystemTime::now())), &ids);
+        let found = replies::look(
+            h,
+            &self.sessions.files(h, since.min(SystemTime::now())),
+            &ids,
+        );
         let row_of = |id: &String| ended.iter().find(|w| &w.message == id).map(|w| w.id);
         for a in &found.answered {
-            self.give(bot, &a.ids.iter().filter_map(row_of).collect::<Vec<_>>(), &a.said, now)?;
+            self.give(
+                bot,
+                &a.ids.iter().filter_map(row_of).collect::<Vec<_>>(),
+                &a.said,
+                now,
+            )?;
         }
         // Its end not written yet, or the message not taken in yet: looked
         // for again; after a while, it ended without a word, or not found.
         let open: HashSet<&String> = found.open.iter().collect();
-        for w in ended.iter().filter(|w| !found.answered.iter().any(|a| a.ids.contains(&w.message))) {
+        for w in ended
+            .iter()
+            .filter(|w| !found.answered.iter().any(|a| a.ids.contains(&w.message)))
+        {
             let since = *self.unanswered.entry(w.id).or_insert_with(Instant::now);
             if open.contains(&w.message) && since.elapsed() >= NO_END_YET {
                 self.give(bot, &[w.id], &Said::Answer(String::new()), now)?;
             } else if !open.contains(&w.message) && since.elapsed() >= NOT_IN_A_FILE {
                 let why = format!("not found in {}'s session files", h.name());
-                if self.store.move_answers(&[w.id], "waiting", "failed", Some(&why), now)? > 0 {
-                    self.tell(bot, &format!("({bot}'s answer to your message was not found; it is in its terminal)"), &format!("wechat/{} not answered: {why}", w.message));
+                if self
+                    .store
+                    .move_answers(&[w.id], "waiting", "failed", Some(&why), now)?
+                    > 0
+                {
+                    self.tell(
+                        bot,
+                        &format!(
+                            "({bot}'s answer to your message was not found; it is in its terminal)"
+                        ),
+                        &format!("wechat/{} not answered: {why}", w.message),
+                    );
                 }
             }
         }
@@ -522,22 +723,34 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     /// once: `answering` while it goes, then `answered` or `failed`.
     fn give(&mut self, bot: &str, rows: &[i64], said: &Said, now: i64) -> Result<(), StoreError> {
         let Some(text) = replies::text_of(bot, said) else {
-            let n = self.store.move_answers(rows, "waiting", "stopped", None, now)?;
-            (self.log)(&format!("{bot} was stopped before it answered {n} of its owner's messages; nothing sent"));
+            let n = self
+                .store
+                .move_answers(rows, "waiting", "stopped", None, now)?;
+            (self.log)(&format!(
+                "{bot} was stopped before it answered {n} of its owner's messages; nothing sent"
+            ));
             return Ok(());
         };
-        let n = self.store.move_answers(rows, "waiting", "answering", None, now)?;
+        let n = self
+            .store
+            .move_answers(rows, "waiting", "answering", None, now)?;
         if n == 0 {
             return Ok(());
         }
         match (self.answer)(&mut self.store, bot, &text) {
             Ok(()) => {
-                self.store.move_answers(rows, "answering", "answered", None, now)?;
-                (self.log)(&format!("answered {n} of {bot}'s owner's messages on WeChat"));
+                self.store
+                    .move_answers(rows, "answering", "answered", None, now)?;
+                (self.log)(&format!(
+                    "answered {n} of {bot}'s owner's messages on WeChat"
+                ));
             }
             Err(e) => {
-                self.store.move_answers(rows, "answering", "failed", Some(&e), now)?;
-                (self.log)(&format!("{bot}'s answer to {n} of its owner's messages did not go: {e}; not sent again"));
+                self.store
+                    .move_answers(rows, "answering", "failed", Some(&e), now)?;
+                (self.log)(&format!(
+                    "{bot}'s answer to {n} of its owner's messages did not go: {e}; not sent again"
+                ));
             }
         }
         Ok(())
@@ -580,7 +793,12 @@ impl InstanceLock {
     /// yonderd holds it for as long as it runs, a look for microseconds:
     /// so a taken lock is tried again for a while before it counts.
     pub fn acquire(home: &Path) -> std::io::Result<Option<InstanceLock>> {
-        let mut file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path(home))?;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path(home))?;
         let until = std::time::Instant::now() + LOCK_PATIENCE;
         while !flock(&file, libc::LOCK_EX)? {
             if std::time::Instant::now() >= until {
@@ -618,7 +836,11 @@ fn flock(file: &File, how: libc::c_int) -> std::io::Result<bool> {
         return Ok(true);
     }
     let e = std::io::Error::last_os_error();
-    if e.kind() == std::io::ErrorKind::WouldBlock { Ok(false) } else { Err(e) }
+    if e.kind() == std::io::ErrorKind::WouldBlock {
+        Ok(false)
+    } else {
+        Err(e)
+    }
 }
 
 #[cfg(test)]
@@ -675,13 +897,27 @@ mod tests {
             !self.gone.borrow().iter().any(|b| b == bot)
         }
         fn find(&mut self, bot: &str) -> Result<Option<Running>, String> {
-            let (agent, status) = self.agent.borrow().get(bot).cloned().unwrap_or(("pi".into(), "idle".into()));
+            let (agent, status) = self
+                .agent
+                .borrow()
+                .get(bot)
+                .cloned()
+                .unwrap_or(("pi".into(), "idle".into()));
             let turn = Some(*self.turn.borrow());
-            Ok(self.to.borrow().get(bot).map(|a| Running { address: a.clone(), agent: Some(agent), status: Some(status), turn }))
+            Ok(self.to.borrow().get(bot).map(|a| Running {
+                address: a.clone(),
+                agent: Some(agent),
+                status: Some(status),
+                turn,
+            }))
         }
         fn screen(&mut self, _: &str) -> Result<String, String> {
             let mut screens = self.screens.borrow_mut();
-            let screen = if screens.len() > 1 { screens.pop_front() } else { screens.front().cloned() };
+            let screen = if screens.len() > 1 {
+                screens.pop_front()
+            } else {
+                screens.front().cloned()
+            };
             Ok(screen.unwrap_or_default())
         }
         fn interrupt(&mut self, to: &str) -> Result<String, String> {
@@ -717,12 +953,24 @@ mod tests {
     fn daemon(name: &str) -> (Daemon<FakeHc, FakeNotifier>, FakeHc, FakeNotifier, PathBuf) {
         let dir = crate::test_dir(name);
         let (hc, notes) = (FakeHc::default(), FakeNotifier::default());
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), notes.clone(), &NEVER, Box::new(|_| {})).unwrap();
+        let mut d = Daemon::new(
+            Store::open(&dir).unwrap(),
+            hc.clone(),
+            notes.clone(),
+            &NEVER,
+            Box::new(|_| {}),
+        )
+        .unwrap();
         d.sessions = Sessions::under(&dir);
         (d, hc, notes, dir)
     }
 
-    fn remind(d: &mut Daemon<FakeHc, FakeNotifier>, content: &str, every: Option<&str>, check: Option<(&str, &str)>) {
+    fn remind(
+        d: &mut Daemon<FakeHc, FakeNotifier>,
+        content: &str,
+        every: Option<&str>,
+        check: Option<(&str, &str)>,
+    ) {
         let new = NewReminder {
             content: content.into(),
             next_fire_at: T0 + 60,
@@ -748,12 +996,20 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "t9");
         let segments: Vec<_> = sent[0].1.split("\n\n").collect();
-        assert!(segments[0].starts_with("[yonder kind=remind id=R-0001 trigger=time due=2026-11-26T04:46:22Z]\ndrink water"));
+        assert!(segments[0].starts_with(
+            "[yonder kind=remind id=R-0001 trigger=time due=2026-11-26T04:46:22Z]\ndrink water"
+        ));
         assert!(segments[1].starts_with("[yonder kind=remind id=R-0002 trigger=time"));
-        assert_eq!(*notes.0.borrow(), ["Yonder R-0001: drink water", "Yonder R-0002: stand-up"]);
+        assert_eq!(
+            *notes.0.borrow(),
+            ["Yonder R-0001: drink water", "Yonder R-0002: stand-up"]
+        );
         d.tick(T0 + 120, true).unwrap();
         assert_eq!(hc.sent.borrow().len(), 1);
-        assert_eq!(d.store.meta("last_tick_at").unwrap().as_deref(), Some("2026-11-26T04:47:22Z"));
+        assert_eq!(
+            d.store.meta("last_tick_at").unwrap().as_deref(),
+            Some("2026-11-26T04:47:22Z")
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -786,7 +1042,10 @@ mod tests {
         remind(&mut d, "drink water", None, None);
         d.tick(T0 + 60, true).unwrap();
         assert_eq!(hc.sent.borrow().len(), 1);
-        assert_eq!((d.store.pending().unwrap(), d.store.lost().unwrap()), (0, 1));
+        assert_eq!(
+            (d.store.pending().unwrap(), d.store.lost().unwrap()),
+            (0, 1)
+        );
         *hc.how.borrow_mut() = Send::Works;
         for t in [75, 90, 105] {
             d.tick(T0 + t, true).unwrap();
@@ -801,7 +1060,11 @@ mod tests {
         d.batch_bytes = 460;
         for i in 1..=7 {
             // R-0003 is too big for any message.
-            let content = if i == 3 { "y".repeat(500) } else { format!("{i}{}", "x".repeat(150)) };
+            let content = if i == 3 {
+                "y".repeat(500)
+            } else {
+                format!("{i}{}", "x".repeat(150))
+            };
             remind(&mut d, &content, None, None);
         }
         d.tick(T0 + 60, true).unwrap();
@@ -834,9 +1097,24 @@ mod tests {
         let dir = crate::test_dir("each_bot_gets_its_own");
         let hc = FakeHc::default();
         let log = logged.clone();
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| log.borrow_mut().push(l.into()))).unwrap();
+        let mut d = Daemon::new(
+            Store::open(&dir).unwrap(),
+            hc.clone(),
+            FakeNotifier::default(),
+            &NEVER,
+            Box::new(move |l| log.borrow_mut().push(l.into())),
+        )
+        .unwrap();
         let add = |d: &mut Daemon<FakeHc, FakeNotifier>, content: &str, bot: &str| {
-            let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: None, check: None, check_once: false, check_until: None, bot: bot.into() };
+            let new = NewReminder {
+                content: content.into(),
+                next_fire_at: T0 + 60,
+                every: None,
+                check: None,
+                check_once: false,
+                check_until: None,
+                bot: bot.into(),
+            };
             d.store.add_reminder(&new, T0).unwrap();
         };
         add(&mut d, "water", "nova");
@@ -850,16 +1128,34 @@ mod tests {
         assert_eq!(sent.len(), 2);
         assert!(sent[0].0 == "t9" && sent[0].1.contains("water") && !sent[0].1.contains("disk"));
         assert!(sent[1].0 == "homelab/t3" && sent[1].1.contains("disk"));
-        assert_eq!((d.store.pending().unwrap(), d.store.lost().unwrap()), (0, 1));
-        assert!(logged.borrow().iter().any(|l| l.starts_with("lost 1 for trainer: no such bot")), "{:?}", logged.borrow());
+        assert_eq!(
+            (d.store.pending().unwrap(), d.store.lost().unwrap()),
+            (0, 1)
+        );
+        assert!(
+            logged
+                .borrow()
+                .iter()
+                .any(|l| l.starts_with("lost 1 for trainer: no such bot")),
+            "{:?}",
+            logged.borrow()
+        );
         // One not running: what is its waits, told once in the log.
         add(&mut d, "later", "ops");
         hc.to.borrow_mut().remove("ops");
         d.tick(T0 + 120, true).unwrap();
         d.tick(T0 + 135, true).unwrap();
         assert_eq!(d.store.pending().unwrap(), 1);
-        let told: Vec<_> = logged.borrow().iter().filter(|l| l.starts_with("not delivered to ops")).cloned().collect();
-        assert_eq!(told, ["not delivered to ops: ops has no live terminal (yonder.bot=ops); 1 waiting"]);
+        let told: Vec<_> = logged
+            .borrow()
+            .iter()
+            .filter(|l| l.starts_with("not delivered to ops"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            told,
+            ["not delivered to ops: ops has no live terminal (yonder.bot=ops); 1 waiting"]
+        );
         hc.to.borrow_mut().insert("ops".into(), "homelab/t4".into());
         d.tick(T0 + 150, true).unwrap();
         assert_eq!(hc.sent.borrow().last().unwrap().0, "homelab/t4");
@@ -888,13 +1184,26 @@ mod tests {
         use crate::wechat::Inbound;
         let (mut d, hc, _, dir) = daemon("commands_are_done_in_their_place_and_answered");
         d.answer = answered;
-        let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let link = d
+            .store
+            .link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0)
+            .unwrap();
         let mut n = 0;
         let mut say = |d: &mut Daemon<FakeHc, FakeNotifier>, texts: &[&str]| {
-            let got: Vec<Inbound> = texts.iter().map(|t| {
-                n += 1;
-                Inbound { id: n.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None }
-            }).collect();
+            let got: Vec<Inbound> = texts
+                .iter()
+                .map(|t| {
+                    n += 1;
+                    Inbound {
+                        id: n.to_string(),
+                        from: "o1".into(),
+                        text: (*t).into(),
+                        media: vec![],
+                        context: None,
+                        at_ms: None,
+                    }
+                })
+                .collect();
             d.store.heard(&link, "", &got, T0).unwrap();
         };
         // Not running: commands answered, the message waits.
@@ -902,38 +1211,81 @@ mod tests {
         d.tick(T0, true).unwrap();
         let got = answers();
         assert_eq!(got.len(), 2, "{got:?}");
-        assert!(got[0].starts_with("nova: /new: nova is not running") && got[1].contains("/status") && got[1].ends_with("(nova is not running)"), "{got:?}");
+        assert!(
+            got[0].starts_with("nova: /new: nova is not running")
+                && got[1].contains("/status")
+                && got[1].ends_with("(nova is not running)"),
+            "{got:?}"
+        );
         assert_eq!(d.store.pending().unwrap(), 1);
         // Running: the message first, alone; then the commands, in order.
         hc.at("t9");
-        say(&mut d, &["/thinking low", "/model", "/stop", "/resume", "and this"]);
-        *hc.screens.borrow_mut() = ["x\n────\n\n────\n", "x\n Thinking level: low\n────\n\n────\n"].map(String::from).into();
+        say(
+            &mut d,
+            &["/thinking low", "/model", "/stop", "/resume", "and this"],
+        );
+        *hc.screens.borrow_mut() = [
+            "x\n────\n\n────\n",
+            "x\n Thinking level: low\n────\n\n────\n",
+        ]
+        .map(String::from)
+        .into();
         d.tick(T0 + 15, true).unwrap();
         assert_eq!(hc.sent.borrow().len(), 1);
-        assert!(hc.sent.borrow()[0].1.starts_with("[yonder kind=message via=wechat from=owner id=1 "));
+        assert!(
+            hc.sent.borrow()[0]
+                .1
+                .starts_with("[yonder kind=message via=wechat from=owner id=1 ")
+        );
         assert!(answers().is_empty());
         d.tick(T0 + 30, true).unwrap();
         let sent: Vec<String> = hc.sent.borrow().iter().map(|(_, t)| t.clone()).collect();
         assert_eq!(sent[1], "/thinking low");
-        assert!(sent[2].starts_with("[yonder kind=message") && sent[2].ends_with("\nand this"), "{sent:?}");
+        assert!(
+            sent[2].starts_with("[yonder kind=message") && sent[2].ends_with("\nand this"),
+            "{sent:?}"
+        );
         let got = answers();
         assert_eq!(got[0], "nova: /thinking low:\nThinking level: low");
-        assert!(got[1].starts_with("nova: /model opens a menu") && got[2] == "nova: /stop: nova is not working" && got[3].starts_with("nova: /resume is not a command here"), "{got:?}");
+        assert!(
+            got[1].starts_with("nova: /model opens a menu")
+                && got[2] == "nova: /stop: nova is not working"
+                && got[3].starts_with("nova: /resume is not a command here"),
+            "{got:?}"
+        );
         // Working: only Yonder's own are done.
-        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "working".into()));
+        hc.agent
+            .borrow_mut()
+            .insert("nova".into(), ("pi".into(), "working".into()));
         say(&mut d, &["/new", "/stop"]);
         d.tick(T0 + 45, true).unwrap();
         let got = answers();
-        assert_eq!(got, ["nova: /new: nova is working; /stop it first, or wait until it is done", "nova: /stop: stopped"]);
+        assert_eq!(
+            got,
+            [
+                "nova: /new: nova is working; /stop it first, or wait until it is done",
+                "nova: /stop: stopped"
+            ]
+        );
         assert_eq!(*hc.keys.borrow(), ["interrupt t9"]);
         // A name pi does not know: its menu, closed.
-        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "done".into()));
-        *hc.screens.borrow_mut() = ["x\n────\n\n────\n", "> nope\n  No matching models\n  Enter to select · Escape/Ctrl+C to cancel\n────\n"].map(String::from).into();
+        hc.agent
+            .borrow_mut()
+            .insert("nova".into(), ("pi".into(), "done".into()));
+        *hc.screens.borrow_mut() = [
+            "x\n────\n\n────\n",
+            "> nope\n  No matching models\n  Enter to select · Escape/Ctrl+C to cancel\n────\n",
+        ]
+        .map(String::from)
+        .into();
         say(&mut d, &["/model nope"]);
         d.tick(T0 + 60, true).unwrap();
         assert!(answers()[0].starts_with("nova: /model nope: it wants a choice from a menu"));
         assert_eq!(hc.keys.borrow().last().map(String::as_str), Some("esc t9"));
-        assert_eq!((d.store.pending().unwrap(), d.store.lost().unwrap()), (0, 0));
+        assert_eq!(
+            (d.store.pending().unwrap(), d.store.lost().unwrap()),
+            (0, 0)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -946,20 +1298,39 @@ mod tests {
         use crate::wechat::Inbound;
         let (mut d, hc, _, dir) = daemon("the_owner_s_message_is_answered_when_its_turn_is_over");
         d.answer = answered;
-        let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let link = d
+            .store
+            .link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0)
+            .unwrap();
         let say = |d: &mut Daemon<FakeHc, FakeNotifier>, id: &str, text: &str| {
-            let got = [Inbound { id: id.into(), from: "o1".into(), text: text.into(), media: vec![], context: None, at_ms: None }];
+            let got = [Inbound {
+                id: id.into(),
+                from: "o1".into(),
+                text: text.into(),
+                media: vec![],
+                context: None,
+                at_ms: None,
+            }];
             d.store.heard(&link, "", &got, T0).unwrap();
         };
         let reply = |d: &Daemon<FakeHc, FakeNotifier>, id: &str| -> Option<String> {
-            d.store.conn.query_row("SELECT reply FROM deliveries WHERE message_id = ?1", [format!("wechat/{id}")], |r| r.get(0)).unwrap()
+            d.store
+                .conn
+                .query_row(
+                    "SELECT reply FROM deliveries WHERE message_id = ?1",
+                    [format!("wechat/{id}")],
+                    |r| r.get(0),
+                )
+                .unwrap()
         };
         let folder = dir.join(".pi/agent/sessions/--tmp-example--");
         std::fs::create_dir_all(&folder).unwrap();
         let line = |role: &str, stop: &str, text: &str| {
             serde_json::json!({"type": "message", "message": {"role": role, "stopReason": stop, "content": [{"type": "text", "text": text}]}}).to_string()
         };
-        let write = |lines: &[String]| std::fs::write(folder.join("s1.jsonl"), lines.join("\n") + "\n").unwrap();
+        let write = |lines: &[String]| {
+            std::fs::write(folder.join("s1.jsonl"), lines.join("\n") + "\n").unwrap()
+        };
         hc.at("t9");
         *hc.turn.borrow_mut() = 3;
         say(&mut d, "11", "who are you?");
@@ -968,15 +1339,26 @@ mod tests {
         assert_eq!(reply(&d, "11").as_deref(), Some("waiting"));
         assert!(d.awaiting());
         // Its turn going on, though the file has words: nothing yet.
-        write(&[line("user", "", &envelope), line("assistant", "toolUse", "let me see")]);
-        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "working".into()));
+        write(&[
+            line("user", "", &envelope),
+            line("assistant", "toolUse", "let me see"),
+        ]);
+        hc.agent
+            .borrow_mut()
+            .insert("nova".into(), ("pi".into(), "working".into()));
         d.answer_turns(T0 + 1).unwrap();
         // Over (hc's turn went up, done), the file has its end: answered, once.
-        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "done".into()));
+        hc.agent
+            .borrow_mut()
+            .insert("nova".into(), ("pi".into(), "done".into()));
         *hc.turn.borrow_mut() = 4;
         d.answer_turns(T0 + 2).unwrap();
         assert!(answers().is_empty(), "no end in the file yet");
-        write(&[line("user", "", &envelope), line("assistant", "toolUse", "let me see"), line("assistant", "stop", "I am nova.")]);
+        write(&[
+            line("user", "", &envelope),
+            line("assistant", "toolUse", "let me see"),
+            line("assistant", "stop", "I am nova."),
+        ]);
         d.answer_turns(T0 + 3).unwrap();
         d.answer_turns(T0 + 4).unwrap();
         assert_eq!(answers(), ["nova: I am nova."]);
@@ -986,23 +1368,34 @@ mod tests {
         say(&mut d, "12", "long job");
         d.tick(T0 + 15, true).unwrap();
         let envelope = hc.sent.borrow()[1].1.clone();
-        write(&[line("user", "", &envelope), line("assistant", "aborted", "")]);
+        write(&[
+            line("user", "", &envelope),
+            line("assistant", "aborted", ""),
+        ]);
         *hc.turn.borrow_mut() = 5;
         d.answer_turns(T0 + 16).unwrap();
-        assert_eq!((reply(&d, "12").as_deref(), answers().len()), (Some("stopped"), 0));
+        assert_eq!(
+            (reply(&d, "12").as_deref(), answers().len()),
+            (Some("stopped"), 0)
+        );
         say(&mut d, "13", "and then?");
         d.tick(T0 + 30, true).unwrap();
         hc.at("t10");
         d.answer_turns(T0 + 31).unwrap();
         assert_eq!(reply(&d, "13").as_deref(), Some("lost"));
-        assert_eq!(answers(), ["nova: nova stopped before it answered your last message"]);
+        assert_eq!(
+            answers(),
+            ["nova: nova stopped before it answered your last message"]
+        );
         // Waited on for 12 hours: expired.
         say(&mut d, "14", "hello?");
         d.tick(T0 + 45, true).unwrap();
         d.answer_turns(T0 + 45 + 12 * 3600 + 1).unwrap();
         assert_eq!(reply(&d, "14").as_deref(), Some("expired"));
         // Another harness: not waited on.
-        hc.agent.borrow_mut().insert("nova".into(), ("claude".into(), "done".into()));
+        hc.agent
+            .borrow_mut()
+            .insert("nova".into(), ("claude".into(), "done".into()));
         say(&mut d, "15", "hi");
         d.tick(T0 + 60, true).unwrap();
         assert_eq!(reply(&d, "15"), None);
@@ -1016,7 +1409,14 @@ mod tests {
         let dir = crate::test_dir("a_stopped_daemon_starts_nothing");
         let hc = FakeHc::default();
         hc.at("t9");
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &STOPPED, Box::new(|_| {})).unwrap();
+        let mut d = Daemon::new(
+            Store::open(&dir).unwrap(),
+            hc.clone(),
+            FakeNotifier::default(),
+            &STOPPED,
+            Box::new(|_| {}),
+        )
+        .unwrap();
         remind(&mut d, "drink water", None, None);
         remind(&mut d, "port up", Some("1m"), Some(("true", "x")));
         d.tick(T0 + 60, true).unwrap();
@@ -1033,7 +1433,11 @@ mod tests {
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let start = std::time::Instant::now();
         assert!(matches!(d.tick(T0 + 60, true), Err(StoreError::Sql(_))));
-        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            start.elapsed()
+        );
         other.execute_batch("ROLLBACK").unwrap();
         d.tick(T0 + 60, true).unwrap();
         assert_eq!(d.store.pending().unwrap(), 1);
@@ -1045,7 +1449,12 @@ mod tests {
         let (mut d, hc, _, dir) = daemon("runs_checks_two_at_a_time");
         hc.at("t9");
         for i in 0..3 {
-            remind(&mut d, &format!("check {i}"), Some("1m"), Some(("sleep 0.3; echo new", "old")));
+            remind(
+                &mut d,
+                &format!("check {i}"),
+                Some("1m"),
+                Some(("sleep 0.3; echo new", "old")),
+            );
         }
         remind(&mut d, "plain", None, None);
         // Not waiting: the plain one goes at once, two checks start.
@@ -1056,7 +1465,12 @@ mod tests {
         // Waiting: the third runs once a slot is free, all three report.
         d.tick(T0 + 60, true).unwrap();
         assert!(d.running.is_empty());
-        let sent = hc.sent.borrow().iter().map(|(_, t)| t.matches("trigger=check_changed").count()).sum::<usize>();
+        let sent = hc
+            .sent
+            .borrow()
+            .iter()
+            .map(|(_, t)| t.matches("trigger=check_changed").count())
+            .sum::<usize>();
         assert_eq!(sent, 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1088,7 +1502,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             drop(looking);
         });
-        assert!(InstanceLock::acquire(&dir).unwrap().is_some(), "a start gave up on a look");
+        assert!(
+            InstanceLock::acquire(&dir).unwrap().is_some(),
+            "a start gave up on a look"
+        );
         let_go.join().unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }

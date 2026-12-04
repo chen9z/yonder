@@ -3,7 +3,7 @@
 //!
 //! Adapted from herdr-app `src/hc.rs` (`EventLines`), Apache-2.0.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 
 /// What a push changed.
@@ -34,8 +34,16 @@ pub struct Terminals {
 impl Terminals {
     /// From `events.subscribe`'s reply: its `seq` and `terminals`.
     pub fn new(snapshot: &Value) -> Self {
-        let terminals = snapshot["terminals"].as_array().cloned().unwrap_or_default();
-        Terminals { seq: snapshot["seq"].as_u64().unwrap_or(0), terminals, resynced: true, ..Default::default() }
+        let terminals = snapshot["terminals"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        Terminals {
+            seq: snapshot["seq"].as_u64().unwrap_or(0),
+            terminals,
+            resynced: true,
+            ..Default::default()
+        }
     }
 
     pub fn seq(&self) -> u64 {
@@ -49,7 +57,11 @@ impl Terminals {
 
     /// The live terminals, as `terminal.list` puts them.
     pub fn live(&self) -> Vec<Value> {
-        self.terminals.iter().filter(|t| t["state"] == "live").cloned().collect()
+        self.terminals
+            .iter()
+            .filter(|t| t["state"] == "live")
+            .cloned()
+            .collect()
     }
 
     pub fn get(&self, address: &str) -> Option<&Value> {
@@ -58,13 +70,19 @@ impl Terminals {
 
     /// The `herdr.seen` values that went by, and whether a snapshot replaced everything.
     pub fn take_seen(&mut self) -> (HashMap<String, u64>, bool) {
-        (std::mem::take(&mut self.seen), std::mem::take(&mut self.resynced))
+        (
+            std::mem::take(&mut self.seen),
+            std::mem::take(&mut self.resynced),
+        )
     }
 
     fn note_seen(&mut self, address: &Value, labels: &Value) {
-        let (Some(address), Some(seen)) =
-            (address.as_str(), labels["herdr.seen"].as_str().and_then(|s| s.parse::<u64>().ok()))
-        else {
+        let (Some(address), Some(seen)) = (
+            address.as_str(),
+            labels["herdr.seen"]
+                .as_str()
+                .and_then(|s| s.parse::<u64>().ok()),
+        ) else {
             return;
         };
         let high = self.seen.entry(address.to_owned()).or_default();
@@ -111,7 +129,11 @@ impl Terminals {
 
     /// One event's change to the terminal it names.
     fn apply(&mut self, p: &Value) -> bool {
-        let (kind, address, data) = (p["type"].as_str().unwrap_or_default(), &p["terminal"], &p["data"]);
+        let (kind, address, data) = (
+            p["type"].as_str().unwrap_or_default(),
+            &p["terminal"],
+            &p["data"],
+        );
         if matches!(kind, "created" | "restarted" | "labels") {
             self.note_seen(address, &data["labels"]);
         }
@@ -177,11 +199,27 @@ mod tests {
     fn events_keep_the_terminals_as_the_core_has_them() {
         let mut t = Terminals::new(&json!({"seq": 1, "terminals": [rec("t1")]}));
         assert!(t.push(&event_line(2, "created", "t2", rec("t2"))).terminals);
-        assert!(t.push(&event_line(3, "status", "t2", json!({"status":{"state":"working"},"records":{},"reported":true}))).terminals);
+        assert!(
+            t.push(&event_line(
+                3,
+                "status",
+                "t2",
+                json!({"status":{"state":"working"},"records":{},"reported":true})
+            ))
+            .terminals
+        );
         assert_eq!(t.get("t2").unwrap()["status"]["state"], "working");
         // Old events (already in the snapshot) are ignored.
         assert!(!t.push(&event_line(3, "removed", "t2", json!({}))).terminals);
-        assert!(t.push(&event_line(4, "finished", "t1", json!({"reason":"exited","exit_code":0}))).terminals);
+        assert!(
+            t.push(&event_line(
+                4,
+                "finished",
+                "t1",
+                json!({"reason":"exited","exit_code":0})
+            ))
+            .terminals
+        );
         assert_eq!(t.live().len(), 1);
         assert!(t.push(&event_line(5, "removed", "t1", json!({}))).terminals);
         assert_eq!(t.all().len(), 1);
@@ -194,7 +232,10 @@ mod tests {
         let (a, b) = line.split_at(10);
         assert_eq!(t.push(a), Pushed::default());
         assert!(t.push(b).terminals);
-        let missed = format!("{}\n", json!({"method":"missed","params":{"seq":9,"terminals":[rec("t5")]}}));
+        let missed = format!(
+            "{}\n",
+            json!({"method":"missed","params":{"seq":9,"terminals":[rec("t5")]}})
+        );
         let pushed = t.push(missed.as_bytes());
         assert!(pushed.docs && pushed.terminals);
         assert_eq!(t.seq(), 9);
@@ -204,8 +245,14 @@ mod tests {
     #[test]
     fn doc_events_name_their_machine() {
         let mut t = Terminals::new(&json!({"seq": 0, "terminals": []}));
-        let local = format!("{}\n", json!({"method":"event","params":{"seq":1,"type":"doc","data":{"name":"herdr-app","version":2}}}));
-        let remote = format!("{}\n", json!({"method":"event","params":{"seq":2,"type":"doc","machine":"vps","data":{"name":"herdr-app","version":7}}}));
+        let local = format!(
+            "{}\n",
+            json!({"method":"event","params":{"seq":1,"type":"doc","data":{"name":"herdr-app","version":2}}})
+        );
+        let remote = format!(
+            "{}\n",
+            json!({"method":"event","params":{"seq":2,"type":"doc","machine":"vps","data":{"name":"herdr-app","version":7}}})
+        );
         let pushed = t.push(format!("{local}{remote}").as_bytes());
         assert!(pushed.docs);
         assert_eq!(pushed.doc_machines, [None, Some("vps".into())]);
@@ -215,7 +262,12 @@ mod tests {
     fn a_seen_write_stays_known_under_a_later_lower_one() {
         let mut t = Terminals::new(&json!({"seq": 0, "terminals": [rec("t1")]}));
         for (seq, seen) in [(1, "4"), (2, "2")] {
-            t.push(&event_line(seq, "labels", "t1", json!({"labels": {"herdr.seen": seen}})));
+            t.push(&event_line(
+                seq,
+                "labels",
+                "t1",
+                json!({"labels": {"herdr.seen": seen}}),
+            ));
         }
         assert_eq!(t.get("t1").unwrap()["labels"]["herdr.seen"], "2");
         let (seen, resynced) = t.take_seen();

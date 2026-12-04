@@ -48,11 +48,18 @@ pub async fn read(r: &mut (impl AsyncRead + Unpin)) -> std::io::Result<Option<Fr
     let channel = u32::from_le_bytes(header[0..4].try_into().unwrap());
     let len = u32::from_le_bytes(header[5..9].try_into().unwrap()) as usize;
     if len > MAX_PAYLOAD {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("frame of {len} bytes")));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("frame of {len} bytes"),
+        ));
     }
     let mut payload = vec![0; len];
     r.read_exact(&mut payload).await?;
-    Ok(Some(Frame { channel, kind: header[4], payload }))
+    Ok(Some(Frame {
+        channel,
+        kind: header[4],
+        payload,
+    }))
 }
 
 pub fn size_payload(cols: u16, rows: u16) -> [u8; 4] {
@@ -63,7 +70,10 @@ pub fn size_payload(cols: u16, rows: u16) -> [u8; 4] {
 
 pub fn parse_size(payload: &[u8]) -> Option<(u16, u16)> {
     let p: [u8; 4] = payload.get(..4)?.try_into().ok()?;
-    Some((u16::from_le_bytes([p[0], p[1]]), u16::from_le_bytes([p[2], p[3]])))
+    Some((
+        u16::from_le_bytes([p[0], p[1]]),
+        u16::from_le_bytes([p[2], p[3]]),
+    ))
 }
 
 #[cfg(test)]
@@ -75,8 +85,22 @@ mod tests {
         let mut bytes = encode(7, DATA, b"hello");
         bytes.extend(encode(0, CLOSE, b""));
         let mut r = bytes.as_slice();
-        assert_eq!(read(&mut r).await.unwrap(), Some(Frame { channel: 7, kind: DATA, payload: b"hello".to_vec() }));
-        assert_eq!(read(&mut r).await.unwrap(), Some(Frame { channel: 0, kind: CLOSE, payload: vec![] }));
+        assert_eq!(
+            read(&mut r).await.unwrap(),
+            Some(Frame {
+                channel: 7,
+                kind: DATA,
+                payload: b"hello".to_vec()
+            })
+        );
+        assert_eq!(
+            read(&mut r).await.unwrap(),
+            Some(Frame {
+                channel: 0,
+                kind: CLOSE,
+                payload: vec![]
+            })
+        );
         assert_eq!(read(&mut r).await.unwrap(), None);
     }
 
