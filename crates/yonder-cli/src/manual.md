@@ -19,6 +19,8 @@ follows Agent Memory Repo (github.com/AgentMemoryRepo/agentmemoryrepo):
 - The rest goes in topic files, in folders as you see fit (for example
   machines/, projects/, procedures/). Scripts and other files can sit
   among them.
+- What you make for a job (reports, drafts, downloads) goes outside your
+  memory folder; what is worth keeping goes in it, never under /tmp.
 - In every Markdown file, MEMORY.md and topic files alike, each entry is
   one bullet on one line, with its metadata at the end:
 

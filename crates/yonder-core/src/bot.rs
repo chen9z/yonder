@@ -163,11 +163,18 @@ pub fn load(dir: &Path) -> Bot {
         let mut files = Vec::new();
         notes(&folder, 4, &mut files);
         files.sort();
-        for file in files {
-            let Ok(text) = std::fs::read_to_string(&file) else { continue };
+        for file in &files {
+            let name = file.strip_prefix(dir).unwrap_or(file).display();
+            if std::fs::metadata(file).is_ok_and(|m| m.len() > crate::history::FILE_LIMIT) {
+                let limit = crate::history::FILE_LIMIT / 1024;
+                bot.problems.push(warning(format!("{name} is over {limit} KiB; it is not committed with the day's history")));
+            }
+        }
+        for file in files.iter().filter(|f| f.extension().is_some_and(|x| x == "md")) {
+            let Ok(text) = std::fs::read_to_string(file) else { continue };
             let off = off_form(&folder, &text);
             if let Some((line, what)) = off.first() {
-                let name = file.strip_prefix(dir).unwrap_or(&file).display();
+                let name = file.strip_prefix(dir).unwrap_or(file).display();
                 let more = if off.len() > 1 { format!(" ({} more lines off the form)", off.len() - 1) } else { String::new() };
                 bot.problems.push(warning(format!("{name}:{line}: {what}{more}; the manual says how notes are kept")));
             }
@@ -176,8 +183,8 @@ pub fn load(dir: &Path) -> Bot {
     bot
 }
 
-/// The Markdown files in `dir` and the folders under it, `depth` deep,
-/// none through a link.
+/// The files in `dir` and the folders under it, `depth` deep, none
+/// through a link.
 fn notes(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for e in entries.flatten() {
@@ -185,7 +192,7 @@ fn notes(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         let path = e.path();
         if kind.is_dir() && depth > 1 {
             notes(&path, depth - 1, out);
-        } else if kind.is_file() && path.extension().is_some_and(|x| x == "md") {
+        } else if kind.is_file() {
             out.push(path);
         }
     }
@@ -728,7 +735,7 @@ mod tests {
     }
 
     /// A note off the manual's form is warned of, at its first line off,
-    /// once a file.
+    /// once a file; so is a file in memory/ too big to be committed.
     #[test]
     fn notes_off_the_form_are_warned_of() {
         let home = crate::test_dir("bot-memory-form");
@@ -746,6 +753,10 @@ mod tests {
         assert_eq!(warned(), ["memory/machines/gpu-box.md:3: not one entry a line (3 more lines off the form); the manual says how notes are kept"]);
         let off: Vec<String> = off_form(&memory, bad).into_iter().map(|(n, w)| format!("{n} {w}")).collect();
         assert_eq!(off, ["3 not one entry a line", "4 a table", "5 an entry without [added: YYYY-MM-DD] at its end", "6 [[gone]] is not a file in the memory folder"]);
+        std::fs::write(memory.join("machines/gpu-box.md"), "# gpu-box\n").unwrap();
+        std::fs::write(memory.join("machines/dump.json"), vec![b'x'; crate::history::FILE_LIMIT as usize + 1]).unwrap();
+        let big = find(&bots, "trainer").unwrap().problems.into_iter().map(|p| p.message).filter(|m| m.contains("KiB")).collect::<Vec<_>>();
+        assert_eq!(big, ["memory/machines/dump.json is over 1024 KiB; it is not committed with the day's history"]);
         std::fs::remove_dir_all(home).unwrap();
     }
 

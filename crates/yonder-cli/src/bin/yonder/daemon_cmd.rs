@@ -108,11 +108,23 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
         }
         if commit_at.is_some_and(|at| now >= at) {
             commit_at = history::AT.next_after(now);
-            match history::commit(&dir) {
-                Ok(history::Done::Committed(n)) => log.borrow_mut().line(&format!("committed {n} files of the bots' in Yonder's home")),
-                Ok(history::Done::NoRepo) => log.borrow_mut().line("Yonder's home is not a git repository of its own; the bots' files are not committed"),
-                Ok(history::Done::Nothing) => {}
-                Err(e) => log.borrow_mut().line(&format!("committing the bots' files failed: {e}")),
+            let too_big = match history::commit(&dir) {
+                Ok(history::Done::Committed(n, too_big)) => {
+                    log.borrow_mut().line(&format!("committed {n} files of the bots' in Yonder's home"));
+                    too_big
+                }
+                Ok(history::Done::NoRepo) => {
+                    log.borrow_mut().line("Yonder's home is not a git repository of its own; the bots' files are not committed");
+                    vec![]
+                }
+                Ok(history::Done::Nothing(too_big)) => too_big,
+                Err(e) => {
+                    log.borrow_mut().line(&format!("committing the bots' files failed: {e}"));
+                    vec![]
+                }
+            };
+            for f in too_big {
+                log.borrow_mut().line(&format!("not committed: {f} is over {} KiB", history::FILE_LIMIT / 1024));
             }
         }
         // Until the next round, or messages are heard: delivered at once.

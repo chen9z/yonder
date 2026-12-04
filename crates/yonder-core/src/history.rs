@@ -1,7 +1,9 @@
-//! The bots' files and `USER.md`, committed once a day in Yonder's home
-//! when the home is a git repository of its own: the history of what
-//! the bots changed, as they never commit. Nothing else in the home is
-//! added, and a home without git is left without it.
+//! The bots' owner files and memory, and `USER.md`, committed once a
+//! day in Yonder's home when the home is a git repository of its own:
+//! the history of what the bots changed, as they never commit. What a
+//! bot makes for a job in its folder (reports, drafts, downloads) is not
+//! added, nor anything else in the home, and a home without git is left
+//! without it.
 
 use std::path::Path;
 use std::process::Command;
@@ -11,13 +13,23 @@ use crate::when::Rule;
 /// When the day's commit is made: each day at 23:50, local time.
 pub const AT: Rule = Rule::Daily { hour: 23, min: 50 };
 
+/// What is committed, as git pathspecs from the home: `USER.md`, and in
+/// each bot's folder `bot.toml`, `SOUL.md` and everything in `memory/`.
+const KEPT: [&str; 4] = ["USER.md", ":(glob)bots/*/bot.toml", ":(glob)bots/*/SOUL.md", ":(glob)bots/*/memory/**"];
+
+/// A file bigger than this is left out: once in git's history it would
+/// stay there.
+pub const FILE_LIMIT: u64 = 1024 * 1024;
+
 /// What a day's commit came to.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Done {
     /// The home is not a git repository of its own.
     NoRepo,
-    Nothing,
-    Committed(usize),
+    /// Nothing to commit; the files left out for their size.
+    Nothing(Vec<String>),
+    /// How many files were committed; the files left out for their size.
+    Committed(usize, Vec<String>),
 }
 
 fn git(home: &Path, args: &[&str]) -> Result<String, String> {
@@ -28,32 +40,46 @@ fn git(home: &Path, args: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Commits what changed in `bots/` and `USER.md`, and nothing staged
-/// elsewhere.
+/// The paths in git's `-z` output.
+fn listed(out: &str) -> impl Iterator<Item = &str> {
+    out.split('\0').filter(|p| !p.is_empty())
+}
+
+/// Commits what changed among `KEPT` (a file not ignored, at most
+/// `FILE_LIMIT`), and any file under `bots/` git knows that is gone
+/// (moved or removed); nothing staged elsewhere.
 pub fn commit(home: &Path) -> Result<Done, String> {
     let own = git(home, &["rev-parse", "--show-toplevel"]).ok().map(|t| Path::new(t.trim()).to_path_buf());
     if own.is_none() || own.and_then(|t| t.canonicalize().ok()) != home.canonicalize().ok() {
         return Ok(Done::NoRepo);
     }
-    // Those there, or gone and known to git (to commit them as removed).
-    let mut paths = Vec::new();
-    for p in ["bots", crate::exec::USER] {
-        if home.join(p).exists() || !git(home, &["ls-files", "--", p])?.trim().is_empty() {
-            paths.push(p);
+    let kept = git(home, &[&["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"][..], &KEPT[..]].concat())?;
+    let gone = git(home, &["ls-files", "-z", "--deleted", "--", "bots"])?;
+    let mut paths: Vec<&str> = Vec::new();
+    let mut too_big = Vec::new();
+    for p in listed(&kept).chain(listed(&gone)) {
+        match std::fs::symlink_metadata(home.join(p)) {
+            Ok(m) if m.is_file() && m.len() > FILE_LIMIT => too_big.push(p.to_string()),
+            _ if paths.contains(&p) => {}
+            _ => paths.push(p),
         }
     }
     if paths.is_empty() {
-        return Ok(Done::Nothing);
+        return Ok(Done::Nothing(too_big));
     }
-    let with = |args: &[&'static str]| [args, &["--"][..], &paths[..]].concat();
-    git(home, &with(&["add", "-A"]))?;
-    let files = git(home, &with(&["diff", "--cached", "--name-only"]))?.lines().count();
+    git(home, &on(&["add", "-A"], &paths))?;
+    let files = listed(&git(home, &on(&["diff", "--cached", "--name-only", "-z"], &paths))?).count();
     if files == 0 {
-        return Ok(Done::Nothing);
+        return Ok(Done::Nothing(too_big));
     }
     let message = format!("bots: daily commit ({files} files)");
-    git(home, &[&["commit", "-q", "-m", &message, "--"][..], &paths[..]].concat())?;
-    Ok(Done::Committed(files))
+    git(home, &on(&["commit", "-q", "-m", &message], &paths))?;
+    Ok(Done::Committed(files, too_big))
+}
+
+/// Git `args` on `paths`, taken as they are, not as patterns.
+fn on<'a>(args: &[&'a str], paths: &[&'a str]) -> Vec<&'a str> {
+    [&["--literal-pathspecs"][..], args, &["--"][..], paths].concat()
 }
 
 #[cfg(test)]
@@ -62,6 +88,10 @@ mod tests {
 
     fn run(dir: &Path, args: &[&str]) {
         assert!(Command::new("git").arg("-C").arg(dir).args(args).status().unwrap().success(), "{args:?}");
+    }
+
+    fn out(dir: &Path, args: &[&str]) -> String {
+        String::from_utf8(Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().stdout).unwrap().trim().to_string()
     }
 
     #[test]
@@ -77,19 +107,46 @@ mod tests {
         std::fs::write(home.join("ledger.db"), "data").unwrap();
         std::fs::write(home.join("other.md"), "staged").unwrap();
         run(&home, &["add", "other.md"]);
-        assert_eq!(commit(&home), Ok(Done::Committed(2)));
-        let shown = String::from_utf8(Command::new("git").arg("-C").arg(&home).args(["show", "--name-only", "--format=%s"]).output().unwrap().stdout).unwrap();
-        assert_eq!(shown.trim(), "bots: daily commit (2 files)\n\nUSER.md\nbots/ops/memory/MEMORY.md");
-        assert_eq!(commit(&home), Ok(Done::Nothing));
+        assert_eq!(commit(&home), Ok(Done::Committed(2, vec![])));
+        assert_eq!(out(&home, &["show", "--name-only", "--format=%s"]), "bots: daily commit (2 files)\n\nUSER.md\nbots/ops/memory/MEMORY.md");
+        assert_eq!(commit(&home), Ok(Done::Nothing(vec![])));
         // A removed file is committed as removed; what was staged elsewhere stays staged.
         std::fs::remove_file(home.join("USER.md")).unwrap();
-        assert_eq!(commit(&home), Ok(Done::Committed(1)));
-        let staged = String::from_utf8(Command::new("git").arg("-C").arg(&home).args(["diff", "--cached", "--name-only"]).output().unwrap().stdout).unwrap();
-        assert_eq!(staged.trim(), "other.md");
+        assert_eq!(commit(&home), Ok(Done::Committed(1, vec![])));
+        assert_eq!(out(&home, &["diff", "--cached", "--name-only"]), "other.md");
         // A home inside another repository is not one of its own.
         let inner = home.join("inner");
         std::fs::create_dir_all(inner.join("bots")).unwrap();
         assert_eq!(commit(&inner), Ok(Done::NoRepo));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// In a bot's folder only bot.toml, SOUL.md and memory/ are committed,
+    /// no file over the limit and nothing ignored; a known file moved out
+    /// of them is committed as removed.
+    #[test]
+    fn only_the_owner_files_and_memory_of_a_bot_are_committed() {
+        let home = crate::test_dir("history-kept");
+        let ops = home.join("bots/ops");
+        std::fs::create_dir_all(ops.join("memory/procedures")).unwrap();
+        std::fs::create_dir_all(ops.join("reports")).unwrap();
+        std::fs::create_dir_all(ops.join("automation")).unwrap();
+        run(&home, &["init", "-q"]);
+        run(&home, &["config", "user.name", "nova"]);
+        run(&home, &["config", "user.email", "nova@example.com"]);
+        std::fs::write(home.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(ops.join("automation/run.sh"), "echo\n").unwrap();
+        run(&home, &["add", "bots/ops/automation/run.sh"]);
+        run(&home, &["commit", "-qm", "before"]);
+        for f in ["bot.toml", "SOUL.md", "memory/MEMORY.md", "memory/procedures/run.sh", "memory/trace.log", "reports/r.md", "notes.md"] {
+            std::fs::write(ops.join(f), "x\n").unwrap();
+        }
+        std::fs::write(ops.join("memory/dump.json"), vec![b'x'; FILE_LIMIT as usize + 1]).unwrap();
+        std::fs::remove_file(ops.join("automation/run.sh")).unwrap();
+        assert_eq!(commit(&home), Ok(Done::Committed(5, vec!["bots/ops/memory/dump.json".into()])));
+        let shown = out(&home, &["show", "--name-status", "--format="]);
+        assert_eq!(shown, "A\tbots/ops/SOUL.md\nD\tbots/ops/automation/run.sh\nA\tbots/ops/bot.toml\nA\tbots/ops/memory/MEMORY.md\nA\tbots/ops/memory/procedures/run.sh");
+        assert_eq!(commit(&home), Ok(Done::Nothing(vec!["bots/ops/memory/dump.json".into()])));
         std::fs::remove_dir_all(home).unwrap();
     }
 }
