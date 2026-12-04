@@ -40,13 +40,7 @@ const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
 /// nothing on its screen, as tried 2026-12-03). Others, `finished` among
 /// them, are not known to come before typing, so they count as maybe
 /// arrived.
-pub const REFUSED_BEFORE_TYPING: &[&str] = &[
-    "not_found",
-    "machine_unknown",
-    "invalid_params",
-    "status_mismatch",
-    "blocked",
-];
+pub const REFUSED_BEFORE_TYPING: &[&str] = &["not_found", "machine_unknown", "invalid_params", "status_mismatch", "blocked"];
 
 /// A bot's terminal, running it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,11 +115,7 @@ impl Hc {
     /// would arrive as a message.
     fn call(&self, args: &[&str], timeout: Duration) -> Result<Vec<u8>, SendError> {
         let mut command = Command::new(&self.bin);
-        command
-            .args(args)
-            .env_remove("HC_TERMINAL_ID")
-            .env_remove("HC_TERMINAL_SOCKET")
-            .env_remove("HC_SCOPE");
+        command.args(args).env_remove("HC_TERMINAL_ID").env_remove("HC_TERMINAL_SOCKET").env_remove("HC_SCOPE");
         let run = capture(command, timeout, MAX_REPLY, self.stop, true);
         outcome(args[0], &self.bin, run)
     }
@@ -134,19 +124,10 @@ impl Hc {
 /// How a run of hc went: never started, or refused with an error kind of
 /// `REFUSED_BEFORE_TYPING` (on stderr), is `NotSent`; cut short, killed,
 /// any other kind, or failing without a kind is `Unknown`.
-fn outcome(
-    verb: &str,
-    bin: &Path,
-    run: Result<(ExitStatus, Vec<u8>), CheckError>,
-) -> Result<Vec<u8>, SendError> {
+fn outcome(verb: &str, bin: &Path, run: Result<(ExitStatus, Vec<u8>), CheckError>) -> Result<Vec<u8>, SendError> {
     let (status, out) = match run {
         Ok(done) => done,
-        Err(CheckError::Spawn(e)) => {
-            return Err(SendError::NotSent(format!(
-                "hc {verb}: cannot run {}: {e}",
-                bin.display()
-            )));
-        }
+        Err(CheckError::Spawn(e)) => return Err(SendError::NotSent(format!("hc {verb}: cannot run {}: {e}", bin.display()))),
         // Timeout, stopped, lost track of.
         Err(e) => return Err(SendError::Unknown(format!("hc {verb}: {e}"))),
     };
@@ -154,28 +135,17 @@ fn outcome(
         return Ok(out);
     }
     let Some(code) = status.code() else {
-        return Err(SendError::Unknown(format!(
-            "hc {verb}: killed by signal {}",
-            status.signal().unwrap_or(0)
-        )));
+        return Err(SendError::Unknown(format!("hc {verb}: killed by signal {}", status.signal().unwrap_or(0))));
     };
     match hc_error(&out) {
-        Some(HcError {
-            kind: Some(kind),
-            message,
-        }) if REFUSED_BEFORE_TYPING.contains(&kind.as_str()) => Err(SendError::NotSent(format!(
-            "hc {verb}: exit:{code}: {kind}: {message}"
-        ))),
+        Some(HcError { kind: Some(kind), message }) if REFUSED_BEFORE_TYPING.contains(&kind.as_str()) => {
+            Err(SendError::NotSent(format!("hc {verb}: exit:{code}: {kind}: {message}")))
+        }
         Some(HcError { kind, message }) => {
             let kind = kind.as_deref().unwrap_or("no kind");
-            Err(SendError::Unknown(format!(
-                "hc {verb}: exit:{code}: {kind}: {message}"
-            )))
+            Err(SendError::Unknown(format!("hc {verb}: exit:{code}: {kind}: {message}")))
         }
-        None => Err(SendError::Unknown(format!(
-            "hc {verb}: exit:{code}, not saying why: {}",
-            first_line(&out)
-        ))),
+        None => Err(SendError::Unknown(format!("hc {verb}: exit:{code}, not saying why: {}", first_line(&out)))),
     }
 }
 
@@ -186,9 +156,7 @@ impl Deliver for Hc {
 
     fn find(&mut self, bot: &str) -> Result<Option<Running>, String> {
         let label = crate::exec::label(bot);
-        let out = self
-            .call(&["ls", "--json", "--label", &label], LS_TIMEOUT)
-            .map_err(|e| e.to_string())?;
+        let out = self.call(&["ls", "--json", "--label", &label], LS_TIMEOUT).map_err(|e| e.to_string())?;
         first_running(&out).map_err(|e| format!("hc ls: {e}"))
     }
 
@@ -198,39 +166,24 @@ impl Deliver for Hc {
     }
 
     fn screen(&mut self, to: &str) -> Result<String, String> {
-        let out = self
-            .call(&["read", to, "--json"], LOOK_TIMEOUT)
-            .map_err(|e| e.to_string())?;
-        json_line(&out, "text")
-            .and_then(|v| v.as_str().map(String::from))
-            .ok_or_else(|| format!("hc read: no text in {:?}", first_line(&out)))
+        let out = self.call(&["read", to, "--json"], LOOK_TIMEOUT).map_err(|e| e.to_string())?;
+        json_line(&out, "text").and_then(|v| v.as_str().map(String::from)).ok_or_else(|| format!("hc read: no text in {:?}", first_line(&out)))
     }
 
     fn interrupt(&mut self, to: &str) -> Result<String, String> {
-        let out = self
-            .call(&["interrupt", to, "--json"], LOOK_TIMEOUT)
-            .map_err(|e| e.to_string())?;
-        Ok(json_line(&out, "outcome")
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_else(|| "interrupted".into()))
+        let out = self.call(&["interrupt", to, "--json"], LOOK_TIMEOUT).map_err(|e| e.to_string())?;
+        Ok(json_line(&out, "outcome").and_then(|v| v.as_str().map(String::from)).unwrap_or_else(|| "interrupted".into()))
     }
 
     fn escape(&mut self, to: &str) -> Result<(), String> {
-        self.call(&["keys", to, "esc"], LOOK_TIMEOUT)
-            .map(drop)
-            .map_err(|e| e.to_string())
+        self.call(&["keys", to, "esc"], LOOK_TIMEOUT).map(drop).map_err(|e| e.to_string())
     }
 }
 
 /// What went wrong with an hc call: hc's own error, or anything else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HcFail {
-    Said {
-        verb: String,
-        code: i32,
-        kind: String,
-        message: String,
-    },
+    Said { verb: String, code: i32, kind: String, message: String },
     Other(String),
 }
 
@@ -246,12 +199,7 @@ impl HcFail {
 impl std::fmt::Display for HcFail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            HcFail::Said {
-                verb,
-                code,
-                kind,
-                message,
-            } => write!(f, "hc {verb}: exit:{code}: {kind}: {message}"),
+            HcFail::Said { verb, code, kind, message } => write!(f, "hc {verb}: exit:{code}: {kind}: {message}"),
             HcFail::Other(e) => f.write_str(e),
         }
     }
@@ -259,12 +207,7 @@ impl std::fmt::Display for HcFail {
 
 /// How a run of hc went: its output if it succeeded, else what it said
 /// (only its error's `kind` and `message`: its `hint` may list machines).
-fn said(
-    verb: &str,
-    bin: &Path,
-    run: Result<(ExitStatus, Vec<u8>), CheckError>,
-    max: usize,
-) -> Result<Vec<u8>, HcFail> {
+fn said(verb: &str, bin: &Path, run: Result<(ExitStatus, Vec<u8>), CheckError>, max: usize) -> Result<Vec<u8>, HcFail> {
     let other = |e: String| Err(HcFail::Other(format!("hc {verb}: {e}")));
     let (status, out) = match run {
         Ok(done) => done,
@@ -281,12 +224,9 @@ fn said(
         return other(format!("killed by signal {}", status.signal().unwrap_or(0)));
     };
     match hc_error(&out) {
-        Some(HcError { kind, message }) => Err(HcFail::Said {
-            verb: verb.into(),
-            code,
-            kind: kind.unwrap_or_else(|| "no kind".into()),
-            message,
-        }),
+        Some(HcError { kind, message }) => {
+            Err(HcFail::Said { verb: verb.into(), code, kind: kind.unwrap_or_else(|| "no kind".into()), message })
+        }
         None => other(format!("exit:{code}, not saying why: {}", first_line(&out))),
     }
 }
@@ -308,12 +248,7 @@ pub enum ThereFail {
 }
 
 impl HcBots {
-    fn call(
-        &self,
-        args: &[&str],
-        input: Option<Vec<u8>>,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, HcFail> {
+    fn call(&self, args: &[&str], input: Option<Vec<u8>>, timeout: Duration) -> Result<Vec<u8>, HcFail> {
         let mut command = Command::new(&self.bin);
         command.args(args);
         let run = capture_input(command, input, timeout, MAX_REPLY, self.stop, true);
@@ -347,17 +282,10 @@ impl HcBots {
         match run {
             Ok((status, _)) if status.success() => Ok(()),
             Ok((status, out)) => match (status.code(), hc_error(&out)) {
-                (_, Some(HcError { kind, message })) => Err(ThereFail::Machine(format!(
-                    "{}: {message}",
-                    kind.as_deref().unwrap_or("no kind")
-                ))),
+                (_, Some(HcError { kind, message })) => Err(ThereFail::Machine(format!("{}: {message}", kind.as_deref().unwrap_or("no kind")))),
                 (Some(10), None) => Err(ThereFail::Cwd),
                 (Some(11), None) => Err(ThereFail::Harness),
-                (code, None) => Err(ThereFail::Other(format!(
-                    "hc exec: exit:{}: {}",
-                    code.unwrap_or(-1),
-                    first_line(&out)
-                ))),
+                (code, None) => Err(ThereFail::Other(format!("hc exec: exit:{}: {}", code.unwrap_or(-1), first_line(&out)))),
             },
             Err(e) => Err(ThereFail::Machine(format!("hc exec: {e}"))),
         }
@@ -370,59 +298,26 @@ impl HcBots {
 /// whatever went to stderr. Back at its shell (the harness exited in a
 /// terminal it was typed into), an envelope would be typed as a command.
 fn first_running(out: &[u8]) -> Result<Option<Running>, String> {
-    let list = json_line(out, "terminals")
-        .ok_or_else(|| format!("no terminal list in {:?}", first_line(out)))?;
+    let list = json_line(out, "terminals").ok_or_else(|| format!("no terminal list in {:?}", first_line(out)))?;
     let terminals = list.as_array().ok_or("no terminals list")?;
-    let running = terminals.iter().find(|t| {
-        t["state"].as_str().is_none_or(|s| s == "live")
-            && !t["agent"].as_str().is_some_and(is_shell)
-    });
+    let running = terminals.iter().find(|t| t["state"].as_str().is_none_or(|s| s == "live") && !t["agent"].as_str().is_some_and(is_shell));
     let text = |t: &serde_json::Value, k: &str| t[k].as_str().map(String::from);
-    Ok(running.and_then(|t| {
-        Some(Running {
-            address: text(t, "address")?,
-            agent: text(t, "agent"),
-            status: text(t, "status"),
-            turn: t["turn"].as_u64(),
-        })
-    }))
+    Ok(running.and_then(|t| Some(Running { address: text(t, "address")?, agent: text(t, "agent"), status: text(t, "status"), turn: t["turn"].as_u64() })))
 }
 
 /// Field `key` of the first JSON line of `out` that has it.
 fn json_line(out: &[u8], key: &str) -> Option<serde_json::Value> {
     let text = String::from_utf8_lossy(out);
-    text.lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .find_map(|mut v| v.get_mut(key).map(serde_json::Value::take))
+    text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find_map(|mut v| v.get_mut(key).map(serde_json::Value::take))
 }
 
 /// Shells, as Herdr's `programs.json` lists them.
-const SHELLS: &[&str] = &[
-    "zsh",
-    "bash",
-    "fish",
-    "sh",
-    "dash",
-    "nu",
-    "pwsh",
-    "powershell",
-    "cmd",
-    "elvish",
-    "xonsh",
-    "tcsh",
-    "csh",
-    "ksh",
-    "ion",
-];
+const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "nu", "pwsh", "powershell", "cmd", "elvish", "xonsh", "tcsh", "csh", "ksh", "ion"];
 
 /// Whether what `hc ls` says a terminal runs (its `agent`: the harness's
 /// own name, else its program's) is a shell: `zsh`, `-zsh`, `/bin/zsh`.
 fn is_shell(agent: &str) -> bool {
-    let name = agent
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(agent)
-        .trim_start_matches('-');
+    let name = agent.rsplit(['/', '\\']).next().unwrap_or(agent).trim_start_matches('-');
     SHELLS.contains(&name.strip_suffix(".exe").unwrap_or(name))
 }
 
@@ -435,28 +330,16 @@ struct HcError {
 
 fn hc_error(out: &[u8]) -> Option<HcError> {
     let text = String::from_utf8_lossy(out);
-    text.lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .find_map(|v| {
-            let e = v.get("error")?.as_object()?;
-            let kind = e.get("kind").and_then(|k| k.as_str()).map(String::from);
-            let message = e
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("")
-                .to_string();
-            Some(HcError { kind, message })
-        })
+    text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find_map(|v| {
+        let e = v.get("error")?.as_object()?;
+        let kind = e.get("kind").and_then(|k| k.as_str()).map(String::from);
+        let message = e.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string();
+        Some(HcError { kind, message })
+    })
 }
 
 fn first_line(out: &[u8]) -> String {
-    String::from_utf8_lossy(out)
-        .lines()
-        .next()
-        .unwrap_or("")
-        .chars()
-        .take(200)
-        .collect()
+    String::from_utf8_lossy(out).lines().next().unwrap_or("").chars().take(200).collect()
 }
 
 #[cfg(test)]
@@ -476,34 +359,14 @@ mod tests {
         assert_eq!(address(br#"{"terminals":[]}"#), Ok(None));
         assert!(first_running(b"[]").is_err());
         assert!(first_running(b"oops").is_err());
-        let with_noise =
-            b"warning: something\n{\"terminals\":[{\"address\":\"t4\",\"state\":\"live\"}]}\n";
+        let with_noise = b"warning: something\n{\"terminals\":[{\"address\":\"t4\",\"state\":\"live\"}]}\n";
         assert_eq!(address(with_noise), Ok(Some("t4".into())));
         // What runs there and how it is, as the real hc lists them.
         let pi = br#"{"terminals":[{"address":"t84","agent":"pi","state":"live","status":"done","turn":2}]}"#;
         let found = first_running(pi).unwrap().unwrap();
-        assert_eq!(
-            found,
-            Running {
-                address: "t84".into(),
-                agent: Some("pi".into()),
-                status: Some("done".into()),
-                turn: Some(2)
-            }
-        );
+        assert_eq!(found, Running { address: "t84".into(), agent: Some("pi".into()), status: Some("done".into()), turn: Some(2) });
         assert!(!found.busy());
-        assert!(
-            Running {
-                status: Some("working".into()),
-                ..found.clone()
-            }
-            .busy()
-                && Running {
-                    status: Some("blocked".into()),
-                    ..found
-                }
-                .busy()
-        );
+        assert!(Running { status: Some("working".into()), ..found.clone() }.busy() && Running { status: Some("blocked".into()), ..found }.busy());
     }
 
     /// As the real hc lists them (2026-11-30): a bot's terminal whose pi
@@ -513,14 +376,8 @@ mod tests {
     fn a_terminal_back_at_its_shell_is_not_its_bot_running() {
         let ls = br#"{"terminals":[{"address":"t6","agent":"zsh","state":"live"},{"address":"t7","agent":"-bash","state":"live"},{"address":"t8","agent":"pi","state":"live"}]}"#;
         assert_eq!(address(ls), Ok(Some("t8".into())));
-        assert_eq!(
-            address(br#"{"terminals":[{"address":"t6","agent":"/bin/zsh","state":"live"}]}"#),
-            Ok(None)
-        );
-        assert_eq!(
-            address(br#"{"terminals":[{"address":"t9","agent":"run_round.sh","state":"live"}]}"#),
-            Ok(Some("t9".into()))
-        );
+        assert_eq!(address(br#"{"terminals":[{"address":"t6","agent":"/bin/zsh","state":"live"}]}"#), Ok(None));
+        assert_eq!(address(br#"{"terminals":[{"address":"t9","agent":"run_round.sh","state":"live"}]}"#), Ok(Some("t9".into())));
     }
 
     #[test]
@@ -530,58 +387,23 @@ mod tests {
         let refused = br#"{"error":{"hint":"see `hc ls --all`","kind":"not_found","message":"no terminal \"t99\""}}"#.to_vec();
         let o = |run| outcome("send", bin, run);
         assert_eq!(o(Ok((exit(0), b"{}".to_vec()))), Ok(b"{}".to_vec()));
-        assert_eq!(
-            o(Ok((exit(3), refused))),
-            Err(SendError::NotSent(
-                "hc send: exit:3: not_found: no terminal \"t99\"".into()
-            ))
-        );
+        assert_eq!(o(Ok((exit(3), refused))), Err(SendError::NotSent("hc send: exit:3: not_found: no terminal \"t99\"".into())));
         let kind = |k: &str| format!(r#"{{"error":{{"kind":"{k}","message":"m"}}}}"#).into_bytes();
         for k in REFUSED_BEFORE_TYPING {
-            assert!(
-                matches!(o(Ok((exit(4), kind(k)))), Err(SendError::NotSent(_))),
-                "{k}"
-            );
+            assert!(matches!(o(Ok((exit(4), kind(k)))), Err(SendError::NotSent(_))), "{k}");
         }
         // Not known to come before typing, or no kind at all: maybe arrived.
-        for k in [
-            "timeout",
-            "finished",
-            "cancelled",
-            "unavailable",
-            "config",
-            "internal",
-            "something_new",
-        ] {
-            assert!(
-                matches!(o(Ok((exit(11), kind(k)))), Err(SendError::Unknown(_))),
-                "{k}"
-            );
+        for k in ["timeout", "finished", "cancelled", "unavailable", "config", "internal", "something_new"] {
+            assert!(matches!(o(Ok((exit(11), kind(k)))), Err(SendError::Unknown(_))), "{k}");
         }
         let no_kind = br#"{"error":{"message":"no terminal"}}"#.to_vec();
-        assert!(matches!(
-            o(Ok((exit(3), no_kind))),
-            Err(SendError::Unknown(_))
-        ));
+        assert!(matches!(o(Ok((exit(3), no_kind))), Err(SendError::Unknown(_))));
         let spawn = std::io::Error::from(std::io::ErrorKind::NotFound);
-        assert!(matches!(
-            o(Err(CheckError::Spawn(spawn))),
-            Err(SendError::NotSent(_))
-        ));
+        assert!(matches!(o(Err(CheckError::Spawn(spawn))), Err(SendError::NotSent(_))));
         // Maybe pasted: never again.
-        assert!(matches!(
-            o(Ok((exit(1), b"panicked".to_vec()))),
-            Err(SendError::Unknown(_))
-        ));
-        assert!(matches!(
-            o(Ok((ExitStatus::from_raw(9), vec![]))),
-            Err(SendError::Unknown(_))
-        ));
-        for e in [
-            CheckError::Timeout,
-            CheckError::Stopped,
-            CheckError::Wait(std::io::Error::other("x")),
-        ] {
+        assert!(matches!(o(Ok((exit(1), b"panicked".to_vec()))), Err(SendError::Unknown(_))));
+        assert!(matches!(o(Ok((ExitStatus::from_raw(9), vec![]))), Err(SendError::Unknown(_))));
+        for e in [CheckError::Timeout, CheckError::Stopped, CheckError::Wait(std::io::Error::other("x"))] {
             assert!(matches!(o(Err(e)), Err(SendError::Unknown(_))));
         }
     }
@@ -593,53 +415,22 @@ mod tests {
         // Errors on stderr, as hc prints them.
         let script = "#!/bin/sh\ncase $1 in\n ls) echo \"$@\" > \"$(dirname \"$0\")/args\"; echo '{\"terminals\":[{\"address\":\"t9\",\"state\":\"live\"}]}' ;;\n label) echo \"$@\" > \"$(dirname \"$0\")/labelled\" ;;\n send) printf '%s|%s|%s' \"$2\" \"$3\" \"$4\" > \"$(dirname \"$0\")/sent\"; echo '{\"started\":true,\"turn\":4}' ;;\n *) echo '{\"error\":{\"kind\":\"not_found\",\"message\":\"no\"}}' >&2; exit 3 ;;\nesac\n";
         std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let bots = dir.join("bots");
-        let mut hc = Hc {
-            bin: bin.clone(),
-            bots: bots.clone(),
-            stop: &NEVER,
-        };
+        let mut hc = Hc { bin: bin.clone(), bots: bots.clone(), stop: &NEVER };
         assert!(!hc.known("nova") && !hc.known("../nova"));
         std::fs::create_dir_all(bots.join("nova")).unwrap();
         std::fs::write(bots.join("nova/bot.toml"), "name = \"nova\"\n").unwrap();
         assert!(hc.known("nova"));
-        assert_eq!(
-            hc.find("nova").map(|r| r.map(|r| r.address)),
-            Ok(Some("t9".into()))
-        );
-        assert!(
-            std::fs::read_to_string(dir.join("args"))
-                .unwrap()
-                .contains("--label yonder.bot=nova")
-        );
+        assert_eq!(hc.find("nova").map(|r| r.map(|r| r.address)), Ok(Some("t9".into())));
+        assert!(std::fs::read_to_string(dir.join("args")).unwrap().contains("--label yonder.bot=nova"));
         assert_eq!(hc.send("t9", "[yonder kind=remind]\nwater"), Ok(Some(4)));
-        assert_eq!(
-            std::fs::read_to_string(dir.join("sent")).unwrap(),
-            "--json|t9|[yonder kind=remind]\nwater"
-        );
-        assert_eq!(
-            hc.call(&["rm"], LS_TIMEOUT),
-            Err(SendError::NotSent("hc rm: exit:3: not_found: no".into()))
-        );
-        HcBots {
-            bin: bin.clone(),
-            stop: &NEVER,
-        }
-        .label("t9", &["yonder.bot=nova".into(), "where=homelab".into()])
-        .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.join("labelled")).unwrap(),
-            "label t9 yonder.bot=nova where=homelab\n"
-        );
-        let missing = Hc {
-            bin: dir.join("nope"),
-            ..hc
-        };
-        assert!(
-            matches!(missing.call(&["ls"], LS_TIMEOUT), Err(SendError::NotSent(e)) if e.contains("cannot run"))
-        );
+        assert_eq!(std::fs::read_to_string(dir.join("sent")).unwrap(), "--json|t9|[yonder kind=remind]\nwater");
+        assert_eq!(hc.call(&["rm"], LS_TIMEOUT), Err(SendError::NotSent("hc rm: exit:3: not_found: no".into())));
+        HcBots { bin: bin.clone(), stop: &NEVER }.label("t9", &["yonder.bot=nova".into(), "where=homelab".into()]).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("labelled")).unwrap(), "label t9 yonder.bot=nova where=homelab\n");
+        let missing = Hc { bin: dir.join("nope"), ..hc };
+        assert!(matches!(missing.call(&["ls"], LS_TIMEOUT), Err(SendError::NotSent(e)) if e.contains("cannot run")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

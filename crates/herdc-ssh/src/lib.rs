@@ -8,10 +8,7 @@
 
 use herdc_wire::Client;
 use russh::client::{self, Handle, KeyboardInteractiveAuthResponse};
-use russh::keys::{
-    Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate,
-    decode_secret_key,
-};
+use russh::keys::{decode_secret_key, Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect, MethodKind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,9 +25,7 @@ pub enum Error {
     Unreachable(String, std::io::Error),
     #[error("ssh: {0}")]
     Ssh(#[from] russh::Error),
-    #[error(
-        "the computer's key changed: expected {expected}, got {got}. If it was reinstalled, forget it and trust the new key"
-    )]
+    #[error("the computer's key changed: expected {expected}, got {got}. If it was reinstalled, forget it and trust the new key")]
     HostKeyChanged { expected: String, got: String },
     #[error("the computer refused the login (it accepts: {0})")]
     Refused(String),
@@ -45,10 +40,7 @@ pub enum Error {
     #[error("cannot start {0}: {1}")]
     Start(String, std::io::Error),
     #[error("herdr-core did not answer: {error}{}", if stderr.is_empty() { String::new() } else { format!("\n{stderr}") })]
-    Core {
-        error: herdc_wire::Error,
-        stderr: String,
-    },
+    Core { error: herdc_wire::Error, stderr: String },
 }
 
 /// Where to log in.
@@ -64,10 +56,7 @@ pub struct Target {
 pub enum Credential {
     Password(String),
     /// An OpenSSH private key (`-----BEGIN OPENSSH PRIVATE KEY-----`).
-    Key {
-        openssh: String,
-        passphrase: Option<String>,
-    },
+    Key { openssh: String, passphrase: Option<String> },
 }
 
 impl std::fmt::Debug for Credential {
@@ -89,10 +78,7 @@ pub struct HostKey {
 
 impl HostKey {
     fn of(key: &PublicKey) -> Self {
-        HostKey {
-            algorithm: key.algorithm().to_string(),
-            fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
-        }
+        HostKey { algorithm: key.algorithm().to_string(), fingerprint: key.fingerprint(HashAlg::Sha256).to_string() }
     }
 }
 
@@ -104,10 +90,7 @@ struct Hand {
 impl client::Handler for Hand {
     type Error = russh::Error;
 
-    async fn check_server_key(
-        &mut self,
-        key: &PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
         *self.seen.lock().unwrap() = Some(key.public_key());
         Ok(true)
     }
@@ -122,11 +105,7 @@ fn config() -> Arc<client::Config> {
         // Compressed when the computer offers it (OpenSSH does, from login
         // on): a terminal's output shrinks several times over.
         preferred: russh::Preferred {
-            compression: std::borrow::Cow::Borrowed(&[
-                russh::compression::ZLIB_LEGACY,
-                russh::compression::ZLIB,
-                russh::compression::NONE,
-            ]),
+            compression: std::borrow::Cow::Borrowed(&[russh::compression::ZLIB_LEGACY, russh::compression::ZLIB, russh::compression::NONE]),
             ..Default::default()
         },
         ..Default::default()
@@ -155,25 +134,13 @@ pub async fn greet(target: &Target, trusted: Option<&str>) -> Result<Greeted, Er
         .map_err(|_| timed_out())?
         .map_err(|e| Error::Unreachable(target.host.clone(), e))?;
     let _ = stream.set_nodelay(true);
-    let handle = tokio::time::timeout(
-        GREET,
-        client::connect_stream(config(), stream, Hand { seen: seen.clone() }),
-    )
-    .await
-    .map_err(|_| timed_out())??;
-    let key = seen
-        .lock()
-        .unwrap()
-        .clone()
-        .ok_or(russh::Error::UnknownKey)?;
+    let handle = tokio::time::timeout(GREET, client::connect_stream(config(), stream, Hand { seen: seen.clone() })).await.map_err(|_| timed_out())??;
+    let key = seen.lock().unwrap().clone().ok_or(russh::Error::UnknownKey)?;
     let host_key = HostKey::of(&key);
     if let Some(expected) = trusted
         && expected != host_key.fingerprint
     {
-        return Err(Error::HostKeyChanged {
-            expected: expected.to_owned(),
-            got: host_key.fingerprint,
-        });
+        return Err(Error::HostKeyChanged { expected: expected.to_owned(), got: host_key.fingerprint });
     }
     Ok(Greeted { handle, host_key })
 }
@@ -187,9 +154,7 @@ impl Greeted {
     /// `keyboard-interactive`. One `password` refused is wrong: it is not
     /// tried again that way (macOS's sshd then never answers).
     pub async fn login(self, user: &str, credential: &Credential) -> Result<Session, Error> {
-        tokio::time::timeout(LOGIN, self.login_now(user, credential))
-            .await
-            .map_err(|_| Error::NoAnswer)?
+        tokio::time::timeout(LOGIN, self.login_now(user, credential)).await.map_err(|_| Error::NoAnswer)?
     }
 
     async fn login_now(mut self, user: &str, credential: &Credential) -> Result<Session, Error> {
@@ -198,27 +163,18 @@ impl Greeted {
                 let first = self.handle.authenticate_password(user, password).await?;
                 match first {
                     russh::client::AuthResult::Success => true,
-                    russh::client::AuthResult::Failure {
-                        remaining_methods, ..
-                    } => {
+                    russh::client::AuthResult::Failure { remaining_methods, .. } => {
                         !remaining_methods.contains(&MethodKind::Password)
                             && remaining_methods.contains(&MethodKind::KeyboardInteractive)
                             && self.keyboard_interactive(user, password).await?
                     }
                 }
             }
-            Credential::Key {
-                openssh,
-                passphrase,
-            } => {
-                let key = decode_secret_key(openssh, passphrase.as_deref())
-                    .map_err(|e| Error::Key(e.to_string()))?;
+            Credential::Key { openssh, passphrase } => {
+                let key = decode_secret_key(openssh, passphrase.as_deref()).map_err(|e| Error::Key(e.to_string()))?;
                 let hash = self.handle.best_supported_rsa_hash().await?.flatten();
                 let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
-                self.handle
-                    .authenticate_publickey(user, key)
-                    .await?
-                    .success()
+                self.handle.authenticate_publickey(user, key).await?.success()
             }
         };
         if !result {
@@ -226,27 +182,18 @@ impl Greeted {
                 return Err(Error::WrongPassword);
             }
             let methods = match self.handle.authenticate_none(user).await? {
-                russh::client::AuthResult::Failure {
-                    remaining_methods, ..
-                } => remaining_methods
-                    .iter()
-                    .map(|m| <&str>::from(m).to_owned())
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                russh::client::AuthResult::Failure { remaining_methods, .. } => {
+                    remaining_methods.iter().map(|m| <&str>::from(m).to_owned()).collect::<Vec<_>>().join(", ")
+                }
                 russh::client::AuthResult::Success => String::new(),
             };
             return Err(Error::Refused(methods));
         }
-        Ok(Session {
-            handle: Arc::new(self.handle),
-        })
+        Ok(Session { handle: Arc::new(self.handle) })
     }
 
     async fn keyboard_interactive(&mut self, user: &str, password: &str) -> Result<bool, Error> {
-        let mut reply = self
-            .handle
-            .authenticate_keyboard_interactive_start(user, None::<String>)
-            .await?;
+        let mut reply = self.handle.authenticate_keyboard_interactive_start(user, None::<String>).await?;
         // A server asks in rounds; a password login is one prompt (or none).
         for _ in 0..4 {
             match reply {
@@ -254,10 +201,7 @@ impl Greeted {
                 KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
                 KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
                     let answers = prompts.iter().map(|_| password.to_owned()).collect();
-                    reply = self
-                        .handle
-                        .authenticate_keyboard_interactive_respond(answers)
-                        .await?;
+                    reply = self.handle.authenticate_keyboard_interactive_respond(answers).await?;
                 }
             }
         }
@@ -278,20 +222,14 @@ pub enum Remote {
 pub enum Pipe {
     /// Herdr's own line: `herdr-core connect`, found on PATH, else in
     /// ~/.local/bin; `session` selects an `HC_SESSION`.
-    Core {
-        remote: Remote,
-        session: Option<String>,
-    },
+    Core { remote: Remote, session: Option<String> },
     /// A shell line of the person's own that carries the protocol on stdio.
     Custom(String),
 }
 
 impl Default for Pipe {
     fn default() -> Self {
-        Pipe::Core {
-            remote: Remote::Unix,
-            session: None,
-        }
+        Pipe::Core { remote: Remote::Unix, session: None }
     }
 }
 
@@ -300,26 +238,12 @@ impl Pipe {
     pub fn line(&self) -> String {
         match self {
             Pipe::Custom(line) => line.clone(),
-            Pipe::Core {
-                remote: Remote::Windows,
-                session,
-            } => {
-                let session = session
-                    .as_deref()
-                    .map(|s| format!(" --session {s}"))
-                    .unwrap_or_default();
-                format!(
-                    "cmd /d /c \"if exist {WINDOWS_HC} ({WINDOWS_HC} connect{session}) else (echo {NOT_HERE} 1>&2 & exit /b 127)\""
-                )
+            Pipe::Core { remote: Remote::Windows, session } => {
+                let session = session.as_deref().map(|s| format!(" --session {s}")).unwrap_or_default();
+                format!("cmd /d /c \"if exist {WINDOWS_HC} ({WINDOWS_HC} connect{session}) else (echo {NOT_HERE} 1>&2 & exit /b 127)\"")
             }
-            Pipe::Core {
-                remote: Remote::Unix,
-                session,
-            } => {
-                let session = session
-                    .as_deref()
-                    .map(|s| format!("HC_SESSION={s} "))
-                    .unwrap_or_default();
+            Pipe::Core { remote: Remote::Unix, session } => {
+                let session = session.as_deref().map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
                 format!(
                     "sh -c 'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
                 )
@@ -382,74 +306,46 @@ impl Session {
             }
             let _ = tx.shutdown().await;
         });
-        Ok(Exec {
-            stdout,
-            stdin,
-            stderr,
-            exit,
-        })
+        Ok(Exec { stdout, stdin, stderr, exit })
     }
 
     /// Opens the pipe to herdr-core and says hello.
     pub async fn connect_core(&self, pipe: &Pipe) -> Result<Client, Error> {
         let exec = self.exec(&pipe.line()).await?;
-        let Exec {
-            stdout,
-            stdin,
-            stderr,
-            mut exit,
-        } = exec;
+        let Exec { stdout, stdin, stderr, mut exit } = exec;
         match Client::handshake(stdout, stdin).await {
             Ok(client) => Ok(client),
             Err(error) => {
                 // Let the exit status and stderr arrive before explaining.
-                let _ =
-                    tokio::time::timeout(Duration::from_secs(2), exit.wait_for(Option::is_some))
-                        .await;
-                let text = String::from_utf8_lossy(&stderr.lock().unwrap())
-                    .trim()
-                    .to_owned();
+                let _ = tokio::time::timeout(Duration::from_secs(2), exit.wait_for(Option::is_some)).await;
+                let text = String::from_utf8_lossy(&stderr.lock().unwrap()).trim().to_owned();
                 if text.contains(NOT_HERE) {
                     return Err(Error::NotInstalled);
                 }
-                Err(Error::Core {
-                    error,
-                    stderr: text,
-                })
+                Err(Error::Core { error, stderr: text })
             }
         }
     }
 
     pub async fn close(&self) {
-        let _ = self
-            .handle
-            .disconnect(Disconnect::ByApplication, "", "en")
-            .await;
+        let _ = self.handle.disconnect(Disconnect::ByApplication, "", "en").await;
     }
 }
 
 /// A new ed25519 key for this phone: (private OpenSSH PEM, public line to
 /// add to the computer's `~/.ssh/authorized_keys`).
 pub fn generate_key(comment: &str) -> Result<(String, String), Error> {
-    let mut key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)
-        .map_err(|e| Error::Key(e.to_string()))?;
+    let mut key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).map_err(|e| Error::Key(e.to_string()))?;
     key.set_comment(comment);
-    let private = key
-        .to_openssh(russh::keys::ssh_key::LineEnding::LF)
-        .map_err(|e| Error::Key(e.to_string()))?;
-    let public = key
-        .public_key()
-        .to_openssh()
-        .map_err(|e| Error::Key(e.to_string()))?;
+    let private = key.to_openssh(russh::keys::ssh_key::LineEnding::LF).map_err(|e| Error::Key(e.to_string()))?;
+    let public = key.public_key().to_openssh().map_err(|e| Error::Key(e.to_string()))?;
     Ok((private.to_string(), public))
 }
 
 /// The public line of a private key the person pasted.
 pub fn public_line(openssh: &str, passphrase: Option<&str>) -> Result<String, Error> {
     let key = decode_secret_key(openssh, passphrase).map_err(|e| Error::Key(e.to_string()))?;
-    key.public_key()
-        .to_openssh()
-        .map_err(|e| Error::Key(e.to_string()))
+    key.public_key().to_openssh().map_err(|e| Error::Key(e.to_string()))
 }
 
 #[cfg(test)]
@@ -462,17 +358,9 @@ mod tests {
             Pipe::default().line(),
             "sh -c 'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; [ -x \"$p\" ] || { echo \"herdr-core is not installed here\" >&2; exit 127; }; exec \"$p\" connect'"
         );
-        let line = Pipe::Core {
-            remote: Remote::Unix,
-            session: Some("scratch".into()),
-        }
-        .line();
+        let line = Pipe::Core { remote: Remote::Unix, session: Some("scratch".into()) }.line();
         assert!(line.contains("HC_SESSION=scratch exec"));
-        let line = Pipe::Core {
-            remote: Remote::Windows,
-            session: Some("s".into()),
-        }
-        .line();
+        let line = Pipe::Core { remote: Remote::Windows, session: Some("s".into()) }.line();
         assert!(line.starts_with("cmd /d /c") && line.contains("connect --session s"));
     }
 

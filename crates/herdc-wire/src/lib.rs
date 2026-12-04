@@ -8,10 +8,8 @@ pub mod compat;
 mod events;
 pub mod frame;
 
-pub use client::{
-    ATTACH_CREDIT, Attach, Attached, CALL_TIMEOUT, Client, EVENT_CREDIT, Item, Stream,
-};
-pub use events::{Pushed, Terminals, event_line};
+pub use client::{Attach, Attached, Client, Item, Stream, ATTACH_CREDIT, CALL_TIMEOUT, EVENT_CREDIT};
+pub use events::{event_line, Pushed, Terminals};
 
 use serde_json::Value;
 
@@ -20,12 +18,7 @@ pub enum Error {
     /// The core answered with an error: `kind` is stable (`not_found`,
     /// `conflict`, `unavailable`, `needs_login`, ...), `hint` says what to do.
     #[error("{method}: {message}{}", hint.as_ref().map(|h| format!(" ({h})")).unwrap_or_default())]
-    Rpc {
-        method: String,
-        kind: Option<String>,
-        message: String,
-        hint: Option<String>,
-    },
+    Rpc { method: String, kind: Option<String>, message: String, hint: Option<String> },
     #[error("{0}: no reply from the core")]
     Timeout(String),
     #[error("lost the connection to the core")]
@@ -40,20 +33,9 @@ impl Error {
     fn rpc(method: &str, error: &Value) -> Self {
         Error::Rpc {
             method: method.to_owned(),
-            kind: error
-                .pointer("/data/kind")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            message: error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("the core refused")
-                .to_owned(),
-            hint: error
-                .pointer("/data/hint")
-                .and_then(Value::as_str)
-                .filter(|h| !h.is_empty())
-                .map(str::to_owned),
+            kind: error.pointer("/data/kind").and_then(Value::as_str).map(str::to_owned),
+            message: error.get("message").and_then(Value::as_str).unwrap_or("the core refused").to_owned(),
+            hint: error.pointer("/data/hint").and_then(Value::as_str).filter(|h| !h.is_empty()).map(str::to_owned),
         }
     }
 

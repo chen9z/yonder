@@ -23,8 +23,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::daemon::LEDGER_WAIT;
-use crate::inbox;
 use crate::keychain::{Keychain, wechat_account};
+use crate::inbox;
 use crate::links::{Heard, Link};
 use crate::store::Store;
 use crate::wechat::{self, Ilink, Inbound};
@@ -55,38 +55,18 @@ pub enum Polled {
 
 /// One poll of `link` for messages, written down, with the owner's
 /// pictures and files kept in `home` (`inbox`).
-pub fn poll(
-    store: &mut Store,
-    ilink: &Ilink,
-    link: &mut Link,
-    token: &str,
-    home: &Path,
-) -> Result<Polled, String> {
+pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str, home: &Path) -> Result<Polled, String> {
     let mut got = match ilink.updates(&link.base_url, token, &link.cursor) {
         Err(wechat::Error::Revoked) => {
-            store
-                .revoke(
-                    &link.bot,
-                    &link.linked_at,
-                    "WeChat no longer takes its token: link it again",
-                    when::now(),
-                )
-                .map_err(|e| e.to_string())?;
+            store.revoke(&link.bot, &link.linked_at, "WeChat no longer takes its token: link it again", when::now()).map_err(|e| e.to_string())?;
             return Ok(Polled::Revoked);
         }
         got => got.map_err(|e| e.to_string())?,
     };
-    for m in got
-        .messages
-        .iter_mut()
-        .filter(|m| m.from == link.owner && !m.media.is_empty())
-    {
+    for m in got.messages.iter_mut().filter(|m| m.from == link.owner && !m.media.is_empty()) {
         fetch(ilink, home, &link.bot, m);
     }
-    let Some(heard) = store
-        .heard(link, &got.cursor, &got.messages, when::now())
-        .map_err(|e| e.to_string())?
-    else {
+    let Some(heard) = store.heard(link, &got.cursor, &got.messages, when::now()).map_err(|e| e.to_string())? else {
         return Ok(Polled::Changed);
     };
     link.cursor = got.cursor;
@@ -94,13 +74,7 @@ pub fn poll(
     if heard.taken > 0
         && let Some(last) = got.messages.iter().rev().find(|m| m.from == link.owner)
     {
-        let _ = ilink.typing(
-            &link.base_url,
-            token,
-            &link.owner,
-            last.context.as_deref(),
-            true,
-        );
+        let _ = ilink.typing(&link.base_url, token, &link.owner, last.context.as_deref(), true);
     }
     Ok(Polled::Heard(heard))
 }
@@ -114,64 +88,31 @@ fn fetch(ilink: &Ilink, home: &Path, bot: &str, m: &mut Inbound) {
     let mut lines = Vec::new();
     for (n, media) in m.media.iter().enumerate() {
         let kept = match media.size {
-            Some(size) if size > wechat::MAX_FILE => Err(format!(
-                "{}, over {} MB",
-                inbox::size(size),
-                wechat::MAX_FILE >> 20
-            )),
-            _ => ilink
-                .fetch(media)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| {
-                    let path = day.join(inbox::name(media, &m.id, n + 1, &bytes));
-                    inbox::save(&path, &bytes)
-                        .map(|()| (path, bytes.len() as u64))
-                        .map_err(|e| format!("not saved: {e}"))
-                }),
+            Some(size) if size > wechat::MAX_FILE => Err(format!("{}, over {} MB", inbox::size(size), wechat::MAX_FILE >> 20)),
+            _ => ilink.fetch(media).map_err(|e| e.to_string()).and_then(|bytes| {
+                let path = day.join(inbox::name(media, &m.id, n + 1, &bytes));
+                inbox::save(&path, &bytes).map(|()| (path, bytes.len() as u64)).map_err(|e| format!("not saved: {e}"))
+            }),
         };
         lines.push(match &kept {
             Ok((path, n)) => inbox::line(media, Ok((path, *n))),
             Err(why) => inbox::line(media, Err(why)),
         });
     }
-    m.text = m
-        .text
-        .lines()
-        .chain(lines.iter().map(String::as_str))
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
+    m.text = m.text.lines().chain(lines.iter().map(String::as_str)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
 }
 
 /// Says `text` to `bot`'s owner on WeChat, in parts if long, with the
 /// context of their latest message: how the daemon answers a command. A
 /// token no longer taken revokes the link.
 pub fn answer(store: &mut Store, bot: &str, text: &str) -> Result<(), String> {
-    let link = store
-        .link_of(bot)
-        .map_err(|e| e.to_string())?
-        .filter(|l| l.state == "linked")
-        .ok_or_else(|| format!("{bot} is not linked to WeChat"))?;
-    let token = Keychain::from_env()
-        .get(&wechat_account(bot))
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("{bot}'s WeChat token is not in the keychain"))?;
+    let link = store.link_of(bot).map_err(|e| e.to_string())?.filter(|l| l.state == "linked").ok_or_else(|| format!("{bot} is not linked to WeChat"))?;
+    let token = Keychain::from_env().get(&wechat_account(bot)).map_err(|e| e.to_string())?.ok_or_else(|| format!("{bot}'s WeChat token is not in the keychain"))?;
     let ilink = Ilink::from_env().map_err(|e| e.to_string())?;
     for part in wechat::parts(text) {
-        match ilink.send(
-            &link.base_url,
-            &token,
-            &link.owner,
-            &part,
-            link.context.as_deref(),
-        ) {
+        match ilink.send(&link.base_url, &token, &link.owner, &part, link.context.as_deref()) {
             Err(wechat::Error::Revoked) => {
-                let _ = store.revoke(
-                    bot,
-                    &link.linked_at,
-                    "WeChat no longer takes its token: link it again",
-                    when::now(),
-                );
+                let _ = store.revoke(bot, &link.linked_at, "WeChat no longer takes its token: link it again", when::now());
                 return Err(wechat::Error::Revoked.to_string());
             }
             sent => sent.map_err(|e| e.to_string())?,
@@ -185,9 +126,7 @@ pub fn told(bot: &str, heard: &Heard) -> Option<String> {
     match (heard.taken, heard.others) {
         (0, 0) => None,
         (n, 0) => Some(format!("heard {n} from {bot}'s owner on WeChat")),
-        (n, o) => Some(format!(
-            "heard {n} from {bot}'s owner on WeChat; dropped {o} from others"
-        )),
+        (n, o) => Some(format!("heard {n} from {bot}'s owner on WeChat; dropped {o} from others")),
     }
 }
 
@@ -207,28 +146,16 @@ struct Running {
 
 impl Listeners {
     pub fn new(home: PathBuf, stop: &'static AtomicBool, news: Sender<News>) -> Listeners {
-        Listeners {
-            home,
-            stop,
-            news,
-            running: HashMap::new(),
-        }
+        Listeners { home, stop, news, running: HashMap::new() }
     }
 
     /// One listener for each of `links` linked, none for others; one
     /// for an older link of the same bot stops. A bot whose token is not
     /// in the keychain is revoked.
     pub fn keep(&mut self, store: &mut Store, links: &[Link]) {
-        let linked: HashMap<&str, &Link> = links
-            .iter()
-            .filter(|l| l.state == "linked")
-            .map(|l| (l.bot.as_str(), l))
-            .collect();
+        let linked: HashMap<&str, &Link> = links.iter().filter(|l| l.state == "linked").map(|l| (l.bot.as_str(), l)).collect();
         self.running.retain(|bot, r| {
-            let keep = linked
-                .get(bot.as_str())
-                .is_some_and(|l| l.linked_at == r.linked_at)
-                && !r.thread.is_finished();
+            let keep = linked.get(bot.as_str()).is_some_and(|l| l.linked_at == r.linked_at) && !r.thread.is_finished();
             if !keep {
                 r.mine.store(true, Ordering::Relaxed);
             }
@@ -241,62 +168,29 @@ impl Listeners {
             let token = match Keychain::from_env().get(&wechat_account(bot)) {
                 Ok(Some(token)) => token,
                 Ok(None) => {
-                    let _ = store.revoke(
-                        bot,
-                        &link.linked_at,
-                        "its token is not in the keychain: link it again",
-                        when::now(),
-                    );
-                    let _ = self.news.send(News::Log(format!(
-                        "{bot}'s WeChat token is not in the keychain; the link is revoked"
-                    )));
+                    let _ = store.revoke(bot, &link.linked_at, "its token is not in the keychain: link it again", when::now());
+                    let _ = self.news.send(News::Log(format!("{bot}'s WeChat token is not in the keychain; the link is revoked")));
                     continue;
                 }
                 Err(e) => {
-                    let _ = self.news.send(News::Log(format!(
-                        "{bot}'s WeChat token: {e}; trying next round"
-                    )));
+                    let _ = self.news.send(News::Log(format!("{bot}'s WeChat token: {e}; trying next round")));
                     continue;
                 }
             };
             let mine = Arc::new(AtomicBool::new(false));
             let linked_at = link.linked_at.clone();
-            let (home, link, stop, news, flag) = (
-                self.home.clone(),
-                link.clone(),
-                self.stop,
-                self.news.clone(),
-                mine.clone(),
-            );
+            let (home, link, stop, news, flag) = (self.home.clone(), link.clone(), self.stop, self.news.clone(), mine.clone());
             let thread = std::thread::spawn(move || listen(home, link, token, flag, stop, news));
-            self.running.insert(
-                bot.to_owned(),
-                Running {
-                    linked_at,
-                    mine,
-                    thread,
-                },
-            );
+            self.running.insert(bot.to_owned(), Running { linked_at, mine, thread });
         }
     }
 }
 
-fn listen(
-    home: PathBuf,
-    mut link: Link,
-    token: String,
-    mine: Arc<AtomicBool>,
-    all: &'static AtomicBool,
-    news: Sender<News>,
-) {
+fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, all: &'static AtomicBool, news: Sender<News>) {
     let stopped = || mine.load(Ordering::Relaxed) || all.load(Ordering::Relaxed);
     let say = |line: String| drop(news.send(News::Log(line)));
     let bot = link.bot.clone();
-    let (ilink, mut store) = match Ilink::from_env().map_err(|e| e.to_string()).and_then(|i| {
-        Store::open(&home)
-            .map(|s| (i, s))
-            .map_err(|e| e.to_string())
-    }) {
+    let (ilink, mut store) = match Ilink::from_env().map_err(|e| e.to_string()).and_then(|i| Store::open(&home).map(|s| (i, s)).map_err(|e| e.to_string())) {
         Ok(got) => got,
         Err(e) => return say(format!("not listening to {bot}'s WeChat: {e}")),
     };
@@ -316,13 +210,8 @@ fn listen(
             tidied = Some(std::time::Instant::now());
             match inbox::tidy(&home, &bot, when::now()) {
                 Ok(0) => {}
-                Ok(n) => say(format!(
-                    "removed {n} days of {bot}'s WeChat pictures and files, older than {} days",
-                    inbox::KEEP_DAYS
-                )),
-                Err(e) => say(format!(
-                    "removing {bot}'s old WeChat pictures and files: {e}"
-                )),
+                Ok(n) => say(format!("removed {n} days of {bot}'s WeChat pictures and files, older than {} days", inbox::KEEP_DAYS)),
+                Err(e) => say(format!("removing {bot}'s old WeChat pictures and files: {e}")),
             }
         }
         let began = std::time::Instant::now();
@@ -341,11 +230,7 @@ fn listen(
                 pause(began + POLL_APART);
             }
             Ok(Polled::Changed) => return,
-            Ok(Polled::Revoked) => {
-                return say(format!(
-                    "{bot}'s WeChat no longer takes its token; the link is revoked: yonder wechat link {bot}"
-                ));
-            }
+            Ok(Polled::Revoked) => return say(format!("{bot}'s WeChat no longer takes its token; the link is revoked: yonder wechat link {bot}")),
             Err(e) => {
                 if e != trouble {
                     say(format!("{bot}'s WeChat: {e}; trying again"));

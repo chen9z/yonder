@@ -40,27 +40,15 @@ pub struct Applied {
 }
 
 impl Slot {
-    pub fn loaded(&self) -> bool {
-        self.document.is_some()
-    }
-    pub fn available(&self) -> bool {
-        self.read == ReadState::Available
-    }
-    pub fn error(&self) -> Option<String> {
-        self.error.clone()
-    }
-    pub fn invalidate(&mut self) {
-        self.dirty = true;
-    }
+    pub fn loaded(&self) -> bool { self.document.is_some() }
+    pub fn available(&self) -> bool { self.read == ReadState::Available }
+    pub fn error(&self) -> Option<String> { self.error.clone() }
+    pub fn invalidate(&mut self) { self.dirty = true; }
 
     pub fn layout(&self) -> &'static str {
-        if self.available() {
-            "ready"
-        } else if self.connected && self.read == ReadState::Unread {
-            "loading"
-        } else {
-            "unavailable"
-        }
+        if self.available() { "ready" }
+        else if self.connected && self.read == ReadState::Unread { "loading" }
+        else { "unavailable" }
     }
 
     fn ready(&self) -> bool {
@@ -94,31 +82,17 @@ impl Slot {
 
     pub fn prepare(&mut self, machine: &str, projection: Document, refresh: bool) -> Option<Work> {
         self.dirty |= refresh;
-        if !self.ready() {
-            return None;
-        }
-        let write =
-            (self.available() && self.document.as_ref() != Some(&projection)).then_some(projection);
-        if write.is_none() && self.available() && !self.dirty {
-            return None;
-        }
+        if !self.ready() { return None; }
+        let write = (self.available() && self.document.as_ref() != Some(&projection)).then_some(projection);
+        if write.is_none() && self.available() && !self.dirty { return None; }
         self.pending = true;
         self.dirty = false;
-        Some(Work {
-            machine: machine.into(),
-            version: self.version,
-            write,
-        })
+        Some(Work { machine: machine.into(), version: self.version, write })
     }
 
     pub fn apply(&mut self, outcome: Outcome, projection: &Document) -> Applied {
         self.pending = false;
-        let mut applied = Applied {
-            replace: None,
-            first: self.document.is_none(),
-            conflict: false,
-            notice: None,
-        };
+        let mut applied = Applied { replace: None, first: self.document.is_none(), conflict: false, notice: None };
         let (document, version, replace) = match outcome {
             Outcome::Read(d, v) => {
                 let replace = !self.available() || self.version != v || self.document.is_none();
@@ -127,10 +101,7 @@ impl Slot {
                 (d, v, replace)
             }
             Outcome::Written(d, v) => (d, v, false),
-            Outcome::Conflict(d, v) => {
-                applied.conflict = true;
-                (d, v, true)
-            }
+            Outcome::Conflict(d, v) => { applied.conflict = true; (d, v, true) }
             Outcome::Unavailable(e) => {
                 self.failed(e, false, &mut applied);
                 return applied;
@@ -141,31 +112,19 @@ impl Slot {
             }
         };
         self.version = version;
-        self.read = if self.connected {
-            ReadState::Available
-        } else {
-            ReadState::Unavailable
-        };
+        self.read = if self.connected { ReadState::Available } else { ReadState::Unavailable };
         if self.connected {
             self.error = None;
             self.notified_error = None;
         }
         self.document = Some(document.clone());
-        if replace {
-            applied.replace = Some(document);
-        }
+        if replace { applied.replace = Some(document); }
         applied
     }
 
     fn failed(&mut self, error: String, blocked: bool, applied: &mut Applied) {
-        self.read = if blocked {
-            ReadState::Blocked
-        } else {
-            ReadState::Unavailable
-        };
-        if self.connected || self.error.is_none() {
-            self.error = Some(error.clone());
-        }
+        self.read = if blocked { ReadState::Blocked } else { ReadState::Unavailable };
+        if self.connected || self.error.is_none() { self.error = Some(error.clone()); }
         if self.connected && blocked && self.notified_error.as_ref() != Some(&error) {
             self.notified_error = Some(error.clone());
             applied.notice = Some(error);
@@ -199,19 +158,14 @@ fn rpc_error(error: Error) -> Outcome {
 
 async fn read(core: &Client, machine: &str, timeout: Duration) -> Result<(Document, u64), Outcome> {
     let on = (!machine.is_empty()).then_some(machine);
-    let result = core
-        .call_timeout("doc.get", json!({"name": NAME, "on": on}), timeout)
-        .await
-        .map_err(rpc_error)?;
+    let result = core.call_timeout("doc.get", json!({"name": NAME, "on": on}), timeout).await.map_err(rpc_error)?;
     let document = if result["value"].is_null() {
         Document::default()
     } else {
         serde_json::from_value(result["value"].clone())
             .map_err(|e| Outcome::Undecodable(format!("Cannot read this machine's layout: {e}")))?
     };
-    let version = result["version"]
-        .as_u64()
-        .ok_or_else(|| Outcome::Undecodable("Layout document has no version".into()))?;
+    let version = result["version"].as_u64().ok_or_else(|| Outcome::Undecodable("Layout document has no version".into()))?;
     Ok((document, version))
 }
 
@@ -221,21 +175,14 @@ pub async fn round(core: Client, work: Work) -> (String, Outcome) {
     let deadline = Instant::now() + timeout;
     let result = match work.write {
         Some(document) => {
-            let params =
-                json!({"name": NAME, "on": on, "version": work.version, "value": document});
+            let params = json!({"name": NAME, "on": on, "version": work.version, "value": document});
             match core.call_timeout("doc.set", params, timeout).await {
                 Ok(v) => match v["version"].as_u64() {
                     Some(version) => Outcome::Written(document, version),
                     None => Outcome::Undecodable("Layout write returned no version".into()),
                 },
                 Err(e) if e.kind() == Some("conflict") => {
-                    match read(
-                        &core,
-                        &work.machine,
-                        deadline.saturating_duration_since(Instant::now()),
-                    )
-                    .await
-                    {
+                    match read(&core, &work.machine, deadline.saturating_duration_since(Instant::now())).await {
                         Ok((d, v)) => Outcome::Conflict(d, v),
                         Err(e) => e,
                     }
@@ -312,11 +259,7 @@ mod tests {
 
     #[test]
     fn blocked_reads_wait_for_an_event_or_reconnect() {
-        let mut slot = Slot {
-            read: ReadState::Blocked,
-            connected: true,
-            ..Default::default()
-        };
+        let mut slot = Slot { read: ReadState::Blocked, connected: true, ..Default::default() };
         assert!(!slot.ready());
         slot.dirty = true;
         assert!(slot.ready());
@@ -350,9 +293,7 @@ mod tests {
                 message: "cannot use machine".into(),
                 hint: Some("run hc machine login".into()),
             };
-            let Outcome::Blocked(reason) = rpc_error(error) else {
-                panic!("must not retry this error on a timer")
-            };
+            let Outcome::Blocked(reason) = rpc_error(error) else { panic!("must not retry this error on a timer") };
             assert!(reason.contains("cannot use machine"));
             assert!(reason.contains("run hc machine login"));
         }

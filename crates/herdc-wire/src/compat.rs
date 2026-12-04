@@ -34,30 +34,16 @@ pub enum Mismatch {
 impl std::fmt::Display for Mismatch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Mismatch::TooOld { have, need } => write!(
-                f,
-                "herdr-core {have} is too old: herdc needs {need} or newer"
-            ),
-            Mismatch::Newer { generation } => write!(
-                f,
-                "this herdr-core speaks generation {generation}: update herdc"
-            ),
+            Mismatch::TooOld { have, need } => write!(f, "herdr-core {have} is too old: herdc needs {need} or newer"),
+            Mismatch::Newer { generation } => write!(f, "this herdr-core speaks generation {generation}: update herdc"),
             Mismatch::Missing(m) => write!(f, "this herdr-core lacks {}", m.join(", ")),
         }
     }
 }
 
 fn semver(v: &str) -> (u64, u64, u64) {
-    let mut p = v
-        .trim()
-        .trim_start_matches("hc ")
-        .split(['.', '-'])
-        .map(|n| n.parse::<u64>().unwrap_or(0));
-    (
-        p.next().unwrap_or(0),
-        p.next().unwrap_or(0),
-        p.next().unwrap_or(0),
-    )
+    let mut p = v.trim().trim_start_matches("hc ").split(['.', '-']).map(|n| n.parse::<u64>().unwrap_or(0));
+    (p.next().unwrap_or(0), p.next().unwrap_or(0), p.next().unwrap_or(0))
 }
 
 pub fn check(hello: &Value) -> Result<(), Mismatch> {
@@ -65,34 +51,13 @@ pub fn check(hello: &Value) -> Result<(), Mismatch> {
     if generation > GENERATION {
         return Err(Mismatch::Newer { generation });
     }
-    let have = hello
-        .get("version")
-        .and_then(Value::as_str)
-        .unwrap_or("0.0.0")
-        .to_owned();
+    let have = hello.get("version").and_then(Value::as_str).unwrap_or("0.0.0").to_owned();
     if generation < GENERATION || semver(&have) < semver(CORE_MIN) {
-        return Err(Mismatch::TooOld {
-            have,
-            need: CORE_MIN.to_owned(),
-        });
+        return Err(Mismatch::TooOld { have, need: CORE_MIN.to_owned() });
     }
-    let methods: Vec<&str> = hello
-        .get("methods")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let missing: Vec<String> = USES
-        .iter()
-        .filter(|m| !methods.contains(m))
-        .map(|m| m.to_string())
-        .collect();
-    if missing.is_empty() {
-        Ok(())
-    } else {
-        Err(Mismatch::Missing(missing))
-    }
+    let methods: Vec<&str> = hello.get("methods").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let missing: Vec<String> = USES.iter().filter(|m| !methods.contains(m)).map(|m| m.to_string()).collect();
+    if missing.is_empty() { Ok(()) } else { Err(Mismatch::Missing(missing)) }
 }
 
 #[cfg(test)]
@@ -107,17 +72,8 @@ mod tests {
     #[test]
     fn a_core_serves_by_generation_version_and_methods() {
         assert_eq!(check(&hello(1, "0.1.18", USES)), Ok(()));
-        assert_eq!(
-            check(&hello(2, "9.9.9", USES)),
-            Err(Mismatch::Newer { generation: 2 })
-        );
-        assert!(matches!(
-            check(&hello(1, "0.1.10", USES)),
-            Err(Mismatch::TooOld { .. })
-        ));
-        assert_eq!(
-            check(&hello(1, "0.1.18", &USES[1..])),
-            Err(Mismatch::Missing(vec!["terminal.run".into()]))
-        );
+        assert_eq!(check(&hello(2, "9.9.9", USES)), Err(Mismatch::Newer { generation: 2 }));
+        assert!(matches!(check(&hello(1, "0.1.10", USES)), Err(Mismatch::TooOld { .. })));
+        assert_eq!(check(&hello(1, "0.1.18", &USES[1..])), Err(Mismatch::Missing(vec!["terminal.run".into()])));
     }
 }

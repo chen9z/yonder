@@ -44,30 +44,15 @@ struct Entry {
 }
 
 /// The agents people pick most, first in menus; the rest follow by name.
-const AGENTS_FIRST: &[&str] = &[
-    "claude", "codex", "pi", "opencode", "cursor", "copilot", "amp", "gemini", "grok",
-];
+const AGENTS_FIRST: &[&str] = &["claude", "codex", "pi", "opencode", "cursor", "copilot", "amp", "gemini", "grok"];
 
 /// Every agent the table can start (entries with `run`), most picked first:
 /// `{ key, name, icon, tint, tile, color, run }`.
 pub fn startable() -> Vec<Value> {
     {
         let t = table();
-        let mut keys: Vec<&String> = t
-            .programs
-            .iter()
-            .filter(|(_, e)| !e.run.is_empty())
-            .map(|(k, _)| k)
-            .collect();
-        keys.sort_by_key(|k| {
-            (
-                AGENTS_FIRST
-                    .iter()
-                    .position(|f| f == k)
-                    .unwrap_or(AGENTS_FIRST.len()),
-                k.to_string(),
-            )
-        });
+        let mut keys: Vec<&String> = t.programs.iter().filter(|(_, e)| !e.run.is_empty()).map(|(k, _)| k).collect();
+        keys.sort_by_key(|k| (AGENTS_FIRST.iter().position(|f| f == k).unwrap_or(AGENTS_FIRST.len()), k.to_string()));
         keys.into_iter()
             .map(|k| {
                 let e = &t.programs[k];
@@ -88,9 +73,7 @@ pub fn of(app: Option<&str>, argv: &[String]) -> Value {
 /// How the app calls an agent ("Kiro finished"), from its 7501 `app`: the
 /// name `of` shows for it (the person's `programs.json` included), else the `app`.
 pub fn name(app: &str) -> String {
-    find(table(), app)
-        .map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned()))
-        .unwrap_or_else(|| app.to_owned())
+    find(table(), app).map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned())).unwrap_or_else(|| app.to_owned())
 }
 
 /// An agent's 7501 `app` as a name Herdr ships (`claude` for `claude-code`),
@@ -109,10 +92,7 @@ pub fn agent_name(app: Option<&str>) -> String {
     });
     match app.map(str::trim).filter(|a| !a.is_empty()) {
         None => "unknown".into(),
-        Some(a) => names
-            .get(&a.to_lowercase())
-            .cloned()
-            .unwrap_or_else(|| "other".into()),
+        Some(a) => names.get(&a.to_lowercase()).cloned().unwrap_or_else(|| "other".into()),
     }
 }
 
@@ -136,13 +116,7 @@ const PS_QUOTES: [char; 5] = ['\'', '\u{2018}', '\u{2019}', '\u{201A}', '\u{201B
 
 /// `& 'prog' 'arg 1'`: a command for PowerShell's `-Command`, each word quoted.
 pub fn powershell_line(cmd: &[String]) -> String {
-    format!(
-        "& {}",
-        cmd.iter()
-            .map(|w| powershell_quote(w))
-            .collect::<Vec<_>>()
-            .join(" ")
-    )
+    format!("& {}", cmd.iter().map(|w| powershell_quote(w)).collect::<Vec<_>>().join(" "))
 }
 
 fn powershell_quote(word: &str) -> String {
@@ -188,13 +162,7 @@ fn find<'a>(t: &'a Table, name: &str) -> Option<(&'a str, &'a Entry)> {
     t.programs
         .iter()
         .find(|(k, _)| k.as_str() == name || k.to_lowercase() == lower)
-        .or_else(|| {
-            t.programs.iter().find(|(_, e)| {
-                e.also
-                    .iter()
-                    .any(|a| a == name || a.to_lowercase() == lower)
-            })
-        })
+        .or_else(|| t.programs.iter().find(|(_, e)| e.also.iter().any(|a| a == name || a.to_lowercase() == lower)))
         .map(|(k, e)| (k.as_str(), e))
 }
 
@@ -211,24 +179,14 @@ fn unwrapped_in<'a>(t: &Table, argv: &'a [String]) -> &'a [String] {
         && argv[1].starts_with('-')
         && argv[1].ends_with('c')
         && (argv[2].contains("\"$@\"") || argv[2] == "command $argv[2..]; exec $argv[1] -i");
-    if wrapped {
-        unwrapped_in(t, &argv[4..])
-    } else {
-        argv
-    }
+    if wrapped { unwrapped_in(t, &argv[4..]) } else { argv }
 }
 
 fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
     if let Some(app) = app.filter(|a| !a.is_empty()) {
         return match find(t, app) {
             Some((key, e)) => shown(key, e, None, false, true),
-            None => shown(
-                "agent",
-                t.programs.get("agent").unwrap_or(&Entry::default()),
-                Some(app),
-                false,
-                true,
-            ),
+            None => shown("agent", t.programs.get("agent").unwrap_or(&Entry::default()), Some(app), false, true),
         };
     }
     let argv = unwrapped_in(t, argv);
@@ -242,26 +200,15 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
         return resolve(t, None, &words);
     }
     let Some(first) = argv.first().map(|a| base(a)) else {
-        return shown(
-            "shell",
-            t.programs.get("shell").unwrap_or(&Entry::default()),
-            None,
-            true,
-            false,
-        );
+        return shown("shell", t.programs.get("shell").unwrap_or(&Entry::default()), None, true, false);
     };
     // `node .../vite.js dev`, `npx vite`, `uv run pytest`: the program they run, when it's known.
     if t.interpreters.iter().any(|i| i == first) {
         for arg in argv[1..].iter().filter(|a| !a.starts_with('-')) {
             // A script's name without its extension (`vite.js`), never a module path (`http.server`).
             let name = base(arg);
-            let stem = [".js", ".mjs", ".cjs", ".ts", ".py", ".rb"]
-                .iter()
-                .find_map(|x| name.strip_suffix(x))
-                .unwrap_or(name);
-            if let Some((key, e)) =
-                find(t, stem).filter(|(k, _)| !t.interpreters.iter().any(|i| i == k))
-            {
+            let stem = [".js", ".mjs", ".cjs", ".ts", ".py", ".rb"].iter().find_map(|x| name.strip_suffix(x)).unwrap_or(name);
+            if let Some((key, e)) = find(t, stem).filter(|(k, _)| !t.interpreters.iter().any(|i| i == k)) {
                 return shown(key, e, None, false, false);
             }
         }
@@ -270,13 +217,7 @@ fn resolve(t: &Table, app: Option<&str>, argv: &[String]) -> Value {
         return shown(key, e, None, false, false);
     }
     if t.shells.iter().any(|s| s == first) {
-        return shown(
-            "shell",
-            t.programs.get("shell").unwrap_or(&Entry::default()),
-            Some(first),
-            true,
-            false,
-        );
+        return shown("shell", t.programs.get("shell").unwrap_or(&Entry::default()), Some(first), true, false);
     }
     let mut e = t.programs.get("program").cloned().unwrap_or_default();
     e.tile = Some(hash_color(first).into());
@@ -299,12 +240,8 @@ fn shown(key: &str, e: &Entry, name: Option<&str>, shell: bool, agent: bool) -> 
 
 /// A color for a program nobody listed, the same every time.
 fn hash_color(s: &str) -> &'static str {
-    const PALETTE: [&str; 8] = [
-        "#6d5bd0", "#2f80ed", "#0f9d8a", "#d9822b", "#c2417d", "#3a7d44", "#8a5a44", "#4e5d94",
-    ];
-    let h = s
-        .bytes()
-        .fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
+    const PALETTE: [&str; 8] = ["#6d5bd0", "#2f80ed", "#0f9d8a", "#d9822b", "#c2417d", "#3a7d44", "#8a5a44", "#4e5d94"];
+    let h = s.bytes().fold(2166136261u32, |h, b| (h ^ b as u32).wrapping_mul(16777619));
     PALETTE[(h % PALETTE.len() as u32) as usize]
 }
 
@@ -317,32 +254,23 @@ mod tests {
     }
     fn key(app: Option<&str>, argv: &[&str]) -> String {
         let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
-        resolve(&t(), app, &argv)["key"]
-            .as_str()
-            .unwrap()
-            .to_owned()
+        resolve(&t(), app, &argv)["key"].as_str().unwrap().to_owned()
     }
 
     #[test]
     fn powershell_words_survive_quotes() {
-        let words: Vec<String> = ["pi", "it's \u{2019}fine\u{2019}", "", "a  b"]
-            .map(String::from)
-            .to_vec();
+        let words: Vec<String> = ["pi", "it's \u{2019}fine\u{2019}", "", "a  b"].map(String::from).to_vec();
         let line = powershell_line(&words);
-        assert_eq!(
-            line,
-            "& 'pi' 'it''s \u{2019}\u{2019}fine\u{2019}\u{2019}' '' 'a  b'"
-        );
+        assert_eq!(line, "& 'pi' 'it''s \u{2019}\u{2019}fine\u{2019}\u{2019}' '' 'a  b'");
         assert_eq!(powershell_words(&line), Some(words));
     }
+
+
 
     #[test]
     fn every_entry_names_an_icon() {
         for (k, e) in t().programs {
-            assert!(
-                e.icon.is_some_and(|i| i.starts_with("icons/")),
-                "{k} has no icon"
-            );
+            assert!(e.icon.is_some_and(|i| i.starts_with("icons/")), "{k} has no icon");
         }
     }
 
@@ -357,51 +285,16 @@ mod tests {
         assert_eq!(key(None, &["-zsh"]), "shell");
         assert_eq!(key(None, &["nvim", "x.rs"]), "nvim");
         assert_eq!(key(None, &["vi"]), "vim");
-        assert_eq!(
-            key(None, &["node", "/x/node_modules/.bin/vite", "dev"]),
-            "vite"
-        );
+        assert_eq!(key(None, &["node", "/x/node_modules/.bin/vite", "dev"]), "vite");
         assert_eq!(key(None, &["npx", "vitest"]), "vitest");
         assert_eq!(key(None, &["node", "server.js"]), "node");
-        assert_eq!(
-            key(None, &["python3", "-m", "http.server", "8799"]),
-            "python"
-        );
+        assert_eq!(key(None, &["python3", "-m", "http.server", "8799"]), "python");
         assert_eq!(key(None, &["uv", "run", "pytest"]), "pytest");
         assert_eq!(key(None, &["mytool"]), "program");
-        assert_eq!(
-            key(
-                None,
-                &[
-                    "/bin/zsh",
-                    "-ic",
-                    "\"$@\"; exec \"$0\" -i",
-                    "/bin/zsh",
-                    "vi",
-                    "x"
-                ]
-            ),
-            "vim"
-        );
-        assert_eq!(
-            key(
-                None,
-                &[
-                    "/usr/bin/fish",
-                    "-ic",
-                    "command $argv[2..]; exec $argv[1] -i",
-                    "/usr/bin/fish",
-                    "vi",
-                    "x"
-                ]
-            ),
-            "vim"
-        );
+        assert_eq!(key(None, &["/bin/zsh", "-ic", "\"$@\"; exec \"$0\" -i", "/bin/zsh", "vi", "x"]), "vim");
+        assert_eq!(key(None, &["/usr/bin/fish", "-ic", "command $argv[2..]; exec $argv[1] -i", "/usr/bin/fish", "vi", "x"]), "vim");
         let line = powershell_line(&["codex".into(), "fix it".into()]);
-        assert_eq!(
-            key(None, &["pwsh.exe", "-NoExit", "-Command", &line]),
-            "codex"
-        );
+        assert_eq!(key(None, &["pwsh.exe", "-NoExit", "-Command", &line]), "codex");
         assert_eq!(key(None, &[r"C:\Windows\powershell.exe"]), "shell");
     }
 
@@ -410,20 +303,12 @@ mod tests {
         let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let cmd = words(&["/tmp/example/yonder", "bot", "exec", "nova"]);
         assert_eq!(unwrapped(&crate::shell::launch(cmd.clone())), cmd);
-        let herdr = [
-            words(&["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh"]),
-            cmd.clone(),
-        ]
-        .concat();
+        let herdr = [words(&["/bin/zsh", "-lic", "\"$@\"; exec \"$0\" -li", "/bin/zsh"]), cmd.clone()].concat();
         assert_eq!(unwrapped(&herdr), cmd);
         // Not a tab's shell: as it is.
-        assert_eq!(
-            unwrapped(&words(&["pi", "-c", "x", "y", "z"])),
-            words(&["pi", "-c", "x", "y", "z"])
-        );
-        assert_eq!(
-            unwrapped(&words(&["sh", "-c", "pi"])),
-            words(&["sh", "-c", "pi"])
-        );
+        assert_eq!(unwrapped(&words(&["pi", "-c", "x", "y", "z"])), words(&["pi", "-c", "x", "y", "z"]));
+        assert_eq!(unwrapped(&words(&["sh", "-c", "pi"])), words(&["sh", "-c", "pi"]));
     }
+
+
 }

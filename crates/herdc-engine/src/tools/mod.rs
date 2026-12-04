@@ -6,13 +6,13 @@
 //! Adapted from herdr-app, Apache-2.0.
 
 pub mod agents;
+pub mod machines;
 pub mod changes;
 pub mod files;
-pub mod machines;
 pub mod transcript;
 pub mod worktree;
 
-use crate::exec::{Ran, exec};
+use crate::exec::{exec, Ran};
 use crate::view::{SpaceView, View};
 use herdc_wire::Client;
 use std::time::Duration;
@@ -27,16 +27,7 @@ pub const TEXT_LIMIT: usize = 1024 * 1024;
 /// `s` as one PowerShell string, taken as it is: in single quotes, each
 /// quote PowerShell ends a string at (its curly ones too) doubled.
 pub(crate) fn ps_quote(s: &str) -> String {
-    let inner: String = s
-        .chars()
-        .flat_map(|c| {
-            if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') {
-                vec![c, c]
-            } else {
-                vec![c]
-            }
-        })
-        .collect();
+    let inner: String = s.chars().flat_map(|c| if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') { vec![c, c] } else { vec![c] }).collect();
     format!("'{inner}'")
 }
 
@@ -53,19 +44,9 @@ impl View {
     /// `location()`).
     pub fn location(&self) -> Option<Place> {
         let space = self.active_space()?;
-        let pane = space
-            .tabs
-            .iter()
-            .find(|t| t.active)
-            .and_then(|t| t.panes.iter().find(|p| p.focused));
-        let folder = pane
-            .and_then(|p| p.cwd.clone())
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| space.folder.clone());
-        Some(Place {
-            on: space.machine.clone(),
-            folder,
-        })
+        let pane = space.tabs.iter().find(|t| t.active).and_then(|t| t.panes.iter().find(|p| p.focused));
+        let folder = pane.and_then(|p| p.cwd.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| space.folder.clone());
+        Some(Place { on: space.machine.clone(), folder })
     }
 }
 
@@ -73,11 +54,7 @@ impl SpaceView {
     /// Where a space works: its first pane with a folder, else its own
     /// (the mods' `place()`).
     pub fn place(&self) -> String {
-        let cwd = self
-            .tabs
-            .iter()
-            .flat_map(|t| &t.panes)
-            .find_map(|p| p.cwd.clone().filter(|c| !c.is_empty()));
+        let cwd = self.tabs.iter().flat_map(|t| &t.panes).find_map(|p| p.cwd.clone().filter(|c| !c.is_empty()));
         cwd.unwrap_or_else(|| self.folder.clone())
     }
 }
@@ -94,20 +71,14 @@ impl There {
         There { core, on }
     }
 
-    pub async fn run(
-        &self,
-        argv: &[&str],
-        cwd: Option<&str>,
-        timeout: Duration,
-    ) -> Result<Ran, String> {
+    pub async fn run(&self, argv: &[&str], cwd: Option<&str>, timeout: Duration) -> Result<Ran, String> {
         let argv: Vec<String> = argv.iter().map(|a| (*a).to_owned()).collect();
         exec(&self.core, self.on.as_deref(), &argv, cwd, timeout).await
     }
 
     /// `git <args>` in `cwd`, in the mods' default time.
     pub async fn git(&self, args: &[&str], cwd: &str) -> Result<Ran, String> {
-        self.run(&[&["git"], args].concat(), Some(cwd), TIMEOUT)
-            .await
+        self.run(&[&["git"], args].concat(), Some(cwd), TIMEOUT).await
     }
 
     /// A text file there; None when it isn't (or can't be read: the mods'
@@ -121,12 +92,7 @@ impl There {
                     "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::Write((Get-Content -LiteralPath {} -Raw -Encoding UTF8 -ErrorAction Stop))",
                     ps_quote(path)
                 );
-                self.run(
-                    &["powershell.exe", "-NoProfile", "-Command", &script],
-                    None,
-                    TIMEOUT,
-                )
-                .await?
+                self.run(&["powershell.exe", "-NoProfile", "-Command", &script], None, TIMEOUT).await?
             }
             other => other?,
         };
@@ -141,34 +107,16 @@ impl There {
 
     /// The machine's home folder, with `/` between parts.
     pub async fn home(&self) -> Result<String, String> {
-        let posix = self
-            .run(&["sh", "-c", "printf %s \"$HOME\""], None, TIMEOUT)
-            .await
-            .ok()
-            .filter(Ran::ok);
+        let posix = self.run(&["sh", "-c", "printf %s \"$HOME\""], None, TIMEOUT).await.ok().filter(Ran::ok);
         let home = match posix {
             Some(r) if !r.stdout.is_empty() => r.out(),
             _ => {
-                let ps = [
-                    "powershell.exe",
-                    "-NoProfile",
-                    "-Command",
-                    "[Console]::Write($HOME)",
-                ];
-                self.run(&ps, None, TIMEOUT)
-                    .await
-                    .ok()
-                    .filter(Ran::ok)
-                    .map(|r| r.out())
-                    .unwrap_or_default()
+                let ps = ["powershell.exe", "-NoProfile", "-Command", "[Console]::Write($HOME)"];
+                self.run(&ps, None, TIMEOUT).await.ok().filter(Ran::ok).map(|r| r.out()).unwrap_or_default()
             }
         };
         let home = home.trim().replace('\\', "/");
-        if home.is_empty() {
-            Err("Could not find the remote home folder.".into())
-        } else {
-            Ok(home)
-        }
+        if home.is_empty() { Err("Could not find the remote home folder.".into()) } else { Ok(home) }
     }
 }
 
@@ -179,18 +127,12 @@ fn said(ran: &Ran, fallback: &str) -> String {
         return err;
     }
     let out = ran.out().trim().to_owned();
-    if out.is_empty() {
-        fallback.to_owned()
-    } else {
-        out
-    }
+    if out.is_empty() { fallback.to_owned() } else { out }
 }
 
 /// `text` cut to `max` chars.
 fn cut(text: &str, max: usize) -> &str {
-    text.char_indices()
-        .nth(max)
-        .map_or(text, |(i, _)| &text[..i])
+    text.char_indices().nth(max).map_or(text, |(i, _)| &text[..i])
 }
 
 #[cfg(test)]

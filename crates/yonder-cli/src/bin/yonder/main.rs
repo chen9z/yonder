@@ -58,11 +58,7 @@ const CHECK_FOR: &str = "7d";
 const CHECK_FOR_MAX: i64 = 90 * 86400;
 
 #[derive(Parser)]
-#[command(
-    name = "yonder",
-    version,
-    about = "Reminders for your bots, and the bots' SOUL.md, USER.md and memory, on hc"
-)]
+#[command(name = "yonder", version, about = "Reminders for your bots, and the bots' SOUL.md, USER.md and memory, on hc")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -138,7 +134,9 @@ enum BotCmd {
     /// so hc run <name>, Herdr and the app start it with its SOUL.md,
     /// USER.md and memory; all bots if none are named. Templates Yonder did not
     /// write are left alone; its own for bots no longer defined go.
-    Templates { names: Vec<String> },
+    Templates {
+        names: Vec<String>,
+    },
     /// A bot's environment values, kept in the login keychain.
     #[command(subcommand)]
     Env(EnvCmd),
@@ -278,27 +276,17 @@ impl From<StoreError> for Fail {
             StoreError::Home(home::HomeError::Relative(_)) => home::ABSOLUTE,
             StoreError::Home(_) | StoreError::Dir(..) => "set YONDER_HOME to a writable directory",
             StoreError::TooNew(_) => "use a newer yonder",
-            StoreError::TooOld(_) => {
-                "bring it up to version 10 with a yonder from before version 11 first"
-            }
+            StoreError::TooOld(_) => "bring it up to version 10 with a yonder from before version 11 first",
             StoreError::Sql(_) => "try again; if it stays, look at ledger.db in Yonder's home",
         };
-        Fail {
-            code: e.code(),
-            msg: e.to_string(),
-            hint,
-        }
+        Fail { code: e.code(), msg: e.to_string(), hint }
     }
 }
 
 const DURATION_HINT: &str = "use 30m, 2h, 1d or 1h30m";
 
 fn bad_duration(s: &str) -> Fail {
-    Fail {
-        code: "bad_time",
-        msg: format!("{s:?} is not a duration"),
-        hint: DURATION_HINT,
-    }
+    Fail { code: "bad_time", msg: format!("{s:?} is not a duration"), hint: DURATION_HINT }
 }
 
 /// `now` and the duration `d` later, no later than the year 9999.
@@ -319,10 +307,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(e) => {
-            eprintln!(
-                "usage: {}; see yonder --help",
-                one_line(&e.render().to_string())
-            );
+            eprintln!("usage: {}; see yonder --help", one_line(&e.render().to_string()));
             return ExitCode::from(2);
         }
     };
@@ -341,18 +326,9 @@ fn main() -> ExitCode {
 
 /// A clap error, or any message, on one line: up to its usage section.
 fn one_line(text: &str) -> String {
-    let lines = text
-        .lines()
-        .take_while(|l| !l.starts_with("Usage:") && !l.starts_with("For more"));
-    let joined = lines
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    joined
-        .strip_prefix("error: ")
-        .unwrap_or(&joined)
-        .to_string()
+    let lines = text.lines().take_while(|l| !l.starts_with("Usage:") && !l.starts_with("For more"));
+    let joined = lines.map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+    joined.strip_prefix("error: ").unwrap_or(&joined).to_string()
 }
 
 fn run(cmd: Cmd) -> Result<(), Fail> {
@@ -362,9 +338,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Bot(cmd) => return bot_cmd(cmd),
         Cmd::Log { lines } => return show_log(lines),
         Cmd::Wechat(WechatCmd::Link { name }) => return wechat_cmd::link(&name),
-        Cmd::Wechat(WechatCmd::Send { text, files, to }) => {
-            return wechat_cmd::send(text, files, to);
-        }
+        Cmd::Wechat(WechatCmd::Send { text, files, to }) => return wechat_cmd::send(text, files, to),
         Cmd::Wechat(WechatCmd::Ls { json }) => return wechat_cmd::ls(json),
         Cmd::Wechat(WechatCmd::Unlink { name }) => return wechat_cmd::unlink(&name),
         Cmd::Manual => {
@@ -378,12 +352,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
     match cmd {
         Cmd::Remind(RemindCmd::Set(args)) => set_reminder(&mut store, args, now)?,
         Cmd::Ctl(CtlCmd::Status { json }) => status(&store, json)?,
-        Cmd::Ctl(CtlCmd::ServicePlist)
-        | Cmd::Daemon { .. }
-        | Cmd::Bot(_)
-        | Cmd::Manual
-        | Cmd::Log { .. }
-        | Cmd::Wechat(_) => {
+        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Wechat(_) => {
             unreachable!("handled before the ledger opens")
         }
         Cmd::Remind(RemindCmd::Ls { all, json }) => {
@@ -421,14 +390,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
 }
 
 fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> {
-    let SetArgs {
-        content,
-        when,
-        check,
-        check_for,
-        once,
-        to,
-    } = args;
+    let SetArgs { content, when, check, check_for, once, to } = args;
     let bot = owner(to)?;
     let (next_fire_at, every) = match (when.after, when.at, when.every) {
         (Some(d), _, _) => (later(now, &d)?, None),
@@ -440,11 +402,7 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
             })?;
             if t <= now {
                 let msg = format!("{} is in the past", when::format_local(t));
-                return Err(Fail {
-                    code: "bad_time",
-                    msg,
-                    hint: "give a later --at",
-                });
+                return Err(Fail { code: "bad_time", msg, hint: "give a later --at" });
             }
             (t, None)
         }
@@ -470,11 +428,7 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
         "forever" => None,
         d if when::parse_duration(d).is_some_and(|s| s > CHECK_FOR_MAX) => {
             let msg = format!("--for {d} is longer than 90d");
-            return Err(Fail {
-                code: "bad_time",
-                msg,
-                hint: "give 90d or less, or forever",
-            });
+            return Err(Fail { code: "bad_time", msg, hint: "give 90d or less, or forever" });
         }
         d => Some(later(now, d)?),
     };
@@ -491,30 +445,13 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
             Some((cmd, out.hash))
         }
     };
-    let new = NewReminder {
-        content,
-        next_fire_at,
-        every,
-        check,
-        check_once: once,
-        check_until,
-        bot,
-    };
+    let new = NewReminder { content, next_fire_at, every, check, check_once: once, check_until, bot };
     let r = store.add_reminder(&new, now)?;
     println!("{} set for {}: {}", r.id, new.bot, r.content);
-    println!(
-        "next: {} local ({}), {}",
-        when::format_local(next_fire_at),
-        r.next_fire_at,
-        rule_of(&r)
-    );
+    println!("next: {} local ({}), {}", when::format_local(next_fire_at), r.next_fire_at, rule_of(&r));
     if let Some(out) = baseline {
         let until = r.check_until.as_deref().map_or("forever".into(), local);
-        let after = if r.check_once {
-            ", or its first change"
-        } else {
-            ""
-        };
+        let after = if r.check_once { ", or its first change" } else { "" };
         println!("checking until {until}{after}");
         println!("check baseline:\n{}", excerpt(&out, ECHO_CHARS));
     }
@@ -524,14 +461,11 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
 /// Who a reminder is for: `--to`, else `$YONDER_BOT` (set in a bot's
 /// terminal); a bot defined in bots/, valid.
 fn owner(to: Option<String>) -> Result<String, Fail> {
-    let name = to
-        .or_else(|| std::env::var("YONDER_BOT").ok())
-        .filter(|n| !n.is_empty())
-        .ok_or(Fail {
-            code: "no_bot",
-            msg: "say which bot it is for".into(),
-            hint: "add --to <bot> (in a bot's terminal it is that bot)",
-        })?;
+    let name = to.or_else(|| std::env::var("YONDER_BOT").ok()).filter(|n| !n.is_empty()).ok_or(Fail {
+        code: "no_bot",
+        msg: "say which bot it is for".into(),
+        hint: "add --to <bot> (in a bot's terminal it is that bot)",
+    })?;
     let b = bot::find(&home::bots_dir(&store::home_dir()?), &name)?;
     valid(&b)?;
     Ok(name)
@@ -565,28 +499,17 @@ fn status(store: &Store, json: bool) -> Result<(), Fail> {
 }
 
 fn service_plist() -> Result<(), Fail> {
-    let config = Config::load_default().map_err(|e| Fail {
-        code: "config",
-        msg: e.to_string(),
-        hint: "fix the config file",
-    })?;
+    let config = Config::load_default().map_err(|e| Fail { code: "config", msg: e.to_string(), hint: "fix the config file" })?;
     let dir = store::home_dir()?;
     // This very yonder, as `yonder daemon`.
-    let program = std::env::current_exe()
-        .and_then(|p| p.canonicalize())
-        .map_err(|e| Fail {
-            code: "no_program",
-            msg: format!("where yonder runs from: {e}"),
-            hint: "run yonder from a file that is still there",
-        })?;
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default();
+    let program = std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| Fail {
+        code: "no_program",
+        msg: format!("where yonder runs from: {e}"),
+        hint: "run yonder from a file that is still there",
+    })?;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     let hc = Hc::bin(&config.hc.bin, &home);
-    let mut env = vec![(
-        "PATH".to_string(),
-        service::path_with(service::find_program(&hc).as_deref()),
-    )];
+    let mut env = vec![("PATH".to_string(), service::path_with(service::find_program(&hc).as_deref()))];
     env.push(("HOME".into(), home.display().to_string()));
     for key in ["YONDER_HOME", "YONDER_HC"] {
         if let Some(v) = std::env::var_os(key).filter(|v| !v.is_empty()) {
@@ -594,10 +517,7 @@ fn service_plist() -> Result<(), Fail> {
         }
     }
     let log = dir.join("logs/yonderd.out");
-    print!(
-        "{}",
-        service::plist(&config.service.label, &program, &["daemon"], &env, &log)
-    );
+    print!("{}", service::plist(&config.service.label, &program, &["daemon"], &env, &log));
     Ok(())
 }
 
@@ -610,11 +530,7 @@ impl From<BotError> for Fail {
             BotError::Link(_) => "make it a directory of its own, not a link",
             BotError::Io(..) => "check the permissions of Yonder's home",
         };
-        Fail {
-            code: e.code(),
-            msg: e.to_string(),
-            hint,
-        }
+        Fail { code: e.code(), msg: e.to_string(), hint }
     }
 }
 
@@ -625,34 +541,20 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
         BotCmd::New { name, harness } => {
             let dir = bot::create(&home, &name, harness.as_deref())?;
             println!("{name} made: {}", dir.display());
-            println!(
-                "next: fill in {} (and SOUL.md beside it), then yonder bot templates {name}",
-                dir.join("bot.toml").display()
-            );
+            println!("next: fill in {} (and SOUL.md beside it), then yonder bot templates {name}", dir.join("bot.toml").display());
         }
         BotCmd::Ls { json } => {
             let all = bot::list(&bots)?;
             if json {
                 let items: Vec<_> = all.iter().map(bot_json).collect();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&items).expect("plain data")
-                );
+                println!("{}", serde_json::to_string_pretty(&items).expect("plain data"));
             } else if all.is_empty() {
                 println!("no bots in {}", bots.display());
             }
             for b in all.iter().filter(|_| !json) {
-                let files = b
-                    .files
-                    .iter()
-                    .map(|(f, _)| *f)
-                    .collect::<Vec<_>>()
-                    .join(" ");
+                let files = b.files.iter().map(|(f, _)| *f).collect::<Vec<_>>().join(" ");
                 match &b.def {
-                    Some(d) => println!(
-                        "{:<16}  {:<10}  {:<8}  {files}",
-                        b.name, d.machine, d.harness
-                    ),
+                    Some(d) => println!("{:<16}  {:<10}  {:<8}  {files}", b.name, d.machine, d.harness),
                     None => println!("{:<16}  invalid     {}", b.name, first_error(b)),
                 }
             }
@@ -660,10 +562,7 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
         BotCmd::Show { name, json } => {
             let b = bot::find(&bots, &name)?;
             if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&bot_json(&b)).expect("plain data")
-                );
+                println!("{}", serde_json::to_string_pretty(&bot_json(&b)).expect("plain data"));
                 return Ok(());
             }
             println!("{}  {}", b.name, b.dir.display());
@@ -678,14 +577,7 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
                     ("args", format!("{:?}", d.args)),
                     ("memory_id", d.memory_id.clone().unwrap_or_else(none)),
                     ("env", format!("{:?}", d.env)),
-                    (
-                        "labels",
-                        if b.labels.is_empty() {
-                            none()
-                        } else {
-                            b.labels.join(", ")
-                        },
-                    ),
+                    ("labels", if b.labels.is_empty() { none() } else { b.labels.join(", ") }),
                 ] {
                     println!("  {key:<12} {value}");
                 }
@@ -719,22 +611,11 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
                 }
                 live_wrong |= !wrong.is_empty();
             }
-            if all
-                .iter()
-                .any(|b| b.problems.iter().any(|p| p.level == Level::Error))
-            {
-                return Err(Fail {
-                    code: "bot_invalid",
-                    msg: "a bot's definition has errors".into(),
-                    hint: "fix what the error lines say",
-                });
+            if all.iter().any(|b| b.problems.iter().any(|p| p.level == Level::Error)) {
+                return Err(Fail { code: "bot_invalid", msg: "a bot's definition has errors".into(), hint: "fix what the error lines say" });
             }
             if live_wrong {
-                return Err(Fail {
-                    code: "start_check",
-                    msg: "what a bot needs to start is missing".into(),
-                    hint: "fix what the error lines say",
-                });
+                return Err(Fail { code: "start_check", msg: "what a bot needs to start is missing".into(), hint: "fix what the error lines say" });
             }
         }
         BotCmd::Templates { names } => templates(&home, &bots, names)?,
@@ -746,54 +627,34 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
 
 /// This yonder's own path, for a template to run.
 fn this_yonder() -> Result<std::path::PathBuf, Fail> {
-    std::env::current_exe()
-        .and_then(|p| p.canonicalize())
-        .map_err(|e| Fail {
-            code: "no_program",
-            msg: format!("where yonder runs from: {e}"),
-            hint: "run yonder by its path",
-        })
+    std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| Fail {
+        code: "no_program",
+        msg: format!("where yonder runs from: {e}"),
+        hint: "run yonder by its path",
+    })
 }
 
 /// One line a bot: its template written, updated, unchanged, or why not;
 /// Yonder's own templates for bots no longer defined removed when all are
 /// asked for. Exits 1 if any could not be written.
-fn templates(
-    home: &std::path::Path,
-    bots: &std::path::Path,
-    names: Vec<String>,
-) -> Result<(), Fail> {
-    let user_home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(std::path::PathBuf::from)
-        .ok_or(Fail {
-            code: "no_home",
-            msg: "HOME is not set".into(),
-            hint: "hc reads templates from ~/.config/herdr-core/templates; set HOME",
-        })?;
+fn templates(home: &std::path::Path, bots: &std::path::Path, names: Vec<String>) -> Result<(), Fail> {
+    let user_home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(std::path::PathBuf::from).ok_or(Fail {
+        code: "no_home",
+        msg: "HOME is not set".into(),
+        hint: "hc reads templates from ~/.config/herdr-core/templates; set HOME",
+    })?;
     let dir = exec::templates_dir(&user_home);
     let yonder = this_yonder()?;
     // The defaults are left out of the command: a terminal has its own.
-    let given_home = std::env::var_os("YONDER_HOME")
-        .filter(|h| !h.is_empty())
-        .map(|_| home);
-    let service = std::env::var("YONDER_KEYCHAIN_SERVICE")
-        .ok()
-        .filter(|s| !s.is_empty());
+    let given_home = std::env::var_os("YONDER_HOME").filter(|h| !h.is_empty()).map(|_| home);
+    let service = std::env::var("YONDER_KEYCHAIN_SERVICE").ok().filter(|s| !s.is_empty());
     let all = names.is_empty();
     let chosen: Vec<Result<Bot, (String, BotError)>> = if all {
         bot::list(bots)?.into_iter().map(Ok).collect()
     } else {
-        names
-            .into_iter()
-            .map(|n| bot::find(bots, &n).map_err(|e| (n, e)))
-            .collect()
+        names.into_iter().map(|n| bot::find(bots, &n).map_err(|e| (n, e))).collect()
     };
-    let io = |path: &std::path::Path, e: std::io::Error| Fail {
-        code: "templates",
-        msg: format!("{}: {e}", path.display()),
-        hint: "check its permissions",
-    };
+    let io = |path: &std::path::Path, e: std::io::Error| Fail { code: "templates", msg: format!("{}: {e}", path.display()), hint: "check its permissions" };
     std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
     let (mut incomplete, mut defined) = (Vec::new(), Vec::new());
     for item in chosen {
@@ -817,11 +678,7 @@ fn templates(
         }
         defined.push(b.name.clone());
         let path = dir.join(format!("{}.md", b.name));
-        let text = exec::template(
-            &b.name,
-            &def.description,
-            &exec::template_command(&yonder, &b.name, given_home, service.as_deref()),
-        );
+        let text = exec::template(&b.name, &def.description, &exec::template_command(&yonder, &b.name, given_home, service.as_deref()));
         let there = match std::fs::symlink_metadata(&path) {
             Ok(m) if m.is_file() => Some(std::fs::read_to_string(&path).unwrap_or_default()),
             Ok(_) => None,
@@ -832,17 +689,11 @@ fn templates(
             Some(t) if t == text => "unchanged",
             Some(t) if t.is_empty() || exec::ours(&t) => {
                 let new = path.with_extension("md.yonder-new");
-                std::fs::write(&new, &text)
-                    .and_then(|_| std::fs::rename(&new, &path))
-                    .map_err(|e| io(&path, e))?;
+                std::fs::write(&new, &text).and_then(|_| std::fs::rename(&new, &path)).map_err(|e| io(&path, e))?;
                 if t.is_empty() { "written" } else { "updated" }
             }
             _ => {
-                println!(
-                    "{}: not written: {} is not Yonder's (left alone; move it away to let Yonder write one)",
-                    b.name,
-                    path.display()
-                );
+                println!("{}: not written: {} is not Yonder's (left alone; move it away to let Yonder write one)", b.name, path.display());
                 incomplete.push(b.name.clone());
                 continue;
             }
@@ -853,18 +704,9 @@ fn templates(
         let entries = std::fs::read_dir(&dir).map_err(|e| io(&dir, e))?;
         for entry in entries.flatten() {
             let path = entry.path();
-            let Some(name) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".md"))
-            else {
-                continue;
-            };
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".md")) else { continue };
             let regular = entry.file_type().is_ok_and(|t| t.is_file());
-            if regular
-                && !defined.iter().any(|d| d == name)
-                && exec::ours(&std::fs::read_to_string(&path).unwrap_or_default())
-            {
+            if regular && !defined.iter().any(|d| d == name) && exec::ours(&std::fs::read_to_string(&path).unwrap_or_default()) {
                 std::fs::remove_file(&path).map_err(|e| io(&path, e))?;
                 println!("{name}: removed {}, no such bot here", path.display());
             }
@@ -873,29 +715,16 @@ fn templates(
     if incomplete.is_empty() {
         return Ok(());
     }
-    Err(Fail {
-        code: "templates_incomplete",
-        msg: incomplete.join(", "),
-        hint: "see the lines above",
-    })
+    Err(Fail { code: "templates_incomplete", msg: incomplete.join(", "), hint: "see the lines above" })
 }
 
 fn config() -> Result<Config, Fail> {
-    Config::load_default().map_err(|e| Fail {
-        code: "config",
-        msg: e.to_string(),
-        hint: "fix the config file",
-    })
+    Config::load_default().map_err(|e| Fail { code: "config", msg: e.to_string(), hint: "fix the config file" })
 }
 
 fn hc_bots() -> Result<HcBots, Fail> {
-    let home = std::env::var_os("HOME")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_default();
-    Ok(HcBots {
-        bin: Hc::bin(&config()?.hc.bin, &home),
-        stop: &NEVER,
-    })
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    Ok(HcBots { bin: Hc::bin(&config()?.hc.bin, &home), stop: &NEVER })
 }
 
 /// hc for `bot exec`, as `hc_bots` finds it; when that is `hc` from a
@@ -928,11 +757,7 @@ impl From<KeychainError> for Fail {
             KeychainError::BadName(_) => "use a keychain service name without spaces or quotes",
             KeychainError::Failed(_) => "check that the login keychain is unlocked",
         };
-        Fail {
-            code: e.code(),
-            msg: e.to_string(),
-            hint,
-        }
+        Fail { code: e.code(), msg: e.to_string(), hint }
     }
 }
 
@@ -941,11 +766,7 @@ fn env_set(bots: &std::path::Path, name: &str, var: &str) -> Result<(), Fail> {
     let b = bot::find(bots, name)?;
     let def = valid(&b)?;
     if let Some(problem) = bot::env_problem(var) {
-        return Err(Fail {
-            code: "bad_env",
-            msg: problem,
-            hint: "use one of the names in the bot's env",
-        });
+        return Err(Fail { code: "bad_env", msg: problem, hint: "use one of the names in the bot's env" });
     }
     if !def.env.iter().any(|v| v == var) {
         return Err(Fail {
@@ -954,11 +775,8 @@ fn env_set(bots: &std::path::Path, name: &str, var: &str) -> Result<(), Fail> {
             hint: "add it to env in its bot.toml first",
         });
     }
-    let value = read_secret(&format!("{var} for {name} (not shown): ")).map_err(|e| Fail {
-        code: "bad_input",
-        msg: format!("reading the value: {e}"),
-        hint: "pipe it in on stdin",
-    })?;
+    let value = read_secret(&format!("{var} for {name} (not shown): "))
+        .map_err(|e| Fail { code: "bad_input", msg: format!("reading the value: {e}"), hint: "pipe it in on stdin" })?;
     let keychain = Keychain::from_env();
     keychain.set(&keychain::account(name, var), &value)?;
     println!("{name}: {var} kept in the keychain ({})", keychain.service);
@@ -996,26 +814,13 @@ fn read_secret(prompt: &str) -> std::io::Result<String> {
 /// there, and what it holds.
 fn own_file(path: &std::path::Path, first: &str) -> Result<String, Fail> {
     use std::io::Write;
-    let io = |e: std::io::Error| Fail {
-        code: "home",
-        msg: format!("{}: {e}", path.display()),
-        hint: "check its permissions",
-    };
+    let io = |e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", path.display()), hint: "check its permissions" };
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(io)?;
     }
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-    {
-        Ok(mut f) => f
-            .write_all(first.as_bytes())
-            .map(|()| first.to_owned())
-            .map_err(io),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            std::fs::read_to_string(path).map_err(io)
-        }
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut f) => f.write_all(first.as_bytes()).map(|()| first.to_owned()).map_err(io),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::read_to_string(path).map_err(io),
         Err(e) => Err(io(e)),
     }
 }
@@ -1031,11 +836,7 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     let b = bot::find(bots, name)?;
     let def = valid(&b)?;
     if let Some(why) = exec::not_here(def) {
-        return Err(Fail {
-            code: "not_here",
-            msg: why,
-            hint: "run it on its own machine by hand for now",
-        });
+        return Err(Fail { code: "not_here", msg: why, hint: "run it on its own machine by hand for now" });
     }
     let keychain = Keychain::from_env();
     let mut values = Vec::new();
@@ -1043,79 +844,41 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
         match keychain.get(&keychain::account(name, var))? {
             Some(value) => values.push((var.as_str(), value)),
             None => {
-                return Err(Fail {
-                    code: "env_missing",
-                    msg: var.clone(),
-                    hint: "keep it first: yonder bot env set <bot> <variable> < value-file",
-                });
+                return Err(Fail { code: "env_missing", msg: var.clone(), hint: "keep it first: yonder bot env set <bot> <variable> < value-file" });
             }
         }
     }
-    let (soul_path, user_path, memory_path) = (
-        b.dir.join(exec::SOUL),
-        home.join(exec::USER),
-        exec::memory_path(&b.dir),
-    );
+    let (soul_path, user_path, memory_path) = (b.dir.join(exec::SOUL), home.join(exec::USER), exec::memory_path(&b.dir));
     let soul = own_file(&soul_path, "")?;
     let user = own_file(&user_path, "")?;
     let memory = own_file(&memory_path, &bot::new_memory(name))?;
     let linked = match Store::open(home).and_then(|s| s.link_of(name)) {
         Ok(link) => link.is_some_and(|l| l.state == "linked"),
         Err(e) => {
-            eprintln!(
-                "warning: {name}: whether it is linked to WeChat is not known ({e}); it starts without the manual's part on WeChat"
-            );
+            eprintln!("warning: {name}: whether it is linked to WeChat is not known ({e}); it starts without the manual's part on WeChat");
             false
         }
     };
-    let manual = if linked {
-        format!("{MANUAL}\n{MANUAL_WECHAT}")
-    } else {
-        MANUAL.to_owned()
-    };
-    let text = exec::context(
-        def,
-        (&soul_path, &soul),
-        (&user_path, &user),
-        (&memory_path, &memory),
-        &manual,
-    );
+    let manual = if linked { format!("{MANUAL}\n{MANUAL_WECHAT}") } else { MANUAL.to_owned() };
+    let text = exec::context(def, (&soul_path, &soul), (&user_path, &user), (&memory_path, &memory), &manual);
     let run = home.join("run");
     let own = [soul_path.as_path(), &user_path, &memory_path];
-    let file = exec::write_context(&run, name, &def.harness, &text, own).map_err(|e| Fail {
-        code: "home",
-        msg: format!("{}: {e}", run.display()),
-        hint: "check the permissions of Yonder's home",
-    })?;
-    let cwd = exec::cwd(def, std::env::var_os("HOME").as_ref()).map_err(|e| Fail {
-        code: "bad_input",
-        msg: e,
-        hint: "fix cwd in its bot.toml",
-    })?;
+    let file = exec::write_context(&run, name, &def.harness, &text, own)
+        .map_err(|e| Fail { code: "home", msg: format!("{}: {e}", run.display()), hint: "check the permissions of Yonder's home" })?;
+    let cwd = exec::cwd(def, std::env::var_os("HOME").as_ref()).map_err(|e| Fail { code: "bad_input", msg: e, hint: "fix cwd in its bot.toml" })?;
     let here = match &cwd {
         Some(cwd) => cwd.clone(),
-        None => std::env::current_dir().map_err(|e| Fail {
-            code: "home",
-            msg: format!("the current directory: {e}"),
-            hint: "start it from a directory that exists",
-        })?,
+        None => std::env::current_dir().map_err(|e| Fail { code: "home", msg: format!("the current directory: {e}"), hint: "start it from a directory that exists" })?,
     };
-    match std::env::var("HC_TERMINAL_ID")
-        .ok()
-        .filter(|t| !t.is_empty())
-    {
+    match std::env::var("HC_TERMINAL_ID").ok().filter(|t| !t.is_empty()) {
         Some(terminal) => {
             let mut labels = vec![exec::label(name)];
             labels.extend(b.labels.iter().cloned());
             if let Err(e) = hc_here()?.label(&terminal, &labels) {
-                eprintln!(
-                    "warning: {name}: its terminal is not labelled ({e}); reminders for it will not find it"
-                );
+                eprintln!("warning: {name}: its terminal is not labelled ({e}); reminders for it will not find it");
             }
         }
-        None => {
-            eprintln!("warning: {name}: not in an hc terminal; reminders for it will not find it")
-        }
+        None => eprintln!("warning: {name}: not in an hc terminal; reminders for it will not find it"),
     }
     let mut trusted = vec![here.clone()];
     trusted.extend(here.canonicalize().ok().filter(|real| *real != here));
@@ -1126,10 +889,7 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     // In the login shell, as a terminal without env runs its harness.
     let argv = exec::login_exec(argv);
     let mut command = std::process::Command::new(&argv[0]);
-    command
-        .args(&argv[1..])
-        .envs(values)
-        .env("YONDER_BOT", name);
+    command.args(&argv[1..]).envs(values).env("YONDER_BOT", name);
     if let Some(id) = &def.memory_id {
         command.env("NMEM_AGENT_ID", id);
     }
@@ -1137,11 +897,7 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
         command.current_dir(cwd);
     }
     let e = command.exec();
-    Err(Fail {
-        code: "exec_failed",
-        msg: format!("{}: {e}", def.harness),
-        hint: "check the harness with yonder bot check --live",
-    })
+    Err(Fail { code: "exec_failed", msg: format!("{}: {e}", def.harness), hint: "check the harness with yonder bot check --live" })
 }
 
 /// The end of yonderd's log.
@@ -1154,19 +910,14 @@ fn show_log(lines: usize) -> Result<(), Fail> {
         Ok(data) => {
             let text = String::from_utf8_lossy(&data);
             let kept: Vec<&str> = text.lines().collect();
-            kept[kept.len().saturating_sub(lines)..]
-                .iter()
-                .for_each(|l| println!("{l}"));
+            kept[kept.len().saturating_sub(lines)..].iter().for_each(|l| println!("{l}"));
         }
     }
     Ok(())
 }
 
 fn first_error(b: &Bot) -> &str {
-    b.problems
-        .iter()
-        .find(|p| p.level == Level::Error)
-        .map_or("", |p| p.message.as_str())
+    b.problems.iter().find(|p| p.level == Level::Error).map_or("", |p| p.message.as_str())
 }
 
 /// `error: <bot>: <what>` or `warning: ...`, one a line.
@@ -1183,16 +934,8 @@ fn bot_json(b: &Bot) -> serde_json::Value {
         Some(d) => serde_json::to_value(d).expect("plain data"),
         None => serde_json::json!({ "name": b.name }),
     };
-    let files: serde_json::Map<_, _> = b
-        .files
-        .iter()
-        .map(|(f, p)| ((*f).to_owned(), p.display().to_string().into()))
-        .collect();
-    let problems: Vec<_> = b
-        .problems
-        .iter()
-        .map(|p| serde_json::json!({ "level": p.level.as_str(), "message": p.message }))
-        .collect();
+    let files: serde_json::Map<_, _> = b.files.iter().map(|(f, p)| ((*f).to_owned(), p.display().to_string().into())).collect();
+    let problems: Vec<_> = b.problems.iter().map(|p| serde_json::json!({ "level": p.level.as_str(), "message": p.message })).collect();
     if b.def.is_some() {
         v["labels"] = b.labels.clone().into();
     }
@@ -1209,10 +952,7 @@ fn local(utc: &str) -> String {
 }
 
 fn print_json<T: serde::Serialize>(items: &[T]) {
-    println!(
-        "{}",
-        serde_json::to_string_pretty(items).expect("plain data")
-    );
+    println!("{}", serde_json::to_string_pretty(items).expect("plain data"));
 }
 
 fn print_reminder(r: &Reminder) {
@@ -1229,14 +969,7 @@ fn print_reminder(r: &Reminder) {
         extra += "]";
     }
     let bot = r.bot.as_deref().unwrap_or("-");
-    println!(
-        "{}  {:<9}  {}  {:<14}  {bot:<16}  {}{extra}",
-        r.id,
-        r.state,
-        local(&r.next_fire_at),
-        rule_of(r),
-        r.content
-    );
+    println!("{}  {:<9}  {}  {:<14}  {bot:<16}  {}{extra}", r.id, r.state, local(&r.next_fire_at), rule_of(r), r.content);
 }
 
 fn rule_of(r: &Reminder) -> &str {

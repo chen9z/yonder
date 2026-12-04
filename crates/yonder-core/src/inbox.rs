@@ -22,17 +22,10 @@ pub fn day(home: &Path, bot: &str, now: i64) -> PathBuf {
 
 /// The name of message `id`'s `n`th picture or file (from 1), `bytes`.
 pub fn name(m: &Media, id: &str, n: usize, bytes: &[u8]) -> String {
-    let id: String = id
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .take(40)
-        .collect();
+    let id: String = id.chars().filter(char::is_ascii_alphanumeric).take(40).collect();
     match m.name.as_deref().map(clean).filter(|s| !s.is_empty()) {
         Some(own) if !m.picture => format!("{id}-{n}-{own}"),
-        _ => format!(
-            "{id}-{n}.{}",
-            if m.picture { picture_ext(bytes) } else { "bin" }
-        ),
+        _ => format!("{id}-{n}.{}", if m.picture { picture_ext(bytes) } else { "bin" }),
     }
 }
 
@@ -40,15 +33,8 @@ pub fn name(m: &Media, id: &str, n: usize, bytes: &[u8]) -> String {
 /// not hidden, at most 100 characters.
 fn clean(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let kept: String = base
-        .chars()
-        .filter(|c| !c.is_control() && *c != ':')
-        .collect();
-    kept.trim()
-        .trim_start_matches('.')
-        .chars()
-        .take(100)
-        .collect()
+    let kept: String = base.chars().filter(|c| !c.is_control() && *c != ':').collect();
+    kept.trim().trim_start_matches('.').chars().take(100).collect()
 }
 
 /// What kind of picture `bytes` is, by its first bytes; `jpg` if not
@@ -57,21 +43,7 @@ fn picture_ext(bytes: &[u8]) -> &'static str {
     match bytes {
         [0x89, b'P', b'N', b'G', ..] => "png",
         [b'G', b'I', b'F', b'8', ..] => "gif",
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] => "webp",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "webp",
         [b'B', b'M', ..] => "bmp",
         _ => "jpg",
     }
@@ -80,23 +52,11 @@ fn picture_ext(bytes: &[u8]) -> &'static str {
 /// Writes `bytes` at `path` whole (another name first, then moved), its
 /// folders made: only the owner of the files can read them.
 pub fn save(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| std::io::Error::other("no folder"))?;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)?;
-    let part = path.with_extension(format!(
-        "{}.part",
-        path.extension().and_then(|e| e.to_str()).unwrap_or("")
-    ));
+    let dir = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let part = path.with_extension(format!("{}.part", path.extension().and_then(|e| e.to_str()).unwrap_or("")));
     let _ = std::fs::remove_file(&part);
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&part)?;
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&part)?;
     out.write_all(bytes)?;
     out.sync_all()?;
     drop(out);
@@ -137,14 +97,7 @@ pub fn tidy(home: &Path, bot: &str, now: i64) -> std::io::Result<usize> {
     let mut gone = 0;
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let a_day = name.len() == 10
-            && name.bytes().enumerate().all(|(i, b)| {
-                if i == 4 || i == 7 {
-                    b == b'-'
-                } else {
-                    b.is_ascii_digit()
-                }
-            });
+        let a_day = name.len() == 10 && name.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
         if a_day && name < cut && e.file_type().is_ok_and(|t| t.is_dir()) {
             std::fs::remove_dir_all(e.path())?;
             gone += 1;
@@ -165,23 +118,11 @@ mod tests {
 
     #[test]
     fn names_say_the_message_and_keep_a_file_s_own() {
-        assert_eq!(
-            name(&media(true, None), "7533", 1, b"\x89PNG\r\n"),
-            "7533-1.png"
-        );
-        assert_eq!(
-            name(&media(true, None), "7533", 2, b"\xff\xd8\xff"),
-            "7533-2.jpg"
-        );
-        assert_eq!(
-            name(&media(false, Some("报告 v2.pdf")), "7533", 1, b""),
-            "7533-1-报告 v2.pdf"
-        );
+        assert_eq!(name(&media(true, None), "7533", 1, b"\x89PNG\r\n"), "7533-1.png");
+        assert_eq!(name(&media(true, None), "7533", 2, b"\xff\xd8\xff"), "7533-2.jpg");
+        assert_eq!(name(&media(false, Some("报告 v2.pdf")), "7533", 1, b""), "7533-1-报告 v2.pdf");
         // Not a way out of its folder, nor hidden.
-        assert_eq!(
-            name(&media(false, Some("../../.ssh/id_rsa")), "7533", 1, b""),
-            "7533-1-id_rsa"
-        );
+        assert_eq!(name(&media(false, Some("../../.ssh/id_rsa")), "7533", 1, b""), "7533-1-id_rsa");
         assert_eq!(name(&media(false, Some("..")), "../x", 1, b""), "x-1.bin");
         assert_eq!(name(&media(false, Some("a\nb:c")), "1", 1, b""), "1-1-abc");
     }
@@ -189,14 +130,8 @@ mod tests {
     #[test]
     fn what_the_bot_reads() {
         let at = Path::new("/tmp/example/files/nova/2026-11-30/1-1.jpg");
-        assert_eq!(
-            line(&media(true, None), Ok((at, 2048))),
-            "[picture, 2 KB: /tmp/example/files/nova/2026-11-30/1-1.jpg]"
-        );
-        assert_eq!(
-            line(&media(false, Some("a.pdf")), Err("over 100 MB")),
-            "[file \"a.pdf\", not fetched: over 100 MB]"
-        );
+        assert_eq!(line(&media(true, None), Ok((at, 2048))), "[picture, 2 KB: /tmp/example/files/nova/2026-11-30/1-1.jpg]");
+        assert_eq!(line(&media(false, Some("a.pdf")), Err("over 100 MB")), "[file \"a.pdf\", not fetched: over 100 MB]");
         assert_eq!(size(10), "10 bytes");
         assert_eq!(size(3 * 1024 * 1024 + 1), "3.0 MB");
     }
@@ -212,26 +147,12 @@ mod tests {
         save(&at, b"pic").unwrap();
         save(&at, b"pic2").unwrap();
         assert_eq!(std::fs::read(&at).unwrap(), b"pic2");
-        assert_eq!(
-            std::fs::metadata(&at).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(
-            std::fs::metadata(at.parent().unwrap())
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o700
-        );
+        assert_eq!(std::fs::metadata(&at).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(at.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(std::fs::read_dir(at.parent().unwrap()).unwrap().count(), 1);
         let old = day(&home, "nova", T0 - 31 * 86_400);
         save(&old.join("2-1.jpg"), b"old").unwrap();
-        save(
-            &day(&home, "nova", T0 - 29 * 86_400).join("3-1.jpg"),
-            b"recent",
-        )
-        .unwrap();
+        save(&day(&home, "nova", T0 - 29 * 86_400).join("3-1.jpg"), b"recent").unwrap();
         std::fs::create_dir_all(home.join("files/nova/notes")).unwrap();
         assert_eq!(tidy(&home, "nova", T0).unwrap(), 1);
         assert!(!old.exists() && at.exists() && home.join("files/nova/notes").exists());

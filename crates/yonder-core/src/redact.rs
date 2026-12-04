@@ -8,23 +8,12 @@ pub const MASK: &str = "[REDACTED]";
 /// Prefixes of API keys and tokens, each followed by at least `MIN_SECRET`
 /// key characters.
 const PREFIXES: &[&str] = &[
-    "sk-",
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "github_pat_",
-    "glpat-",
-    "xoxb-",
-    "xoxp-",
-    "AKIA",
+    "sk-", "ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "glpat-", "xoxb-", "xoxp-", "AKIA",
 ];
 const MIN_SECRET: usize = 16;
 
 /// Keys whose values are secrets, in lowercase: `API_KEY=...`, `token: ...`.
-const KEY_WORDS: &[&str] = &[
-    "api_key", "apikey", "api-key", "token", "secret", "password", "passwd",
-];
+const KEY_WORDS: &[&str] = &["api_key", "apikey", "api-key", "token", "secret", "password", "passwd"];
 const MIN_VALUE: usize = 4;
 
 /// `text` with every secret in it replaced by `MASK`.
@@ -34,10 +23,7 @@ pub fn redact(text: &str) -> String {
     let mut prev: Option<char> = None;
     while let Some(c) = rest.chars().next() {
         if !prev.is_some_and(is_key_char) {
-            let found = prefixed(rest)
-                .map(|n| (0, n))
-                .or_else(|| bearer(rest))
-                .or_else(|| assigned(rest));
+            let found = prefixed(rest).map(|n| (0, n)).or_else(|| bearer(rest)).or_else(|| assigned(rest));
             if let Some((keep, n)) = found {
                 out.push_str(&rest[..keep]);
                 out.push_str(MASK);
@@ -115,34 +101,16 @@ mod tests {
     #[test]
     fn masks_api_keys() {
         let cases = [
-            (
-                "key sk-1234567890abcdefghijklmno here",
-                "key [REDACTED] here",
-            ),
+            ("key sk-1234567890abcdefghijklmno here", "key [REDACTED] here"),
             ("(sk-proj-AbCdEfGhIjKlMnOpQrStUv)", "([REDACTED])"),
-            (
-                "push with ghp_0123456789abcdefABCDEF0123",
-                "push with [REDACTED]",
-            ),
+            ("push with ghp_0123456789abcdefABCDEF0123", "push with [REDACTED]"),
             ("aws AKIAIOSFODNN7EXAMPLE.", "aws [REDACTED]."),
             ("slack xoxb-1111-2222-abcdefghijkl", "slack [REDACTED]"),
-            (
-                "Authorization: Bearer eyJhbGciOi.eyJzdWIiOi.c2ln",
-                "Authorization: Bearer [REDACTED]",
-            ),
-            (
-                "SECRET_API_KEY=leak and more",
-                "SECRET_API_KEY=[REDACTED] and more",
-            ),
-            (
-                "export HF_TOKEN=\"hf_abcdefgh\";",
-                "export HF_TOKEN=\"[REDACTED]\";",
-            ),
+            ("Authorization: Bearer eyJhbGciOi.eyJzdWIiOi.c2ln", "Authorization: Bearer [REDACTED]"),
+            ("SECRET_API_KEY=leak and more", "SECRET_API_KEY=[REDACTED] and more"),
+            ("export HF_TOKEN=\"hf_abcdefgh\";", "export HF_TOKEN=\"[REDACTED]\";"),
             ("password: hunter22", "password: [REDACTED]"),
-            (
-                "密钥 sk-1234567890abcdefghijklmno，已换",
-                "密钥 [REDACTED]，已换",
-            ),
+            ("密钥 sk-1234567890abcdefghijklmno，已换", "密钥 [REDACTED]，已换"),
         ];
         for (text, want) in cases {
             assert_eq!(redact(text), want, "{text}");

@@ -6,11 +6,11 @@
 //! grid, and one another screen takes is watched again. A dropped line
 //! reattaches by itself once the engine has a new one.
 
+use herdc_term::{Key, Mods, Palette, Screen, Snapshot};
 use crate::state::Here;
 use crate::view::View;
-use herdc_term::{Key, Mods, Palette, Screen, Snapshot};
 use herdc_wire::{Attach, Client, Item, Stream};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
@@ -93,8 +93,7 @@ impl Shared {
     }
 
     fn set_mode(&self, mode: Mode) {
-        self.mode
-            .send_if_modified(|m| std::mem::replace(m, mode) != mode);
+        self.mode.send_if_modified(|m| std::mem::replace(m, mode) != mode);
     }
 
     /// Watching a terminal at the core's headless grid, nobody types in it:
@@ -127,13 +126,7 @@ pub struct Viewer {
 
 impl Viewer {
     /// Starts showing `address`; must run inside the engine's tokio runtime.
-    pub(crate) fn open(
-        seat: Seat,
-        address: impl Into<String>,
-        mode: Mode,
-        palette: Palette,
-        display: Value,
-    ) -> Viewer {
+    pub(crate) fn open(seat: Seat, address: impl Into<String>, mode: Mode, palette: Palette, display: Value) -> Viewer {
         let (cols, rows) = match mode {
             Mode::Watch => (80, 24),
             Mode::Type { cols, rows } => (cols, rows),
@@ -158,10 +151,7 @@ impl Viewer {
                 _ = kept => {}
             }
         });
-        Viewer {
-            shared,
-            _gone: gone,
-        }
+        Viewer { shared, _gone: gone }
     }
 
     pub fn address(&self) -> &str {
@@ -289,11 +279,7 @@ impl Viewer {
     /// How long since this screen typed or scrolled: what changes soon
     /// after is the answer, drawn at once.
     pub fn idle(&self) -> Duration {
-        self.shared
-            .touched
-            .lock()
-            .unwrap()
-            .map_or(Duration::MAX, |t| t.elapsed())
+        self.shared.touched.lock().unwrap().map_or(Duration::MAX, |t| t.elapsed())
     }
 
     fn touch(&self) {
@@ -307,13 +293,7 @@ impl Viewer {
     }
 }
 
-async fn pump(
-    shared: Arc<Shared>,
-    mut clients: watch::Receiver<Option<Client>>,
-    mut view: watch::Receiver<Arc<View>>,
-    mut shown: watch::Receiver<bool>,
-    display: Value,
-) {
+async fn pump(shared: Arc<Shared>, mut clients: watch::Receiver<Option<Client>>, mut view: watch::Receiver<Arc<View>>, mut shown: watch::Receiver<bool>, display: Value) {
     let mut mode = shared.mode.subscribe();
     let grid_in = |view: &View| {
         let t = view.terminal(&shared.address)?;
@@ -390,16 +370,13 @@ async fn pump(
         if m != Mode::Watch {
             // What waited goes first, under the lock new typing takes.
             let mut keys = shared.keys.lock().unwrap();
-            if let Keys::Waiting(typed, since) =
-                std::mem::replace(&mut *keys, Keys::Typing(stream.clone()))
+            if let Keys::Waiting(typed, since) = std::mem::replace(&mut *keys, Keys::Typing(stream.clone()))
                 && since.is_some_and(|at| at.elapsed() <= WAITING_LONGEST)
             {
                 stream.input(&typed);
             }
         }
-        let title = attached.terminal["title"]
-            .as_str()
-            .map(|t| crate::view::shown_title(t).to_owned());
+        let title = attached.terminal["title"].as_str().map(|t| crate::view::shown_title(t).to_owned());
         shared.info(|i| (i.attached, i.error, i.title) = (true, None, title.or(i.title.take())));
         resumed = false;
         match m {

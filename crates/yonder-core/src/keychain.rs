@@ -64,14 +64,8 @@ pub fn wechat_account(bot: &str) -> String {
 /// One word on a `security -i` line: something, with no white space,
 /// quotes, backslashes or control characters.
 pub fn check_word(what: &str, word: &str) -> Result<(), KeychainError> {
-    if word.is_empty()
-        || word
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '\\')
-    {
-        return Err(KeychainError::BadName(format!(
-            "{what} {word:?} cannot be passed to security"
-        )));
+    if word.is_empty() || word.chars().any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '\\') {
+        return Err(KeychainError::BadName(format!("{what} {word:?} cannot be passed to security")));
     }
     Ok(())
 }
@@ -94,9 +88,7 @@ pub fn check_value(value: &str) -> Result<(), KeychainError> {
         return Err(KeychainError::BadValue("the value is empty"));
     }
     if !value.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
-        return Err(KeychainError::BadValue(
-            "the value must be printable ASCII: no line breaks, control characters or other letters",
-        ));
+        return Err(KeychainError::BadValue("the value must be printable ASCII: no line breaks, control characters or other letters"));
     }
     Ok(())
 }
@@ -104,14 +96,8 @@ pub fn check_value(value: &str) -> Result<(), KeychainError> {
 impl Keychain {
     /// `$YONDER_KEYCHAIN_SERVICE`, else `dev.yonder.bots`.
     pub fn from_env() -> Keychain {
-        let service = std::env::var("YONDER_KEYCHAIN_SERVICE")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| DEFAULT_SERVICE.into());
-        Keychain {
-            service,
-            tool: TOOL.into(),
-        }
+        let service = std::env::var("YONDER_KEYCHAIN_SERVICE").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| DEFAULT_SERVICE.into());
+        Keychain { service, tool: TOOL.into() }
     }
 
     fn login_keychain(&self) -> Result<String, KeychainError> {
@@ -121,10 +107,7 @@ impl Keychain {
             .output()
             .map_err(|e| KeychainError::Failed(format!("{}: {e}", self.tool.display())))?;
         if !out.status.success() {
-            return Err(KeychainError::Failed(format!(
-                "no login keychain: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
+            return Err(KeychainError::Failed(format!("no login keychain: {}", String::from_utf8_lossy(&out.stderr).trim())));
         }
         keychain_path(&String::from_utf8_lossy(&out.stdout))
     }
@@ -135,11 +118,7 @@ impl Keychain {
         check_word("the keychain service", &self.service)?;
         check_word("the keychain account", account)?;
         let login = self.login_keychain()?;
-        let line = format!(
-            "add-generic-password -U -s {} -a {account} -X {} \"{login}\"\n",
-            self.service,
-            hex(value.as_bytes())
-        );
+        let line = format!("add-generic-password -U -s {} -a {account} -X {} \"{login}\"\n", self.service, hex(value.as_bytes()));
         let mut child = Command::new(&self.tool)
             .arg("-i")
             .stdin(Stdio::piped())
@@ -147,19 +126,11 @@ impl Keychain {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| KeychainError::Failed(format!("{}: {e}", self.tool.display())))?;
-        let wrote = child
-            .stdin
-            .take()
-            .map(|mut stdin| stdin.write_all(line.as_bytes()));
-        let status = child
-            .wait()
-            .map_err(|e| KeychainError::Failed(e.to_string()))?;
+        let wrote = child.stdin.take().map(|mut stdin| stdin.write_all(line.as_bytes()));
+        let status = child.wait().map_err(|e| KeychainError::Failed(e.to_string()))?;
         match (wrote, status.success()) {
             (Some(Ok(())), true) => Ok(()),
-            _ => Err(KeychainError::Failed(format!(
-                "security did not keep it (exit {})",
-                status.code().unwrap_or(-1)
-            ))),
+            _ => Err(KeychainError::Failed(format!("security did not keep it (exit {})", status.code().unwrap_or(-1)))),
         }
     }
 
@@ -169,30 +140,17 @@ impl Keychain {
         check_word("the keychain account", account)?;
         let login = self.login_keychain()?;
         let out = Command::new(&self.tool)
-            .args([
-                "find-generic-password",
-                "-s",
-                &self.service,
-                "-a",
-                account,
-                "-w",
-                &login,
-            ])
+            .args(["find-generic-password", "-s", &self.service, "-a", account, "-w", &login])
             .stdin(Stdio::null())
             .output()
             .map_err(|e| KeychainError::Failed(format!("{}: {e}", self.tool.display())))?;
         match out.status.code() {
             Some(0) => {
-                let text = String::from_utf8(out.stdout)
-                    .map_err(|_| KeychainError::Failed(format!("{account}: not text")))?;
+                let text = String::from_utf8(out.stdout).map_err(|_| KeychainError::Failed(format!("{account}: not text")))?;
                 Ok(Some(text.strip_suffix('\n').unwrap_or(&text).to_string()))
             }
             Some(NOT_FOUND) => Ok(None),
-            code => Err(KeychainError::Failed(format!(
-                "reading {account}: exit {}: {}",
-                code.unwrap_or(-1),
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))),
+            code => Err(KeychainError::Failed(format!("reading {account}: exit {}: {}", code.unwrap_or(-1), String::from_utf8_lossy(&out.stderr).trim()))),
         }
     }
 
@@ -203,14 +161,7 @@ impl Keychain {
         check_word("the keychain account", account)?;
         let login = self.login_keychain()?;
         let status = Command::new(&self.tool)
-            .args([
-                "find-generic-password",
-                "-s",
-                &self.service,
-                "-a",
-                account,
-                &login,
-            ])
+            .args(["find-generic-password", "-s", &self.service, "-a", account, &login])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -219,10 +170,7 @@ impl Keychain {
         match status.code() {
             Some(0) => Ok(true),
             Some(NOT_FOUND) => Ok(false),
-            code => Err(KeychainError::Failed(format!(
-                "looking for {account}: exit {}",
-                code.unwrap_or(-1)
-            ))),
+            code => Err(KeychainError::Failed(format!("looking for {account}: exit {}", code.unwrap_or(-1)))),
         }
     }
 
@@ -232,14 +180,7 @@ impl Keychain {
         check_word("the keychain account", account)?;
         let login = self.login_keychain()?;
         let status = Command::new(&self.tool)
-            .args([
-                "delete-generic-password",
-                "-s",
-                &self.service,
-                "-a",
-                account,
-                &login,
-            ])
+            .args(["delete-generic-password", "-s", &self.service, "-a", account, &login])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -248,10 +189,7 @@ impl Keychain {
         match status.code() {
             Some(0) => Ok(true),
             Some(NOT_FOUND) => Ok(false),
-            code => Err(KeychainError::Failed(format!(
-                "forgetting {account}: exit {}",
-                code.unwrap_or(-1)
-            ))),
+            code => Err(KeychainError::Failed(format!("forgetting {account}: exit {}", code.unwrap_or(-1)))),
         }
     }
 }
@@ -262,10 +200,7 @@ mod tests {
 
     #[test]
     fn only_safe_words_go_on_the_line() {
-        assert_eq!(
-            keychain_path("    \"/tmp/example/login.keychain-db\"\n").as_deref(),
-            Ok("/tmp/example/login.keychain-db")
-        );
+        assert_eq!(keychain_path("    \"/tmp/example/login.keychain-db\"\n").as_deref(), Ok("/tmp/example/login.keychain-db"));
         for said in [
             "\"/tmp/example\\login.keychain-db\"",
             "\"/tmp/example/a\"b.keychain-db\"",
@@ -297,10 +232,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn keeps_and_gives_back_values() {
-        let k = Keychain {
-            service: "dev.yonder.bots.test".into(),
-            tool: TOOL.into(),
-        };
+        let k = Keychain { service: "dev.yonder.bots.test".into(), tool: TOOL.into() };
         let acct = format!("unit-{}/EXAMPLE_API_KEY", std::process::id());
         let _ = k.delete(&acct);
         assert_eq!(k.get(&acct), Ok(None));
@@ -310,10 +242,7 @@ mod tests {
             assert_eq!(k.get(&acct).unwrap().as_deref(), Some(value));
         }
         assert_eq!(k.set(&acct, "a\nb").unwrap_err().code(), "bad_value");
-        let bad = Keychain {
-            service: "dev.yonder.bots.test x".into(),
-            tool: TOOL.into(),
-        };
+        let bad = Keychain { service: "dev.yonder.bots.test x".into(), tool: TOOL.into() };
         assert!(bad.set(&acct, "x").is_err());
         assert_eq!(k.has(&acct), Ok(true));
         assert_eq!(k.delete(&acct), Ok(true));

@@ -15,12 +15,7 @@ pub struct Rect {
 }
 
 impl Rect {
-    pub const SQUARE: Rect = Rect {
-        x: 0.0,
-        y: 0.0,
-        w: SIDE,
-        h: SIDE,
-    };
+    pub const SQUARE: Rect = Rect { x: 0.0, y: 0.0, w: SIDE, h: SIDE };
 
     fn right(&self) -> f32 {
         self.x + self.w
@@ -117,26 +112,9 @@ fn seams_in(n: &Node, area: Rect, out: &mut Vec<Seam>) {
             for pair in placed.windows(2) {
                 let ((a, ra), (b, rb)) = (&pair[0], &pair[1]);
                 if px(a).is_none() && px(b).is_none() {
-                    let (from, at, to) = if row {
-                        (ra.x, rb.x, rb.right())
-                    } else {
-                        (ra.y, rb.y, rb.bottom())
-                    };
-                    let across = if row {
-                        (area.y, area.h)
-                    } else {
-                        (area.x, area.w)
-                    };
-                    out.push(Seam {
-                        before: a.id.clone(),
-                        after: b.id.clone(),
-                        row,
-                        from,
-                        to,
-                        at,
-                        across,
-                        weight: weight(a) + weight(b),
-                    });
+                    let (from, at, to) = if row { (ra.x, rb.x, rb.right()) } else { (ra.y, rb.y, rb.bottom()) };
+                    let across = if row { (area.y, area.h) } else { (area.x, area.w) };
+                    out.push(Seam { before: a.id.clone(), after: b.id.clone(), row, from, to, at, across, weight: weight(a) + weight(b) });
                 }
             }
             for (c, r) in placed {
@@ -148,44 +126,17 @@ fn seams_in(n: &Node, area: Rect, out: &mut Vec<Seam>) {
 
 /// A split's visible children with their places in `area`.
 fn place_children<'a>(n: &'a Node, area: Rect, out: &mut Vec<(&'a Node, Rect)>) {
-    let (Kind::Row { children } | Kind::Column { children }) = &n.kind else {
-        return;
-    };
+    let (Kind::Row { children } | Kind::Column { children }) = &n.kind else { return };
     let row = matches!(n.kind, Kind::Row { .. });
     let shown: Vec<&Node> = children.iter().filter(|c| !c.hidden).collect();
     let total = if row { area.w } else { area.h };
     let fixed: f32 = shown.iter().filter_map(|c| px(c)).sum();
-    let weights: f32 = shown
-        .iter()
-        .filter(|c| px(c).is_none())
-        .map(|c| weight(c))
-        .sum();
+    let weights: f32 = shown.iter().filter(|c| px(c).is_none()).map(|c| weight(c)).sum();
     let free = (total - fixed).max(0.0);
     let mut at = if row { area.x } else { area.y };
     for c in shown {
-        let span = px(c).unwrap_or_else(|| {
-            if weights > 0.0 {
-                free * weight(c) / weights
-            } else {
-                0.0
-            }
-        });
-        out.push((
-            c,
-            if row {
-                Rect {
-                    x: at,
-                    w: span,
-                    ..area
-                }
-            } else {
-                Rect {
-                    y: at,
-                    h: span,
-                    ..area
-                }
-            },
-        ));
+        let span = px(c).unwrap_or_else(|| if weights > 0.0 { free * weight(c) / weights } else { 0.0 });
+        out.push((c, if row { Rect { x: at, w: span, ..area } } else { Rect { y: at, h: span, ..area } }));
         at += span;
     }
 }
@@ -208,55 +159,22 @@ fn weight(n: &Node) -> f32 {
 /// focused along that edge; unvisited ones by overlap and layout order.
 ///
 /// From herdr-app `src/window.rs` (`nearest`), Apache-2.0.
-pub fn nearest(
-    cur: Rect,
-    dir: &str,
-    candidates: impl IntoIterator<Item = (String, Rect)>,
-    history: &[String],
-) -> Option<String> {
+pub fn nearest(cur: Rect, dir: &str, candidates: impl IntoIterator<Item = (String, Rect)>, history: &[String]) -> Option<String> {
     let overlap = |a0: f32, a1: f32, b0: f32, b1: f32| (a1.min(b1) - a0.max(b0)).max(0.0);
-    let cmp = |a: f32, b: f32| {
-        if (a - b).abs() < 1.0 {
-            std::cmp::Ordering::Equal
-        } else {
-            a.total_cmp(&b)
-        }
-    };
+    let cmp = |a: f32, b: f32| if (a - b).abs() < 1.0 { std::cmp::Ordering::Equal } else { a.total_cmp(&b) };
     candidates
         .into_iter()
         .filter_map(|(id, r)| {
             let (gap, ov) = match dir {
-                "left" => (
-                    cur.x - r.right(),
-                    overlap(cur.y, cur.bottom(), r.y, r.bottom()),
-                ),
-                "right" => (
-                    r.x - cur.right(),
-                    overlap(cur.y, cur.bottom(), r.y, r.bottom()),
-                ),
-                "up" => (
-                    cur.y - r.bottom(),
-                    overlap(cur.x, cur.right(), r.x, r.right()),
-                ),
-                _ => (
-                    r.y - cur.bottom(),
-                    overlap(cur.x, cur.right(), r.x, r.right()),
-                ),
+                "left" => (cur.x - r.right(), overlap(cur.y, cur.bottom(), r.y, r.bottom())),
+                "right" => (r.x - cur.right(), overlap(cur.y, cur.bottom(), r.y, r.bottom())),
+                "up" => (cur.y - r.bottom(), overlap(cur.x, cur.right(), r.x, r.right())),
+                _ => (r.y - cur.bottom(), overlap(cur.x, cur.right(), r.x, r.right())),
             };
             let recent = history.iter().position(|pane| pane == &id);
             (gap > -2.0 && ov > 0.0).then_some((gap, recent, ov, id))
         })
-        .reduce(|best, next| {
-            if cmp(next.0, best.0)
-                .then(best.1.cmp(&next.1))
-                .then(cmp(best.2, next.2))
-                .is_lt()
-            {
-                next
-            } else {
-                best
-            }
-        })
+        .reduce(|best, next| if cmp(next.0, best.0).then(best.1.cmp(&next.1)).then(cmp(best.2, next.2)).is_lt() { next } else { best })
         .map(|(_, _, _, id)| id)
 }
 
@@ -303,14 +221,8 @@ mod tests {
         // Between a and the column; none above the px pane.
         assert_eq!(s.len(), 1, "{s:?}");
         let seam = &s[0];
-        assert_eq!(
-            (seam.before.as_str(), seam.after.as_str(), seam.row),
-            ("a", "col", true)
-        );
-        assert_eq!(
-            (seam.from, seam.at, seam.to, seam.across),
-            (0.0, 500.0, 1000.0, (0.0, 1000.0))
-        );
+        assert_eq!((seam.before.as_str(), seam.after.as_str(), seam.row), ("a", "col", true));
+        assert_eq!((seam.from, seam.at, seam.to, seam.across), (0.0, 500.0, 1000.0, (0.0, 1000.0)));
         assert_eq!(seam.weights(250.0), (0.5, 1.5));
         // Never past a tenth of either.
         let (a, b) = seam.weights(990.0);
@@ -322,24 +234,10 @@ mod tests {
         let col = Node::container("col", Axis::Column, vec![pane("b", "t2"), pane("c", "t3")]);
         let root = Node::container("row", Axis::Row, vec![pane("a", "t1"), col]);
         let r = rects(&root, Rect::SQUARE);
-        let others = |from: &str| {
-            r.iter()
-                .filter(|(i, _)| i != from)
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            nearest(*at(&r, "a"), "right", others("a"), &[]),
-            Some("b".into())
-        );
-        assert_eq!(
-            nearest(*at(&r, "a"), "right", others("a"), &["c".into()]),
-            Some("c".into())
-        );
-        assert_eq!(
-            nearest(*at(&r, "b"), "down", others("b"), &[]),
-            Some("c".into())
-        );
+        let others = |from: &str| r.iter().filter(|(i, _)| i != from).cloned().collect::<Vec<_>>();
+        assert_eq!(nearest(*at(&r, "a"), "right", others("a"), &[]), Some("b".into()));
+        assert_eq!(nearest(*at(&r, "a"), "right", others("a"), &["c".into()]), Some("c".into()));
+        assert_eq!(nearest(*at(&r, "b"), "down", others("b"), &[]), Some("c".into()));
         assert_eq!(nearest(*at(&r, "b"), "up", others("b"), &[]), None);
     }
 }

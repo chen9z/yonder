@@ -51,29 +51,19 @@ pub fn run(cmd: &str) -> Result<CheckOutput, CheckError> {
     run_with(cmd, TIMEOUT, MAX_OUTPUT)
 }
 
-pub fn run_with(
-    cmd: &str,
-    timeout: Duration,
-    max_output: usize,
-) -> Result<CheckOutput, CheckError> {
+pub fn run_with(cmd: &str, timeout: Duration, max_output: usize) -> Result<CheckOutput, CheckError> {
     run_until(cmd, timeout, max_output, &AtomicBool::new(false))
 }
 
 /// As `run_with`, but given up (`Stopped`) as soon as `stop` is set.
-pub fn run_until(
-    cmd: &str,
-    timeout: Duration,
-    max_output: usize,
-    stop: &AtomicBool,
-) -> Result<CheckOutput, CheckError> {
+pub fn run_until(cmd: &str, timeout: Duration, max_output: usize, stop: &AtomicBool) -> Result<CheckOutput, CheckError> {
     let mut command = Command::new("/bin/sh");
     command
         .arg("-c")
         .arg(cmd)
         .env_clear()
         .envs(std::env::vars_os().filter(|(k, _)| {
-            k.to_str()
-                .is_some_and(|k| KEEP_ENV.contains(&k) || k.starts_with("LC_"))
+            k.to_str().is_some_and(|k| KEEP_ENV.contains(&k) || k.starts_with("LC_"))
         }))
         .stderr(Stdio::null());
     let (status, buf) = capture(command, timeout, max_output, stop, false)?;
@@ -122,11 +112,7 @@ pub fn capture_input(
     if stderr_too {
         command.stderr(writer.try_clone().map_err(CheckError::Spawn)?);
     }
-    let stdin = if input.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    };
+    let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
     command.stdin(stdin).stdout(writer).process_group(0);
     let spawned = command.spawn();
     // The command keeps its copies of the write end: without them gone,
@@ -194,11 +180,7 @@ pub fn capture_input(
             std::thread::sleep(wait);
             continue;
         }
-        let mut pfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
+        let mut pfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: one pollfd we own, for at most 20 ms.
         unsafe { libc::poll(&mut pfd, 1, wait.as_millis().max(1) as libc::c_int) };
         eof = read_available(&mut stdout, &mut buf, max_output, deadline, stop);
@@ -218,13 +200,7 @@ pub fn capture_input(
 /// Reads what `r` has now into `buf`, keeping `max_output` bytes and one
 /// more to tell it went past, but stops at the deadline or `stop` for a
 /// command that writes without end. Whether the output ended.
-fn read_available(
-    r: &mut impl Read,
-    buf: &mut Vec<u8>,
-    max_output: usize,
-    deadline: Instant,
-    stop: &AtomicBool,
-) -> bool {
+fn read_available(r: &mut impl Read, buf: &mut Vec<u8>, max_output: usize, deadline: Instant, stop: &AtomicBool) -> bool {
     let mut chunk = [0u8; 8192];
     while Instant::now() < deadline && !stop.load(Ordering::Relaxed) {
         match r.read(&mut chunk) {
@@ -273,10 +249,7 @@ mod tests {
         let out = run("printf '  ok\\n\\n'; echo noise >&2").unwrap();
         assert_eq!(out.stdout, "ok");
         // sha256("ok")
-        assert_eq!(
-            out.hash,
-            "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df"
-        );
+        assert_eq!(out.hash, "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df");
         assert_eq!(run("echo ok").unwrap().hash, out.hash);
     }
 
@@ -288,34 +261,14 @@ mod tests {
             c
         };
         let never = AtomicBool::new(false);
-        let (status, out) = capture_input(
-            sh("cat"),
-            Some(b"a\nb".to_vec()),
-            TIMEOUT,
-            MAX_OUTPUT,
-            &never,
-            false,
-        )
-        .unwrap();
+        let (status, out) = capture_input(sh("cat"), Some(b"a\nb".to_vec()), TIMEOUT, MAX_OUTPUT, &never, false).unwrap();
         assert!(status.success());
         assert_eq!(out, b"a\nb");
         // Without input, stdin is empty.
-        assert_eq!(
-            capture(sh("cat"), TIMEOUT, MAX_OUTPUT, &never, false)
-                .unwrap()
-                .1,
-            b""
-        );
+        assert_eq!(capture(sh("cat"), TIMEOUT, MAX_OUTPUT, &never, false).unwrap().1, b"");
         // Never read, more than a pipe holds: still ends at the deadline.
         let start = Instant::now();
-        let r = capture_input(
-            sh("sleep 10"),
-            Some(vec![b'x'; 1 << 20]),
-            Duration::from_millis(300),
-            MAX_OUTPUT,
-            &never,
-            false,
-        );
+        let r = capture_input(sh("sleep 10"), Some(vec![b'x'; 1 << 20]), Duration::from_millis(300), MAX_OUTPUT, &never, false);
         assert!(matches!(r, Err(CheckError::Timeout)));
         assert!(start.elapsed() < Duration::from_secs(5));
     }
@@ -334,11 +287,7 @@ mod tests {
         let start = Instant::now();
         let endless = run_with("yes", Duration::from_millis(500), 1000);
         assert!(matches!(endless, Err(CheckError::Timeout)), "{endless:?}");
-        assert!(
-            start.elapsed() < Duration::from_secs(3),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
     }
 
     #[test]
@@ -351,15 +300,9 @@ mod tests {
             let key = line.split('=').next().unwrap();
             // sh sets PWD, SHLVL and _ itself.
             let own = ["PWD", "SHLVL", "_", "OLDPWD"].contains(&key);
-            assert!(
-                KEEP_ENV.contains(&key) || key.starts_with("LC_") || own,
-                "{line}"
-            );
+            assert!(KEEP_ENV.contains(&key) || key.starts_with("LC_") || own, "{line}");
         }
-        assert_eq!(
-            run("echo $PATH").unwrap().stdout,
-            std::env::var("PATH").unwrap()
-        );
+        assert_eq!(run("echo $PATH").unwrap().stdout, std::env::var("PATH").unwrap());
     }
 
     #[test]
@@ -368,11 +311,7 @@ mod tests {
         let start = Instant::now();
         let out = run("sleep 30 & echo ok").unwrap();
         assert_eq!(out.stdout, "ok");
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     /// A process in a session of its own, out of reach of the group kill,
@@ -384,9 +323,7 @@ mod tests {
 
     impl Escaped {
         fn new(name: &str) -> Escaped {
-            Escaped {
-                dir: crate::test_dir(&format!("escaped_{name}")),
-            }
+            Escaped { dir: crate::test_dir(&format!("escaped_{name}")) }
         }
 
         /// A check that starts it, waits until it is in its own session
@@ -394,19 +331,14 @@ mod tests {
         fn check(&self, then: &str) -> String {
             let pid = self.dir.join("pid");
             let perl = r#"use POSIX; setsid(); open my $f, ">", "$ARGV[0].tmp"; print $f $$; close $f; rename "$ARGV[0].tmp", $ARGV[0]; sleep 30"#;
-            let wait = format!(
-                "n=0; while [ ! -s '{p}' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done",
-                p = pid.display()
-            );
+            let wait = format!("n=0; while [ ! -s '{p}' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done", p = pid.display());
             format!("perl -e '{perl}' '{}' & {wait}; {then}", pid.display())
         }
     }
 
     impl Drop for Escaped {
         fn drop(&mut self) {
-            let pid = std::fs::read_to_string(self.dir.join("pid"))
-                .ok()
-                .and_then(|p| p.trim().parse().ok());
+            let pid = std::fs::read_to_string(self.dir.join("pid")).ok().and_then(|p| p.trim().parse().ok());
             if let Some(pid) = pid {
                 // SAFETY: the test's own stray process.
                 unsafe { libc::kill(pid, libc::SIGKILL) };
@@ -444,11 +376,7 @@ mod tests {
             run.join().unwrap()
         });
         assert!(matches!(r, Err(CheckError::Stopped)), "{r:?}");
-        assert!(
-            start.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     #[test]
@@ -462,39 +390,17 @@ mod tests {
                 stop.store(true, Ordering::Relaxed);
             });
             let start = Instant::now();
-            let eof = read_available(
-                &mut std::io::repeat(b'y'),
-                &mut buf,
-                1000,
-                start + TIMEOUT,
-                &stop,
-            );
+            let eof = read_available(&mut std::io::repeat(b'y'), &mut buf, 1000, start + TIMEOUT, &stop);
             assert!(!eof);
-            assert!(
-                start.elapsed() < Duration::from_secs(1),
-                "{:?}",
-                start.elapsed()
-            );
+            assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
         });
         assert_eq!(buf.len(), 1001);
         // And at the deadline.
         let start = Instant::now();
         let never = AtomicBool::new(false);
-        read_available(
-            &mut std::io::repeat(b'y'),
-            &mut buf,
-            1000,
-            start + Duration::from_millis(200),
-            &never,
-        );
+        read_available(&mut std::io::repeat(b'y'), &mut buf, 1000, start + Duration::from_millis(200), &never);
         assert!(start.elapsed() < Duration::from_secs(1));
-        assert!(read_available(
-            &mut std::io::empty(),
-            &mut buf,
-            1000,
-            start + TIMEOUT,
-            &never
-        ));
+        assert!(read_available(&mut std::io::empty(), &mut buf, 1000, start + TIMEOUT, &never));
     }
 
     #[test]
@@ -508,11 +414,7 @@ mod tests {
             stop.store(true, Ordering::Relaxed);
             let stopped = Instant::now();
             let r = run.join().unwrap();
-            assert!(
-                stopped.elapsed() < Duration::from_secs(1),
-                "{:?}",
-                stopped.elapsed()
-            );
+            assert!(stopped.elapsed() < Duration::from_secs(1), "{:?}", stopped.elapsed());
             r
         });
         assert!(matches!(r, Err(CheckError::Stopped)), "{r:?}");
@@ -521,17 +423,9 @@ mod tests {
     #[test]
     fn kills_the_whole_group_on_timeout() {
         let start = Instant::now();
-        let r = run_with(
-            "sleep 30 & sleep 30; echo late",
-            Duration::from_millis(500),
-            MAX_OUTPUT,
-        );
+        let r = run_with("sleep 30 & sleep 30; echo late", Duration::from_millis(500), MAX_OUTPUT);
         assert!(matches!(r, Err(CheckError::Timeout)));
         // The backgrounded sleep held stdout open; killing the group closed it.
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
 }

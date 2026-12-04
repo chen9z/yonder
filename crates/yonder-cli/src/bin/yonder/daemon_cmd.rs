@@ -49,82 +49,35 @@ type Fail = (&'static str, String, &'static str);
 fn rounds(cli: Cli) -> Result<(), Fail> {
     let now = match &cli.now {
         None => None,
-        Some(s) => Some(when::parse_utc(s).ok_or((
-            "bad_time",
-            format!("{s:?} is not a UTC time"),
-            "use YYYY-MM-DDTHH:MM:SSZ",
-        ))?),
+        Some(s) => Some(when::parse_utc(s).ok_or(("bad_time", format!("{s:?} is not a UTC time"), "use YYYY-MM-DDTHH:MM:SSZ"))?),
     };
-    let config =
-        Config::load_default().map_err(|e| ("config", e.to_string(), "fix the config file"))?;
+    let config = Config::load_default().map_err(|e| ("config", e.to_string(), "fix the config file"))?;
     let state_err = |e: store::StoreError| {
-        let hint = if e.code() == "bad_home" {
-            yonder_core::home::ABSOLUTE
-        } else {
-            "set YONDER_HOME to a writable directory"
-        };
+        let hint = if e.code() == "bad_home" { yonder_core::home::ABSOLUTE } else { "set YONDER_HOME to a writable directory" };
         (e.code(), e.to_string(), hint)
     };
     let dir = store::home_dir().map_err(state_err)?;
     let store = Store::open(&dir).map_err(state_err)?;
-    let io_err = |what: &str, e: std::io::Error| {
-        (
-            "home",
-            format!("{what}: {e}"),
-            "check the permissions of Yonder's home",
-        )
-    };
+    let io_err = |what: &str, e: std::io::Error| ("home", format!("{what}: {e}"), "check the permissions of Yonder's home");
     let Some(_lock) = InstanceLock::acquire(&dir).map_err(|e| io_err("the lock", e))? else {
-        let pid = running_pid(&dir)
-            .ok()
-            .flatten()
-            .map_or("another".into(), |p| format!("pid {p}"));
-        return Err((
-            "already_running",
-            format!("yonder daemon {pid} uses {}", dir.display()),
-            "stop it first, or use another YONDER_HOME",
-        ));
+        let pid = running_pid(&dir).ok().flatten().map_or("another".into(), |p| format!("pid {p}"));
+        return Err(("already_running", format!("yonder daemon {pid} uses {}", dir.display()), "stop it first, or use another YONDER_HOME"));
     };
-    let log = Rc::new(RefCell::new(
-        Log::open(dir.join("logs"), cli.once).map_err(|e| io_err("the log", e))?,
-    ));
+    let log = Rc::new(RefCell::new(Log::open(dir.join("logs"), cli.once).map_err(|e| io_err("the log", e))?));
     for sig in [libc::SIGTERM, libc::SIGINT] {
         // SAFETY: the handler only stores to an atomic.
         unsafe { libc::signal(sig, on_signal as *const () as libc::sighandler_t) };
     }
 
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    let hc = Hc {
-        bin: Hc::bin(&config.hc.bin, &home),
-        bots: yonder_core::home::bots_dir(&dir),
-        stop: &STOP,
-    };
-    let notifier = LocalNotifier {
-        enabled: config.notify.local,
-        stop: &STOP,
-    };
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let hc = Hc { bin: Hc::bin(&config.hc.bin, &home), bots: yonder_core::home::bots_dir(&dir), stop: &STOP };
+    let notifier = LocalNotifier { enabled: config.notify.local, stop: &STOP };
     let to_log = log.clone();
-    let mut daemon = Daemon::new(
-        store,
-        hc,
-        notifier,
-        &STOP,
-        Box::new(move |line| to_log.borrow_mut().line(line)),
-    )
-    .map_err(|e| {
-        (
-            e.code(),
-            e.to_string(),
-            "look at ledger.db in Yonder's home",
-        )
-    })?;
+    let mut daemon = Daemon::new(store, hc, notifier, &STOP, Box::new(move |line| to_log.borrow_mut().line(line)))
+        .map_err(|e| (e.code(), e.to_string(), "look at ledger.db in Yonder's home"))?;
 
     if cli.once {
-        hear_once(&mut daemon.store, &dir, &mut |line| {
-            log.borrow_mut().line(line)
-        });
+        hear_once(&mut daemon.store, &dir, &mut |line| log.borrow_mut().line(line));
         let now = now.unwrap_or_else(when::now);
         let ticked = daemon.tick(now, true);
         // Stopped mid-round: the checks still running end now, not orphaned.
@@ -132,11 +85,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
         return ticked.map_err(|e| (e.code(), e.to_string(), "try again; the log says more"));
     }
     let tick = Duration::from_secs(config.daemon.tick_secs);
-    log.borrow_mut().line(&format!(
-        "started, pid {}, a round every {}s",
-        std::process::id(),
-        tick.as_secs()
-    ));
+    log.borrow_mut().line(&format!("started, pid {}, a round every {}s", std::process::id(), tick.as_secs()));
     let (news_tx, news) = std::sync::mpsc::channel();
     let mut listeners = Listeners::new(dir.clone(), &STOP, news_tx);
     let mut last = when::now();
@@ -145,16 +94,13 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     while !STOP.load(Ordering::Relaxed) {
         match daemon.store.links() {
             Ok(links) => listeners.keep(&mut daemon.store, &links),
-            Err(e) => log
-                .borrow_mut()
-                .line(&format!("reading the WeChat links: {e}")),
+            Err(e) => log.borrow_mut().line(&format!("reading the WeChat links: {e}")),
         }
         let started = Instant::now();
         let now = when::now();
         // Far longer than a round: the computer slept. Repeats missed meanwhile go off once.
         if now - last > 5 * tick.as_secs() as i64 {
-            log.borrow_mut()
-                .line(&format!("woke after {}s", now - last));
+            log.borrow_mut().line(&format!("woke after {}s", now - last));
         }
         last = now;
         if let Err(e) = daemon.tick(now, false) {
@@ -164,9 +110,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             commit_at = history::AT.next_after(now);
             let too_big = match history::commit(&dir) {
                 Ok(history::Done::Committed(n, too_big)) => {
-                    log.borrow_mut().line(&format!(
-                        "committed {n} files of the bots' in Yonder's home"
-                    ));
+                    log.borrow_mut().line(&format!("committed {n} files of the bots' in Yonder's home"));
                     too_big
                 }
                 Ok(history::Done::NoRepo) => {
@@ -175,16 +119,12 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
                 }
                 Ok(history::Done::Nothing(too_big)) => too_big,
                 Err(e) => {
-                    log.borrow_mut()
-                        .line(&format!("committing the bots' files failed: {e}"));
+                    log.borrow_mut().line(&format!("committing the bots' files failed: {e}"));
                     vec![]
                 }
             };
             for f in too_big {
-                log.borrow_mut().line(&format!(
-                    "not committed: {f} is over {} KiB",
-                    history::FILE_LIMIT / 1024
-                ));
+                log.borrow_mut().line(&format!("not committed: {f} is over {} KiB", history::FILE_LIMIT / 1024));
             }
         }
         // Until the next round, or messages are heard: delivered at once.
@@ -196,8 +136,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             if daemon.awaiting() && looked.elapsed() >= Duration::from_secs(1) {
                 looked = Instant::now();
                 if let Err(e) = daemon.answer_turns(when::now()) {
-                    log.borrow_mut()
-                        .line(&format!("answering on WeChat failed: {e}"));
+                    log.borrow_mut().line(&format!("answering on WeChat failed: {e}"));
                 }
             }
             for n in news.try_iter() {
@@ -224,9 +163,7 @@ fn hear_once(store: &mut Store, home: &std::path::Path, log: &mut dyn FnMut(&str
         let token = match Keychain::from_env().get(&wechat_account(&bot)) {
             Ok(Some(token)) => token,
             Ok(None) => {
-                log(&format!(
-                    "{bot}'s WeChat token is not in the keychain; not listening"
-                ));
+                log(&format!("{bot}'s WeChat token is not in the keychain; not listening"));
                 continue;
             }
             Err(e) => {
@@ -234,9 +171,7 @@ fn hear_once(store: &mut Store, home: &std::path::Path, log: &mut dyn FnMut(&str
                 continue;
             }
         };
-        let polled = Ilink::from_env()
-            .map_err(|e| e.to_string())
-            .and_then(|ilink| listen::poll(store, &ilink, &mut link, &token, home));
+        let polled = Ilink::from_env().map_err(|e| e.to_string()).and_then(|ilink| listen::poll(store, &ilink, &mut link, &token, home));
         match polled {
             Ok(Polled::Heard(heard)) => {
                 if let Some(line) = listen::told(&bot, &heard) {
@@ -244,9 +179,7 @@ fn hear_once(store: &mut Store, home: &std::path::Path, log: &mut dyn FnMut(&str
                 }
             }
             Ok(Polled::Changed) => {}
-            Ok(Polled::Revoked) => log(&format!(
-                "{bot}'s WeChat no longer takes its token; the link is revoked: yonder wechat link {bot}"
-            )),
+            Ok(Polled::Revoked) => log(&format!("{bot}'s WeChat no longer takes its token; the link is revoked: yonder wechat link {bot}")),
             Err(e) => log(&format!("{bot}'s WeChat: {e}")),
         }
     }
@@ -269,12 +202,7 @@ impl Log {
     fn open(dir: PathBuf, echo: bool) -> std::io::Result<Log> {
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("yonderd.log");
-        Ok(Log {
-            file: append(&path)?,
-            path,
-            max: MAX_LOG,
-            echo,
-        })
+        Ok(Log { file: append(&path)?, path, max: MAX_LOG, echo })
     }
 
     fn line(&mut self, msg: &str) {
@@ -293,10 +221,7 @@ impl Log {
 }
 
 fn append(path: &std::path::Path) -> std::io::Result<File> {
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    std::fs::OpenOptions::new().create(true).append(true).open(path)
 }
 
 #[cfg(test)]

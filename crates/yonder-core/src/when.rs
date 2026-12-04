@@ -14,21 +14,14 @@ pub fn add(t: i64, secs: i64) -> Option<i64> {
 }
 
 pub fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 /// `t` as `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn format_utc(t: i64) -> String {
     let (days, secs) = (t.div_euclid(86400), t.rem_euclid(86400));
     let (y, m, d) = civil_from_days(days);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
-        secs / 3600,
-        secs / 60 % 60,
-        secs % 60
-    )
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
 /// `YYYY-MM-DDTHH:MM[:SS]` and `Z` or `+00:00`.
@@ -77,9 +70,7 @@ pub fn parse_duration(s: &str) -> Option<i64> {
         return None;
     }
     while !rest.is_empty() {
-        let digits = rest
-            .find(|c: char| !c.is_ascii_digit())
-            .unwrap_or(rest.len());
+        let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
         let n: i64 = rest[..digits].parse().ok()?;
         let unit = rest[digits..].chars().next()?;
         total = total.checked_add(n.checked_mul(unit_secs(unit)?)?)?;
@@ -161,25 +152,13 @@ impl Rule {
             Rule::Every { n, unit } => add(t, n.checked_mul(unit_secs(unit)?)?),
             Rule::Daily { hour, min } => {
                 let today = at(0, hour, min)?;
-                if today > t {
-                    Some(today)
-                } else {
-                    at(1, hour, min)
-                }
+                if today > t { Some(today) } else { at(1, hour, min) }
             }
             Rule::Weekly { day, hour, min } => {
-                let weekday = if base.tm_wday == 0 {
-                    7
-                } else {
-                    base.tm_wday as u32
-                };
+                let weekday = if base.tm_wday == 0 { 7 } else { base.tm_wday as u32 };
                 let ahead = ((day + 7 - weekday) % 7) as i32;
                 let first = at(ahead, hour, min)?;
-                if first > t {
-                    Some(first)
-                } else {
-                    at(ahead + 7, hour, min)
-                }
+                if first > t { Some(first) } else { at(ahead + 7, hour, min) }
             }
         }
     }
@@ -187,8 +166,7 @@ impl Rule {
 
 /// A number written in digits only: no sign, no spaces.
 fn number(s: &str) -> Option<i64> {
-    (!s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| s.parse().ok())?
+    (!s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok())?
 }
 
 fn parse_hhmm(s: &str) -> Option<(u32, u32)> {
@@ -203,20 +181,7 @@ fn parse_date(s: &str) -> Option<(i64, i64, i64)> {
     let m = number(it.next()?)?;
     let d = number(it.next()?)?;
     let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-    let days = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
+    let days = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
     ((1970..=9999).contains(&y) && (1..=12).contains(&m) && d >= 1 && d <= days[m as usize - 1])
         .then_some((y, m, d))
 }
@@ -280,10 +245,7 @@ mod tests {
         assert_eq!(format_utc(0), "1970-01-01T00:00:00Z");
         assert_eq!(parse_utc("2026-11-26T04:45:22Z"), Some(1795668322));
         assert_eq!(format_utc(1795668322), "2026-11-26T04:45:22Z");
-        assert_eq!(
-            parse_utc("2028-02-29T23:59Z").map(format_utc).as_deref(),
-            Some("2028-02-29T23:59:00Z")
-        );
+        assert_eq!(parse_utc("2028-02-29T23:59Z").map(format_utc).as_deref(), Some("2028-02-29T23:59:00Z"));
         assert_eq!(parse_utc("2026-11-26T04:45:22+00:00"), Some(1795668322));
         for bad in [
             "2026-11-26T04:45:22",
@@ -306,12 +268,7 @@ mod tests {
         assert_eq!(format_local(t), "2026-03-14 15:09");
         assert_eq!(parse_local("2026-03-14T15:09:30"), Some(t + 30));
         assert_eq!(parse_local("2026-02-30 10:00"), None);
-        for bad in [
-            "2026-03-14 -1:00",
-            "2026-03-14 10:-1",
-            "2026-03-14 -0:30",
-            "2026-03-14 10:00:-1",
-        ] {
+        for bad in ["2026-03-14 -1:00", "2026-03-14 10:-1", "2026-03-14 -0:30", "2026-03-14 10:00:-1"] {
             assert_eq!(parse_local(bad), None, "{bad}");
         }
         assert_eq!(parse_local("tomorrow"), None);
@@ -337,22 +294,9 @@ mod tests {
     #[test]
     fn parses_rules() {
         assert_eq!(Rule::parse("5m"), Some(Rule::Every { n: 5, unit: 'm' }));
-        assert_eq!(
-            Rule::parse("every 2h").map(|r| r.spec()).as_deref(),
-            Some("2h")
-        );
-        assert_eq!(
-            Rule::parse("daily@9:05").map(|r| r.spec()).as_deref(),
-            Some("daily@09:05")
-        );
-        assert_eq!(
-            Rule::parse("weekly:7@21:00"),
-            Some(Rule::Weekly {
-                day: 7,
-                hour: 21,
-                min: 0
-            })
-        );
+        assert_eq!(Rule::parse("every 2h").map(|r| r.spec()).as_deref(), Some("2h"));
+        assert_eq!(Rule::parse("daily@9:05").map(|r| r.spec()).as_deref(), Some("daily@09:05"));
+        assert_eq!(Rule::parse("weekly:7@21:00"), Some(Rule::Weekly { day: 7, hour: 21, min: 0 }));
         for bad in [
             "",
             "0m",
@@ -377,37 +321,16 @@ mod tests {
     #[test]
     fn daily_is_the_next_local_time() {
         let rule = Rule::parse("daily@09:00").unwrap();
-        for start in [
-            "2026-03-14 08:59",
-            "2026-03-14 09:00",
-            "2026-03-14 23:30",
-            "2026-12-31 12:00",
-        ] {
+        for start in ["2026-03-14 08:59", "2026-03-14 09:00", "2026-03-14 23:30", "2026-12-31 12:00"] {
             let t = parse_local(start).unwrap();
             let next = rule.next_after(t).unwrap();
             assert!(next > t && next <= t + 25 * 3600, "{start}");
-            assert!(
-                format_local(next).ends_with(" 09:00"),
-                "{start}: {}",
-                format_local(next)
-            );
+            assert!(format_local(next).ends_with(" 09:00"), "{start}: {}", format_local(next));
         }
         let t = parse_local("2026-03-14 08:59").unwrap();
-        assert_eq!(
-            format_local(rule.next_after(t).unwrap()),
-            "2026-03-14 09:00"
-        );
-        assert_eq!(
-            format_local(rule.next_after(t + 60).unwrap()),
-            "2026-03-15 09:00"
-        );
-        assert_eq!(
-            format_local(
-                rule.next_after(parse_local("2026-12-31 12:00").unwrap())
-                    .unwrap()
-            ),
-            "2027-01-01 09:00"
-        );
+        assert_eq!(format_local(rule.next_after(t).unwrap()), "2026-03-14 09:00");
+        assert_eq!(format_local(rule.next_after(t + 60).unwrap()), "2026-03-15 09:00");
+        assert_eq!(format_local(rule.next_after(parse_local("2026-12-31 12:00").unwrap()).unwrap()), "2027-01-01 09:00");
     }
 
     #[test]
@@ -424,10 +347,7 @@ mod tests {
     #[test]
     fn every_adds_its_interval() {
         assert_eq!(Rule::parse("5m").unwrap().next_after(1000), Some(1300));
-        assert_eq!(
-            Rule::parse("1d").unwrap().next_after(1000),
-            Some(1000 + 86400)
-        );
+        assert_eq!(Rule::parse("1d").unwrap().next_after(1000), Some(1000 + 86400));
     }
 
     #[test]
@@ -443,10 +363,7 @@ mod tests {
         let rule = Rule::parse("99999999999d").unwrap();
         assert_eq!(rule.next_after(now()), None);
         assert_eq!(Rule::parse("1m").unwrap().next_after(MAX_TIME), None);
-        assert_eq!(
-            Rule::parse("daily@09:00").unwrap().next_after(MAX_TIME),
-            None
-        );
+        assert_eq!(Rule::parse("daily@09:00").unwrap().next_after(MAX_TIME), None);
         assert_eq!(Rule::parse("weekly:1@09:00").unwrap().next_after(-5), None);
     }
 }
