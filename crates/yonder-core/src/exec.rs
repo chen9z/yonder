@@ -397,9 +397,67 @@ pub fn check_live(def: &BotDef, home: Option<&OsString>, hc: &HcBots) -> Vec<Str
     wrong
 }
 
+/// What to do when codex, started in `def`'s cwd, would stop to ask
+/// whether to trust the git repository the cwd is in: codex asks for the
+/// repository's root and keeps the answer in its config.toml
+/// (`[projects."<root>"] trust_level = "trusted"`); a trusted folder
+/// above the root does not count, nor the same given with `-c` at the
+/// start (codex 0.172.0, tried 2026-12-04). None for another harness, a
+/// cwd in no repository, or a root trusted.
+pub fn codex_asks_trust(def: &BotDef, home: Option<&OsString>, codex_home: Option<&OsString>) -> Option<String> {
+    if program(&def.harness) != "codex" {
+        return None;
+    }
+    let cwd = cwd(def, home).ok()??;
+    let out = std::process::Command::new("git").arg("-C").arg(&cwd).args(["rev-parse", "--show-toplevel"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let root = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let config = match codex_home.filter(|h| !h.is_empty()) {
+        Some(h) => PathBuf::from(h).join("config.toml"),
+        None => Path::new(home.filter(|h| !h.is_empty())?).join(".codex/config.toml"),
+    };
+    let trusted = std::fs::read_to_string(&config)
+        .ok()
+        .and_then(|t| toml::from_str::<toml::Table>(&t).ok())
+        .is_some_and(|t| t.get("projects").and_then(|p| p.get(&root)).and_then(|p| p.get("trust_level")).and_then(|l| l.as_str()) == Some("trusted"));
+    (!trusted).then(|| {
+        format!(
+            "codex will stop to ask whether to trust {root}, the git repository its cwd is in; answer it once, or add [projects.\"{root}\"] trust_level = \"trusted\" to {}",
+            config.display()
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Codex's question is foreseen only for a codex in a git repository
+    /// whose root its config does not trust.
+    #[test]
+    fn codex_asking_to_trust_a_repository_is_foreseen() {
+        let dir = crate::test_dir("codex-trust");
+        let repo = dir.join("home");
+        std::fs::create_dir_all(repo.join("bots/ops")).unwrap();
+        assert!(std::process::Command::new("git").arg("-C").arg(&repo).args(["init", "-q"]).status().unwrap().success());
+        let root = String::from_utf8(std::process::Command::new("git").arg("-C").arg(&repo).args(["rev-parse", "--show-toplevel"]).output().unwrap().stdout).unwrap().trim().to_string();
+        let codex_home = OsString::from(dir.join("codex"));
+        std::fs::create_dir_all(dir.join("codex")).unwrap();
+        let at = |harness: &str, cwd: &Path| BotDef { cwd: Some(cwd.display().to_string()), ..def(harness) };
+        let asks = |d: &BotDef| codex_asks_trust(d, None, Some(&codex_home));
+        let said = asks(&at("codex", &repo.join("bots/ops"))).unwrap();
+        assert!(said.starts_with(&format!("codex will stop to ask whether to trust {root},")), "{said}");
+        assert_eq!(asks(&at("pi", &repo.join("bots/ops"))), None);
+        std::fs::create_dir_all(dir.join("plain")).unwrap();
+        assert_eq!(asks(&at("/opt/bin/codex", &dir.join("plain"))), None);
+        std::fs::write(dir.join("codex/config.toml"), format!("[projects.\"{}\"]\ntrust_level = \"trusted\"\n", dir.display())).unwrap();
+        assert!(asks(&at("codex", &repo.join("bots/ops"))).is_some(), "a folder above the root does not count");
+        std::fs::write(dir.join("codex/config.toml"), format!("[projects.\"{root}\"]\ntrust_level = \"trusted\"\n")).unwrap();
+        assert_eq!(asks(&at("codex", &repo.join("bots/ops"))), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn def(harness: &str) -> BotDef {
         BotDef {

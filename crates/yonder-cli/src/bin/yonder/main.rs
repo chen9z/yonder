@@ -597,17 +597,22 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
             }
             let (hc, mut live_wrong) = (live.then(hc_bots).transpose()?, false);
             let user_home = std::env::var_os("HOME");
+            let codex_home = std::env::var_os("CODEX_HOME");
             for b in &all {
                 let wrong = match (&hc, &b.def) {
                     (Some(hc), Some(def)) => exec::check_live(def, user_home.as_ref(), hc),
                     _ => Vec::new(),
                 };
-                if b.problems.is_empty() && wrong.is_empty() {
+                let asks = b.def.as_ref().and_then(|d| exec::codex_asks_trust(d, user_home.as_ref(), codex_home.as_ref()));
+                if b.problems.is_empty() && wrong.is_empty() && asks.is_none() {
                     println!("{}: ok", b.name);
                 }
                 print_problems(b, "");
                 for w in &wrong {
                     println!("error: {}: {w}", b.name);
+                }
+                if let Some(a) = asks {
+                    println!("warning: {}: {a}", b.name);
                 }
                 live_wrong |= !wrong.is_empty();
             }
