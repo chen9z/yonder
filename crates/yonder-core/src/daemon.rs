@@ -120,16 +120,25 @@ pub struct Daemon<D: Deliver, N: Notifier> {
 /// A bot with `keep = true` and no live terminal. Yonderd starts it
 /// from its template; while that terminal is live it starts no other
 /// (the bot labels it on starting, and is then found and forgotten
-/// here). A terminal gone without the bot coming up, or a start that
+/// here; live and not up after `SLOW_START`, it is logged). A terminal
+/// gone without the bot coming up, or a start that
 /// failed, is tried again after a wait doubling from a minute to half an
 /// hour. Kept only in memory: a yonderd started anew starts from no tries.
 struct Keeping {
     /// The terminal yonderd started, while it may still come up.
     started: Option<String>,
+    /// When it was started.
+    at: i64,
+    /// Whether the owner was told it is live and not up after `SLOW_START`.
+    told: bool,
     tries: u32,
     /// Not to start another before.
     next: i64,
 }
+
+/// How long a started terminal may be live without the bot up before it
+/// is logged, once: yonderd starts no other while it is live.
+const SLOW_START: i64 = 300;
 
 /// The wait after the `tries`th start: 1 minute, doubling, at most 30.
 fn keep_wait(tries: u32) -> i64 {
@@ -205,10 +214,15 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 Err(_) => continue,
                 Ok(None) => {}
             }
-            let k = self.keeping.entry(bot.clone()).or_insert(Keeping { started: None, tries: 0, next: now });
+            let k = self.keeping.entry(bot.clone()).or_insert(Keeping { started: None, at: now, told: false, tries: 0, next: now });
             if let Some(at) = k.started.clone() {
                 match self.to.alive(&at) {
                     Ok(false) => k.started = None,
+                    Ok(true) if now - k.at >= SLOW_START && !k.told => {
+                        k.told = true;
+                        (self.log)(&format!("{bot} started at {at} is not up after {SLOW_START}s, and no other is started while that terminal is live; see what it shows"));
+                        continue;
+                    }
                     // Still coming up, or not known now.
                     _ => continue,
                 }
@@ -222,7 +236,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             match self.to.start(&bot) {
                 Ok(at) => {
                     (self.log)(&format!("started {bot} at {at}: keep = true, and it had no live terminal"));
-                    k.started = Some(at);
+                    (k.started, k.at, k.told) = (Some(at), now, false);
                 }
                 Err(e) => (self.log)(&format!("starting {bot} failed: {e}; trying again in {wait}s")),
             }
@@ -969,11 +983,16 @@ mod tests {
     /// A bot with keep = true and no live terminal is started; no other
     /// while that terminal is live; once it is gone, again only after the
     /// wait; once the bot is up, its tries start over. Meanwhile the
-    /// owner's commands wait for it with its messages.
+    /// owner's commands wait for it with its messages. One started and
+    /// live, not up for long, is logged once.
     #[test]
     fn a_kept_bot_is_started_again() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("a_kept_bot_is_started_again");
+        let dir = crate::test_dir("a_kept_bot_is_started_again");
+        let (hc, logs) = (FakeHc::default(), Rc::new(RefCell::new(Vec::<String>::new())));
+        let to_log = logs.clone();
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| to_log.borrow_mut().push(l.into()))).unwrap();
+        d.sessions = Sessions::under(&dir);
         d.answer = answered;
         hc.kept.borrow_mut().push("nova".into());
         let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
@@ -1010,6 +1029,16 @@ mod tests {
         hc.live.borrow_mut().clear();
         d.tick(T0 + 4000, true).unwrap();
         assert_eq!(hc.started.borrow().len(), 4);
+        // Kept again, started; live and not up for long: logged once.
+        hc.kept.borrow_mut().push("nova".into());
+        d.tick(T0 + 5000, true).unwrap();
+        assert_eq!(hc.started.borrow().len(), 5);
+        let slow = || logs.borrow().iter().filter(|l| l.starts_with("nova started at t5 is not up after 300s")).count();
+        d.tick(T0 + 5299, true).unwrap();
+        assert_eq!(slow(), 0);
+        d.tick(T0 + 5300, true).unwrap();
+        d.tick(T0 + 5315, true).unwrap();
+        assert_eq!((slow(), hc.started.borrow().len()), (1, 5));
         assert_eq!((keep_wait(1), keep_wait(2), keep_wait(6), keep_wait(40)), (60, 120, 1800, 1800));
         std::fs::remove_dir_all(dir).unwrap();
     }

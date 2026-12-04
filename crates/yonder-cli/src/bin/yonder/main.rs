@@ -578,6 +578,7 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
                     ("memory_id", d.memory_id.clone().unwrap_or_else(none)),
                     ("env", format!("{:?}", d.env)),
                     ("labels", if b.labels.is_empty() { none() } else { b.labels.join(", ") }),
+                    ("keep", if d.keep { "true: yonderd starts it when it has no live terminal".into() } else { "false".into() }),
                 ] {
                     println!("  {key:<12} {value}");
                 }
