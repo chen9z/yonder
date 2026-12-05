@@ -13,7 +13,7 @@ use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::prefs::Prefs;
 use crate::{theme, ui};
-use herdc_engine::View;
+use herdc_engine::{SpaceView, View};
 use herdc_model::programs;
 use nsh_core::prelude::*;
 use serde_json::{json, Value};
@@ -215,7 +215,7 @@ fn asleep(live: Live, bot: String) -> impl IntoElement {
     let id = live.computer.id();
     let startable = untracked(|| prefs.bots(&id)).iter().any(|b| b.bot == bot && !b.command.is_empty());
     let said = if startable {
-        t!("Started, it is a new session in the space it last ran in; its SOUL.md and MEMORY.md go with it.").to_owned()
+        t!("Started, it is a new session in the space it last ran in (else the one named after it); its SOUL.md and MEMORY.md go with it.").to_owned()
     } else {
         t!("Start it once on the computer (in Herdr, its space's +); after that it starts from here too.").to_owned()
     };
@@ -251,14 +251,23 @@ fn asleep(live: Live, bot: String) -> impl IntoElement {
         .child(forget)
 }
 
-/// Starts `bot` as it last ran: a new tab running its command, in its
-/// space; that space closed (it was the space's last tab), in the shown
-/// one (none, a new space).
+/// Starts `bot` as it last ran: a new tab running its command, in the
+/// space it ran in; in none (`hc run`) or that space closed, in the space
+/// named after it, made if there's none.
 fn start(live: &Live, bot: &str) {
     let prefs = use_context::<Prefs>().expect("prefs");
     let Some(seen) = prefs.bots(&live.computer.id()).into_iter().find(|b| b.bot == bot && !b.command.is_empty()) else { return };
-    let space = seen.space.filter(|s| live.view.with_untracked(|v| v.spaces.iter().any(|sp| sp.id == *s)));
-    live.run("tab.new", json!({ "name": bot, "space": space, "argv": seen.command }));
+    match live.view.with_untracked(|v| space_for(&v.spaces, seen.space.as_deref(), bot)) {
+        Some(space) => live.run("tab.new", json!({ "name": bot, "space": space, "argv": seen.command })),
+        None => live.run("space.new", json!({ "name": bot, "tab": bot, "argv": seen.command })),
+    }
+}
+
+/// The space a bot starts in: `last`, still open; else the one on this
+/// computer named after it; None: a new one.
+fn space_for(spaces: &[SpaceView], last: Option<&str>, bot: &str) -> Option<String> {
+    let open = |id: &str| spaces.iter().any(|s| s.id == id);
+    last.filter(|id| open(id)).map(str::to_owned).or_else(|| spaces.iter().find(|s| s.named && s.name == bot && s.machine.is_none()).map(|s| s.id.clone()))
 }
 
 /// Settings' choice of the bot this computer talks to first: those
@@ -384,5 +393,20 @@ mod tests {
         assert_eq!(names(listed(&v, &seen, Some("trainer"))), [("trainer".into(), true, false), ("nova".into(), false, true), ("ops".into(), false, true)]);
         assert_eq!(names(listed(&v, &[], None)), [("nova".into(), false, true), ("ops".into(), false, true)]);
         assert!(listed(&View::default(), &[], None).is_empty());
+    }
+
+    #[test]
+    fn it_starts_where_it_ran_else_in_the_space_named_after_it() {
+        let space = |id: &str, name: &str, named: bool, machine: Option<&str>| -> SpaceView {
+            serde_json::from_value(json!({ "id": id, "index": 1, "name": name, "named": named, "folder": "/tmp/example", "machine": machine,
+                "branch": null, "active": false, "status": null, "tabs": [] })).unwrap()
+        };
+        let spaces = [space("sp1", "work", true, None), space("sp2", "nova", true, Some("gpu-box")), space("sp3", "nova", false, None), space("sp4", "nova", true, None)];
+        assert_eq!(space_for(&spaces, Some("sp1"), "nova").as_deref(), Some("sp1"));
+        // Its space closed, or it ran in none: the one named after it, here.
+        assert_eq!(space_for(&spaces, Some("sp9"), "nova").as_deref(), Some("sp4"));
+        assert_eq!(space_for(&spaces, None, "nova").as_deref(), Some("sp4"));
+        // None: a new one.
+        assert_eq!(space_for(&spaces, None, "ops"), None);
     }
 }

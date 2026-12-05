@@ -210,7 +210,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "First" => "首页",
         "Not running" => "没在跑",
         "Forget {}" => "忘记 {}",
-        "Started, it is a new session in the space it last ran in; its SOUL.md and MEMORY.md go with it." => "起来后是一个新会话，开在它上次所在的空间里，SOUL.md 和 MEMORY.md 照样带上。",
+        "Started, it is a new session in the space it last ran in (else the one named after it); its SOUL.md and MEMORY.md go with it." => "起来后是一个新会话，开在它上次所在的空间里（没有就开在以它命名的空间里），SOUL.md 和 MEMORY.md 照样带上。",
         "Start it once on the computer (in Herdr, its space's +); after that it starts from here too." => "先在电脑上起它一次（Herdr 里它所在空间的 +），之后在这里也能起。",
         "Start {}" => "起 {}",
         "{} isn't running" => "{} 没在跑",
