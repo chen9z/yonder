@@ -10,6 +10,11 @@ version.workspace = true
 # WeChat's pictures and files (I1): AES-128-ECB on Tencent's CDN, MD5 of an upload.
 aes = { version = "0.9", default-features = false }
 libc = "0.2"
+# Feishu's long connection (I1): a WebSocket over rustls with ring and
+# webpki's roots, as ureq has them.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+webpki-roots = "1"
 # The system's libsqlite3, not a bundled copy.
 rusqlite = { version = "0.43", default-features = false }
 md-5 = { version = "0.11", default-features = false }

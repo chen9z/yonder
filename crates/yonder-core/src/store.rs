@@ -13,10 +13,10 @@ use crate::redact::redact;
 use crate::when::{Rule, format_utc};
 
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
-/// (`schema.sql`); one a version before is brought to it (`schema11.sql`).
-const VERSION: i64 = 11;
+/// (`schema.sql`); one a version before is brought to it (`schema12.sql`).
+const VERSION: i64 = 12;
 const SCHEMA: &str = include_str!("schema.sql");
-const FROM_10: &str = include_str!("schema11.sql");
+const FROM_11: &str = include_str!("schema12.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
@@ -245,7 +245,7 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        10 => tx.execute_batch(FROM_10)?,
+        11 => tx.execute_batch(FROM_11)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
     }
@@ -371,9 +371,9 @@ mod tests {
         let objects: Vec<(String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|o| o.unwrap()).collect();
         let mut shape = Vec::new();
         for (kind, name) in objects {
-            let mut cols = conn.prepare(&format!("SELECT name, type, \"notnull\", dflt_value FROM pragma_table_info('{name}')")).unwrap();
+            let mut cols = conn.prepare(&format!("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('{name}')")).unwrap();
             let cols: Vec<String> = cols
-                .query_map([], |r| Ok(format!("{} {} {} {:?}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, Option<String>>(3)?)))
+                .query_map([], |r| Ok(format!("{} {} {} {:?} {}", r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, r.get::<_, Option<String>>(3)?, r.get::<_, i64>(4)?)))
                 .unwrap()
                 .map(|c| c.unwrap())
                 .collect();
@@ -382,45 +382,36 @@ mod tests {
         shape
     }
 
-    /// A version 10 ledger loses the tables of what Yonder no longer
-    /// does and keeps everything else, ending as a new one is made.
+    /// A version 11 ledger keeps everything, its links now one per bot
+    /// and platform, ending as a new one is made.
     #[test]
-    fn a_version_10_ledger_is_brought_up_to_date() {
-        let dir = crate::test_dir("a_version_10_ledger_is_brought_up_to_date");
+    fn a_version_11_ledger_is_brought_up_to_date() {
+        let dir = crate::test_dir("a_version_11_ledger_is_brought_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
-        conn.execute_batch(include_str!("ledger-v10.sql")).unwrap();
-        conn.pragma_update(None, "user_version", 10).unwrap();
+        conn.execute_batch(include_str!("ledger-v11.sql")).unwrap();
+        conn.pragma_update(None, "user_version", 11).unwrap();
         conn.execute_batch(
-            "INSERT INTO reminders (id, content, state, next_fire_at, every_spec, check_cmd, check_hash, created_at, updated_at, bot)
-                 VALUES ('R-0001', 'uptime', 'active', 'n', '5m', 'uptime', 'ab', 't', 't', 'ops');
-             INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at) VALUES ('R-0002', 'old', 'fired', 'n', 't', 't');
-             INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, state, attempts, created_at) VALUES ('ops', 'R-0001', 'time', 'a', 'x', 'sent', 1, 't');
+            "INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at, bot) VALUES ('R-0001', 'old', 'fired', 'n', 't', 't', 'ops');
              INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at, reply, reply_turn) VALUES ('ops', 'wechat/7', 'message', 'b', 'y', 'sent', 't', 'waiting', 3);
-             INSERT INTO bot_runs (bot, address, state, started_at, updated_at) VALUES ('ops', 't7', 'ready', 't', 't');
+             INSERT INTO links (bot, platform, account, owner, base_url, cursor, context, state, linked_at, heard_at, updated_at)
+                 VALUES ('ops', 'wechat', 'b1', 'o1', 'https://ilinkai.weixin.qq.com/', 'k9', 'c1', 'linked', 'l', 'h', 'u');
              INSERT INTO meta VALUES ('last_tick_at', 'z');",
         )
         .unwrap();
         drop(conn);
         let mut s = Store::open(&dir).unwrap();
         assert_eq!(s.version().unwrap(), VERSION);
-        let r = s.reminder("R-0001").unwrap();
-        assert_eq!((r.check_cmd.as_deref(), r.bot.as_deref()), (Some("uptime"), Some("ops")));
-        assert_eq!(s.reminder("R-0002").unwrap().bot, None);
-        let rows: Vec<String> = {
-            let mut stmt = s.conn.prepare("SELECT id || ' ' || coalesce(reminder_id, '-') || ' ' || coalesce(reply, '-') || ' ' || coalesce(reply_turn, '-') FROM deliveries ORDER BY id").unwrap();
-            stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
-        };
-        assert_eq!(rows, ["1 R-0001 - -", "2 - waiting 3"]);
+        assert_eq!(s.reminder("R-0001").unwrap().bot.as_deref(), Some("ops"));
+        let link = s.link_of("ops", "wechat").unwrap().unwrap();
+        assert_eq!((link.cursor.as_str(), link.context.as_deref(), link.me, link.heard_at.as_deref()), ("k9", Some("c1"), None, Some("h")));
+        let reply: String = s.conn.query_row("SELECT reply FROM deliveries WHERE message_id = 'wechat/7'", [], |r| r.get(0)).unwrap();
+        assert_eq!(reply, "waiting");
         assert_eq!(s.meta("last_tick_at").unwrap().as_deref(), Some("z"));
-        let fk: i64 = s.conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get(0)).unwrap();
-        assert_eq!(fk, 0);
-        // Deliveries still point at reminders, and new ones go on from the last id.
-        assert!(s.conn.execute("INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0009', 'time', 'c', 'x', 't')", []).is_err());
-        s.conn.execute("INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0001', 'time', 'c', 'x', 't')", []).unwrap();
-        assert_eq!(s.conn.last_insert_rowid(), 3);
-        let (new, new_dir) = store("a_version_10_ledger_is_brought_up_to_date_new");
+        // The same bot on Feishu too.
+        s.link("ops", "feishu", "cli_1", "ou_1", "https://open.feishu.cn", None, 0).unwrap();
+        assert_eq!(s.links().unwrap().len(), 2);
+        let (new, new_dir) = store("a_version_11_ledger_is_brought_up_to_date_new");
         assert_eq!(shape(&s.conn), shape(&new.conn));
-        s.add_reminder(&NewReminder { content: "next".into(), next_fire_at: 0, every: None, check: None, check_once: false, check_until: None, bot: "ops".into() }, 0).unwrap();
         drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(new_dir).unwrap();

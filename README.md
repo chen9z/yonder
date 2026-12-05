@@ -5,6 +5,7 @@
 - **bot**：`~/.yonder/bots/<名字>/` 里的 `bot.toml`（目录、harness、模型、env）、`SOUL.md`（它是谁，owner 说了才改）和 `memory/`（它的记忆，自己随时改，入口 `memory/MEMORY.md`，[Agent Memory Repo](https://github.com/AgentMemoryRepo/agentmemoryrepo) 格式）；所有 bot 共用的 `~/.yonder/USER.md` 记 owner 是谁、要什么，哪个 bot 都能改。hc 从 Yonder 写的模板起它，`SOUL.md`、`USER.md`、`MEMORY.md` 放进它的系统提示词；Yonder 的家是 git 仓库时，daemon 每天 23:50 提交一次 `bots/` 和 `USER.md`。
 - **提醒**：每条提醒属于一个 bot，到点由后台的 `yonder daemon` 投进那个 bot 的终端；可以带一条检查命令，变了才提醒。
 - **个人微信**：bot 绑定个人微信，owner 在微信里说的话投进它的终端，pi、codex、agy 那一轮的回答自动发回；收发文字、图片和文件，`/new`、`/stop` 这类命令在微信里直接用。
+- **飞书**：bot 扫码绑定飞书，每个 bot 一个飞书应用；私聊直接说，几个 bot 拉进同一个群，@ 谁就是对谁说，回答回到原来的私聊或群里；命令同微信。
 - **手机 app**（Android）：经 SSH 连上电脑的 herdr，看 agent、和它对话、接着在终端里干活。
 
 代码即文档：做什么看代码和测试，为什么这样做看 [`docs/adr/`](docs/adr/)。
@@ -19,6 +20,7 @@ install -m 755 target/release/yonder ~/.local/bin/yonder
 yonder ctl service-plist          # launchd 的 plist：放进 ~/Library/LaunchAgents 后 launchctl 载入
 yonder bot new nova --harness pi  # 一个 bot；之后 yonder bot templates 写 hc 模板
 yonder wechat link nova           # 可选：扫码绑定个人微信
+yonder feishu link nova           # 可选：扫码绑定飞书（同一个 bot 两边都可以绑）
 ```
 
 需要 [herdr-core](https://releases.herdr.dev)（`hc`）和 Rust。bot 的 env 用 `yonder bot env set` 存进登录钥匙串。
@@ -39,7 +41,7 @@ sh app/apk.sh --install           # 正式签名，并装到连着的手机上
 | 路径 | 内容 |
 |---|---|
 | `crates/yonder-cli` | 二进制 `yonder`，后台进程是它的 `yonder daemon` |
-| `crates/yonder-core` | 台账、提醒、投递、hc 调用、bot、微信 |
+| `crates/yonder-core` | 台账、提醒、投递、hc 调用、bot、微信、飞书 |
 | `crates/yonder-model` | 共享类型和投递信封 |
 | `crates/herdc-*` | app 用的 SSH、herdr-core 协议、终端仿真、引擎、测试工具；`herdc-model` 沿用 herdr-app 的代码（Apache-2.0，见 `app/NOTICE`） |
 | `app/` | NSH app（独立 workspace） |

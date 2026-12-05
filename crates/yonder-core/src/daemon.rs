@@ -56,9 +56,9 @@ const NOT_IN_A_FILE: Duration = Duration::from_secs(60);
 /// message went in.
 const FILE_SLACK: u64 = 120;
 
-/// How the daemon says something to a bot's owner (`listen::answer`, on
-/// WeChat).
-pub type Answer = fn(&mut Store, &str, &str) -> Result<(), String>;
+/// How the daemon says something to a bot's owner (`listen::answer`): bot,
+/// the owner's message it is about (`<platform>/<its id>`: there), text.
+pub type Answer = fn(&mut Store, &str, &str, &str) -> Result<(), String>;
 
 /// Somewhere to tell the owner on this computer.
 pub trait Notifier {
@@ -154,7 +154,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         }
         let failed = store.fail_answering()?;
         if failed > 0 {
-            log(&format!("{failed} answers were being sent on WeChat when yonderd stopped; not sending them again"));
+            log(&format!("{failed} answers were being sent to their owners when yonderd stopped; not sending them again"));
         }
         let (done_tx, done_rx) = channel();
         let batch_bytes = BATCH_BYTES;
@@ -494,7 +494,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         if reply.is_empty() {
             return Ok(());
         }
-        match (self.answer)(&mut self.store, bot, reply) {
+        match (self.answer)(&mut self.store, bot, &d.what, reply) {
             Ok(()) => (self.log)(&format!("did {name} for {bot}'s owner, and answered")),
             Err(e) => (self.log)(&format!("did {name} for {bot}'s owner; the answer did not go: {e}")),
         }
@@ -517,7 +517,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             let screen = self.to.screen(at).unwrap_or_default();
             if commands::menu(&screen) {
                 let _ = self.to.escape(at);
-                return format!("{c}: it wants a choice from a menu, which WeChat cannot use, so it was closed; is the name right?");
+                return format!("{c}: it wants a choice from a menu, which a chat app cannot use, so it was closed; is the name right?");
             }
             let now = commands::said(before, &screen, typed);
             if now != said {
@@ -569,8 +569,10 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         if !gone.is_empty() {
             let n = self.store.move_answers(&rows(&gone), "waiting", "lost", Some("its terminal went before it answered"), now)?;
             if n > 0 {
-                let what = if n == 1 { "your last message".to_string() } else { format!("your last {n} messages") };
-                self.tell(bot, &format!("{bot} stopped before it answered {what}"), &format!("{n} lost: {bot}'s terminal went before it answered"));
+                for (about, n) in by_app(gone.iter()) {
+                    let what = if n == 1 { "your last message".to_string() } else { format!("your last {n} messages") };
+                    self.tell(bot, &about, &format!("{bot} stopped before it answered {what}"), &format!("{n} lost: {bot}'s terminal went before it answered"));
+                }
             }
         }
         let Some(on) = on.filter(|on| !on.busy()) else { return Ok(()) };
@@ -580,9 +582,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let since = UNIX_EPOCH + Duration::from_secs((first.max(0) as u64).saturating_sub(FILE_SLACK));
         let ids: Vec<&str> = ended.iter().map(|w| w.message.as_str()).collect();
         let found = replies::look(h, &self.sessions.files(h, since.min(SystemTime::now())), &ids);
-        let row_of = |id: &String| ended.iter().find(|w| &w.message == id).map(|w| w.id);
+        let of = |id: &String| ended.iter().find(|w| &w.message == id);
         for a in &found.answered {
-            self.give(bot, &a.ids.iter().filter_map(row_of).collect::<Vec<_>>(), &a.said, now)?;
+            self.give(bot, &a.ids.iter().filter_map(of).collect::<Vec<_>>(), &a.said, now)?;
         }
         // Its end not written yet, or the message not taken in yet: looked
         // for again; after a while, it ended without a word, or not found.
@@ -590,45 +592,53 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         for w in ended.iter().filter(|w| !found.answered.iter().any(|a| a.ids.contains(&w.message))) {
             let since = *self.unanswered.entry(w.id).or_insert_with(Instant::now);
             if open.contains(&w.message) && since.elapsed() >= NO_END_YET {
-                self.give(bot, &[w.id], &Said::Answer(String::new()), now)?;
+                self.give(bot, &[w], &Said::Answer(String::new()), now)?;
             } else if !open.contains(&w.message) && since.elapsed() >= NOT_IN_A_FILE {
                 let why = format!("not found in {}'s session files", h.name());
                 if self.store.move_answers(&[w.id], "waiting", "failed", Some(&why), now)? > 0 {
-                    self.tell(bot, &format!("({bot}'s answer to your message was not found; it is in its terminal)"), &format!("wechat/{} not answered: {why}", w.message));
+                    let about = format!("{}/{}", w.via, w.message);
+                    self.tell(bot, &about, &format!("({bot}'s answer to your message was not found; it is in its terminal)"), &format!("{about} not answered: {why}"));
                 }
             }
         }
         Ok(())
     }
 
-    /// Sends the owner what `bot` said (`said`) for their messages `rows`,
-    /// once: `answering` while it goes, then `answered` or `failed`.
-    fn give(&mut self, bot: &str, rows: &[i64], said: &Said, now: i64) -> Result<(), StoreError> {
+    /// Sends the owner what `bot` said (`said`) for their messages `ws`,
+    /// once, where they came (in reply to the last on each app):
+    /// `answering` while it goes, then `answered` or `failed`.
+    fn give(&mut self, bot: &str, ws: &[&Waiting], said: &Said, now: i64) -> Result<(), StoreError> {
+        let rows: Vec<i64> = ws.iter().map(|w| w.id).collect();
         let Some(text) = replies::text_of(bot, said) else {
-            let n = self.store.move_answers(rows, "waiting", "stopped", None, now)?;
+            let n = self.store.move_answers(&rows, "waiting", "stopped", None, now)?;
             (self.log)(&format!("{bot} was stopped before it answered {n} of its owner's messages; nothing sent"));
             return Ok(());
         };
-        let n = self.store.move_answers(rows, "waiting", "answering", None, now)?;
-        if n == 0 {
-            return Ok(());
-        }
-        match (self.answer)(&mut self.store, bot, &text) {
-            Ok(()) => {
-                self.store.move_answers(rows, "answering", "answered", None, now)?;
-                (self.log)(&format!("answered {n} of {bot}'s owner's messages on WeChat"));
+        for (about, _) in by_app(ws.iter().copied()) {
+            let via = about.split('/').next().unwrap_or_default().to_owned();
+            let rows: Vec<i64> = ws.iter().filter(|w| w.via == via).map(|w| w.id).collect();
+            if self.store.move_answers(&rows, "waiting", "answering", None, now)? == 0 {
+                continue;
             }
-            Err(e) => {
-                self.store.move_answers(rows, "answering", "failed", Some(&e), now)?;
-                (self.log)(&format!("{bot}'s answer to {n} of its owner's messages did not go: {e}; not sent again"));
+            let name = crate::listen::app(&via);
+            match (self.answer)(&mut self.store, bot, &about, &text) {
+                Ok(()) => {
+                    let n = self.store.move_answers(&rows, "answering", "answered", None, now)?;
+                    (self.log)(&format!("answered {n} of {bot}'s owner's messages on {name}"));
+                }
+                Err(e) => {
+                    let n = self.store.move_answers(&rows, "answering", "failed", Some(&e), now)?;
+                    (self.log)(&format!("{bot}'s answer to {n} of its owner's messages on {name} did not go: {e}; not sent again"));
+                }
             }
         }
         Ok(())
     }
 
-    /// Says `text` to `bot`'s owner on WeChat, and logs `what`.
-    fn tell(&mut self, bot: &str, text: &str, what: &str) {
-        match (self.answer)(&mut self.store, bot, text) {
+    /// Says `text` to `bot`'s owner where their message `about` came, and
+    /// logs `what`.
+    fn tell(&mut self, bot: &str, about: &str, text: &str, what: &str) {
+        match (self.answer)(&mut self.store, bot, about, text) {
             Ok(()) => (self.log)(&format!("{what}; the owner was told")),
             Err(e) => (self.log)(&format!("{what}; the owner could not be told: {e}")),
         }
@@ -640,6 +650,19 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             self.trouble.insert(bot.to_string(), why);
         }
     }
+}
+
+/// The owner's messages `ws` by the app they came by: the last one's
+/// `<platform>/<its id>`, and how many.
+fn by_app<'a>(ws: impl Iterator<Item = &'a Waiting>) -> Vec<(String, usize)> {
+    let mut apps: Vec<(String, String, usize)> = Vec::new();
+    for w in ws {
+        match apps.iter_mut().find(|(via, ..)| *via == w.via) {
+            Some((_, last, n)) => (*last, *n) = (w.message.clone(), *n + 1),
+            None => apps.push((w.via.clone(), w.message.clone(), 1)),
+        }
+    }
+    apps.into_iter().map(|(via, last, n)| (format!("{via}/{last}"), n)).collect()
 }
 
 /// The lock file that makes yonderd one of a kind; it holds its pid.
@@ -969,11 +992,18 @@ mod tests {
 
     thread_local! {
         static ANSWERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static ABOUT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
-    fn answered(_: &mut Store, bot: &str, text: &str) -> Result<(), String> {
+    fn answered(_: &mut Store, bot: &str, about: &str, text: &str) -> Result<(), String> {
         ANSWERS.with(|a| a.borrow_mut().push(format!("{bot}: {text}")));
+        ABOUT.with(|a| a.borrow_mut().push(about.to_owned()));
         Ok(())
+    }
+
+    /// What the answers so far were about, where.
+    fn about() -> Vec<String> {
+        ABOUT.with(|a| std::mem::take(&mut *a.borrow_mut()))
     }
 
     fn answers() -> Vec<String> {
@@ -995,7 +1025,7 @@ mod tests {
         d.sessions = Sessions::under(&dir);
         d.answer = answered;
         hc.kept.borrow_mut().push("nova".into());
-        let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", None, T0).unwrap();
         let got: Vec<Inbound> = ["hi", "/new"].iter().enumerate().map(|(i, t)| Inbound { id: i.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None }).collect();
         d.store.heard(&link, "", &got, T0).unwrap();
         d.tick(T0, true).unwrap();
@@ -1052,7 +1082,7 @@ mod tests {
         use crate::wechat::Inbound;
         let (mut d, hc, _, dir) = daemon("commands_are_done_in_their_place_and_answered");
         d.answer = answered;
-        let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", None, T0).unwrap();
         let mut n = 0;
         let mut say = |d: &mut Daemon<FakeHc, FakeNotifier>, texts: &[&str]| {
             let got: Vec<Inbound> = texts.iter().map(|t| {
@@ -1110,7 +1140,7 @@ mod tests {
         use crate::wechat::Inbound;
         let (mut d, hc, _, dir) = daemon("the_owner_s_message_is_answered_when_its_turn_is_over");
         d.answer = answered;
-        let link = d.store.link("nova", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", None, T0).unwrap();
         let say = |d: &mut Daemon<FakeHc, FakeNotifier>, id: &str, text: &str| {
             let got = [Inbound { id: id.into(), from: "o1".into(), text: text.into(), media: vec![], context: None, at_ms: None }];
             d.store.heard(&link, "", &got, T0).unwrap();
@@ -1171,6 +1201,45 @@ mod tests {
         d.tick(T0 + 60, true).unwrap();
         assert_eq!(reply(&d, "15"), None);
         assert!(answers().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A bot on WeChat and Feishu: messages from both answered in one
+    /// turn are answered on each, about the last that came there; a
+    /// command, where it came.
+    #[test]
+    fn an_answer_goes_where_its_messages_came() {
+        use crate::wechat::Inbound;
+        let (mut d, hc, _, dir) = daemon("an_answer_goes_where_its_messages_came");
+        d.answer = answered;
+        let wechat = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", None, T0).unwrap();
+        let feishu = d.store.link("nova", "feishu", "cli_1", "ou_1", "https://open.feishu.cn", Some("ou_nova"), T0).unwrap();
+        let said = |id: &str, from: &str, text: &str| Inbound { id: id.into(), from: from.into(), text: text.into(), media: vec![], context: None, at_ms: None };
+        d.store.heard(&wechat, "", &[said("21", "o1", "first")], T0).unwrap();
+        d.store.heard(&feishu, "", &[said("om_a", "ou_1", "second"), said("om_b", "ou_1", "third")], T0).unwrap();
+        hc.at("t9");
+        *hc.turn.borrow_mut() = 3;
+        d.tick(T0, true).unwrap();
+        let typed = hc.sent.borrow()[0].1.clone();
+        assert!(typed.contains("via=wechat from=owner id=21 ") && typed.contains("via=feishu from=owner id=om_b "), "{typed}");
+        let folder = dir.join(".pi/agent/sessions/--tmp-example--");
+        std::fs::create_dir_all(&folder).unwrap();
+        let user = serde_json::json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": typed}]}});
+        let end = serde_json::json!({"type": "message", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "all three"}]}});
+        std::fs::write(folder.join("s1.jsonl"), format!("{user}\n{end}\n")).unwrap();
+        *hc.turn.borrow_mut() = 4;
+        d.answer_turns(T0 + 1).unwrap();
+        assert_eq!(answers(), ["nova: all three", "nova: all three"]);
+        assert_eq!(about(), ["wechat/21", "feishu/om_b"]);
+        let replies: Vec<String> = {
+            let mut stmt = d.store.conn.prepare("SELECT message_id || ' ' || reply FROM deliveries ORDER BY id").unwrap();
+            stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(replies, ["wechat/21 answered", "feishu/om_a answered", "feishu/om_b answered"]);
+        d.store.heard(&feishu, "", &[said("om_c", "ou_1", "/stop")], T0 + 2).unwrap();
+        d.tick(T0 + 15, true).unwrap();
+        assert_eq!(answers(), ["nova: /stop: nova is not working"]);
+        assert_eq!(about(), ["feishu/om_c"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

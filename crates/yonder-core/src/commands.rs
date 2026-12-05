@@ -99,7 +99,7 @@ pub fn plan(c: &Command, h: Harness) -> Plan {
         ("compact", Harness::Codex | Harness::Agy) if bare => typed("/compact".into()),
         ("model", Harness::Pi | Harness::Codex | Harness::Agy) | ("thinking", Harness::Pi) if !bare => typed(c.to_string()),
         ("model", Harness::Pi | Harness::Codex | Harness::Agy) | ("thinking", Harness::Pi) => {
-            Plan::Refuse(format!("/{} opens a menu, which WeChat cannot use: say which, as /{} <name>", c.name, c.name))
+            Plan::Refuse(format!("/{} opens a menu, which a chat app cannot use: say which, as /{} <name>", c.name, c.name))
         }
         ("session" | "reload", Harness::Pi) if bare => typed(c.to_string()),
         _ => Plan::Refuse(format!("{c} is not a command here; /help lists them")),

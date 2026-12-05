@@ -1,6 +1,6 @@
 # 台账按一份当前的 schema 建，只从上一版升级
 
-`ledger.db` 新建时直接按 `schema.sql` 建到当前版本；只认得上一版（现在是第 10 版到第 11 版，`schema11.sql`），更早的报 `ledger_too_old`，要先用旧的 yonder 升到上一版。台账只有本机一份，升级前备份；删掉的功能的表和列在升级时一起删。2026-12-01 定。
+`ledger.db` 新建时直接按 `schema.sql` 建到当前版本；只认得上一版（现在是第 11 版到第 12 版，`schema12.sql`），更早的报 `ledger_too_old`，要先用旧的 yonder 升到上一版。台账只有本机一份，升级前备份；删掉的功能的表和列在升级时一起删。2026-12-01 定。
 
 ## Considered Options
 

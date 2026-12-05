@@ -32,7 +32,7 @@ fn failed(e: wechat::Error) -> Fail {
 }
 
 fn linked(store: &Store, bot: &str) -> Result<Link, Fail> {
-    let link = store.link_of(bot)?.ok_or_else(|| Fail { code: "not_linked", msg: format!("{bot} is not linked to WeChat"), hint: "link it: yonder wechat link <bot>" })?;
+    let link = store.link_of(bot, "wechat")?.ok_or_else(|| Fail { code: "not_linked", msg: format!("{bot} is not linked to WeChat"), hint: "link it: yonder wechat link <bot>" })?;
     if link.state != "linked" {
         let why = link.reason.clone().unwrap_or_default();
         return Err(Fail { code: "revoked", msg: format!("{bot}'s WeChat link is revoked: {why}"), hint: "link it again: yonder wechat link <bot>" });
@@ -47,7 +47,7 @@ pub fn link(name: &str) -> Result<(), Fail> {
     let keychain = Keychain::from_env();
     let ilink = Ilink::from_env().map_err(failed)?;
     // Tokens of the bots linked here: a scan by an account linked already says so.
-    let local_tokens: Vec<String> = store.links()?.iter().filter_map(|l| keychain.get(&wechat_account(&l.bot)).ok().flatten()).collect();
+    let local_tokens: Vec<String> = store.links()?.iter().filter(|l| l.platform == "wechat").filter_map(|l| keychain.get(&wechat_account(&l.bot)).ok().flatten()).collect();
     let qr = ilink.begin(&local_tokens).map_err(failed)?;
     println!("Scan the QR code with WeChat on your phone, within {} minutes:", wechat::QR_LIFETIME.as_secs() / 60);
     println!("{}", qr.url);
@@ -80,7 +80,7 @@ pub fn link(name: &str) -> Result<(), Fail> {
             Scan::Bound => return Err(Fail { code: "already_linked", msg: "this WeChat account's bot is linked elsewhere".into(), hint: "unlink it there first" }),
             Scan::Confirmed(l) => {
                 keychain.set(&wechat_account(name), &l.token)?;
-                store.link(name, &l.account, &l.owner, &l.base, yonder_core::when::now())?;
+                store.link(name, "wechat", &l.account, &l.owner, &l.base, None, yonder_core::when::now())?;
                 println!("{name} linked to WeChat: only the account that scanned reaches it, and it answers only that one");
                 println!("the daemon hears it within a round; write to it from WeChat");
                 println!("if {name} is running, restart it: how to talk with you on WeChat is read at its start");
@@ -137,7 +137,7 @@ pub fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<Str
     let mut went = 0;
     let fail = |e: wechat::Error, store: &mut Store, went: usize, uploading: bool| -> Result<(), Fail> {
         if e == wechat::Error::Revoked {
-            store.revoke(&bot, &link.linked_at, "WeChat no longer takes its token: link it again", yonder_core::when::now())?;
+            store.revoke(&link, "WeChat no longer takes its token: link it again", yonder_core::when::now())?;
         }
         // An upload is not a message yet: one cut off never arrived.
         let mut fail = match e {
@@ -181,7 +181,7 @@ pub fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<Str
 
 /// `yonder wechat ls [--json]`.
 pub fn ls(json: bool) -> Result<(), Fail> {
-    let links = Store::open_default()?.links()?;
+    let links: Vec<Link> = Store::open_default()?.links()?.into_iter().filter(|l| l.platform == "wechat").collect();
     if json {
         let shown: Vec<serde_json::Value> = links
             .iter()
@@ -204,7 +204,7 @@ pub fn ls(json: bool) -> Result<(), Fail> {
 /// `yonder wechat unlink <bot>`.
 pub fn unlink(name: &str) -> Result<(), Fail> {
     let mut store = Store::open_default()?;
-    if !store.unlink(name)? {
+    if !store.unlink(name, "wechat")? {
         return Err(Fail { code: "not_linked", msg: format!("{name} is not linked to WeChat"), hint: "see yonder wechat ls" });
     }
     Keychain::from_env().delete(&wechat_account(name))?;

@@ -1,18 +1,19 @@
-//! yonderd listening to chat apps (I1): a thread for each linked bot
-//! long-polls WeChat for messages and writes its owner's to the ledger
-//! (`Store::heard`), where the rounds deliver them like reminders. A
-//! listener ends when the daemon stops, when its link is unlinked,
-//! revoked or linked again (the next round starts one for the new link),
-//! or when WeChat stops taking the token (the link is revoked). It never
-//! ends otherwise: a failed poll is tried again, 2 seconds later, then
-//! twice as long up to 30; polls are a second apart at least. One ended
-//! for no such reason (it panicked) is
-//! started again by the next round. Its news (a line for the log, or
-//! "messages came") goes to the daemon on a channel: the daemon's log
-//! and ledger are its own. The owner's pictures and files are fetched
-//! before their message is written, and the message says where they
-//! were kept (`inbox`); a listener removes its bot's old ones as it
-//! starts and once a day.
+//! yonderd listening to chat apps (I1): a thread for each link of a bot
+//! long-polls WeChat for messages, or holds Feishu's long connection, and
+//! writes its owner's to the ledger (`Store::heard`), where the rounds
+//! deliver them like reminders; an event from Feishu is acknowledged
+//! once written, so one not written comes again. A listener ends when the
+//! daemon stops, when its link is unlinked, revoked or linked again (the
+//! next round starts one for the new link), or when WeChat stops taking
+//! the token (the link is revoked). It never ends otherwise: a failed
+//! poll or connection is tried again, 2 seconds later, then twice as long
+//! up to 30; polls are a second apart at least. One ended for no such
+//! reason (it panicked) is started again by the next round. Its news (a
+//! line for the log, or "messages came") goes to the daemon on a channel:
+//! the daemon's log and ledger are its own. The owner's pictures and
+//! files on WeChat are fetched before their message is written, and the
+//! message says where they were kept (`inbox`); a listener removes its
+//! bot's old ones as it starts and once a day.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -23,8 +24,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use crate::daemon::LEDGER_WAIT;
-use crate::keychain::{Keychain, wechat_account};
+use crate::feishu::{self, Feishu};
 use crate::inbox;
+use crate::keychain::{Keychain, feishu_account, wechat_account};
 use crate::links::{Heard, Link};
 use crate::store::Store;
 use crate::wechat::{self, Ilink, Inbound};
@@ -58,7 +60,7 @@ pub enum Polled {
 pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str, home: &Path) -> Result<Polled, String> {
     let mut got = match ilink.updates(&link.base_url, token, &link.cursor) {
         Err(wechat::Error::Revoked) => {
-            store.revoke(&link.bot, &link.linked_at, "WeChat no longer takes its token: link it again", when::now()).map_err(|e| e.to_string())?;
+            store.revoke(link, "WeChat no longer takes its token: link it again", when::now()).map_err(|e| e.to_string())?;
             return Ok(Polled::Revoked);
         }
         got => got.map_err(|e| e.to_string())?,
@@ -102,17 +104,33 @@ fn fetch(ilink: &Ilink, home: &Path, bot: &str, m: &mut Inbound) {
     m.text = m.text.lines().chain(lines.iter().map(String::as_str)).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
 }
 
-/// Says `text` to `bot`'s owner on WeChat, in parts if long, with the
-/// context of their latest message: how the daemon answers a command. A
-/// token no longer taken revokes the link.
-pub fn answer(store: &mut Store, bot: &str, text: &str) -> Result<(), String> {
-    let link = store.link_of(bot).map_err(|e| e.to_string())?.filter(|l| l.state == "linked").ok_or_else(|| format!("{bot} is not linked to WeChat"))?;
-    let token = Keychain::from_env().get(&wechat_account(bot)).map_err(|e| e.to_string())?.ok_or_else(|| format!("{bot}'s WeChat token is not in the keychain"))?;
+/// Says `text` to `bot`'s owner about their message `about`
+/// (`<platform>/<its id>`), where it came: on WeChat in parts if long,
+/// with the context of their latest message; on Feishu in reply to it
+/// (in the chat it was in), else in the chat of their latest. How the
+/// daemon answers. A WeChat token no longer taken revokes the link.
+pub fn answer(store: &mut Store, bot: &str, about: &str, text: &str) -> Result<(), String> {
+    let (via, id) = about.split_once('/').unwrap_or((about, ""));
+    let name = app(via);
+    let link = store.link_of(bot, via).map_err(|e| e.to_string())?.filter(|l| l.state == "linked").ok_or_else(|| format!("{bot} is not linked to {name}"))?;
+    let account = if via == "feishu" { feishu_account(bot) } else { wechat_account(bot) };
+    let secret = Keychain::from_env().get(&account).map_err(|e| e.to_string())?.ok_or_else(|| format!("{bot}'s {name} secret is not in the keychain"))?;
+    if via == "feishu" {
+        let feishu = Feishu::from_env().map_err(|e| e.to_string())?;
+        let token = feishu.token(&link.account, &secret).map_err(|e| e.to_string())?;
+        let replied = if id.is_empty() { Err(feishu::Error::Refused("no message to reply to".into())) } else { feishu.reply(&token, id, text) };
+        return match replied {
+            // Not taken (the message gone, say): said in the chat instead.
+            Err(feishu::Error::Refused(_)) => feishu.send(&token, link.context.as_deref().unwrap_or(&link.owner), text),
+            done => done,
+        }
+        .map_err(|e| e.to_string());
+    }
     let ilink = Ilink::from_env().map_err(|e| e.to_string())?;
     for part in wechat::parts(text) {
-        match ilink.send(&link.base_url, &token, &link.owner, &part, link.context.as_deref()) {
+        match ilink.send(&link.base_url, &secret, &link.owner, &part, link.context.as_deref()) {
             Err(wechat::Error::Revoked) => {
-                let _ = store.revoke(bot, &link.linked_at, "WeChat no longer takes its token: link it again", when::now());
+                let _ = store.revoke(&link, "WeChat no longer takes its token: link it again", when::now());
                 return Err(wechat::Error::Revoked.to_string());
             }
             sent => sent.map_err(|e| e.to_string())?,
@@ -121,21 +139,43 @@ pub fn answer(store: &mut Store, bot: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A line for the log about what a poll heard, if anything.
-pub fn told(bot: &str, heard: &Heard) -> Option<String> {
-    match (heard.taken, heard.others) {
-        (0, 0) => None,
-        (n, 0) => Some(format!("heard {n} from {bot}'s owner on WeChat")),
-        (n, o) => Some(format!("heard {n} from {bot}'s owner on WeChat; dropped {o} from others")),
+/// The app's name: `wechat` is WeChat, `feishu` Feishu.
+pub fn app(platform: &str) -> &'static str {
+    match platform {
+        "feishu" => "Feishu",
+        _ => "WeChat",
     }
 }
 
-/// The listeners running, one per linked bot.
+/// A line for the log about what a poll heard, if anything.
+pub fn told(bot: &str, platform: &str, heard: &Heard) -> Option<String> {
+    let name = app(platform);
+    match (heard.taken, heard.others) {
+        (0, 0) => None,
+        (n, 0) => Some(format!("heard {n} from {bot}'s owner on {name}")),
+        (n, o) => Some(format!("heard {n} from {bot}'s owner on {name}; dropped {o} from others")),
+    }
+}
+
+/// Writes down what Feishu's event `payload` says to `link`'s bot: a
+/// message from its owner, in a private chat or @-mentioning it in a
+/// group; one to it from anyone else is dropped, and counted; one in a
+/// group not to it, only dropped. None if the link changed meanwhile.
+pub fn hear_feishu(store: &mut Store, link: &Link, payload: &[u8]) -> Result<Option<Heard>, String> {
+    let Some(said) = feishu::said(payload) else { return Ok(Some(Heard::default())) };
+    let me = link.me.as_deref().unwrap_or_default();
+    if !said.addressed(me) {
+        return Ok(Some(Heard::default()));
+    }
+    store.heard(link, "", &[said.inbound(me)], when::now()).map_err(|e| e.to_string())
+}
+
+/// The listeners running, one per link.
 pub struct Listeners {
     home: PathBuf,
     stop: &'static AtomicBool,
     news: Sender<News>,
-    running: HashMap<String, Running>,
+    running: HashMap<(String, String), Running>,
 }
 
 struct Running {
@@ -150,38 +190,95 @@ impl Listeners {
     }
 
     /// One listener for each of `links` linked, none for others; one
-    /// for an older link of the same bot stops. A bot whose token is not
-    /// in the keychain is revoked.
+    /// for an older link of the same bot and app stops. A link whose
+    /// token or secret is not in the keychain is revoked.
     pub fn keep(&mut self, store: &mut Store, links: &[Link]) {
-        let linked: HashMap<&str, &Link> = links.iter().filter(|l| l.state == "linked").map(|l| (l.bot.as_str(), l)).collect();
-        self.running.retain(|bot, r| {
-            let keep = linked.get(bot.as_str()).is_some_and(|l| l.linked_at == r.linked_at) && !r.thread.is_finished();
+        let linked: HashMap<(String, String), &Link> = links.iter().filter(|l| l.state == "linked").map(|l| ((l.bot.clone(), l.platform.clone()), l)).collect();
+        self.running.retain(|key, r| {
+            let keep = linked.get(key).is_some_and(|l| l.linked_at == r.linked_at) && !r.thread.is_finished();
             if !keep {
                 r.mine.store(true, Ordering::Relaxed);
             }
             keep
         });
-        for (bot, link) in linked {
-            if self.running.contains_key(bot) || self.stop.load(Ordering::Relaxed) {
+        for (key, link) in linked {
+            if self.running.contains_key(&key) || self.stop.load(Ordering::Relaxed) {
                 continue;
             }
-            let token = match Keychain::from_env().get(&wechat_account(bot)) {
-                Ok(Some(token)) => token,
+            let (bot, name) = (&link.bot, app(&link.platform));
+            let account = if link.platform == "feishu" { feishu_account(bot) } else { wechat_account(bot) };
+            let secret = match Keychain::from_env().get(&account) {
+                Ok(Some(secret)) => secret,
                 Ok(None) => {
-                    let _ = store.revoke(bot, &link.linked_at, "its token is not in the keychain: link it again", when::now());
-                    let _ = self.news.send(News::Log(format!("{bot}'s WeChat token is not in the keychain; the link is revoked")));
+                    let _ = store.revoke(link, "its secret is not in the keychain: link it again", when::now());
+                    let _ = self.news.send(News::Log(format!("{bot}'s {name} secret is not in the keychain; the link is revoked")));
                     continue;
                 }
                 Err(e) => {
-                    let _ = self.news.send(News::Log(format!("{bot}'s WeChat token: {e}; trying next round")));
+                    let _ = self.news.send(News::Log(format!("{bot}'s {name} secret: {e}; trying next round")));
                     continue;
                 }
             };
             let mine = Arc::new(AtomicBool::new(false));
             let linked_at = link.linked_at.clone();
             let (home, link, stop, news, flag) = (self.home.clone(), link.clone(), self.stop, self.news.clone(), mine.clone());
-            let thread = std::thread::spawn(move || listen(home, link, token, flag, stop, news));
-            self.running.insert(bot.to_owned(), Running { linked_at, mine, thread });
+            let thread = if link.platform == "feishu" {
+                std::thread::spawn(move || listen_feishu(home, link, secret, flag, stop, news))
+            } else {
+                std::thread::spawn(move || listen(home, link, secret, flag, stop, news))
+            };
+            self.running.insert(key, Running { linked_at, mine, thread });
+        }
+    }
+}
+
+/// Holds `link`'s long connection to Feishu, app secret `secret`,
+/// writing down its owner's messages, until stopped or the link changes.
+fn listen_feishu(home: PathBuf, link: Link, secret: String, mine: Arc<AtomicBool>, all: &'static AtomicBool, news: Sender<News>) {
+    let stopped = || mine.load(Ordering::Relaxed) || all.load(Ordering::Relaxed);
+    let say = |line: String| drop(news.send(News::Log(line)));
+    let bot = link.bot.clone();
+    let (feishu, mut store) = match Feishu::from_env().map_err(|e| e.to_string()).and_then(|f| Store::open(&home).map(|s| (f, s)).map_err(|e| e.to_string())) {
+        Ok(got) => got,
+        Err(e) => return say(format!("not listening to {bot}'s Feishu: {e}")),
+    };
+    let _ = store.set_busy_timeout(LEDGER_WAIT);
+    say(format!("listening to {bot}'s Feishu"));
+    let (mut wait, mut trouble) = (RETRY_FIRST, String::new());
+    while !stopped() {
+        let went = feishu.endpoint(&link.account, &secret).and_then(|at| feishu.connect(&at)).map_err(|e| e.to_string()).and_then(|mut conn| {
+            if !trouble.is_empty() {
+                say(format!("{bot}'s Feishu answers again"));
+            }
+            (wait, trouble) = (RETRY_FIRST, String::new());
+            while !stopped() {
+                let Some(event) = conn.next(Duration::from_millis(500)).map_err(|e| e.to_string())? else { continue };
+                // Not written: not acknowledged, so it comes again.
+                let Some(heard) = hear_feishu(&mut store, &link, &event.payload)? else { return Ok(true) };
+                conn.ack(&event).map_err(|e| e.to_string())?;
+                if let Some(line) = told(&bot, "feishu", &heard) {
+                    say(line);
+                }
+                if heard.taken > 0 {
+                    let _ = news.send(News::Heard);
+                }
+            }
+            Ok(false)
+        });
+        match went {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                if e != trouble {
+                    say(format!("{bot}'s Feishu: {e}; trying again"));
+                    trouble = e;
+                }
+                let until = std::time::Instant::now() + wait;
+                while !stopped() && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                wait = (wait * 2).min(RETRY_MOST);
+            }
         }
     }
 }
@@ -221,7 +318,7 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
                     say(format!("{bot}'s WeChat answers again"));
                 }
                 (wait, trouble) = (RETRY_FIRST, String::new());
-                if let Some(line) = told(&bot, &heard) {
+                if let Some(line) = told(&bot, "wechat", &heard) {
                     say(line);
                 }
                 if heard.taken > 0 {
@@ -240,5 +337,36 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
                 wait = (wait * 2).min(RETRY_MOST);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feishu::tests::event;
+    use serde_json::json;
+
+    /// On Feishu its owner's messages to the bot are taken: in a private
+    /// chat, or @-mentioning it in a group; another's are dropped.
+    #[test]
+    fn feishu_takes_the_owner_s_messages_to_its_bot() {
+        let dir = crate::test_dir("feishu_takes_the_owner_s_messages_to_its_bot");
+        let mut s = Store::open(&dir).unwrap();
+        let link = s.link("nova", "feishu", "cli_1", "ou_owner", "https://open.feishu.cn", Some("ou_nova\nnova"), 0).unwrap();
+        let hear = |s: &mut Store, payload: &[u8]| hear_feishu(s, &link, payload).unwrap().map(|h| (h.taken, h.others));
+        let nova = json!([{ "key": "@_user_1", "id": { "open_id": "ou_nova" }, "name": "nova" }]);
+        assert_eq!(hear(&mut s, &event("om_1", "ou_owner", "oc_p", false, "hi", json!([]))), Some((1, 0)));
+        assert_eq!(hear(&mut s, &event("om_2", "ou_owner", "oc_g", true, "to the rest", json!([]))), Some((0, 0)));
+        assert_eq!(hear(&mut s, &event("om_3", "ou_else", "oc_p", false, "spam", json!([]))), Some((0, 1)));
+        assert_eq!(hear(&mut s, &event("om_6", "ou_ops", "oc_g", true, "done", json!([]))), Some((0, 0)));
+        assert_eq!(hear(&mut s, &event("om_4", "ou_owner", "oc_g", true, "@_user_1 status?", nova)), Some((1, 0)));
+        assert_eq!(hear(&mut s, br#"{"header":{"event_type":"im.chat.updated_v1"}}"#), Some((0, 0)));
+        let (claimed, _) = s.claim_pending("nova", crate::firing::BATCH_BYTES).unwrap();
+        assert_eq!(claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>(), ["feishu/om_1", "feishu/om_4"]);
+        assert!(claimed[1].body.ends_with("]\nstatus?"), "{}", claimed[1].body);
+        assert_eq!(s.link_of("nova", "feishu").unwrap().unwrap().context.as_deref(), Some("oc_g"));
+        s.unlink("nova", "feishu").unwrap();
+        assert_eq!(hear_feishu(&mut s, &link, &event("om_5", "ou_owner", "oc_p", false, "late", json!([]))).unwrap(), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

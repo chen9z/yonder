@@ -94,7 +94,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     while !STOP.load(Ordering::Relaxed) {
         match daemon.store.links() {
             Ok(links) => listeners.keep(&mut daemon.store, &links),
-            Err(e) => log.borrow_mut().line(&format!("reading the WeChat links: {e}")),
+            Err(e) => log.borrow_mut().line(&format!("reading the links to WeChat and Feishu: {e}")),
         }
         let started = Instant::now();
         let now = when::now();
@@ -141,7 +141,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             if daemon.awaiting() && looked.elapsed() >= Duration::from_secs(1) {
                 looked = Instant::now();
                 if let Err(e) = daemon.answer_turns(when::now()) {
-                    log.borrow_mut().line(&format!("answering on WeChat failed: {e}"));
+                    log.borrow_mut().line(&format!("answering the owners failed: {e}"));
                 }
             }
             for n in news.try_iter() {
@@ -157,13 +157,14 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     Ok(())
 }
 
-/// `--once`: one poll of each bot linked to WeChat, before its round.
+/// `--once`: one poll of each bot linked to WeChat, before its round
+/// (Feishu's long connection is not held for one round).
 fn hear_once(store: &mut Store, home: &std::path::Path, log: &mut dyn FnMut(&str)) {
     let links = match store.links() {
         Ok(links) => links,
         Err(e) => return log(&format!("reading the WeChat links: {e}")),
     };
-    for mut link in links.into_iter().filter(|l| l.state == "linked") {
+    for mut link in links.into_iter().filter(|l| l.state == "linked" && l.platform == "wechat") {
         let bot = link.bot.clone();
         let token = match Keychain::from_env().get(&wechat_account(&bot)) {
             Ok(Some(token)) => token,
@@ -179,7 +180,7 @@ fn hear_once(store: &mut Store, home: &std::path::Path, log: &mut dyn FnMut(&str
         let polled = Ilink::from_env().map_err(|e| e.to_string()).and_then(|ilink| listen::poll(store, &ilink, &mut link, &token, home));
         match polled {
             Ok(Polled::Heard(heard)) => {
-                if let Some(line) = listen::told(&bot, &heard) {
+                if let Some(line) = listen::told(&bot, "wechat", &heard) {
                     log(&line);
                 }
             }

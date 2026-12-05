@@ -13,6 +13,8 @@ path = "src/bin/yonder/main.rs"
 [dependencies]
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 libc = "0.2"
+# The QR code `yonder feishu link` shows in the terminal.
+qrcode = { version = "0.14", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 yonder-core.workspace = true

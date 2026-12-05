@@ -1,13 +1,14 @@
-//! The bot's answer to what its owner said on WeChat (I1), sent back to
-//! them: the last thing it said in the turn the message started, as its
+//! The bot's answer to what its owner said on WeChat or Feishu (I1),
+//! sent back to them there: the last thing it said in the turn the message started, as its
 //! harness wrote it in its session file. hc says when the turn is over
 //! (its `turn` went up and it is not working, `hc ls`); the file says
 //! what was said: no hook in the harness, nothing typed or read off the
 //! screen.
 //!
 //! The owner's message is found in the file by its envelope
-//! (`[yonder kind=message via=wechat from=owner id=<id> ...]`, at the
-//! start of a line; a body's own is escaped, `envelope::escape`). What
+//! (`[yonder kind=message via=<app> from=owner id=<id> ...]`, at the
+//! start of a line; a body's own is escaped, `envelope::escape`); the
+//! apps' ids do not meet (WeChat's are numbers, Feishu's `om_...`). What
 //! ends a turn: pi's assistant message with `stopReason` `stop` (`toolUse`
 //! is a step on the way; `error` and `aborted` end it too), codex's
 //! assistant message not in its `commentary` phase (`final_answer`), or
@@ -28,8 +29,10 @@ use crate::commands::Harness;
 use crate::store::{Result, Store};
 use crate::when::format_utc;
 
-/// How an owner's message starts in the bot's terminal, up to its id.
-pub const MARK: &str = "[yonder kind=message via=wechat from=owner id=";
+/// How an owner's message starts in the bot's terminal: the app it
+/// came by, then `OWNER` and its id.
+const START: &str = "[yonder kind=message via=";
+const OWNER: &str = " from=owner id=";
 
 /// What ended the turn that answers the owner's messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,8 +77,9 @@ enum Event {
 /// The owner's message ids in `text`, envelopes at the start of a line.
 pub fn ids_in(text: &str) -> Vec<String> {
     text.lines()
-        .filter_map(|l| l.strip_prefix(MARK))
-        .filter_map(|rest| rest.split([' ', ']']).next().filter(|id| !id.is_empty()).map(String::from))
+        .filter_map(|l| l.strip_prefix(START))
+        .filter_map(|rest| rest.split_once(OWNER).filter(|(via, _)| !via.is_empty() && !via.contains([' ', ']'])))
+        .filter_map(|(_, rest)| rest.split([' ', ']']).next().filter(|id| !id.is_empty()).map(String::from))
         .collect()
 }
 
@@ -246,7 +250,7 @@ pub fn look(h: Harness, files: &[PathBuf], ids: &[&str]) -> Found {
             break;
         }
         let Ok(text) = std::fs::read_to_string(file) else { continue };
-        if !left.iter().any(|id| text.contains(&format!("{MARK}{id} "))) {
+        if !left.iter().any(|id| text.contains(&format!("{OWNER}{id} "))) {
             continue;
         }
         let here = answers(h, &text, &left);
@@ -284,7 +288,9 @@ pub struct Waiting {
     /// Its delivery.
     pub id: i64,
     pub bot: String,
-    /// WeChat's id for it (its envelope's).
+    /// The app it came by: `wechat`, `feishu`.
+    pub via: String,
+    /// The app's id for it (its envelope's).
     pub message: String,
     /// The terminal it went to.
     pub to: String,
@@ -304,7 +310,7 @@ impl Store {
         let tx = self.conn.transaction()?;
         for id in ids {
             tx.execute(
-                "UPDATE deliveries SET reply = 'waiting', reply_turn = ?2 WHERE id = ?1 AND state = 'sent' AND message_id LIKE 'wechat/%' AND reply IS NULL",
+                "UPDATE deliveries SET reply = 'waiting', reply_turn = ?2 WHERE id = ?1 AND state = 'sent' AND message_id IS NOT NULL AND reply IS NULL",
                 params![id, turn.map(|t| t as i64)],
             )?;
         }
@@ -315,17 +321,19 @@ impl Store {
     /// The owner's messages waiting for an answer, oldest first.
     pub fn waiting_answers(&self) -> Result<Vec<Waiting>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, bot, substr(message_id, 8), sent_to, reply_turn, CAST(strftime('%s', sent_at) AS INTEGER)
+            "SELECT id, bot, substr(message_id, 1, instr(message_id, '/') - 1), substr(message_id, instr(message_id, '/') + 1), sent_to, reply_turn,
+                 CAST(strftime('%s', sent_at) AS INTEGER)
              FROM deliveries WHERE reply = 'waiting' ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(Waiting {
                 id: r.get(0)?,
                 bot: r.get(1)?,
-                message: r.get(2)?,
-                to: r.get(3)?,
-                turn: r.get::<_, Option<i64>>(4)?.map(|t| t as u64),
-                sent_at: r.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                via: r.get(2)?,
+                message: r.get(3)?,
+                to: r.get(4)?,
+                turn: r.get::<_, Option<i64>>(5)?.map(|t| t as u64),
+                sent_at: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
@@ -356,6 +364,8 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MARK: &str = "[yonder kind=message via=wechat from=owner id=";
 
     fn env(id: &str, text: &str) -> String {
         format!("{MARK}{id} at=2026-11-30T15:58:32Z]\n{text}")
@@ -397,6 +407,8 @@ mod tests {
         assert_eq!(ids_in(&two), ["111", "222"]);
         // A body's envelope is escaped; one inside a line is not one.
         assert!(ids_in(&format!("x\n\\{MARK}333 at=t]\nsee {MARK}444 ")).is_empty());
+        assert_eq!(ids_in("[yonder kind=message via=feishu from=owner id=om_5 at=t]\nhi"), ["om_5"]);
+        assert!(ids_in("[yonder kind=message via= from=owner id=6 at=t]").is_empty());
     }
 
     /// pi: the steps on the way (`toolUse`, even with words) are not the

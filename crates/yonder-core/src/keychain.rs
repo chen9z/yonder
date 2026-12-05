@@ -61,6 +61,11 @@ pub fn wechat_account(bot: &str) -> String {
     account(bot, "@wechat")
 }
 
+/// Where the secret of `bot`'s Feishu app is kept.
+pub fn feishu_account(bot: &str) -> String {
+    account(bot, "@feishu")
+}
+
 /// One word on a `security -i` line: something, with no white space,
 /// quotes, backslashes or control characters.
 pub fn check_word(what: &str, word: &str) -> Result<(), KeychainError> {

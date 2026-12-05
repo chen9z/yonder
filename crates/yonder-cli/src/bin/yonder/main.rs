@@ -24,8 +24,9 @@ use yonder_model::{BotDef, Reminder};
 /// What agents are told about Yonder: `yonder manual`, and the end of the
 /// context `yonder bot exec` gives a bot.
 const MANUAL: &str = include_str!("../../manual.md");
-/// The part of the manual only a bot linked to WeChat gets.
+/// The parts of the manual only a bot linked to WeChat, or Feishu, gets.
 const MANUAL_WECHAT: &str = include_str!("../../manual-wechat.md");
+const MANUAL_FEISHU: &str = include_str!("../../manual-feishu.md");
 
 /// `print!` and `println!` that drop what they print once stdout is closed
 /// (`yonder ctl status | head -1`): the command still does all it does and
@@ -48,6 +49,7 @@ fn out(text: std::fmt::Arguments) {
 }
 
 mod daemon_cmd;
+mod feishu_cmd;
 mod wechat_cmd;
 
 /// hc calls from `yonder` are never stopped early, only timed out.
@@ -91,6 +93,9 @@ enum Cmd {
     /// Personal WeChat: a bot its owner talks to there.
     #[command(subcommand)]
     Wechat(WechatCmd),
+    /// Feishu: a bot its owner talks to there, alone or in a group.
+    #[command(subcommand)]
+    Feishu(FeishuCmd),
     /// How agents work with Yonder, for them to read.
     Manual,
     /// The end of the daemon's log (logs/yonderd.log in Yonder's home).
@@ -171,6 +176,31 @@ enum WechatCmd {
         json: bool,
     },
     /// Forget a bot's link and its token.
+    Unlink { name: String },
+}
+
+#[derive(Subcommand)]
+enum FeishuCmd {
+    /// Link a bot to Feishu: scan the QR code it shows with Feishu on your
+    /// phone, which makes an app for the bot. Only the account that scans
+    /// reaches the bot, and the bot answers only it, in a private chat or
+    /// in a group where it is @-mentioned; linking again replaces the link.
+    Link { name: String },
+    /// Send text to the bot's owner on Feishu, in the chat of their latest
+    /// message: TEXT, or stdin without it.
+    Send {
+        text: Option<String>,
+        /// The bot it is from. In a bot's terminal ($YONDER_BOT), that bot
+        /// unless said otherwise.
+        #[arg(long, value_name = "BOT")]
+        to: Option<String>,
+    },
+    /// The bots linked to Feishu, and when their owners last wrote.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Forget a bot's link and its app's secret (the app stays in Feishu).
     Unlink { name: String },
 }
 
@@ -341,8 +371,12 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Wechat(WechatCmd::Send { text, files, to }) => return wechat_cmd::send(text, files, to),
         Cmd::Wechat(WechatCmd::Ls { json }) => return wechat_cmd::ls(json),
         Cmd::Wechat(WechatCmd::Unlink { name }) => return wechat_cmd::unlink(&name),
+        Cmd::Feishu(FeishuCmd::Link { name }) => return feishu_cmd::link(&name),
+        Cmd::Feishu(FeishuCmd::Send { text, to }) => return feishu_cmd::send(text, to),
+        Cmd::Feishu(FeishuCmd::Ls { json }) => return feishu_cmd::ls(json),
+        Cmd::Feishu(FeishuCmd::Unlink { name }) => return feishu_cmd::unlink(&name),
         Cmd::Manual => {
-            print!("{MANUAL}\n{MANUAL_WECHAT}");
+            print!("{MANUAL}\n{MANUAL_WECHAT}\n{MANUAL_FEISHU}");
             return Ok(());
         }
         cmd => cmd,
@@ -352,7 +386,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
     match cmd {
         Cmd::Remind(RemindCmd::Set(args)) => set_reminder(&mut store, args, now)?,
         Cmd::Ctl(CtlCmd::Status { json }) => status(&store, json)?,
-        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Wechat(_) => {
+        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Wechat(_) | Cmd::Feishu(_) => {
             unreachable!("handled before the ledger opens")
         }
         Cmd::Remind(RemindCmd::Ls { all, json }) => {
@@ -832,8 +866,8 @@ fn own_file(path: &std::path::Path, first: &str) -> Result<String, Fail> {
 }
 
 /// Becomes the bot's harness: labels its terminal, writes its context
-/// (`exec::context`, the manual's part on WeChat only if it is linked
-/// there) to `run/` in Yonder's home (`exec::write_context`)
+/// (`exec::context`, the manual's parts on WeChat and Feishu only if it
+/// is linked there) to `run/` in Yonder's home (`exec::write_context`)
 /// and adds it (and for pi and agy its SOUL.md, USER.md and
 /// memory/MEMORY.md) to the harness's system prompt, with its env from
 /// the keychain and `YONDER_BOT`, in its cwd. Returns only on failure.
@@ -858,14 +892,19 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     let soul = own_file(&soul_path, "")?;
     let user = own_file(&user_path, "")?;
     let memory = own_file(&memory_path, &bot::new_memory(name))?;
-    let linked = match Store::open(home).and_then(|s| s.link_of(name)) {
-        Ok(link) => link.is_some_and(|l| l.state == "linked"),
+    let linked: Vec<String> = match Store::open(home).and_then(|s| s.links()) {
+        Ok(links) => links.into_iter().filter(|l| l.bot == name && l.state == "linked").map(|l| l.platform).collect(),
         Err(e) => {
-            eprintln!("warning: {name}: whether it is linked to WeChat is not known ({e}); it starts without the manual's part on WeChat");
-            false
+            eprintln!("warning: {name}: whether it is linked to WeChat or Feishu is not known ({e}); it starts without the manual's parts on them");
+            vec![]
         }
     };
-    let manual = if linked { format!("{MANUAL}\n{MANUAL_WECHAT}") } else { MANUAL.to_owned() };
+    let mut manual = MANUAL.to_owned();
+    for (platform, part) in [("wechat", MANUAL_WECHAT), ("feishu", MANUAL_FEISHU)] {
+        if linked.iter().any(|p| p == platform) {
+            manual = format!("{manual}\n{part}");
+        }
+    }
     let text = exec::context(def, (&soul_path, &soul), (&user_path, &user), (&memory_path, &memory), &manual);
     let run = home.join("run");
     let own = [soul_path.as_path(), &user_path, &memory_path];
