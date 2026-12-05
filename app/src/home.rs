@@ -4,7 +4,7 @@
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::pick::{self, Item};
-use crate::{agents, lead, theme, ui, workspace, worktrees};
+use crate::{agents, bots, theme, ui, workspace, worktrees};
 use herdc_engine::tools::Place;
 use herdc_engine::SpaceView;
 use nsh_core::prelude::*;
@@ -23,17 +23,17 @@ struct Group {
     spaces: Vec<SpaceView>,
 }
 
-/// The home page's tabs: the lead (when one is chosen), the agents,
+/// The home page's tabs: the bots (when there are any), the agents,
 /// the spaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Home {
-    Lead,
+    Bots,
     #[default]
     Agents,
     Spaces,
 }
 
-/// The tab shown: the lead's (else the agents') as the app opens
+/// The tab shown: the bots' (else the agents') as the app opens
 /// ([`crate::live`]).
 pub fn shown() -> Signal<Home> {
     global::<Home>()
@@ -42,11 +42,11 @@ pub fn shown() -> Signal<Home> {
 pub fn home_page(live: Live) -> impl IntoElement {
     let tab = shown();
     let world = live.view;
-    // The lead: its tab while one is chosen (none, the agents' instead).
-    let chosen = lead::chosen(&live);
-    let found = lead::found(&live);
-    let lead_waiting = lead::waiting(found);
-    effect(move || if chosen.with(Option::is_none) && tab.get() == Home::Lead { tab.set(Home::Agents) });
+    // The bots: their tab while there are any (none, the agents' instead).
+    let rows = bots::rows(&live);
+    let any_bots = computed(move || rows.with(|r| !r.is_empty()));
+    let bots_waiting = bots::waiting(rows);
+    effect(move || if !any_bots.get() && tab.get() == Home::Bots { tab.set(Home::Agents) });
     // Agents that need you, else that are done, in the color of what they
     // are, as the Agents list counts them.
     let waiting = computed(move || world.with(|v| agents::waiting(v, |_| false)));
@@ -71,8 +71,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
             let looking = match routes.with(|r| r.0.last().cloned()) {
                 Some(Route::Workspace) => None,
                 Some(Route::Talk(address)) => Some(vec![address]),
-                // On the lead's tab, the lead.
-                None if tab.get() == Home::Lead => Some(found.with(|f| f.iter().map(|f| f.address.clone()).collect())),
+                Some(Route::Bot(bot)) => Some(world.with(|v| bots::find(v, &bot)).map(|f| f.address).into_iter().collect()),
                 _ => Some(Vec::new()),
             };
             if was.replace(looking.clone()) != looking {
@@ -86,10 +85,10 @@ pub fn home_page(live: Live) -> impl IntoElement {
         .bg(theme::CHROME)
         .pl(move || safe_area().left)
         .pr(move || safe_area().right)
-        .child(top_bar(bar.clone(), tab, reorder, computed(move || tab.get() == Home::Lead && found.with(|f| f.as_ref().is_some_and(|f| f.talks)))))
+        .child(top_bar(bar.clone(), tab, reorder))
         .child(workspace::link_banner(live.clone()))
         .child(dynamic(move || match tab.get() {
-            Home::Lead => lead::lead_page(live.clone(), found).into_element(),
+            Home::Bots => bots::bots_page(rows).into_element(),
             Home::Spaces => scroll().flex_1().child(view().pb(px(8.0)).child(spaces(spaces_live.clone(), reorder))).into_element(),
             // Scrolled, a row swiped open closes.
             Home::Agents => scroll().flex_1().on_scroll(agents::on_scrolled()).child(view().pb(px(8.0)).child(agents::agents_section(live.clone(), false))).into_element(),
@@ -98,7 +97,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
             view().items_center().pt(px(4.0)).pb(move || ui::bottom_inset() + px(if wide.get() { 2.0 } else { 6.0 })).child(
                 view().flex_row().p(px(4.0)).rounded(px(32.0)).bg(theme::RAISED)
                     .border_1().border_color(theme::BORDER)
-                    .child(when(move || chosen.with(Option::is_some), move || home_tab(move || chosen.get().unwrap_or_default(), "lead", tab, Home::Lead, Some(lead_waiting), wide)))
+                    .child(when(move || any_bots.get(), move || home_tab(|| t!("Bots").into(), "lead", tab, Home::Bots, Some(bots_waiting), wide)))
                     .child(home_tab(|| t!("Agents").into(), "inbox", tab, Home::Agents, Some(waiting), wide))
                     .child(home_tab(|| t!("Spaces").into(), "spaces", tab, Home::Spaces, None, wide)),
             )
@@ -133,16 +132,14 @@ fn home_tab(label: impl Fn() -> String + Clone + 'static, icon: &'static str, ta
         }))
 }
 
-/// The computer's name and what's done from here; `turns`, the lead's
-/// conversation turned to its terminal and back, as on an agent's page.
-fn top_bar(live: Live, tab: Signal<Home>, reorder: Signal<bool>, turns: Memo<bool>) -> impl IntoElement {
+/// The computer's name and what's done from here.
+fn top_bar(live: Live, tab: Signal<Home>, reorder: Signal<bool>) -> impl IntoElement {
     let name = live.computer.name.clone();
     let new_space = live.clone();
     ui::top_bar()
         .border_b(px(0.0))
         // The computer's name.
         .child(text(name).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1))
-        .child(when(move || turns.get(), crate::chat::turn_button))
         .child(when(move || !reorder.get(), || ui::icon_button("search", t!("Jump to a terminal"), || nav::push(Route::Search))))
         // New space where the spaces are; the rest (the agents' sort, the
         // computer's connection, machines, commands, leaving) in Settings.

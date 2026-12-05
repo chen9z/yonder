@@ -978,7 +978,7 @@ fn tab_in(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<Session>, 
 }
 
 /// A Pi agent, tapped in the Agents list, opens as a conversation (S1;
-/// the lead has a tab of its own, see the test after this one): what was said
+/// a bot is on the Bots tab too, see the test after this one): what was said
 /// and done, its step, its question, stopping it, a picture, editing,
 /// Pi's commands, another agent's words; its terminal a press away; a
 /// note that it needs the person, tapped, is its conversation again.
@@ -1150,12 +1150,13 @@ d=$(pwd -P | sed 's#^/##; s#[/:]#-#g')
     assert_eq!(app.screen().count("text:From before"), Ok(0), "the older session of the folder it started in");
 }
 
-/// The lead: a bot chosen in Settings, by its terminal's
-/// `yonder.bot` label, has the first home tab: the conversation with it,
-/// its terminal a press away; ended, the tab says so and starts it again
-/// as it last ran, in its space; chosen none, the tab goes.
+/// The bots: a bot, by its terminal's `yonder.bot` label, is listed on
+/// the Bots tab; a tap is the conversation with it, its terminal a press
+/// away; ended, its page says so and starts it again as it last ran, in
+/// its space. Chosen in Settings, it is listed first; forgotten while not
+/// running, it is gone, and the tab with it.
 #[test]
-fn the_lead_is_talked_to_on_its_own_tab_and_started_from_there() {
+fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
@@ -1171,21 +1172,15 @@ fn the_lead_is_talked_to_on_its_own_tab_and_started_from_there() {
     assert!(!space.is_empty());
     // Another tab in its space, as a person's has: the space outlives it.
     tab_in(&runtime, &session, &space);
+    let running_again = |not: &str| hc_terminals(&session).into_iter().filter_map(|t| t["address"].as_str().map(str::to_owned)).filter(|a| a != not).map(|a| get(&a)).filter(|t| t["state"] != "finished" && t["argv"].to_string().contains("pi/agent/sessions")).collect::<Vec<_>>();
 
     let mut app = connected(&served);
     app.wait_for_within(&format!("id:agent:{address}"), Duration::from_secs(45)).unwrap();
-    // None chosen: two tabs.
-    assert_eq!(app.screen().count("role:tab"), Ok(2));
-
-    // Chosen in Settings from the bots running: its tab comes first.
-    app.press("label:Settings").unwrap();
-    app.wait_for_within("text:Talk to first", SLOW).unwrap();
-    app.press("text:Talk to first").unwrap();
-    pick(&mut app, "bot:nova");
-    app.wait_for_within("text:nova", SLOW).unwrap();
-    app.back().unwrap();
+    // A bot running: the Bots tab first, listing it.
     app.wait_until("three tabs", SLOW, |s| s.count("role:tab") == Ok(3)).unwrap();
-    app.press("label:nova").unwrap();
+    app.press("text:Bots").unwrap();
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
+    app.press("id:bot:nova").unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
     app.type_text("id:talk", "hello").unwrap();
     app.press("label:Send").unwrap();
@@ -1196,30 +1191,78 @@ fn the_lead_is_talked_to_on_its_own_tab_and_started_from_there() {
     app.press("label:Show the conversation").unwrap();
     app.wait_until("the conversation again", SLOW, |s| s.count("id:terminal") == Ok(0)).unwrap();
 
-    // Ended: the tab says so; started from it, a new tab in its space runs
-    // what it ran.
+    // Ended: its page says so; started from it, a new tab in its space runs
+    // what it ran, and the page is the conversation again.
     runtime.block_on(async {
         let core = session.connect().await;
         core.call("terminal.kill", serde_json::json!({ "terminal": address })).await.unwrap();
     });
     app.wait_for_within("text:nova isn't running", SLOW).unwrap();
-    app.press("id:lead-start").unwrap();
-    let again = || hc_terminals(&session).into_iter().filter_map(|t| t["address"].as_str().map(str::to_owned)).filter(|a| *a != address).map(|a| get(&a)).filter(|t| t["state"] != "finished" && t["argv"].to_string().contains("pi/agent/sessions")).collect::<Vec<_>>();
+    app.press("id:bot-start").unwrap();
     let deadline = std::time::Instant::now() + SLOW;
-    while again().is_empty() && std::time::Instant::now() < deadline {
+    while running_again(&address).is_empty() && std::time::Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(200));
     }
-    let started = again();
+    let started = running_again(&address);
     assert_eq!(started.len(), 1, "{started:?}");
     assert_eq!(started[0]["labels"]["herdr.space"].as_str(), Some(space.as_str()));
+    // It labels itself as it starts (`yonder bot exec`; here, by hand).
+    let again = started[0]["address"].as_str().unwrap().to_owned();
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.label", serde_json::json!({ "terminal": again, "labels": { "yonder.bot": "nova" } })).await.unwrap();
+    });
+    app.wait_for_within("id:talk", SLOW).unwrap();
 
-    // Chosen none: the tab goes, the agents' shown.
+    // Chosen in Settings: listed first, marked so.
+    app.back().unwrap();
     app.press("label:Settings").unwrap();
     app.wait_for_within("text:Talk to first", SLOW).unwrap();
     app.press("text:Talk to first").unwrap();
-    pick(&mut app, "none");
+    pick(&mut app, "bot:nova");
     app.back().unwrap();
+    app.wait_for_within("text:First", SLOW).unwrap();
+
+    // Ended and forgotten: gone, and the tab with it.
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.kill", serde_json::json!({ "terminal": again })).await.unwrap();
+    });
+    app.press("id:bot:nova").unwrap();
+    app.wait_for_within("text:nova isn't running", SLOW).unwrap();
+    app.press("id:bot-forget").unwrap();
     app.wait_until("two tabs", SLOW, |s| s.count("role:tab") == Ok(2)).unwrap();
+}
+
+/// Opened again, the app is in the conversation with the bot talked to
+/// first; back, the Bots tab lists it first.
+#[test]
+fn opens_on_the_bot_talked_to_first() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "nova" } })).await.unwrap();
+    });
+    let computer = serde_json::json!({
+        "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
+        "fingerprint": served.fingerprint, "password": "open sesame",
+    });
+    let id = format!("me@127.0.0.1:{}", served.port);
+    let prefs = serde_json::json!({ "leads": { id.clone(): { "bot": "nova" } } });
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(MemoryStorage::new(vec![
+        ("computers".to_owned(), serde_json::json!([computer]).to_string()),
+        ("open".to_owned(), id),
+        ("prefs".to_owned(), prefs.to_string()),
+    ]));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
+    app.wait_for_within("text:First", SLOW).unwrap();
 }
 
 /// Claude Code as far as the conversation sees it (C1): its session

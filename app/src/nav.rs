@@ -29,6 +29,8 @@ pub enum Route {
     /// An agent (Pi, Claude Code, codex) as a conversation, by its
     /// terminal's address; its terminal a tap away.
     Talk(String),
+    /// A bot, by name: its conversation while it runs ([`crate::bots`]).
+    Bot(String),
     /// Another machine for the computer to reach.
     AddMachine,
     /// A terminal's text, to select from.

@@ -204,7 +204,12 @@ fn zh(en: &str) -> Option<&'static str> {
         // The lead: the bot talked to first (its home tab).
         "Talk to first" => "首页对话",
         "None" => "无",
-        "The bot you talk to first gets the first tab on the home page: a bot whose terminal Yonder started (yonder bot exec labels it)." => "首页对话的 bot 占首页第一个页签；可选的是由 Yonder 起的 bot（yonder bot exec 会给它的终端打标签）。",
+        "The bot you talk to first is at the top of Bots, and the app opens on it: a bot whose terminal Yonder started (yonder bot exec labels it)." => "首页对话的 bot 排在 Bots 最上面，打开 app 就是它；可选的是由 Yonder 起的 bot（yonder bot exec 会给它的终端打标签）。",
+        // The bots.
+        "Bots" => "Bots",
+        "First" => "首页",
+        "Not running" => "没在跑",
+        "Forget {}" => "忘记 {}",
         "Started, it is a new session in the space it last ran in; its SOUL.md and MEMORY.md go with it." => "起来后是一个新会话，开在它上次所在的空间里，SOUL.md 和 MEMORY.md 照样带上。",
         "Start it once on the computer (in Herdr, its space's +); after that it starts from here too." => "先在电脑上起它一次（Herdr 里它所在空间的 +），之后在这里也能起。",
         "Start {}" => "起 {}",

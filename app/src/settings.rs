@@ -154,7 +154,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                         }),
                         {
                             let live = lead_live.clone();
-                            move || crate::lead::pick(&live)
+                            move || crate::bots::pick(&live)
                         },
                     ),
                     // How the Agents list goes: by what needs you, or by space.
@@ -177,7 +177,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                         },
                     ),
                 ]))
-                .child(ui::card_footer(t!("The bot you talk to first gets the first tab on the home page: a bot whose terminal Yonder started (yonder bot exec labels it).")))
+                .child(ui::card_footer(t!("The bot you talk to first is at the top of Bots, and the app opens on it: a bot whose terminal Yonder started (yonder bot exec labels it).")))
                 // The key SSH logs in with.
                 .children({
                     let short = short_key(&public);

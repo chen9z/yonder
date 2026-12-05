@@ -216,12 +216,19 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         live
     }));
     debug_assert_eq!(owner, live.owner);
-    // Opened afresh, the lead (else the agents); reopened, its terminals.
+    // Opened afresh, the bots (else the agents), over them the one talked
+    // to first; reopened, its terminals.
+    let mut routes = if reopened { vec![crate::nav::Route::Workspace] } else { Vec::new() };
     if replacing.is_none() {
-        let lead = use_context::<crate::prefs::Prefs>().is_some_and(|p| untracked(|| p.lead(&id)).is_some());
-        crate::home::shown().set(if lead { crate::home::Home::Lead } else { crate::home::Home::Agents });
+        let prefs = use_context::<crate::prefs::Prefs>();
+        let lead = prefs.and_then(|p| untracked(|| p.lead(&id))).map(|l| l.bot);
+        let bots = lead.is_some() || prefs.is_some_and(|p| !untracked(|| p.bots(&id)).is_empty());
+        crate::home::shown().set(if bots { crate::home::Home::Bots } else { crate::home::Home::Agents });
+        if let Some(lead) = lead.filter(|_| !reopened) {
+            routes.push(crate::nav::Route::Bot(lead));
+        }
     }
-    crate::nav::routes().set(crate::nav::Routes(if reopened { vec![crate::nav::Route::Workspace] } else { Vec::new() }));
+    crate::nav::routes().set(crate::nav::Routes(routes));
     current().set(Current(Some(live)));
     Ok(())
 }

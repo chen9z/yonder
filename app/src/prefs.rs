@@ -31,8 +31,10 @@ pub struct Prefs {
     pub colors: Signal<std::collections::BTreeMap<String, usize>>,
     /// Agents by priority, else grouped by space.
     pub grouped: Signal<bool>,
-    /// The bot each computer's first tab talks to ([`crate::lead`]).
+    /// The bot each computer talks to first ([`crate::bots`]).
     leads: Signal<std::collections::BTreeMap<String, Lead>>,
+    /// Each bot seen running, by computer, NUL, bot: how it was started.
+    bots: Signal<std::collections::BTreeMap<String, Lead>>,
     aliases: Signal<std::collections::BTreeMap<String, String>>,
 }
 
@@ -50,15 +52,16 @@ struct Kept {
     colors: std::collections::BTreeMap<String, usize>,
     grouped: bool,
     leads: std::collections::BTreeMap<String, Lead>,
+    bots: std::collections::BTreeMap<String, Lead>,
     aliases: std::collections::BTreeMap<String, String>,
 }
 
-/// The bot a computer's first tab talks to: its `yonder.bot` label, and
-/// how it was last seen started (to start it so again). `bot` is never
-/// empty: [`choose_lead`](Prefs::choose_lead) and
-/// [`saw_lead`](Prefs::saw_lead) are given one, and [`loaded`] drops what
-/// 0.1.0 kept under the same key (its fields aren't these, so they read
-/// as a lead with no bot).
+/// A bot: its `yonder.bot` label, and how it was last seen started (to
+/// start it so again; a lead's is under `bots` now, as every bot's).
+/// `bot` is never empty: [`choose_lead`](Prefs::choose_lead) and
+/// [`saw_bot`](Prefs::saw_bot) are given one, and [`loaded`] drops what
+/// 0.1.0 kept under `leads` (its fields aren't these, so they read as a
+/// lead with no bot).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Lead {
@@ -71,7 +74,7 @@ pub struct Lead {
 
 impl Default for Kept {
     fn default() -> Self {
-        Kept { font: 12.0, fit: true, language: Language::System, look: Default::default(), notify: Default::default(), keys: crate::keybar::at_first(), bar: !try_os().is_some_and(|os| os.is_desktop()), folded: Vec::new(), colors: Default::default(), grouped: false, leads: Default::default(), aliases: Default::default() }
+        Kept { font: 12.0, fit: true, language: Language::System, look: Default::default(), notify: Default::default(), keys: crate::keybar::at_first(), bar: !try_os().is_some_and(|os| os.is_desktop()), folded: Vec::new(), colors: Default::default(), grouped: false, leads: Default::default(), bots: Default::default(), aliases: Default::default() }
     }
 }
 
@@ -108,25 +111,43 @@ impl Prefs {
         });
     }
 
-    /// Computer `id`'s lead `bot` seen running: how, kept when it changed.
-    pub fn saw_lead(self, id: &str, bot: &str, command: Vec<String>, space: Option<String>) {
-        let seen = Lead { bot: bot.to_owned(), command, space };
-        if self.leads.with_untracked(|l| l.get(id).is_some_and(|k| k.bot == bot && *k != seen)) {
-            self.leads.update(|l| { l.insert(id.to_owned(), seen); });
+    /// The bots seen running on computer `id`, by name (followed).
+    pub fn bots(self, id: &str) -> Vec<Lead> {
+        let under = format!("{id}\0");
+        self.bots.with(|b| b.range(under.clone()..).take_while(|(k, _)| k.starts_with(&under)).map(|(_, v)| v.clone()).collect())
+    }
+
+    /// Computer `id`'s `bot` seen running: how, kept when it changed.
+    pub fn saw_bot(self, id: &str, bot: &str, command: Vec<String>, space: Option<String>) {
+        let (key, seen) = (format!("{id}\0{bot}"), Lead { bot: bot.to_owned(), command, space });
+        if self.bots.with_untracked(|b| b.get(&key) != Some(&seen)) {
+            self.bots.update(|b| { b.insert(key, seen); });
         }
+    }
+
+    /// Computer `id`'s `bot` forgotten: not listed until seen running
+    /// again, nor talked to first.
+    pub fn forget_bot(self, id: &str, bot: &str) {
+        batch(|| {
+            self.bots.update(|b| { b.remove(&format!("{id}\0{bot}")); });
+            if self.leads.with_untracked(|l| l.get(id).is_some_and(|l| l.bot == bot)) {
+                self.leads.update(|l| { l.remove(id); });
+            }
+        });
     }
 
     /// A computer saved again under another id (`to`, the same computer):
     /// its machines' names, spaces' colors and folds go with
     /// it; forgotten or another one (None), they go.
     pub fn carry(self, from: &str, to: Option<&str>) {
-        let mut kept = Kept { folded: self.folded.get_untracked(), colors: self.colors.get_untracked(), leads: self.leads.get_untracked(), aliases: self.aliases.get_untracked(), ..Kept::default() };
+        let mut kept = Kept { folded: self.folded.get_untracked(), colors: self.colors.get_untracked(), leads: self.leads.get_untracked(), bots: self.bots.get_untracked(), aliases: self.aliases.get_untracked(), ..Kept::default() };
         rekey(&mut kept, from, to);
         // At once: what reads one of them sees the others moved too.
         batch(|| {
             self.folded.set(kept.folded);
             self.colors.set(kept.colors);
             self.leads.set(kept.leads);
+            self.bots.set(kept.bots);
             self.aliases.set(kept.aliases);
         });
     }
@@ -145,9 +166,9 @@ impl Prefs {
         let kept = Storage::get_item(PREFS).map(|t| loaded(&t)).unwrap_or_default();
         let language = i18n::chosen();
         language.set(kept.language);
-        let prefs = Prefs { font: signal(kept.font), fit: signal(kept.fit), language, look: signal(kept.look), notify: signal(kept.notify), keys: signal(kept.keys), bar: signal(kept.bar), folded: signal(kept.folded), colors: signal(kept.colors), grouped: signal(kept.grouped), leads: signal(kept.leads), aliases: signal(kept.aliases) };
+        let prefs = Prefs { font: signal(kept.font), fit: signal(kept.fit), language, look: signal(kept.look), notify: signal(kept.notify), keys: signal(kept.keys), bar: signal(kept.bar), folded: signal(kept.folded), colors: signal(kept.colors), grouped: signal(kept.grouped), leads: signal(kept.leads), bots: signal(kept.bots), aliases: signal(kept.aliases) };
         effect(move || {
-            let kept = Kept { font: prefs.font.get(), fit: prefs.fit.get(), language: prefs.language.get(), look: prefs.look.get(), notify: prefs.notify.get(), keys: prefs.keys.get(), bar: prefs.bar.get(), folded: prefs.folded.get(), colors: prefs.colors.get(), grouped: prefs.grouped.get(), leads: prefs.leads.get(), aliases: prefs.aliases.get() };
+            let kept = Kept { font: prefs.font.get(), fit: prefs.fit.get(), language: prefs.language.get(), look: prefs.look.get(), notify: prefs.notify.get(), keys: prefs.keys.get(), bar: prefs.bar.get(), folded: prefs.folded.get(), colors: prefs.colors.get(), grouped: prefs.grouped.get(), leads: prefs.leads.get(), bots: prefs.bots.get(), aliases: prefs.aliases.get() };
             let _ = Storage::set_item(PREFS, serde_json::to_string(&kept).unwrap_or_default());
         });
         effect(move || prefs.look.get().apply());
@@ -157,8 +178,8 @@ impl Prefs {
 }
 
 /// `from`'s entries as `to`'s (not over those it has), or gone. Keys:
-/// `aliases`, `colors` by computer, NUL, machine or
-/// space; `leads` by computer; `folded` a JSON `[computer, machine]`.
+/// `aliases`, `colors`, `bots` by computer, NUL, machine, space or bot;
+/// `leads` by computer; `folded` a JSON `[computer, machine]`.
 fn rekey(kept: &mut Kept, from: &str, to: Option<&str>) {
     if to == Some(from) {
         return;
@@ -175,6 +196,7 @@ fn rekey(kept: &mut Kept, from: &str, to: Option<&str>) {
     let under = |k: &str| k.strip_prefix(from)?.strip_prefix('\0').map(|rest| to.map(|to| format!("{to}\0{rest}")));
     moved(&mut kept.aliases, under);
     moved(&mut kept.colors, under);
+    moved(&mut kept.bots, under);
     moved(&mut kept.leads, |k| (k == from).then(|| to.map(str::to_owned)));
     let folds = std::mem::take(&mut kept.folded);
     for f in folds {
@@ -190,10 +212,17 @@ fn rekey(kept: &mut Kept, from: &str, to: Option<&str>) {
 
 /// The kept choices, from what was saved. A lead without a bot is not
 /// one: 0.1.0 kept each computer's main agent under `leads` by its
-/// terminal, read now as a lead with no name (an empty first tab).
+/// terminal, read now as a lead with no name (an empty first tab). How a
+/// lead was started, kept with it before every bot's was, goes to `bots`.
 fn loaded(saved: &str) -> Kept {
     let mut kept: Kept = serde_json::from_str(saved).unwrap_or_default();
     kept.leads.retain(|_, l| !l.bot.is_empty());
+    for (id, lead) in &mut kept.leads {
+        let seen = Lead { bot: lead.bot.clone(), command: std::mem::take(&mut lead.command), space: lead.space.take() };
+        if !seen.command.is_empty() {
+            kept.bots.entry(format!("{id}\0{}", seen.bot)).or_insert(seen);
+        }
+    }
     kept
 }
 
@@ -206,7 +235,10 @@ mod tests {
         let kept = loaded(r#"{"font":14.0,"leads":{"a":{"address":"t5","space":"s1","space_name":"Home","app":"pi"},"b":{"bot":"nova","command":["yonder","bot","exec","nova"],"space":"s2"}}}"#);
         assert_eq!(kept.font, 14.0, "the rest kept");
         assert_eq!(kept.leads.keys().collect::<Vec<_>>(), ["b"]);
-        assert_eq!(kept.leads["b"].bot, "nova");
+        assert_eq!(kept.leads["b"], Lead { bot: "nova".into(), ..Lead::default() });
+        // How it was started is kept as every bot's is.
+        assert_eq!(kept.bots.keys().collect::<Vec<_>>(), ["b\0nova"]);
+        assert_eq!((kept.bots["b\0nova"].command.len(), kept.bots["b\0nova"].space.as_deref()), (4, Some("s2")));
     }
 
     #[test]
@@ -215,15 +247,17 @@ mod tests {
         kept.aliases.insert("a\0vps".into(), "Cloud".into());
         kept.aliases.insert("ab\0vps".into(), "Other".into());
         kept.colors.insert("a\0s1".into(), 3);
+        kept.bots.insert("a\0nova".into(), Lead { bot: "nova".into(), ..Lead::default() });
         kept.leads.insert("a".into(), Lead { bot: "nova".into(), ..Lead::default() });
         kept.leads.insert("ab".into(), Lead { bot: "ops".into(), ..Lead::default() });
         kept.folded = vec![serde_json::to_string(&("a", Some("vps"))).unwrap(), serde_json::to_string(&("b", None::<String>)).unwrap()];
         // Saved again as `c`: all of `a`'s go with it, no other's.
-        let mut moved = Kept { aliases: kept.aliases.clone(), colors: kept.colors.clone(), folded: kept.folded.clone(), leads: kept.leads.clone(), ..Kept::default() };
+        let mut moved = Kept { aliases: kept.aliases.clone(), colors: kept.colors.clone(), folded: kept.folded.clone(), leads: kept.leads.clone(), bots: kept.bots.clone(), ..Kept::default() };
         rekey(&mut moved, "a", Some("c"));
         assert_eq!(moved.aliases.get("c\0vps").map(String::as_str), Some("Cloud"));
         assert_eq!(moved.aliases.get("ab\0vps").map(String::as_str), Some("Other"));
         assert_eq!(moved.colors.get("c\0s1"), Some(&3));
+        assert_eq!(moved.bots.keys().collect::<Vec<_>>(), ["c\0nova"]);
         assert_eq!(moved.leads.keys().collect::<Vec<_>>(), ["ab", "c"]);
         assert_eq!(moved.leads["c"].bot, "nova");
         assert_eq!(moved.folded, [serde_json::to_string(&("c", Some("vps"))).unwrap(), serde_json::to_string(&("b", None::<String>)).unwrap()]);
@@ -235,7 +269,7 @@ mod tests {
         // Forgotten: `a`'s go, the rest stay.
         rekey(&mut kept, "a", None);
         assert_eq!(kept.aliases.keys().collect::<Vec<_>>(), ["ab\0vps"]);
-        assert!(kept.colors.is_empty());
+        assert!(kept.colors.is_empty() && kept.bots.is_empty());
         assert_eq!(kept.leads.keys().collect::<Vec<_>>(), ["ab"]);
         assert_eq!(kept.folded.len(), 1);
     }

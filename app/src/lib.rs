@@ -7,12 +7,12 @@
 mod i18n;
 mod keybar;
 mod agents;
+mod bots;
 mod changes;
 mod chat;
 mod connect;
 mod files;
 mod home;
-mod lead;
 mod link;
 mod live;
 mod machines;
@@ -154,6 +154,7 @@ fn page(live: Live, route: Route) -> Screen {
         Route::Worktrees(place) => worktrees::worktrees_page(live, place),
         Route::Peek(address) => agents::peek_page(live, address),
         Route::Talk(address) => agents::talk_page(live, address),
+        Route::Bot(bot) => bots::bot_page(live, bot),
         Route::Search => search::search_page(live),
         Route::AddMachine => machines::add_machine_page(live),
         Route::Text(text) => terminal::text_page(live, text),
