@@ -1234,6 +1234,28 @@ fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
     app.wait_until("two tabs", SLOW, |s| s.count("role:tab") == Ok(2)).unwrap();
 }
 
+/// A bot whose session the app can't read (agy's) is its terminal, written
+/// to from the field under it, with nothing to turn it to.
+#[test]
+fn a_bot_not_read_as_a_conversation_is_its_terminal() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=idle:app=antigravity\033\\'; exec sleep 100000", "");
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "ops" } })).await.unwrap();
+    });
+    let mut app = connected(&served);
+    app.wait_until("three tabs", Duration::from_secs(45), |s| s.count("role:tab") == Ok(3)).unwrap();
+    app.press("text:Bots").unwrap();
+    app.wait_for_within("id:bot:ops", SLOW).unwrap();
+    app.press("id:bot:ops").unwrap();
+    app.wait_for_within("id:terminal", SLOW).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:turn"), Ok(0));
+}
+
 /// Opened again, the app is in the conversation with the bot talked to
 /// first; back, the Bots tab lists it first.
 #[test]

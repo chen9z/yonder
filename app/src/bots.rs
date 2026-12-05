@@ -199,8 +199,10 @@ pub fn bot_page(live: Live, bot: String) -> nsh_core::element::Screen {
     let talking = computed(|| crate::chat::talking().get().0);
     // Made again only when it starts or stops, or is turned.
     let page = computed(move || found.with(|f| f.as_ref().map(|f| (f.address.clone(), f.talks && talking.get()))));
+    // Turned only when its session can be read (not agy's).
+    let turns = computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)));
     let name = bot.clone();
-    ui::page(bot.clone()).header_right(crate::chat::turn_button()).child(view().flex_1().pb(ui::bottom_inset).child(dynamic(move || match page.get() {
+    ui::page(bot.clone()).header_right(when(move || turns.get(), crate::chat::turn_button)).child(view().flex_1().pb(ui::bottom_inset).child(dynamic(move || match page.get() {
         Some((address, talks)) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))
