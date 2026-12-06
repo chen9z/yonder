@@ -569,7 +569,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         if !gone.is_empty() {
             let n = self.store.move_answers(&rows(&gone), "waiting", "lost", Some("its terminal went before it answered"), now)?;
             if n > 0 {
-                for (about, n) in by_app(gone.iter()) {
+                for (about, _, n) in by_place(gone.iter()) {
                     let what = if n == 1 { "your last message".to_string() } else { format!("your last {n} messages") };
                     self.tell(bot, &about, &format!("{bot} stopped before it answered {what}"), &format!("{n} lost: {bot}'s terminal went before it answered"));
                 }
@@ -605,8 +605,11 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     }
 
     /// Sends the owner what `bot` said (`said`) for their messages `ws`,
-    /// once, where they came (in reply to the last on each app):
-    /// `answering` while it goes, then `answered` or `failed`.
+    /// once, where they came (in reply to the last in each chat):
+    /// `answering` while it goes, then `answered` or `failed`. An answer
+    /// to messages from more than one chat goes to none of the groups
+    /// among them (others there would read what was said in private, or
+    /// in another group): a group is told where it went.
     fn give(&mut self, bot: &str, ws: &[&Waiting], said: &Said, now: i64) -> Result<(), StoreError> {
         let rows: Vec<i64> = ws.iter().map(|w| w.id).collect();
         let Some(text) = replies::text_of(bot, said) else {
@@ -614,13 +617,21 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             (self.log)(&format!("{bot} was stopped before it answered {n} of its owner's messages; nothing sent"));
             return Ok(());
         };
-        for (about, _) in by_app(ws.iter().copied()) {
+        let places = by_place(ws.iter().copied());
+        let private = places.iter().any(|(_, group, _)| group.is_none());
+        let shared = places.len() > 1;
+        for (about, group, _) in places {
             let via = about.split('/').next().unwrap_or_default().to_owned();
-            let rows: Vec<i64> = ws.iter().filter(|w| w.via == via).map(|w| w.id).collect();
+            let rows: Vec<i64> = ws.iter().filter(|w| w.via == via && w.group == group).map(|w| w.id).collect();
             if self.store.move_answers(&rows, "waiting", "answering", None, now)? == 0 {
                 continue;
             }
             let name = crate::listen::app(&via);
+            let text = match () {
+                _ if !shared || group.is_none() => text.clone(),
+                _ if private => format!("({bot} answered this with your messages elsewhere; the answer is in your private chat)"),
+                _ => format!("({bot} answered this with your messages in another chat; the answer is in its terminal)"),
+            };
             match (self.answer)(&mut self.store, bot, &about, &text) {
                 Ok(()) => {
                     let n = self.store.move_answers(&rows, "answering", "answered", None, now)?;
@@ -652,17 +663,18 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     }
 }
 
-/// The owner's messages `ws` by the app they came by: the last one's
-/// `<platform>/<its id>`, and how many.
-fn by_app<'a>(ws: impl Iterator<Item = &'a Waiting>) -> Vec<(String, usize)> {
-    let mut apps: Vec<(String, String, usize)> = Vec::new();
+/// The owner's messages `ws` by the chat they came in (the app, and the
+/// group if any): the last one's `<platform>/<its id>`, the group, and
+/// how many.
+fn by_place<'a>(ws: impl Iterator<Item = &'a Waiting>) -> Vec<(String, Option<String>, usize)> {
+    let mut places: Vec<(&str, Option<String>, &str, usize)> = Vec::new();
     for w in ws {
-        match apps.iter_mut().find(|(via, ..)| *via == w.via) {
-            Some((_, last, n)) => (*last, *n) = (w.message.clone(), *n + 1),
-            None => apps.push((w.via.clone(), w.message.clone(), 1)),
+        match places.iter_mut().find(|(via, group, ..)| *via == w.via && *group == w.group) {
+            Some((.., last, n)) => (*last, *n) = (&w.message, *n + 1),
+            None => places.push((&w.via, w.group.clone(), &w.message, 1)),
         }
     }
-    apps.into_iter().map(|(via, last, n)| (format!("{via}/{last}"), n)).collect()
+    places.into_iter().map(|(via, group, last, n)| (format!("{via}/{last}"), group, n)).collect()
 }
 
 /// The lock file that makes yonderd one of a kind; it holds its pid.
@@ -1026,7 +1038,7 @@ mod tests {
         d.answer = answered;
         hc.kept.borrow_mut().push("nova".into());
         let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", None, T0).unwrap();
-        let got: Vec<Inbound> = ["hi", "/new"].iter().enumerate().map(|(i, t)| Inbound { id: i.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None }).collect();
+        let got: Vec<Inbound> = ["hi", "/new"].iter().enumerate().map(|(i, t)| Inbound { id: i.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None, group: None }).collect();
         d.store.heard(&link, "", &got, T0).unwrap();
         d.tick(T0, true).unwrap();
         assert_eq!(*hc.started.borrow(), ["nova"]);
@@ -1087,7 +1099,7 @@ mod tests {
         let mut say = |d: &mut Daemon<FakeHc, FakeNotifier>, texts: &[&str]| {
             let got: Vec<Inbound> = texts.iter().map(|t| {
                 n += 1;
-                Inbound { id: n.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None }
+                Inbound { id: n.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None, group: None }
             }).collect();
             d.store.heard(&link, "", &got, T0).unwrap();
         };
@@ -1142,7 +1154,7 @@ mod tests {
         d.answer = answered;
         let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", None, T0).unwrap();
         let say = |d: &mut Daemon<FakeHc, FakeNotifier>, id: &str, text: &str| {
-            let got = [Inbound { id: id.into(), from: "o1".into(), text: text.into(), media: vec![], context: None, at_ms: None }];
+            let got = [Inbound { id: id.into(), from: "o1".into(), text: text.into(), media: vec![], context: None, at_ms: None, group: None }];
             d.store.heard(&link, "", &got, T0).unwrap();
         };
         let reply = |d: &Daemon<FakeHc, FakeNotifier>, id: &str| -> Option<String> {
@@ -1205,8 +1217,9 @@ mod tests {
     }
 
     /// A bot on WeChat and Feishu: messages from both answered in one
-    /// turn are answered on each, about the last that came there; a
-    /// command, where it came.
+    /// turn are answered in each private chat, about the last that came
+    /// there; a group among them is only told where the answer went. A
+    /// command is answered where it came.
     #[test]
     fn an_answer_goes_where_its_messages_came() {
         use crate::wechat::Inbound;
@@ -1214,14 +1227,15 @@ mod tests {
         d.answer = answered;
         let wechat = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", None, T0).unwrap();
         let feishu = d.store.link("nova", "feishu", "cli_1", "ou_1", "https://open.feishu.cn", Some("ou_nova"), T0).unwrap();
-        let said = |id: &str, from: &str, text: &str| Inbound { id: id.into(), from: from.into(), text: text.into(), media: vec![], context: None, at_ms: None };
+        let said = |id: &str, from: &str, text: &str| Inbound { id: id.into(), from: from.into(), text: text.into(), media: vec![], context: None, at_ms: None, group: None };
         d.store.heard(&wechat, "", &[said("21", "o1", "first")], T0).unwrap();
-        d.store.heard(&feishu, "", &[said("om_a", "ou_1", "second"), said("om_b", "ou_1", "third")], T0).unwrap();
+        let in_group = Inbound { group: Some("oc_g".into()), ..said("om_b", "ou_1", "third") };
+        d.store.heard(&feishu, "", &[said("om_a", "ou_1", "second"), in_group], T0).unwrap();
         hc.at("t9");
         *hc.turn.borrow_mut() = 3;
         d.tick(T0, true).unwrap();
         let typed = hc.sent.borrow()[0].1.clone();
-        assert!(typed.contains("via=wechat from=owner id=21 ") && typed.contains("via=feishu from=owner id=om_b "), "{typed}");
+        assert!(typed.contains("via=wechat from=owner id=21 ") && typed.contains("via=feishu from=owner id=om_b ") && typed.contains(" group=oc_g]"), "{typed}");
         let folder = dir.join(".pi/agent/sessions/--tmp-example--");
         std::fs::create_dir_all(&folder).unwrap();
         let user = serde_json::json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": typed}]}});
@@ -1229,8 +1243,8 @@ mod tests {
         std::fs::write(folder.join("s1.jsonl"), format!("{user}\n{end}\n")).unwrap();
         *hc.turn.borrow_mut() = 4;
         d.answer_turns(T0 + 1).unwrap();
-        assert_eq!(answers(), ["nova: all three", "nova: all three"]);
-        assert_eq!(about(), ["wechat/21", "feishu/om_b"]);
+        assert_eq!(answers(), ["nova: all three", "nova: all three", "nova: (nova answered this with your messages elsewhere; the answer is in your private chat)"]);
+        assert_eq!(about(), ["wechat/21", "feishu/om_a", "feishu/om_b"]);
         let replies: Vec<String> = {
             let mut stmt = d.store.conn.prepare("SELECT message_id || ' ' || reply FROM deliveries ORDER BY id").unwrap();
             stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()

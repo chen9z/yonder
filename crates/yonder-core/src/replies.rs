@@ -298,6 +298,9 @@ pub struct Waiting {
     pub turn: Option<u64>,
     /// When it went in.
     pub sent_at: i64,
+    /// The group chat it was said in (its envelope's `group`); None: a
+    /// private chat.
+    pub group: Option<String>,
 }
 
 /// How long a message is waited on for its answer: past it, `expired`.
@@ -322,7 +325,7 @@ impl Store {
     pub fn waiting_answers(&self) -> Result<Vec<Waiting>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, bot, substr(message_id, 1, instr(message_id, '/') - 1), substr(message_id, instr(message_id, '/') + 1), sent_to, reply_turn,
-                 CAST(strftime('%s', sent_at) AS INTEGER)
+                 CAST(strftime('%s', sent_at) AS INTEGER), body
              FROM deliveries WHERE reply = 'waiting' ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -334,6 +337,7 @@ impl Store {
                 to: r.get(4)?,
                 turn: r.get::<_, Option<i64>>(5)?.map(|t| t as u64),
                 sent_at: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                group: yonder_model::envelope::open(&r.get::<_, String>(7)?).and_then(|e| e.get("group").map(str::to_owned)),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)

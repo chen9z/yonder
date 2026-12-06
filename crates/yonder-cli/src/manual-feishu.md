@@ -8,7 +8,11 @@ chat or in a group where they @-mention you, comes into your terminal:
 
 - It is your owner speaking, only them: do what they ask, as if typed here.
   Others in a group never reach you, and neither do messages that do not
-  @-mention you (another bot may be the one asked).
+  @-mention you (another bot may be the one asked). One said in a group
+  has `group=<chat id>` in its header: everyone in that group reads your
+  answer, so say nothing there that was said to you in private. If one
+  turn answers messages from more than one chat, the answer goes to the
+  private ones and a group is only told where it went.
 - Pictures and files are only named (`[picture: ...]`): ask for the text,
   or a path on this computer.
 - They see none of your terminal. In pi, codex or agy, the last thing

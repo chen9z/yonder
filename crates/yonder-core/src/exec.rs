@@ -151,9 +151,17 @@ pub fn write_context(run: &Path, name: &str, harness: &str, text: &str, own: [&P
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let folder = |dir: &Path| std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
-    let fresh = |file: &Path| match std::fs::remove_file(file) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+    // Made aside and moved in: two of a bot starting at once (workers)
+    // each leave it whole, and neither fails on the other's.
+    let aside = |file: &Path| {
+        let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = file.with_file_name(format!(".{name}.{}.{n}", std::process::id()));
+        match std::fs::remove_file(&tmp) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(tmp),
+        }
     };
     folder(run)?;
     let agy = program(harness) == "agy";
@@ -162,8 +170,9 @@ pub fn write_context(run: &Path, name: &str, harness: &str, text: &str, own: [&P
         for (rules, target) in AGY_RULES[1..].iter().zip(own) {
             let link = dir.join(rules).join(AGY_FILE);
             folder(&dir.join(rules))?;
-            fresh(&link)?;
-            std::os::unix::fs::symlink(target, &link)?;
+            let tmp = aside(&link)?;
+            std::os::unix::fs::symlink(target, &tmp)?;
+            std::fs::rename(&tmp, &link)?;
         }
         folder(&dir.join(AGY_RULES[0]))?;
         (dir.clone(), dir.join(AGY_RULES[0]).join(AGY_FILE))
@@ -171,9 +180,10 @@ pub fn write_context(run: &Path, name: &str, harness: &str, text: &str, own: [&P
         let file = run.join(format!("{name}.md"));
         (file.clone(), file)
     };
-    fresh(&file)?;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&file)?;
+    let tmp = aside(&file)?;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
     f.write_all(text.as_bytes())?;
+    std::fs::rename(&tmp, &file)?;
     Ok(out)
 }
 
@@ -200,7 +210,7 @@ pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (
          - SOUL.md ({soul_path}): who you are: your role, your character, how you work, what you will not do. It is the owner's word: change it only when the owner tells you to; if you think it should change, ask them.\n\
          - USER.md ({user_path}): who the owner is and how they want things done, shared by all the owner's bots. Any of you may change it.\n\
          - MEMORY.md ({memory_path}): the entry point of your memory, the folder {folder}: what you have learned and want to keep. It is yours: change it whenever you see fit.\n\n\
-         {user_over}{memory_over}Edit them directly with your own tools. What follows is what they held when you started; what you change is read at your next start.",
+         {user_over}{memory_over}Edit them directly with your own tools. What follows is what they held when you started; what you change is read at your next start at the latest.",
         description = def.description,
         user_over = over(USER, user.1, USER_LIMIT).unwrap_or_default(),
         memory_over = over(MEMORY, memory.1, MEMORY_LIMIT).unwrap_or_default(),
@@ -562,6 +572,25 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Workers of one bot starting at once each write it whole, and none
+    /// fails on another's.
+    #[test]
+    fn two_of_a_bot_starting_at_once_both_start() {
+        let dir = crate::test_dir("exec-at-once");
+        let (soul, user, memory) = (dir.join("SOUL.md"), dir.join("USER.md"), dir.join("MEMORY.md"));
+        let run = dir.join("run");
+        let text = "who\n".repeat(20_000);
+        std::thread::scope(|s| {
+            let started: Vec<_> = (0..8).map(|_| s.spawn(|| write_context(&run, "ops", "pi", &text, [&soul, &user, &memory]))).collect();
+            for one in started {
+                assert_eq!(one.join().unwrap().unwrap(), run.join("ops.md"));
+            }
+        });
+        assert_eq!(std::fs::read_to_string(run.join("ops.md")).unwrap(), text);
+        assert_eq!(std::fs::read_dir(&run).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     const SOUL_AT: &str = "/tmp/example/bots/ops/SOUL.md";
     const USER_AT: &str = "/tmp/example/USER.md";
     const MEMORY_AT: &str = "/tmp/example/bots/ops/memory/MEMORY.md";
@@ -576,7 +605,7 @@ mod tests {
         assert!(text.starts_with("# You are ops\n\nhomelab ops\n\n"));
         assert!(text.contains(&format!("SOUL.md ({SOUL_AT})")) && text.contains(&format!("USER.md ({USER_AT})")), "{text}");
         assert!(text.contains(&format!("MEMORY.md ({MEMORY_AT}): the entry point of your memory, the folder /tmp/example/bots/ops/memory")), "{text}");
-        assert!(text.contains("read at your next start"));
+        assert!(text.contains("read at your next start at the latest"));
         assert!(
             text.ends_with("\n\n---\n\n# Manual\n\n---\n\n## SOUL.md\n\nI keep the homelab up.\n\n## USER.md\n\nAnswers in short lines.\n\n## MEMORY.md\n\n(empty)"),
             "{text}"
@@ -584,7 +613,7 @@ mod tests {
         // pi reads the three files itself: they are not copied, and SOUL.md
         // follows the heading the context ends with.
         let text = of(&def("pi"), "I keep the homelab up.\n", "Answers in short lines.\n", "", "# Manual\n");
-        assert!(text.contains(&format!("SOUL.md ({SOUL_AT})")) && text.contains("read at your next start"), "{text}");
+        assert!(text.contains(&format!("SOUL.md ({SOUL_AT})")) && text.contains("read at your next start at the latest"), "{text}");
         assert!(!text.contains("I keep the homelab up") && !text.contains("Answers in short") && !text.contains("## MEMORY.md"), "{text}");
         assert!(text.ends_with("\n\n---\n\n# Manual\n\n---\n\n## SOUL.md"), "{text}");
         assert!(!text.contains("trim it yourself"));

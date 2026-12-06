@@ -141,6 +141,9 @@ pub struct Inbound {
     pub context: Option<String>,
     /// When it was sent, in ms since 1970, if said.
     pub at_ms: Option<i64>,
+    /// The group chat it was said in; None: a private chat (WeChat's
+    /// always are).
+    pub group: Option<String>,
 }
 
 /// What a poll for messages brought.
@@ -504,6 +507,7 @@ pub fn inbound(m: &Value) -> Option<Inbound> {
         media,
         context: m["context_token"].as_str().filter(|c| !c.is_empty()).map(str::to_owned),
         at_ms: m["create_time_ms"].as_i64(),
+        group: None,
     })
 }
 
@@ -741,7 +745,7 @@ mod tests {
         });
         assert_eq!(
             inbound(&m),
-            Some(Inbound { id: "7".into(), from: "o9@im.wechat".into(), text: "hi\ncall mum\n[picture, not shown here]\n[file \"a.pdf\", not fetched]".into(), media: vec![], context: Some("ctx".into()), at_ms: Some(1_795_668_322_000) })
+            Some(Inbound { id: "7".into(), from: "o9@im.wechat".into(), text: "hi\ncall mum\n[picture, not shown here]\n[file \"a.pdf\", not fetched]".into(), media: vec![], context: Some("ctx".into()), at_ms: Some(1_795_668_322_000), group: None })
         );
         // Its own, echoed back; no sender; no id.
         assert_eq!(inbound(&json!({ "message_id": 8, "from_user_id": "b", "message_type": 2 })), None);

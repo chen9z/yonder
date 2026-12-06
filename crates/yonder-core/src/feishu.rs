@@ -681,7 +681,7 @@ impl Said {
             text = text.replace(&m[0], &instead);
         }
         let text = text.lines().map(str::trim).collect::<Vec<_>>().join("\n").trim().to_owned();
-        Inbound { id: self.id.clone(), from: self.from.clone(), text, media: vec![], context: Some(self.chat.clone()).filter(|c| !c.is_empty()), at_ms: self.at_ms }
+        Inbound { id: self.id.clone(), from: self.from.clone(), text, media: vec![], context: Some(self.chat.clone()).filter(|c| !c.is_empty()), at_ms: self.at_ms, group: self.group.then(|| self.chat.clone()) }
     }
 }
 

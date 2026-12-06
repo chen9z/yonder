@@ -46,6 +46,9 @@ struct Cli {
 
 type Fail = (&'static str, String, &'static str);
 
+/// How many days' copies of the ledger stay in `backups/`.
+const BACKUPS_KEPT: usize = 14;
+
 fn rounds(cli: Cli) -> Result<(), Fail> {
     let now = match &cli.now {
         None => None,
@@ -89,7 +92,8 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     let (news_tx, news) = std::sync::mpsc::channel();
     let mut listeners = Listeners::new(dir.clone(), &STOP, news_tx);
     let mut last = when::now();
-    // The bots' files committed once a day; missed while asleep, at the next round.
+    // The ledger copied and the bots' files committed once a day; missed
+    // while asleep, at the next round.
     let mut commit_at = history::AT.next_after(last);
     while !STOP.load(Ordering::Relaxed) {
         match daemon.store.links() {
@@ -108,6 +112,11 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
         }
         if commit_at.is_some_and(|at| now >= at) {
             commit_at = history::AT.next_after(now);
+            let day = &format_utc(now)[..10];
+            match daemon.store.back_up(&dir.join("backups"), day, BACKUPS_KEPT) {
+                Ok(to) => log.borrow_mut().line(&format!("copied the ledger to {}", to.display())),
+                Err(e) => log.borrow_mut().line(&format!("copying the ledger failed: {e}")),
+            }
             let too_big = match history::commit(&dir) {
                 Ok(history::Done::Committed(n, too_big)) => {
                     log.borrow_mut().line(&format!("committed {n} files of the bots' in Yonder's home"));

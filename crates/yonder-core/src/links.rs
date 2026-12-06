@@ -68,10 +68,14 @@ fn row(r: &Row) -> rusqlite::Result<Link> {
 
 /// What a message from the owner is in the bot's terminal; a command
 /// (`/new`, `commands::parse`) is `kind=command`, done by the daemon
-/// instead (`firing::COMMAND`).
+/// instead (`firing::COMMAND`). One said in a group says which.
 pub fn envelope_of(m: &Inbound, via: &str, at: &str) -> String {
     let kind = if crate::commands::parse(&m.text).is_some() { "command" } else { "message" };
-    let header = envelope::header(&[("kind", kind), ("via", via), ("from", "owner"), ("id", &m.id), ("at", at)]);
+    let mut fields = vec![("kind", kind), ("via", via), ("from", "owner"), ("id", &m.id), ("at", at)];
+    if let Some(group) = &m.group {
+        fields.push(("group", group));
+    }
+    let header = envelope::header(&fields);
     format!("{header}\n{}", envelope::escape(&m.text))
 }
 
@@ -160,7 +164,7 @@ mod tests {
     const T0: i64 = 1_795_668_322; // 2026-11-26T04:45:22Z
 
     fn said(id: &str, from: &str, text: &str, context: Option<&str>) -> Inbound {
-        Inbound { id: id.into(), from: from.into(), text: text.into(), media: vec![], context: context.map(Into::into), at_ms: Some(T0 * 1000 - 5000) }
+        Inbound { id: id.into(), from: from.into(), text: text.into(), media: vec![], context: context.map(Into::into), at_ms: Some(T0 * 1000 - 5000), group: None }
     }
 
     #[test]

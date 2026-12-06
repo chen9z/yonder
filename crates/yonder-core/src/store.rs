@@ -118,6 +118,29 @@ impl Store {
         Ok(self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
 
+    /// A copy of the whole ledger in `dir` (made if need be, only its
+    /// owner can read it), `ledger-<day>.db`, written again if there is
+    /// one; only the newest `kept` stay. What links, reminders and
+    /// deliveries were, kept beside the bots' daily commit, which leaves
+    /// the ledger out.
+    pub fn back_up(&self, dir: &Path, day: &str, kept: usize) -> Result<PathBuf> {
+        crate::home::ensure(dir).map_err(|e| StoreError::Dir(dir.into(), e))?;
+        let to = dir.join(format!("ledger-{day}.db"));
+        let gone = |p: &Path| std::fs::remove_file(p).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
+        gone(&to).map_err(|e| StoreError::Dir(dir.into(), e))?;
+        self.conn.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+        let mut made: Vec<PathBuf> = std::fs::read_dir(dir)
+            .map_err(|e| StoreError::Dir(dir.into(), e))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("ledger-") && n.ends_with(".db")))
+            .collect();
+        made.sort();
+        for old in made.iter().rev().skip(kept) {
+            gone(old).map_err(|e| StoreError::Dir(dir.into(), e))?;
+        }
+        Ok(to)
+    }
+
     /// How long to wait for another writer before giving up.
     pub fn set_busy_timeout(&self, wait: Duration) -> Result<()> {
         Ok(self.conn.busy_timeout(wait)?)
@@ -306,6 +329,24 @@ mod tests {
     fn store(name: &str) -> (Store, PathBuf) {
         let dir = crate::test_dir(name);
         (Store::open(&dir).unwrap(), dir)
+    }
+
+    /// A day's copy has what the ledger has; the oldest beyond those kept go.
+    #[test]
+    fn the_ledger_is_copied_a_day_at_a_time() {
+        let (mut s, dir) = store("the_ledger_is_copied_a_day_at_a_time");
+        s.add_reminder(&NewReminder { content: "stand-up".into(), next_fire_at: T0 + 60, every: None, check: None, check_once: false, check_until: None, bot: "nova".into() }, T0).unwrap();
+        let backups = dir.join("backups");
+        for day in ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-03"] {
+            s.back_up(&backups, day, 2).unwrap();
+        }
+        let mut left: Vec<String> = std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["ledger-2026-01-02.db", "ledger-2026-01-03.db"]);
+        let copy = Connection::open(backups.join("ledger-2026-01-03.db")).unwrap();
+        let n: i64 = copy.query_row("SELECT count(*) FROM reminders", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Two programs opening a new ledger at once (yonder daemon starting
