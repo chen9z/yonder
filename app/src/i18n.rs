@@ -204,7 +204,7 @@ fn zh(en: &str) -> Option<&'static str> {
         // The lead: the bot talked to first (its home tab).
         "Talk to first" => "首页对话",
         "None" => "无",
-        "The bot you talk to first is at the top of Bots, and the app opens on it: a bot whose terminal Yonder started (yonder bot exec labels it)." => "首页对话的 bot 排在 Bots 最上面，打开 app 就是它；可选的是由 Yonder 起的 bot（yonder bot exec 会给它的终端打标签）。",
+        "The bot you talk to first is at the top of Bots, and the app opens on it: one of the computer's bots (its hc template written by yonder bot templates, or seen running)." => "首页对话的 bot 排在 Bots 最上面，打开 app 就是它；可选的是这台电脑上的 bot：hc 里有它的模板（yonder bot templates 写的），或者手机见过它在跑。",
         // The bots.
         "Bots" => "Bots",
         "First" => "首页",

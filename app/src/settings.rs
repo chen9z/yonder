@@ -177,7 +177,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                         },
                     ),
                 ]))
-                .child(ui::card_footer(t!("The bot you talk to first is at the top of Bots, and the app opens on it: a bot whose terminal Yonder started (yonder bot exec labels it).")))
+                .child(ui::card_footer(t!("The bot you talk to first is at the top of Bots, and the app opens on it: one of the computer's bots (its hc template written by yonder bot templates, or seen running).")))
                 // The key SSH logs in with.
                 .children({
                     let short = short_key(&public);

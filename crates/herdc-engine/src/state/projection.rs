@@ -161,6 +161,6 @@ impl State {
             }
             mc
         }));
-        View { link: self.link.clone(), home: self.home.clone(), machines, spaces, agents, terminals: self.records.clone(), focused }
+        View { link: self.link.clone(), home: self.home.clone(), machines, spaces, agents, terminals: self.records.clone(), focused, templates: self.templates.clone() }
     }
 }

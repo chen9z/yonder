@@ -21,6 +21,19 @@ pub struct View {
     /// `program` how it shows and `report` the agent's own.
     pub terminals: Vec<Value>,
     pub focused: Option<Focused>,
+    /// The core's templates (`hc templates`), asked with its machines.
+    #[serde(default)]
+    pub templates: Vec<Template>,
+}
+
+/// What a terminal can be started from: `hc run <name>` runs `command`
+/// in the core's shell.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Template {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub command: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

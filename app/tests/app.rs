@@ -1234,6 +1234,34 @@ fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
     app.wait_until("two tabs", SLOW, |s| s.count("role:tab") == Ok(2)).unwrap();
 }
 
+/// A bot never run, with its template on the computer (as `yonder bot
+/// templates` writes it): listed, and started from the phone in a space
+/// of its own; it comes back however often it is forgotten, so it can't be.
+#[test]
+fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
+    let session = Session::new();
+    // A stand-in for `yonder bot exec`: it labels its terminal, and waits.
+    let yonder = session.home().join("yonder");
+    std::fs::write(&yonder, format!("#!/bin/sh\n'{}' label \"$HC_TERMINAL_ID\" \"yonder.bot=$3\"\nexec sleep 100000\n", herdc_testkit::core_binary().display())).unwrap();
+    std::fs::set_permissions(&yonder, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let templates = session.root.join("config/herdr-core/templates");
+    std::fs::create_dir_all(&templates).unwrap();
+    std::fs::write(templates.join("trainer.md"), format!("---\nname: trainer\ndescription: gpu work\ncommand: exec '{}' bot exec trainer\n---\n", yonder.display())).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let mut app = connected(&served);
+    app.wait_until("three tabs", Duration::from_secs(45), |s| s.count("role:tab") == Ok(3)).unwrap();
+    app.press("text:Bots").unwrap();
+    app.wait_for_within("id:bot:trainer", SLOW).unwrap();
+    app.press("id:bot:trainer").unwrap();
+    app.wait_for_within("text:trainer isn't running", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:bot-forget"), Ok(0));
+    app.press("id:bot-start").unwrap();
+    app.wait_for_within("id:terminal", SLOW).unwrap();
+    let theirs: Vec<_> = hc_terminals(&session).into_iter().filter(|t| t["state"] != "finished" && session.json(&["get", t["address"].as_str().unwrap()])["labels"]["yonder.bot"] == "trainer").collect();
+    assert_eq!(theirs.len(), 1, "{theirs:?}");
+}
+
 /// A bot whose session the app can't read (agy's) is its terminal, written
 /// to from the field under it, with nothing to turn it to.
 #[test]

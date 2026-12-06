@@ -131,6 +131,7 @@ pub(crate) struct State {
     pub(crate) home: String,
     link: Link,
     machines: Vec<Machine>,
+    templates: Vec<crate::view::Template>,
     ticks: u64,
     store: Option<PathBuf>,
     written_view: String,
@@ -188,6 +189,7 @@ impl State {
             home: String::new(),
             link: Link::Connecting,
             machines: Vec::new(),
+            templates: Vec::new(),
             ticks: 0,
             store,
             written_view: String::new(),
@@ -336,16 +338,22 @@ impl State {
         self.tend_terminals(false);
     }
 
-    /// Asks the core for its machines, one ask at a time.
+    /// Asks the core for its machines, and its templates with them, one
+    /// ask at a time (an old core without templates: none).
     pub(crate) fn ask_machines(&mut self) {
         if self.machines_asking {
             return;
         }
         let Ok(core) = self.client() else { return };
         (self.machines_asking, self.machines_asked) = (true, Some(Instant::now()));
-        self.later(async move { core.call("machine.list", json!({})).await }, |s, r| {
+        self.later(async move { (core.call("machine.list", json!({})).await, core.call("templates.list", json!({})).await) }, |s, (machines, templates)| {
             s.machines_asking = false;
-            match r {
+            match templates.map(|mut t| serde_json::from_value(t["templates"].take())) {
+                Ok(Ok(templates)) => s.templates = templates,
+                Ok(Err(e)) => tracing::warn!("templates.list: {e}"),
+                Err(e) => tracing::debug!("templates.list: {e}"),
+            }
+            match machines {
                 Ok(machines) => {
                     s.documents_updated(Some(machines), vec![]);
                 }

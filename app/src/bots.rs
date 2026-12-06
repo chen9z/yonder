@@ -1,19 +1,20 @@
 //! The bots: terminals Yonder started, known by their `yonder.bot` label
 //! (`yonder bot exec` puts it on), so a new session, in a new terminal, is
-//! still the bot. The home page's Bots tab lists those running and those
-//! seen running before (how each was started kept on the phone, to start
-//! it so again), the one talked to first at the top; the app opens on it.
-//! A bot's page: the agents working for it, the conversation with it
-//! (else its terminal); not running, the button that starts it again.
-//! Nothing here asks Yonder: what runs is the core's, the rest the
-//! phone's own (ADR 0026).
+//! still the bot. The home page's Bots tab lists those running, those the
+//! core has a template for (`yonder bot templates` writes one each) and
+//! those seen running before (where each ran kept on the phone), the one
+//! talked to first at the top; the app opens on it. A bot's page: the
+//! agents working for it, the conversation with it (else its terminal);
+//! not running, the button that starts it. Nothing here asks Yonder: what
+//! runs and the templates are the core's, the rest the phone's own (ADR
+//! 0026).
 
 use crate::agents;
 use crate::live::Live;
 use crate::nav::{self, Route};
-use crate::prefs::Prefs;
+use crate::prefs::{Lead, Prefs};
 use crate::{theme, ui};
-use herdc_engine::{SpaceView, View};
+use herdc_engine::{SpaceView, Template, View};
 use herdc_model::programs;
 use nsh_core::prelude::*;
 use serde_json::{json, Value};
@@ -37,6 +38,24 @@ pub fn bots(v: &View) -> Vec<String> {
     out.sort();
     out.dedup();
     out
+}
+
+/// The core's templates that start a bot: those `yonder bot templates`
+/// writes, whose command ends `bot exec <its name>`.
+fn templated(v: &View) -> impl Iterator<Item = &Template> {
+    v.templates.iter().filter(|t| t.command.split_whitespace().rev().take(3).eq([t.name.as_str(), "exec", "bot"]))
+}
+
+/// How `bot` starts: its template's command, as `hc run` runs it (else
+/// the one it last ran), in the space it last ran in.
+fn launch(v: &View, seen: &[Lead], bot: &str) -> Option<Lead> {
+    let last = seen.iter().find(|b| b.bot == bot);
+    let command = templated(v)
+        .find(|t| t.name == bot)
+        .map(|t| vec!["sh".to_owned(), "-c".to_owned(), t.command.clone()])
+        .or_else(|| last.map(|b| b.command.clone()))
+        .filter(|c| !c.is_empty())?;
+    Some(Lead { bot: bot.to_owned(), command, space: last.and_then(|b| b.space.clone()) })
 }
 
 /// A bot running: its terminal, how it is, how it was started.
@@ -87,11 +106,12 @@ pub struct Row {
     pub found: Option<Found>,
 }
 
-/// The rows of `running` (bots running), `seen` (seen running before)
-/// and `first` (talked to first), each once: it at the top, the rest by
-/// name.
+/// The rows of the bots running, those with a template, `seen` (seen
+/// running before) and `first` (talked to first), each once: it at the
+/// top, the rest by name.
 pub fn listed(v: &View, seen: &[String], first: Option<&str>) -> Vec<Row> {
-    let mut names: Vec<String> = bots(v).into_iter().chain(seen.iter().cloned()).chain(first.map(str::to_owned)).collect();
+    let defined = templated(v).map(|t| t.name.clone());
+    let mut names: Vec<String> = bots(v).into_iter().chain(defined).chain(seen.iter().cloned()).chain(first.map(str::to_owned)).collect();
     names.sort();
     names.dedup();
     names.sort_by_key(|n| Some(n.as_str()) != first);
@@ -208,12 +228,13 @@ pub fn bot_page(live: Live, bot: String) -> nsh_core::element::Screen {
     })))
 }
 
-/// A bot not running: started from here as it last ran, else once on
-/// the computer first; or forgotten.
+/// A bot not running: started from here, else once on the computer
+/// first; one without a template forgotten (one with comes back).
 fn asleep(live: Live, bot: String) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
     let id = live.computer.id();
-    let startable = untracked(|| prefs.bots(&id)).iter().any(|b| b.bot == bot && !b.command.is_empty());
+    let seen = untracked(|| prefs.bots(&id));
+    let (startable, defined) = live.view.with_untracked(|v| (launch(v, &seen, &bot).is_some(), templated(v).any(|t| t.name == bot)));
     let said = if startable {
         t!("Started, it is a new session in the space it last ran in (else the one named after it); its SOUL.md and MEMORY.md go with it.").to_owned()
     } else {
@@ -223,7 +244,7 @@ fn asleep(live: Live, bot: String) -> impl IntoElement {
         let (live, bot) = (live.clone(), bot.clone());
         ui::button(t!("Start {}", bot.clone()), move || start(&live, &bot)).test_id("bot-start")
     });
-    let forget = {
+    let forget = (!defined).then(|| {
         let (bot, label) = (bot.clone(), t!("Forget {}", bot.clone()));
         view()
             .px(px(12.0))
@@ -236,7 +257,7 @@ fn asleep(live: Live, bot: String) -> impl IntoElement {
                 nav::back();
             })
             .child(text(label).text_size(theme::BODY).text_color(theme::MUTED))
-    };
+    });
     view()
         .flex_1()
         .items_center()
@@ -248,21 +269,21 @@ fn asleep(live: Live, bot: String) -> impl IntoElement {
         .child(text(t!("{} isn't running", bot)).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).text_center())
         .child(text(said).text_size(theme::CALLOUT).line_height(px(20.0)).text_color(theme::MUTED).text_center())
         .children(act.map(|a| view().pt(px(8.0)).child(a)))
-        .child(forget)
+        .children(forget)
 }
 
-/// Starts `bot` as it last ran: a new tab running its command, in the
+/// Starts `bot` ([`launch`]): a new tab running its command, in the
 /// space it ran in; in none (`hc run`) or that space closed, in the space
 /// named after it, made if there's none.
 fn start(live: &Live, bot: &str) {
     let prefs = use_context::<Prefs>().expect("prefs");
-    let Some(seen) = prefs.bots(&live.computer.id()).into_iter().find(|b| b.bot == bot && !b.command.is_empty()) else { return };
-    let (name, args) = live.view.with_untracked(|v| start_command(&v.spaces, &seen));
+    let seen = prefs.bots(&live.computer.id());
+    let Some((name, args)) = live.view.with_untracked(|v| launch(v, &seen, bot).map(|l| start_command(&v.spaces, &l))) else { return };
     live.run(name, args);
 }
 
 /// The engine command that starts `seen` (see [`start`]).
-fn start_command(spaces: &[SpaceView], seen: &crate::prefs::Lead) -> (&'static str, Value) {
+fn start_command(spaces: &[SpaceView], seen: &Lead) -> (&'static str, Value) {
     let bot = &seen.bot;
     match space_for(spaces, seen.space.as_deref(), bot) {
         Some(space) => ("tab.new", json!({ "name": bot, "space": space, "argv": seen.command })),
@@ -404,6 +425,27 @@ mod tests {
     }
 
     #[test]
+    fn a_bot_with_a_template_is_listed_and_started_from_it() {
+        let template = |name: &str, command: &str| Template { name: name.into(), description: String::new(), command: command.into() };
+        let v = View {
+            templates: vec![template("trainer", "exec '/tmp/example/yonder' bot exec trainer"), template("scout", "pi"), template("ops", "exec /tmp/example/yonder bot exec nova")],
+            ..View::default()
+        };
+        // The owner's own templates, or one for another bot: not bots.
+        let names: Vec<_> = listed(&v, &[], None).into_iter().map(|r| (r.name, r.found.is_some())).collect();
+        assert_eq!(names, [("trainer".into(), false)]);
+        // Its template's command, in the space it last ran in.
+        let seen = [Lead { bot: "trainer".into(), command: vec!["/tmp/example/old".into()], space: Some("sp1".into()) }];
+        let sh = |c: &str| vec!["sh".to_owned(), "-c".to_owned(), c.to_owned()];
+        assert_eq!(launch(&v, &seen, "trainer"), Some(Lead { bot: "trainer".into(), command: sh("exec '/tmp/example/yonder' bot exec trainer"), space: Some("sp1".into()) }));
+        assert_eq!(launch(&v, &[], "trainer").map(|l| l.space), Some(None));
+        // Without one: as it last ran; never seen either, not from here.
+        let ops = [Lead { bot: "ops".into(), command: vec!["/tmp/example/yonder".into()], space: None }];
+        assert_eq!(launch(&v, &ops, "ops").map(|l| l.command), Some(vec!["/tmp/example/yonder".to_owned()]));
+        assert_eq!(launch(&v, &[], "ops"), None);
+    }
+
+    #[test]
     fn it_starts_where_it_ran_else_in_the_space_named_after_it() {
         let space = |id: &str, name: &str, named: bool, machine: Option<&str>| -> SpaceView {
             serde_json::from_value(json!({ "id": id, "index": 1, "name": name, "named": named, "folder": "/tmp/example", "machine": machine,
@@ -417,10 +459,10 @@ mod tests {
         // None: a new one.
         assert_eq!(space_for(&spaces, None, "ops"), None);
         // Made on this machine, whatever space is shown.
-        let seen = crate::prefs::Lead { bot: "ops".into(), command: vec!["/tmp/example/yonder".into()], space: Some("sp9".into()) };
+        let seen = Lead { bot: "ops".into(), command: vec!["/tmp/example/yonder".into()], space: Some("sp9".into()) };
         let (name, args) = start_command(&spaces, &seen);
         assert_eq!((name, &args["machine"], &args["name"]), ("space.new", &json!(""), &json!("ops")));
-        let nova = crate::prefs::Lead { bot: "nova".into(), ..seen };
+        let nova = Lead { bot: "nova".into(), ..seen };
         assert_eq!(start_command(&spaces, &nova), ("tab.new", json!({ "name": "nova", "space": "sp4", "argv": ["/tmp/example/yonder"] })));
     }
 }

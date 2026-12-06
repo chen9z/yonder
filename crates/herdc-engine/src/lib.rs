@@ -21,7 +21,7 @@ mod viewer;
 pub use commands::{find as find_command, Arg, Command, COMMANDS};
 pub use exec::{exec, folder_info, Ran};
 pub use geometry::{nearest, rects, seams, Rect, Seam};
-pub use view::{shown_title, Action, AgentView, Focused, Link, Machine, Note, PaneView, SpaceView, TabView, View};
+pub use view::{shown_title, Action, AgentView, Focused, Link, Machine, Note, PaneView, SpaceView, TabView, Template, View};
 pub use viewer::{Info, Mode, Viewer, HISTORY};
 use viewer::Seat;
 

@@ -408,3 +408,14 @@ async fn malformed_launch_arguments_do_not_create_a_default_terminal() {
     assert!(engine.view().spaces.is_empty());
     assert!(engine.view().terminals.is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cores_templates_are_in_the_view() {
+    let session = Arc::new(Session::new());
+    let templates = session.root.join("config/herdr-core/templates");
+    std::fs::create_dir_all(&templates).unwrap();
+    std::fs::write(templates.join("ops.md"), "---\nname: ops\ndescription: homelab ops\ncommand: exec /tmp/example/yonder bot exec ops\n---\n").unwrap();
+    let phone = screen(&session);
+    let view = until(&phone, "the templates", |v| !v.templates.is_empty()).await;
+    assert_eq!(view.templates, [herdc_engine::Template { name: "ops".into(), description: "homelab ops".into(), command: "exec /tmp/example/yonder bot exec ops".into() }]);
+}
