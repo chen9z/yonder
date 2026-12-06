@@ -47,8 +47,6 @@ pub struct BotDef {
     pub name: String,
     /// What it does, in one line.
     pub description: String,
-    /// `local`, or an hc machine name.
-    pub machine: String,
     /// Where it works; without one, where its terminal starts.
     pub cwd: Option<String>,
     /// The program it runs in: `codex`, `pi`, `claude` or another.

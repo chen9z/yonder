@@ -264,14 +264,13 @@ pub struct HcBots {
     pub stop: &'static AtomicBool,
 }
 
-/// What a bot's startup check found wrong on another machine.
+/// What a bot's startup check found wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ThereFail {
-    /// Not reached: hc's word for why.
-    Machine(String),
+pub enum CheckFail {
     Cwd,
     Harness,
-    Other(String),
+    /// It did not run: why.
+    Failed(String),
 }
 
 impl HcBots {
@@ -289,47 +288,57 @@ impl HcBots {
         self.call(&args, None, LOOK_TIMEOUT).map(drop)
     }
 
+    /// The live terminals other than `own` where `bot` runs.
+    pub fn running(&self, bot: &str, own: Option<&str>) -> Result<Vec<String>, String> {
+        let out = self.call(&["ls", "--json", "--label", &crate::exec::label(bot)], None, LOOK_TIMEOUT).map_err(|e| e.to_string())?;
+        Ok(all_running(&out)?.into_iter().map(|r| r.address).filter(|a| Some(a.as_str()) != own).collect())
+    }
+
     /// `hc --version`'s first line.
     pub fn version(&self) -> Result<String, HcFail> {
         let out = self.call(&["--version"], None, LOOK_TIMEOUT)?;
         Ok(first_line(&out))
     }
 
-    /// Runs a startup check, `argv`, with `hc exec` (`--on` `machine`, or
-    /// here): exit 10 means its cwd is not there, 11 its harness is not
-    /// found; hc's own error, that it was not reached.
-    pub fn check_there(&self, machine: Option<&str>, argv: &[String]) -> Result<(), ThereFail> {
+    /// Runs a startup check, `argv`, with `hc exec`, as the core runs a
+    /// terminal: exit 10 means its cwd is not there, 11 its harness is not
+    /// found.
+    pub fn check(&self, argv: &[String]) -> Result<(), CheckFail> {
         let mut command = Command::new(&self.bin);
-        command.arg("exec");
-        if let Some(machine) = machine {
-            command.args(["--on", machine]);
-        }
-        command.arg("--").args(argv);
-        let run = capture_input(command, None, EXEC_TIMEOUT, MAX_REPLY, self.stop, true);
-        match run {
+        command.args(["exec", "--"]).args(argv);
+        match capture_input(command, None, EXEC_TIMEOUT, MAX_REPLY, self.stop, true) {
             Ok((status, _)) if status.success() => Ok(()),
-            Ok((status, out)) => match (status.code(), hc_error(&out)) {
-                (_, Some(HcError { kind, message })) => Err(ThereFail::Machine(format!("{}: {message}", kind.as_deref().unwrap_or("no kind")))),
-                (Some(10), None) => Err(ThereFail::Cwd),
-                (Some(11), None) => Err(ThereFail::Harness),
-                (code, None) => Err(ThereFail::Other(format!("hc exec: exit:{}: {}", code.unwrap_or(-1), first_line(&out)))),
-            },
-            Err(e) => Err(ThereFail::Machine(format!("hc exec: {e}"))),
+            Ok((status, out)) => Err(match (status.code(), hc_error(&out)) {
+                (_, Some(HcError { kind, message })) => CheckFail::Failed(format!("{}: {message}", kind.as_deref().unwrap_or("no kind"))),
+                (Some(10), None) => CheckFail::Cwd,
+                (Some(11), None) => CheckFail::Harness,
+                (code, None) => CheckFail::Failed(format!("hc exec: exit:{}: {}", code.unwrap_or(-1), first_line(&out))),
+            }),
+            Err(e) => Err(CheckFail::Failed(format!("hc exec: {e}"))),
         }
     }
 }
 
-/// The first terminal in `hc ls --json` output that is live and not back
-/// at its shell: `{"terminals": [{"address": "t2", "state": "live",
+/// The terminals in `hc ls --json` output that are live and not back at
+/// their shell: `{"terminals": [{"address": "t2", "state": "live",
 /// "agent": "pi", "status": "idle", ...}]}`, on a line of its own among
 /// whatever went to stderr. Back at its shell (the harness exited in a
 /// terminal it was typed into), an envelope would be typed as a command.
-fn first_running(out: &[u8]) -> Result<Option<Running>, String> {
+fn all_running(out: &[u8]) -> Result<Vec<Running>, String> {
     let list = json_line(out, "terminals").ok_or_else(|| format!("no terminal list in {:?}", first_line(out)))?;
     let terminals = list.as_array().ok_or("no terminals list")?;
-    let running = terminals.iter().find(|t| t["state"].as_str().is_none_or(|s| s == "live") && !t["agent"].as_str().is_some_and(is_shell));
     let text = |t: &serde_json::Value, k: &str| t[k].as_str().map(String::from);
-    Ok(running.and_then(|t| Some(Running { address: text(t, "address")?, agent: text(t, "agent"), status: text(t, "status"), turn: t["turn"].as_u64() })))
+    Ok(terminals
+        .iter()
+        .filter(|t| t["state"].as_str().is_none_or(|s| s == "live") && !t["agent"].as_str().is_some_and(is_shell))
+        .filter_map(|t| Some(Running { address: text(t, "address")?, agent: text(t, "agent"), status: text(t, "status"), turn: t["turn"].as_u64() }))
+        .collect())
+}
+
+/// The first of [`all_running`]: a bot runs in one terminal at a time
+/// (`yonder bot exec` starts no second).
+fn first_running(out: &[u8]) -> Result<Option<Running>, String> {
+    all_running(out).map(|r| r.into_iter().next())
 }
 
 /// Field `key` of the first JSON line of `out` that has it.

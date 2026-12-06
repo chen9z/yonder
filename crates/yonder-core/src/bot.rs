@@ -361,8 +361,6 @@ fn template(name: &str, harness: Option<&str>) -> String {
         "# The bot {name}. Check it with: yonder bot check {name}\n\
          name = \"{name}\"\n\
          description = \"{PLACEHOLDER}what {name} does, in one line\"\n\
-         # local, or an hc machine name\n\
-         machine = \"local\"\n\
          # codex | pi | claude | another program\n\
          harness = {harness}\n\
          # Where it works; left out, where its terminal starts.\n\
@@ -511,6 +509,9 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
     if let Some(cwd) = cwd.as_deref().filter(|c| !c.starts_with('/') && !c.starts_with("~/")) {
         problems.push(error(format!("cwd {cwd:?} is neither absolute nor under ~/")));
     }
+    if let Some(m) = machine.as_deref().map(str::trim).filter(|m| !m.is_empty() && *m != "local") {
+        problems.push(error(format!("machine {m:?}: bots run on this computer; one works {m} through hc (hc exec --on, hc file)")));
+    }
     if table.contains_key("kind") {
         problems.push(warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into()));
     }
@@ -544,7 +545,6 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
         (Some(name), Some(description), Some(harness)) if !problems.iter().any(|p| p.level == Level::Error) => Some(BotDef {
             name,
             description,
-            machine: machine.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| "local".into()),
             cwd,
             harness,
             model,
@@ -589,14 +589,16 @@ mod tests {
 
     #[test]
     fn a_whole_definition() {
-        let text = format!("{TRAINER}model = \"m1\"\nargs = [\"--no-daemon\"]\nmemory_id = \"trainer\"\nenv = [\"EXAMPLE_API_KEY\"]\nmachine = \"gpu-box\"\n");
+        let text = format!("{TRAINER}model = \"m1\"\nargs = [\"--no-daemon\"]\nmemory_id = \"trainer\"\nenv = [\"EXAMPLE_API_KEY\"]\nmachine = \"local\"\n");
         let (def, problems) = parse("trainer", &text);
         assert_eq!(problems, []);
         let def = def.unwrap();
-        assert_eq!((def.machine.as_str(), def.cwd.as_deref()), ("gpu-box", Some("~/bots/trainer")));
+        assert_eq!(def.cwd.as_deref(), Some("~/bots/trainer"));
         assert_eq!((def.args, def.env), (vec!["--no-daemon".to_owned()], vec!["EXAMPLE_API_KEY".to_owned()]));
-        // Left out: local.
-        assert_eq!(parse("trainer", TRAINER).0.unwrap().machine, "local");
+        // Another machine: bots run here (ADR 0023).
+        let (def, problems) = parse("trainer", &format!("{TRAINER}machine = \"gpu-box\"\n"));
+        assert!(def.is_none());
+        assert_eq!(problems, [error("machine \"gpu-box\": bots run on this computer; one works gpu-box through hc (hc exec --on, hc file)".into())]);
     }
 
     #[test]

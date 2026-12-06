@@ -630,7 +630,7 @@ fn bots_are_made_listed_and_checked() {
     std::fs::write(bots.join("ops/bot.toml"), "name = \"nova\"\ndescription = \"x\"\nharness = \"pi\"\n").unwrap();
     let listed = l.ok(&["bot", "ls"]);
     assert!(listed.lines().any(|line| line.starts_with("broken ") && line.contains("invalid") && line.contains("line 2")), "{listed}");
-    assert!(listed.lines().any(|line| line.starts_with("trainer ") && line.contains("local") && line.contains("codex")), "{listed}");
+    assert!(listed.lines().any(|line| line.starts_with("trainer ") && line.contains("codex")), "{listed}");
     let all = l.json(&["bot", "ls", "--json"]);
     let valid: Vec<_> = all.iter().map(|b| (b["name"].as_str().unwrap(), b["valid"].as_bool().unwrap())).collect();
     assert_eq!(valid, [("broken", false), ("ops", false), ("trainer", true)]);
@@ -715,7 +715,6 @@ fn bots_get_hc_templates_that_run_bot_exec() {
     let home = l.0.join("someone");
     let dir = home.join(".config/herdr-core/templates");
     bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\ncwd = \"/tmp/example\"\nharness = \"codex\"\n");
-    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
     bot(&l, "scout", "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\"\n");
     std::fs::create_dir_all(&dir).unwrap();
     // The owner's own scout template, and Yonder's for a bot since gone.
@@ -727,9 +726,8 @@ fn bots_get_hc_templates_that_run_bot_exec() {
     let ops = dir.join("ops.md");
     assert!(out.contains(&format!("ops: written, {}", ops.display())), "{out}");
     assert!(out.contains("scout: not written: ") && out.contains("is not Yonder's (left alone"), "{out}");
-    assert!(out.contains("trainer: skipped, trainer runs on gpu-box"), "{out}");
     assert!(out.contains("old: removed "), "{out}");
-    assert!(!dir.join("old.md").exists() && !dir.join("trainer.md").exists());
+    assert!(!dir.join("old.md").exists());
     assert_eq!(std::fs::read_to_string(dir.join("scout.md")).unwrap(), "---\nname: scout\ncommand: pi\n---\nlook around\n");
     let yonder = std::fs::canonicalize(env!("CARGO_BIN_EXE_yonder")).unwrap();
     // A home that is not the default goes on the command line.
@@ -755,7 +753,7 @@ fn bots_get_hc_templates_that_run_bot_exec() {
 /// run/<name>.md for the harness's system prompt, and for pi its SOUL.md,
 /// the owner's USER.md and its memory/MEMORY.md themselves after it,
 /// `YONDER_BOT`, its cwd; USER.md and memory/MEMORY.md made if missing.
-/// One elsewhere does not start.
+/// One running already, or elsewhere, does not start.
 #[test]
 fn bot_exec_gives_the_harness_its_context() {
     use std::os::unix::fs::PermissionsExt;
@@ -813,6 +811,10 @@ fn bot_exec_gives_the_harness_its_context() {
     assert!(text.contains("## Your owner on WeChat") && text.contains("## Your owner on Feishu"), "{text}");
     assert_eq!(std::fs::read_to_string(&memory).unwrap(), "# Memory: ops\n\n## Index\n");
     assert_eq!(std::fs::read_to_string(&user).unwrap(), "");
+    // Running in t5 (labelled), it starts in no other terminal.
+    let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &[env[0], ("HC_TERMINAL_ID", "t6")]);
+    assert!(code == Some(1) && err.starts_with("running: ops already runs in t5"), "{err}");
+    std::fs::remove_file(l.0.join("hc/terms/t5")).unwrap();
     // Outside a terminal it still starts, and says reminders won't find it;
     // a label hc refuses is the same.
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env[..1]);
@@ -821,7 +823,7 @@ fn bot_exec_gives_the_harness_its_context() {
     assert!(code == Some(0) && err.contains("warning: ops: its terminal is not labelled"), "{err}");
     bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
     let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &env);
-    assert!(code == Some(1) && err.starts_with("not_here: trainer runs on gpu-box"), "{err}");
+    assert!(code == Some(1) && err.starts_with("bot_invalid: trainer: machine \"gpu-box\": bots run on this computer"), "{err}");
 }
 
 /// In an hc terminal the core's short PATH has no hc (and no

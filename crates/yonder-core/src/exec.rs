@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 use yonder_model::BotDef;
 
-use crate::hc::{HcBots, ThereFail};
+use crate::hc::{CheckFail, HcBots};
 
 /// The label on every bot's terminal: `yonder.bot=<name>`.
 pub fn label(bot: &str) -> String {
@@ -365,19 +365,10 @@ pub fn cwd(def: &BotDef, home: Option<&OsString>) -> Result<Option<PathBuf>, Str
     }
 }
 
-/// Why `def` cannot start here: on another machine (not yet).
-pub fn not_here(def: &BotDef) -> Option<String> {
-    (def.machine != "local").then(|| format!("{} runs on {}: Yonder starts bots on this computer only", def.name, def.machine))
-}
-
-/// What starting `def` needs beyond its definition: it is on this
-/// computer, its cwd is a directory, and its harness is one the login
-/// shell finds (as `LOGIN_EXEC` will run it, in one `hc exec`). What is
+/// What starting `def` needs beyond its definition: its cwd is a
+/// directory, and its harness is one the login shell finds (as `LOGIN_EXEC` will run it, in one `hc exec`). What is
 /// wrong, one a line.
 pub fn check_live(def: &BotDef, home: Option<&OsString>, hc: &HcBots) -> Vec<String> {
-    if let Some(why) = not_here(def) {
-        return vec![why];
-    }
     let mut wrong = Vec::new();
     if def.harness.starts_with('-') {
         return vec![format!("harness {:?} cannot start with -", def.harness)];
@@ -388,11 +379,11 @@ pub fn check_live(def: &BotDef, home: Option<&OsString>, hc: &HcBots) -> Vec<Str
         Err(e) => wrong.push(e),
     }
     let argv: Vec<String> = ["/bin/sh", "-c", LOGIN_CHECK, "yonder-bot", &def.harness].map(String::from).into();
-    match hc.check_there(None, &argv) {
+    match hc.check(&argv) {
         Ok(()) => {}
-        Err(ThereFail::Harness) => wrong.push(format!("harness {} is not found here (in PATH, or an executable absolute path)", def.harness)),
-        Err(ThereFail::Machine(why) | ThereFail::Other(why)) => wrong.push(format!("the check here failed: {why}")),
-        Err(ThereFail::Cwd) => wrong.push("the check here failed: no directory to run in".into()),
+        Err(CheckFail::Harness) => wrong.push(format!("harness {} is not found here (in PATH, or an executable absolute path)", def.harness)),
+        Err(CheckFail::Failed(why)) => wrong.push(format!("the check here failed: {why}")),
+        Err(CheckFail::Cwd) => wrong.push("the check here failed: no directory to run in".into()),
     }
     wrong
 }
@@ -463,7 +454,6 @@ mod tests {
         BotDef {
             name: "ops".into(),
             description: "homelab ops".into(),
-            machine: "local".into(),
             cwd: Some("~/bots/ops".into()),
             harness: harness.into(),
             model: None,
@@ -661,9 +651,6 @@ mod tests {
         assert_eq!(cwd(&abs, None).unwrap(), Some(PathBuf::from("/srv/ops")));
         abs.cwd = None;
         assert_eq!(cwd(&abs, None).unwrap(), None);
-        let mut far = def("pi");
-        far.machine = "gpu-box".into();
-        assert!(not_here(&far).unwrap().contains("this computer only"));
     }
 
     /// The wrapper, run for real with sh as the login shell: each argument

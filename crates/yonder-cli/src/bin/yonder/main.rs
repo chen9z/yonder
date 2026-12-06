@@ -588,8 +588,8 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
             for b in all.iter().filter(|_| !json) {
                 let files = b.files.iter().map(|(f, _)| *f).collect::<Vec<_>>().join(" ");
                 match &b.def {
-                    Some(d) => println!("{:<16}  {:<10}  {:<8}  {files}", b.name, d.machine, d.harness),
-                    None => println!("{:<16}  invalid     {}", b.name, first_error(b)),
+                    Some(d) => println!("{:<16}  {:<8}  {files}", b.name, d.harness),
+                    None => println!("{:<16}  {:<8}  {}", b.name, "invalid", first_error(b)),
                 }
             }
         }
@@ -604,7 +604,6 @@ fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
                 let none = || "-".to_owned();
                 for (key, value) in [
                     ("description", d.description.clone()),
-                    ("machine", d.machine.clone()),
                     ("cwd", d.cwd.clone().unwrap_or_else(none)),
                     ("harness", d.harness.clone()),
                     ("model", d.model.clone().unwrap_or_else(none)),
@@ -712,10 +711,6 @@ fn templates(home: &std::path::Path, bots: &std::path::Path, names: Vec<String>)
             incomplete.push(b.name.clone());
             continue;
         };
-        if let Some(why) = exec::not_here(def) {
-            println!("{}: skipped, {why}", b.name);
-            continue;
-        }
         defined.push(b.name.clone());
         let path = dir.join(format!("{}.md", b.name));
         let text = exec::template(&b.name, &def.description, &exec::template_command(&yonder, &b.name, given_home, service.as_deref()));
@@ -875,8 +870,14 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     use std::os::unix::process::CommandExt;
     let b = bot::find(bots, name)?;
     let def = valid(&b)?;
-    if let Some(why) = exec::not_here(def) {
-        return Err(Fail { code: "not_here", msg: why, hint: "run it on its own machine by hand for now" });
+    // One terminal each: reminders and messages go to the one it runs in.
+    let terminal = std::env::var("HC_TERMINAL_ID").ok().filter(|t| !t.is_empty());
+    match hc_here()?.running(name, terminal.as_deref()) {
+        Ok(other) if !other.is_empty() => {
+            return Err(Fail { code: "running", msg: format!("{name} already runs in {}", other.join(", ")), hint: "talk to it there (hc attach), or end it first (hc kill)" });
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("warning: {name}: whether it already runs is not known ({e})"),
     }
     let keychain = Keychain::from_env();
     let mut values = Vec::new();
@@ -915,7 +916,7 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
         Some(cwd) => cwd.clone(),
         None => std::env::current_dir().map_err(|e| Fail { code: "home", msg: format!("the current directory: {e}"), hint: "start it from a directory that exists" })?,
     };
-    match std::env::var("HC_TERMINAL_ID").ok().filter(|t| !t.is_empty()) {
+    match terminal {
         Some(terminal) => {
             let mut labels = vec![exec::label(name)];
             labels.extend(b.labels.iter().cloned());
