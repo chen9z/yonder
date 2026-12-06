@@ -5,7 +5,8 @@
 //! those seen running before (where each ran kept on the phone), the one
 //! talked to first at the top; the app opens on it. A bot's page: the
 //! agents working for it, the conversation with it (else its terminal);
-//! not running, the button that starts it. Nothing here asks Yonder: what
+//! not running, the button that starts it; its reminders over both
+//! ([`crate::reminders`], the one thing read from Yonder, ADR 0028). What
 //! runs and the templates are the core's, the rest the phone's own (ADR
 //! 0026).
 
@@ -222,7 +223,8 @@ pub fn bot_page(live: Live, bot: String) -> nsh_core::element::Screen {
     // Turned only when its session can be read.
     let turns = computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)));
     let name = bot.clone();
-    ui::page(bot.clone()).header_right(when(move || turns.get(), crate::chat::turn_button)).child(view().flex_1().pb(ui::bottom_inset).child(dynamic(move || match page.get() {
+    let reminders = crate::reminders::strip(live.clone(), bot.clone());
+    ui::page(bot.clone()).header_right(when(move || turns.get(), crate::chat::turn_button)).child(view().flex_1().pb(ui::bottom_inset).child(reminders).child(dynamic(move || match page.get() {
         Some((address, talks)) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))

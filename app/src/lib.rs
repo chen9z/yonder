@@ -22,6 +22,7 @@ mod new_menu;
 mod notes;
 mod pick;
 mod prefs;
+mod reminders;
 mod search;
 mod settings;
 mod terminal;

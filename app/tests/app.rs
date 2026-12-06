@@ -1240,9 +1240,11 @@ fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
 #[test]
 fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     let session = Session::new();
-    // A stand-in for `yonder bot exec`: it labels its terminal, and waits.
+    // A stand-in for `yonder`: `bot exec` labels its terminal, and waits;
+    // `remind ls --json` lists a reminder of trainer's and one of ops'.
     let yonder = session.home().join("yonder");
-    std::fs::write(&yonder, format!("#!/bin/sh\n'{}' label \"$HC_TERMINAL_ID\" \"yonder.bot=$3\"\nexec sleep 100000\n", herdc_testkit::core_binary().display())).unwrap();
+    let listed = r#"[{"id":"R-0001","content":"check the gpu","bot":"trainer","every":"daily@09:00","next_fire_at":"2099-01-05T09:00:00Z"},{"id":"R-0002","content":"not mine","bot":"ops","next_fire_at":"2099-01-05T09:00:00Z"}]"#;
+    std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = remind ] && {{ echo '{listed}'; exit 0; }}\n'{}' label \"$HC_TERMINAL_ID\" \"yonder.bot=$3\"\nexec sleep 100000\n", herdc_testkit::core_binary().display())).unwrap();
     std::fs::set_permissions(&yonder, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let templates = session.root.join("config/herdr-core/templates");
     std::fs::create_dir_all(&templates).unwrap();
@@ -1256,6 +1258,13 @@ fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     app.press("id:bot:trainer").unwrap();
     app.wait_for_within("text:trainer isn't running", SLOW).unwrap();
     assert_eq!(app.screen().count("id:bot-forget"), Ok(0));
+    // Its reminders, read from Yonder: its own only, the whole of one a tap away.
+    app.wait_for_within("id:reminder:R-0001", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:reminder:R-0002"), Ok(0));
+    app.press("id:reminder:R-0001").unwrap();
+    app.wait_for_within("text:check the gpu", SLOW).unwrap();
+    app.wait_for_within("id:reminder", SLOW).unwrap();
+    app.back().unwrap();
     app.press("id:bot-start").unwrap();
     app.wait_for_within("id:terminal", SLOW).unwrap();
     let theirs: Vec<_> = hc_terminals(&session).into_iter().filter(|t| t["state"] != "finished" && session.json(&["get", t["address"].as_str().unwrap()])["labels"]["yonder.bot"] == "trainer").collect();
