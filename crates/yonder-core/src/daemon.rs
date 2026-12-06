@@ -1302,6 +1302,12 @@ mod tests {
         assert!(InstanceLock::acquire(&dir).unwrap().is_none());
         assert_eq!(running_pid(&dir).unwrap(), Some(std::process::id()));
         drop(lock);
+        // Free once let go: a child forked by another test just then holds
+        // it until its exec closes it (flock is the open file's, shared).
+        let until = std::time::Instant::now() + LOCK_PATIENCE;
+        while running_pid(&dir).unwrap().is_some() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(running_pid(&dir).unwrap(), None);
         assert!(InstanceLock::acquire(&dir).unwrap().is_some());
         std::fs::remove_dir_all(dir).unwrap();
