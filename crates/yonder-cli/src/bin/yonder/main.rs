@@ -870,14 +870,24 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     use std::os::unix::process::CommandExt;
     let b = bot::find(bots, name)?;
     let def = valid(&b)?;
-    // One terminal each: reminders and messages go to the one it runs in.
-    let terminal = std::env::var("HC_TERMINAL_ID").ok().filter(|t| !t.is_empty());
-    match hc_here()?.running(name, terminal.as_deref()) {
-        Ok(other) if !other.is_empty() => {
-            return Err(Fail { code: "running", msg: format!("{name} already runs in {}", other.join(", ")), hint: "talk to it there (hc attach), or end it first (hc kill)" });
+    let linked: Vec<String> = match Store::open(home).and_then(|s| s.links()) {
+        Ok(links) => links.into_iter().filter(|l| l.bot == name && l.state == "linked").map(|l| l.platform).collect(),
+        Err(e) => {
+            eprintln!("warning: {name}: whether it is linked to WeChat or Feishu is not known ({e}); it starts without the manual's parts on them");
+            vec![]
         }
-        Ok(_) => {}
-        Err(e) => eprintln!("warning: {name}: whether it already runs is not known ({e})"),
+    };
+    let terminal = std::env::var("HC_TERMINAL_ID").ok().filter(|t| !t.is_empty());
+    // One the owner talks to (kept up, or linked) runs in one terminal: its
+    // messages and answers go to that one. Others start as many as asked.
+    if def.keep || !linked.is_empty() {
+        match hc_here()?.running(name, terminal.as_deref()) {
+            Ok(other) if !other.is_empty() => {
+                return Err(Fail { code: "running", msg: format!("{name} already runs in {}", other.join(", ")), hint: "talk to it there (hc attach), or end it first (hc kill)" });
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("warning: {name}: whether it already runs is not known ({e})"),
+        }
     }
     let keychain = Keychain::from_env();
     let mut values = Vec::new();
@@ -893,13 +903,6 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     let soul = own_file(&soul_path, "")?;
     let user = own_file(&user_path, "")?;
     let memory = own_file(&memory_path, &bot::new_memory(name))?;
-    let linked: Vec<String> = match Store::open(home).and_then(|s| s.links()) {
-        Ok(links) => links.into_iter().filter(|l| l.bot == name && l.state == "linked").map(|l| l.platform).collect(),
-        Err(e) => {
-            eprintln!("warning: {name}: whether it is linked to WeChat or Feishu is not known ({e}); it starts without the manual's parts on them");
-            vec![]
-        }
-    };
     let mut manual = MANUAL.to_owned();
     for (platform, part) in [("wechat", MANUAL_WECHAT), ("feishu", MANUAL_FEISHU)] {
         if linked.iter().any(|p| p == platform) {

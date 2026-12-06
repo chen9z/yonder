@@ -796,6 +796,10 @@ fn bot_exec_gives_the_harness_its_context() {
     assert_eq!(std::fs::metadata(&context).unwrap().permissions().mode() & 0o777, 0o600);
     // The manual's part on WeChat only for a bot linked there.
     assert!(!text.contains("## Your owner on WeChat"), "{text}");
+    // Neither kept nor linked, a second one starts beside it (two workers at once).
+    let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &[env[0], ("HC_TERMINAL_ID", "t6")]);
+    assert_eq!(code, Some(0), "{err}");
+    std::fs::remove_file(l.0.join("hc/terms/t6")).unwrap();
     let mut store = yonder_core::store::Store::open(&l.0).unwrap();
     store.link("ops", "wechat", "b1@im.bot", "o1@im.wechat", "https://ilinkai.weixin.qq.com", None, 0).unwrap();
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
@@ -811,9 +815,15 @@ fn bot_exec_gives_the_harness_its_context() {
     assert!(text.contains("## Your owner on WeChat") && text.contains("## Your owner on Feishu"), "{text}");
     assert_eq!(std::fs::read_to_string(&memory).unwrap(), "# Memory: ops\n\n## Index\n");
     assert_eq!(std::fs::read_to_string(&user).unwrap(), "");
-    // Running in t5 (labelled), it starts in no other terminal.
+    // Linked and running in t5 (labelled), it starts in no other terminal.
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &[env[0], ("HC_TERMINAL_ID", "t6")]);
     assert!(code == Some(1) && err.starts_with("running: ops already runs in t5"), "{err}");
+    // Kept up by the daemon, the same.
+    bot(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"gpu\"\ncwd = \"{}\"\nharness = \"pi\"\nkeep = true\n", work.display()));
+    let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &env);
+    assert_eq!(code, Some(0), "{err}");
+    let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &[env[0], ("HC_TERMINAL_ID", "t6")]);
+    assert!(code == Some(1) && err.starts_with("running: trainer already runs in t5"), "{err}");
     std::fs::remove_file(l.0.join("hc/terms/t5")).unwrap();
     // Outside a terminal it still starts, and says reminders won't find it;
     // a label hc refuses is the same.

@@ -335,8 +335,9 @@ fn all_running(out: &[u8]) -> Result<Vec<Running>, String> {
         .collect())
 }
 
-/// The first of [`all_running`]: a bot runs in one terminal at a time
-/// (`yonder bot exec` starts no second).
+/// The first of [`all_running`]: a bot the owner talks to runs in one
+/// terminal (`yonder bot exec` starts no second); a worker's reminder
+/// goes to the first of its terminals.
 fn first_running(out: &[u8]) -> Result<Option<Running>, String> {
     all_running(out).map(|r| r.into_iter().next())
 }
