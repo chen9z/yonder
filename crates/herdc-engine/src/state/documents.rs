@@ -59,6 +59,30 @@ impl State {
         }
     }
 
+    /// A name given here to a new space or tab: kept for it till written.
+    pub(crate) fn name_made(&mut self, id: &str, name: &str) {
+        if !name.is_empty() {
+            self.named.insert(id.to_owned(), (name.to_owned(), Instant::now()));
+        }
+    }
+
+    /// Another screen's layout won: the spaces and tabs made here that it
+    /// has unnamed (it adopted their terminals first) get their names back.
+    fn name_again(&mut self) {
+        self.named.retain(|_, (_, at)| at.elapsed() < NAMES_KEPT);
+        for (id, (name, _)) in &self.named {
+            if let Some(space) = self.model.space_mut(id) {
+                if space.name.is_empty() {
+                    space.name.clone_from(name);
+                }
+            } else if let Some(tab) = self.model.tab_mut(id)
+                && tab.name.is_empty()
+            {
+                tab.name.clone_from(name);
+            }
+        }
+    }
+
     fn layout_notice(&self, title: &str, body: &str) {
         self.note(Note::info(title, body));
     }
@@ -69,12 +93,18 @@ impl State {
             let Some(slot) = self.documents.get_mut(&machine) else { continue };
             let on = (!machine.is_empty()).then_some(machine.as_str());
             let projection = mirror::Document::capture(&self.model, on);
+            let written = match &result {
+                Outcome::Written(document, _) => document.names(on),
+                _ => vec![],
+            };
             let applied = slot.apply(result, &projection);
+            self.named.retain(|id, (name, _)| !written.iter().any(|(i, n)| i == id && n == name));
             if let Some(document) = applied.replace {
                 document.replace(&mut self.model, on);
                 if applied.first && let Some(view) = &self.initial_view {
                     view.apply_machine(&mut self.model, on);
                 }
+                self.name_again();
                 changed = true;
             }
             if let Some(error) = applied.notice {

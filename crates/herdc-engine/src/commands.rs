@@ -665,6 +665,8 @@ impl State {
         self.spawn(request, move |s, result| match result {
             Ok((addr, folder)) => {
                 s.model.add_space(&space, &r.name, &folder, Tab::new(&tab, &r.tab, &pane, &addr));
+                s.name_made(&space, &r.name);
+                s.name_made(&tab, &r.tab);
                 if let Some(p) = s.model.space_mut(&space) {
                     p.machine = on;
                 }
@@ -689,6 +691,7 @@ impl State {
         let request = Spawn { argv, cwd: folder, follow, space: space.clone(), tab: tab.clone(), on };
         self.spawn(request, move |s, result| match result {
             Ok((addr, _)) if s.model.add_tab(&space, Tab::new(&tab, &name, &pane, &addr)) => {
+                s.name_made(&tab, &name);
                 s.model.active = Some(space.clone());
                 reply.value(json!({ "space": space, "tab": tab, "pane": pane, "terminal": addr }));
             }

@@ -87,6 +87,15 @@ fn map_node(node: &mut Node, map: &impl Fn(&str) -> String) {
 }
 
 impl Document {
+    /// Its spaces' and tabs' names, by id as this screen knows them.
+    pub fn names(&self, machine: Option<&str>) -> Vec<(String, String)> {
+        let named = |id: &str, name: &str| (qualify(id, machine), name.to_owned());
+        self.spaces
+            .iter()
+            .flat_map(|s| std::iter::once(named(&s.id, &s.name)).chain(s.tabs.iter().map(|t| named(&t.id, &t.name))))
+            .collect()
+    }
+
     pub fn capture(model: &Model, machine: Option<&str>) -> Self {
         let map = |s: &str| local(s, machine).to_owned();
         Self {

@@ -1,13 +1,17 @@
 use super::*;
 
+fn bare() -> (State, mpsc::UnboundedReceiver<Job>, Arc<crate::tasks::Session>) {
+    let (session, tasks) = crate::tasks::Session::new();
+    let (jobs, queue) = mpsc::unbounded_channel();
+    let (view, _) = watch::channel(Arc::new(View::default()));
+    let (notes, _) = broadcast::channel(1);
+    let (clients, _) = watch::channel(None);
+    (State::new(jobs, Outlets { view, notes, clients }, None, tasks), queue, session)
+}
+
     #[tokio::test]
     async fn reconnect_discards_old_completion_as_cancelled() {
-        let (_session, tasks) = crate::tasks::Session::new();
-        let (jobs, mut queue) = mpsc::unbounded_channel();
-        let (view, _) = watch::channel(Arc::new(View::default()));
-        let (notes, _) = broadcast::channel(1);
-        let (clients, _) = watch::channel(None);
-        let mut state = State::new(jobs, Outlets { view, notes, clients }, None, tasks);
+        let (mut state, mut queue, _session) = bare();
         let (tx, rx) = oneshot::channel();
         let mut reply = crate::commands::Reply::new(tx);
         state.later(async {}, move |_, _| reply.send(Ok(json!({"ok":true}))));
@@ -53,6 +57,31 @@ use super::*;
         assert!(launch_failure(&record, "").is_none());
         assert!(launch_failure(&Value::Null, "").is_none());
     }
+
+#[tokio::test]
+async fn names_given_here_outlast_another_screen_adopting_first() {
+    let (mut state, _queue, _session) = bare();
+    let layout = |space: &str, tab: &str| {
+        let mut model = Model::default();
+        model.add_space("spnova", space, "/tmp/example", Tab::new("tbnova", tab, "pnova", "t1"));
+        mirror::Document::capture(&model, None)
+    };
+    let names = |s: &State| (s.model.space("spnova").unwrap().name.clone(), s.model.tab("tbnova").unwrap().name.clone());
+    state.documents.insert(String::new(), Slot::default());
+    state.documents_updated(None, vec![(String::new(), Outcome::Read(mirror::Document::default(), 1))]);
+    state.model.add_space("spnova", "nova", "/tmp/example", Tab::new("tbnova", "nova", "pnova", "t1"));
+    state.name_made("spnova", "nova");
+    state.name_made("tbnova", "nova");
+
+    // The desktop adopted its terminal before this screen's write: unnamed there.
+    state.documents_updated(None, vec![(String::new(), Outcome::Conflict(layout("", ""), 2))]);
+    assert_eq!(names(&state), ("nova".into(), "nova".into()));
+
+    // Written with them: a name chosen elsewhere afterwards is that screen's to give.
+    state.documents_updated(None, vec![(String::new(), Outcome::Written(layout("nova", "nova"), 3))]);
+    state.documents_updated(None, vec![(String::new(), Outcome::Read(layout("", "ops"), 4))]);
+    assert_eq!(names(&state), (String::new(), "ops".into()));
+}
 
 #[test]
 fn a_terminal_s_folder_is_its_program_s_else_where_it_started() {

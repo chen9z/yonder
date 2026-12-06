@@ -33,6 +33,9 @@ const FOLDER_FALLBACK: Duration = Duration::from_secs(60);
 /// the screen that started it is writing its layout meanwhile, and two
 /// screens racing to place it would lose that screen's names.
 const ADOPT_AFTER: Duration = Duration::from_secs(1);
+/// How long a name given here waits for a write of ours to have it, at
+/// most: past a layout round (10 s) and the adoption it may lose to.
+const NAMES_KEPT: Duration = Duration::from_secs(30);
 /// How soon the machines may be asked for again (but when connected, or
 /// back in front).
 const MACHINES_AGAIN: Duration = Duration::from_secs(2);
@@ -117,6 +120,9 @@ pub(crate) struct State {
     born: HashMap<String, Instant>,
     /// Since when a labeled terminal has been without a pane here.
     orphaned: HashMap<String, Instant>,
+    /// Names given here to new spaces and tabs, by id, till a write of ours
+    /// has them: a screen adopting the terminal first has them unnamed.
+    named: HashMap<String, (String, Instant)>,
     checking_closed: bool,
     /// `machine.list` asked and not answered yet, and when last asked.
     machines_asking: bool,
@@ -178,6 +184,7 @@ impl State {
             spawning: 0,
             born: HashMap::new(),
             orphaned: HashMap::new(),
+            named: HashMap::new(),
             checking_closed: false,
             machines_asking: false,
             machines_asked: None,
@@ -657,12 +664,14 @@ impl State {
 
     /// Puts a live terminal where its labels say, without changing what's
     /// shown. A space or tab this screen doesn't know is made under the
-    /// label's id, unnamed.
+    /// label's id, unnamed (but for a name given here).
     fn adopt(&mut self, addr: &str, space: &str, tab: Option<&str>) {
         let machine = addr.split_once('/').map(|(m, _)| m.to_owned());
         let pane = self.model.fresh_id_on("p", machine.as_deref());
         let tab_id = tab.map(str::to_owned).unwrap_or_else(|| self.model.fresh_id_on("tb", machine.as_deref()));
-        let new_tab = Tab::new(&tab_id, "", &pane, addr);
+        let named = |id: &str| self.named.get(id).map_or("", |(name, _)| name.as_str()).to_owned();
+        let (space_name, tab_name) = (named(space), named(&tab_id));
+        let new_tab = Tab::new(&tab_id, &tab_name, &pane, addr);
         if self.model.space(space).is_none() {
             // Its live folder may not be read yet: the core's record has it.
             let rec = self.live.get(addr);
@@ -673,7 +682,7 @@ impl State {
                 .or_else(|| rec.and_then(|r| r["folder"].as_str()).map(str::to_owned))
                 .unwrap_or_else(|| self.home.clone());
             let active = self.model.active.clone();
-            self.model.add_space(space, "", &folder, new_tab);
+            self.model.add_space(space, &space_name, &folder, new_tab);
             self.model.space_mut(space).unwrap().machine = machine;
             self.model.active = active.or(Some(space.to_owned()));
             return;
