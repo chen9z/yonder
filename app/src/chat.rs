@@ -98,6 +98,9 @@ enum Found {
     Read,
     /// No session file to read (another program, an old core): why.
     Not(String),
+    /// None found yet: most harnesses write theirs once sent a message
+    /// (codex, agy), and it's looked for again as it works.
+    Unwritten,
 }
 
 /// A message sent and not yet in the session: going, until the core
@@ -551,7 +554,8 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         .flex_1()
         .child(dynamic(move || match found.get() {
             Found::Looking => view().flex_1().items_center().justify_center().child(ui::glyph("spinner", 18.0, theme::DIM).animate_spin()).into_element(),
-            Found::Not(why) => missing(why).into_element(),
+            Found::Not(why) => missing(t!("Can't show it as a conversation").into(), why).into_element(),
+            Found::Unwritten => missing(t!("Nothing said yet").into(), t!("Its conversation shows here once it's sent a message.").into()).into_element(),
             Found::Read => {
                 let asked = asked.clone();
                 view()
@@ -837,7 +841,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                         held.ready = true;
                     }
                     Some(Ok(None)) if held.path.is_none() => {
-                        found.set(Found::Not(t!("No session file found for it.").into()));
+                        found.set(Found::Unwritten);
                         held.ready = false;
                     }
                     Some(Err(e)) if held.path.is_none() => {
@@ -1081,15 +1085,15 @@ fn jump(unseen: Signal<bool>, press: impl Fn() + 'static) -> impl IntoElement {
         }))
 }
 
-/// No session to read: why, and the terminal instead.
-fn missing(why: String) -> impl IntoElement {
+/// No session to read: what of it, why, and the terminal instead.
+fn missing(title: String, why: String) -> impl IntoElement {
     view()
         .flex_1()
         .items_center()
         .justify_center()
         .px(px(32.0))
         .gap(px(12.0))
-        .child(text(t!("Can't show it as a conversation")).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).text_center())
+        .child(text(title).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).text_center())
         .child(text(why).text_size(theme::CALLOUT).text_color(theme::MUTED).text_center().number_of_lines(4))
         .child(view().h(px(4.0)))
         .child(ui::ghost_button(t!("Show the terminal"), || talking().set(Talking(false))))

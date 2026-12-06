@@ -1316,6 +1316,38 @@ fn opens_on_the_bot_talked_to_first() {
     app.wait_for_within("text:First", SLOW).unwrap();
 }
 
+/// codex as far as the conversation sees it: no session file until it is
+/// sent a message (codex 0.172), then a rollout begun in its cwd.
+const FAKE_CODEX: &str = r#"d="$HOME/.codex/sessions/$(date +%Y/%m/%d)"; f="$d/rollout-2026-12-06T00-00-00-0c0d-e1.jsonl"
+say() { printf '\033]7501;state=%s:app=codex\033\\' "$1"; }
+item() { printf '{"timestamp":"2026-12-06T00:00:00.000Z","type":"response_item","payload":{"type":"message","role":"%s","content":[{"type":"%s","text":"%s"}]}}\n' "$1" "$2" "$3" >> "$f"; }
+say idle
+while IFS= read -r m; do
+  say working
+  [ -f "$f" ] || { mkdir -p "$d"; printf '{"type":"session_meta","payload":{"id":"0c0d-e1","cwd":"%s"}}\n' "$(pwd -P)" > "$f"; }
+  item user input_text "$m"
+  item assistant output_text "Done with $m"
+  say idle
+done"#;
+
+/// A codex just started has written no session yet: nothing said, not a
+/// failure; sent a message, its conversation shows.
+#[test]
+fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_CODEX, "");
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("text:Nothing said yet", SLOW).unwrap();
+    app.type_text("id:talk", "check the disk").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
+}
+
 /// Claude Code as far as the conversation sees it (C1): its session
 /// written as Claude Code 2.1 writes it (an entry a line chained by
 /// `uuid`, each block of an answer its own, its requests to the API
