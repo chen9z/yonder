@@ -257,9 +257,17 @@ fn asleep(live: Live, bot: String) -> impl IntoElement {
 fn start(live: &Live, bot: &str) {
     let prefs = use_context::<Prefs>().expect("prefs");
     let Some(seen) = prefs.bots(&live.computer.id()).into_iter().find(|b| b.bot == bot && !b.command.is_empty()) else { return };
-    match live.view.with_untracked(|v| space_for(&v.spaces, seen.space.as_deref(), bot)) {
-        Some(space) => live.run("tab.new", json!({ "name": bot, "space": space, "argv": seen.command })),
-        None => live.run("space.new", json!({ "name": bot, "tab": bot, "argv": seen.command })),
+    let (name, args) = live.view.with_untracked(|v| start_command(&v.spaces, &seen));
+    live.run(name, args);
+}
+
+/// The engine command that starts `seen` (see [`start`]).
+fn start_command(spaces: &[SpaceView], seen: &crate::prefs::Lead) -> (&'static str, Value) {
+    let bot = &seen.bot;
+    match space_for(spaces, seen.space.as_deref(), bot) {
+        Some(space) => ("tab.new", json!({ "name": bot, "space": space, "argv": seen.command })),
+        // On this machine (""), not the shown space's: bots run here (ADR 0023).
+        None => ("space.new", json!({ "name": bot, "tab": bot, "argv": seen.command, "machine": "" })),
     }
 }
 
@@ -408,5 +416,11 @@ mod tests {
         assert_eq!(space_for(&spaces, None, "nova").as_deref(), Some("sp4"));
         // None: a new one.
         assert_eq!(space_for(&spaces, None, "ops"), None);
+        // Made on this machine, whatever space is shown.
+        let seen = crate::prefs::Lead { bot: "ops".into(), command: vec!["/tmp/example/yonder".into()], space: Some("sp9".into()) };
+        let (name, args) = start_command(&spaces, &seen);
+        assert_eq!((name, &args["machine"], &args["name"]), ("space.new", &json!(""), &json!("ops")));
+        let nova = crate::prefs::Lead { bot: "nova".into(), ..seen };
+        assert_eq!(start_command(&spaces, &nova), ("tab.new", json!({ "name": "nova", "space": "sp4", "argv": ["/tmp/example/yonder"] })));
     }
 }
