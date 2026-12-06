@@ -379,7 +379,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             if self.stopping() {
                 return Ok(());
             }
-            let (claimed, too_big) = self.store.claim_pending(bot, self.batch_bytes)?;
+            let (claimed, too_big) = self.store.claim_pending(bot, self.batch_bytes, !on.busy())?;
             for d in &too_big {
                 (self.log)(&format!("lost {}: {} bytes, more than a message holds; not sending it", d.what, d.body.len()));
             }

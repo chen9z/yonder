@@ -931,9 +931,23 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     }
     let mut trusted = vec![here.clone()];
     trusted.extend(here.canonicalize().ok().filter(|real| *real != here));
-    let (argv, warnings) = exec::harness_argv(def, &file, &text, own, &trusted);
+    let (mut argv, warnings) = exec::harness_argv(def, &file, &text, own, &trusted);
     for w in warnings {
         eprintln!("warning: {name}: {w}");
+    }
+    // One the owner talks to goes on with its conversation (agy only, for now).
+    if (def.keep || !linked.is_empty()) && exec::program(&def.harness) == "agy" {
+        let history = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(exec::AGY_HISTORY));
+        let last = history.and_then(|h| std::fs::read_to_string(h).ok()).and_then(|h| exec::agy_conversation(&h, &trusted));
+        let marker = run.join(format!("{name}.resume"));
+        let (resumed, mark) = exec::resume(last, std::fs::read_to_string(&marker).ok().as_deref(), yonder_core::when::now());
+        if let Err(e) = std::fs::write(&marker, mark) {
+            eprintln!("warning: {name}: {}: {e}", marker.display());
+        }
+        if let Some(id) = resumed {
+            eprintln!("{name}: going on with conversation {id}");
+            argv.extend(["--conversation".to_owned(), id]);
+        }
     }
     // In the login shell, as a terminal without env runs its harness.
     let argv = exec::login_exec(argv);

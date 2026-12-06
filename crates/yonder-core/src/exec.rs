@@ -227,8 +227,43 @@ pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (
     }
 }
 
+/// agy's record of what was said, a JSON line each with its `workspace`
+/// and `conversationId`, under the home: where the conversation a bot
+/// last talked in is found (agy 1.5.22, its interactive mode only).
+pub const AGY_HISTORY: &str = ".gemini/antigravity-cli/history.jsonl";
+
+/// A bot started again in the conversation it was started in less than
+/// this ago starts afresh: that conversation fails at once.
+pub const RESUME_PATIENCE: i64 = 300;
+
+/// The conversation agy last talked in, in one of `cwds` (a bot's own
+/// folder: only it works there).
+pub fn agy_conversation(history: &str, cwds: &[PathBuf]) -> Option<String> {
+    history
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["workspace"].as_str().is_some_and(|w| cwds.iter().any(|c| c.as_os_str() == w)))
+        .filter_map(|v| v["conversationId"].as_str().map(str::to_owned))
+        .find(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+}
+
+/// The conversation a bot that runs alone starts in, `last` again, but
+/// not when `marker` (`<secs> <id>`, written at its last start) says it
+/// was started in that one under [`RESUME_PATIENCE`] ago; and the marker
+/// to write now.
+pub fn resume(last: Option<String>, marker: Option<&str>, now: i64) -> (Option<String>, String) {
+    let failing = |id: &str| {
+        marker.and_then(|m| m.trim().split_once(' ')).is_some_and(|(at, was)| was == id && at.parse::<i64>().is_ok_and(|at| now - at < RESUME_PATIENCE))
+    };
+    match last.filter(|id| !failing(id)) {
+        Some(id) => (Some(id.clone()), format!("{now} {id}\n")),
+        None => (None, format!("{now} -\n")),
+    }
+}
+
 /// The program name of `harness`: `pi` for `/opt/bin/pi`.
-fn program(harness: &str) -> &str {
+pub fn program(harness: &str) -> &str {
     Path::new(harness).file_name().and_then(|n| n.to_str()).unwrap_or(harness)
 }
 
@@ -570,6 +605,35 @@ mod tests {
         }
         assert_eq!(write_context(&run, "ops", "pi", "who", [&soul, &user, &memory]).unwrap(), run.join("ops.md"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn agy_s_last_conversation_in_the_bot_s_folder_is_found() {
+        let history = [
+            r#"{"display":"a","workspace":"/tmp/example/bots/nova","conversationId":"c-1"}"#,
+            r#"{"display":"b","workspace":"/tmp/example/other","conversationId":"c-2"}"#,
+            r#"{"display":"c","workspace":"/tmp/example/real/nova","conversationId":"c-3"}"#,
+            "not json",
+            r#"{"display":"d","workspace":"/tmp/example/other","conversationId":"c-4"}"#,
+        ]
+        .join("\n");
+        let nova = |cwds: &[&str]| agy_conversation(&history, &cwds.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(nova(&["/tmp/example/bots/nova"]).as_deref(), Some("c-1"));
+        assert_eq!(nova(&["/tmp/example/bots/nova", "/tmp/example/real/nova"]).as_deref(), Some("c-3"));
+        assert_eq!(nova(&["/tmp/example/ops"]), None);
+        assert_eq!(agy_conversation(r#"{"workspace":"/w","conversationId":"x; rm -rf"}"#, &[PathBuf::from("/w")]), None);
+    }
+
+    #[test]
+    fn a_conversation_that_fails_at_once_is_left() {
+        let last = || Some("c-1".to_string());
+        assert_eq!(resume(last(), None, 1000), (Some("c-1".into()), "1000 c-1\n".into()));
+        // Started in it a minute ago and here again: it failed.
+        assert_eq!(resume(last(), Some("940 c-1\n"), 1000), (None, "1000 -\n".into()));
+        // Long ago, or another one: again.
+        assert_eq!(resume(last(), Some("100 c-1"), 1000).0.as_deref(), Some("c-1"));
+        assert_eq!(resume(last(), Some("990 c-0"), 1000).0.as_deref(), Some("c-1"));
+        assert_eq!(resume(None, Some("990 c-0"), 1000), (None, "1000 -\n".into()));
     }
 
     /// Workers of one bot starting at once each write it whole, and none

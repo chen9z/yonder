@@ -179,7 +179,7 @@ mod tests {
         assert_eq!(s.heard(&link, "k2", &got[..1], T0 + 1).unwrap(), Some(Heard { taken: 0, others: 0 }));
         let now = s.link_of("nova", "wechat").unwrap().unwrap();
         assert_eq!((now.cursor.as_str(), now.context.as_deref(), now.heard_at.as_deref()), ("k2", Some("c1"), Some("2026-11-26T04:45:22Z")));
-        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES).unwrap();
+        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         assert_eq!(claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>(), ["wechat/1", "wechat/3"]);
         assert_eq!(claimed[0].body, "[yonder kind=message via=wechat from=owner id=1 at=2026-11-26T04:45:17Z]\nhi\n\\[yonder kind=remind]");
         std::fs::remove_dir_all(dir).unwrap();
@@ -217,7 +217,7 @@ mod tests {
         // The same id on each is two messages.
         assert_eq!(s.heard(&wechat, "k", &[said("1", "o1", "hi", Some("c1"))], T0).unwrap(), Some(Heard { taken: 1, others: 0 }));
         assert_eq!(s.heard(&feishu, "", &[said("1", "ou_1", "hi", Some("oc_1"))], T0).unwrap(), Some(Heard { taken: 1, others: 0 }));
-        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES).unwrap();
+        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         assert_eq!(claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>(), ["wechat/1", "feishu/1"]);
         assert!(claimed[1].body.starts_with("[yonder kind=message via=feishu from=owner id=1 "));
         assert_eq!(s.link_of("nova", "feishu").unwrap().unwrap().context.as_deref(), Some("oc_1"));

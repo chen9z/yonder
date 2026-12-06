@@ -868,6 +868,43 @@ fn bot_exec_finds_hc_where_it_is_installed() {
     assert!(out.status.success() && stderr(&out).contains("its terminal is not labelled (hc label: cannot run hc"), "{}", stderr(&out));
 }
 
+/// A kept agy goes on with the conversation it last had in its folder;
+/// started again in it within minutes (it failed there), afresh. A worker
+/// always starts afresh.
+#[test]
+fn a_kept_agy_goes_on_with_its_conversation() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Ledger::new("a_kept_agy_goes_on_with_its_conversation");
+    let work = l.0.join("work");
+    std::fs::create_dir(&work).unwrap();
+    let home = l.0.join("someone");
+    let history = home.join(".gemini/antigravity-cli/history.jsonl");
+    std::fs::create_dir_all(history.parent().unwrap()).unwrap();
+    let line = |w: &std::path::Path, id: &str| format!("{{\"display\":\"hi\",\"workspace\":\"{}\",\"conversationId\":\"{id}\"}}\n", w.display());
+    std::fs::write(&history, line(&work, "c-1") + &line(&l.0.join("elsewhere"), "c-2")).unwrap();
+    let bin = l.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let got = l.0.join("got");
+    std::fs::write(bin.join("agy"), format!("#!/bin/sh\nprintf '%s|' \"$@\" > {}\n", got.display())).unwrap();
+    std::fs::set_permissions(bin.join("agy"), PermissionsExt::from_mode(0o755)).unwrap();
+    let profile = l.0.join("profile");
+    std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
+    let start = |name: &str| {
+        let (code, _, err) = with_env(&l, &["bot", "exec", name], &[("ENV", profile.to_str().unwrap()), ("HOME", home.to_str().unwrap())]);
+        assert_eq!(code, Some(0), "{err}");
+        let said = std::fs::read_to_string(&got).unwrap();
+        said.split_once("--conversation|").map(|(_, id)| id.split('|').next().unwrap().to_owned())
+    };
+    bot(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", work.display()));
+    assert_eq!(start("trainer").as_deref(), Some("c-1"));
+    assert_eq!(start("trainer"), None);
+    // Another conversation since: that one.
+    std::fs::write(&history, line(&work, "c-1") + &line(&work, "c-3")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-3"));
+    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
+    assert_eq!(start("ops"), None);
+}
+
 /// Env values go from the keychain to the bot's harness, never to an argv
 /// or a log. Uses the login keychain under a test service and a one-off
 /// bot name; deleted after.

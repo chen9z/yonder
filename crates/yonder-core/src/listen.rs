@@ -361,7 +361,7 @@ mod tests {
         assert_eq!(hear(&mut s, &event("om_6", "ou_ops", "oc_g", true, "done", json!([]))), Some((0, 0)));
         assert_eq!(hear(&mut s, &event("om_4", "ou_owner", "oc_g", true, "@_user_1 status?", nova)), Some((1, 0)));
         assert_eq!(hear(&mut s, br#"{"header":{"event_type":"im.chat.updated_v1"}}"#), Some((0, 0)));
-        let (claimed, _) = s.claim_pending("nova", crate::firing::BATCH_BYTES).unwrap();
+        let (claimed, _) = s.claim_pending("nova", crate::firing::BATCH_BYTES, true).unwrap();
         assert_eq!(claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>(), ["feishu/om_1", "feishu/om_4"]);
         assert!(claimed[1].body.ends_with("]\nstatus?"), "{}", claimed[1].body);
         assert_eq!(s.link_of("nova", "feishu").unwrap().unwrap().context.as_deref(), Some("oc_g"));

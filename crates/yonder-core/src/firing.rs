@@ -234,17 +234,26 @@ impl Store {
     /// `budget` bytes (at least one), marked as being sent; the rest wait for the
     /// next. One too big for any message is lost instead, so it holds up
     /// nothing; those come back second. A command goes alone: the first
-    /// if it is one, else up to the first.
-    pub fn claim_pending(&mut self, bot: &str, budget: usize) -> Result<(Vec<Delivery>, Vec<Delivery>)> {
+    /// if it is one, else up to the first. The owner's messages and
+    /// commands go first and never with reminders (one turn answers what
+    /// came in it: a reminder's work would be sent back as the answer);
+    /// reminders go only while the bot is idle, not in the middle of a
+    /// turn, which the owner may be waiting on.
+    pub fn claim_pending(&mut self, bot: &str, budget: usize, idle: bool) -> Result<(Vec<Delivery>, Vec<Delivery>)> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (mut claimed, mut too_big, mut size) = (Vec::new(), Vec::new(), 0);
         {
             let mut stmt = tx.prepare(
-                "SELECT id, coalesce(reminder_id, message_id), body FROM deliveries WHERE state = 'pending' AND bot = ?1 ORDER BY id",
+                "SELECT id, coalesce(reminder_id, message_id), body, reminder_id IS NULL FROM deliveries WHERE state = 'pending' AND bot = ?1 ORDER BY id",
             )?;
-            let mut rows = stmt.query([bot])?;
-            while let Some(r) = rows.next()? {
-                let d = Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? };
+            let all: Vec<(Delivery, bool)> = stmt
+                .query_map([bot], |r| Ok((Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }, r.get(3)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let owners = all.iter().any(|(_, owner)| *owner);
+            if !owners && !idle {
+                return Ok((vec![], vec![]));
+            }
+            for d in all.into_iter().filter(|(_, owner)| *owner == owners).map(|(d, _)| d) {
                 let more = if claimed.is_empty() { d.body.len() } else { SEPARATOR.len() + d.body.len() };
                 if d.body.starts_with(COMMAND) {
                     if claimed.is_empty() {
@@ -398,8 +407,37 @@ mod tests {
         s.add_reminder(&new, T0).unwrap()
     }
 
+    /// The owner's messages go before reminders that came earlier, never
+    /// in one message with them; reminders wait while the bot is busy.
+    #[test]
+    fn the_owner_goes_first_and_alone_and_reminders_wait_for_a_pause() {
+        let (mut s, dir) = store("the_owner_goes_first_and_alone_and_reminders_wait_for_a_pause");
+        add(&mut s, "a", T0, None, None);
+        s.fire("R-0001", T0).unwrap();
+        let said = |s: &Store, id: &str| {
+            s.conn
+                .execute(
+                    "INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at) VALUES ('nova', ?1, 'message', 't', ?2, 'pending', 't')",
+                    [format!("wechat/{id}"), format!("[yonder kind=message via=wechat from=owner id={id} at=t]\nhi")],
+                )
+                .unwrap()
+        };
+        said(&s, "7");
+        add(&mut s, "b", T0, None, None);
+        s.fire("R-0002", T0).unwrap();
+        said(&s, "8");
+        let what = |c: &[Delivery]| c.iter().map(|d| d.what.clone()).collect::<Vec<_>>();
+        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, false).unwrap();
+        assert_eq!(what(&claimed), ["wechat/7", "wechat/8"]);
+        s.settle(&claimed, Outcome::Sent("t9"), T0).unwrap();
+        assert!(s.claim_pending("nova", BATCH_BYTES, false).unwrap().0.is_empty());
+        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
+        assert_eq!(what(&claimed), ["R-0001", "R-0002"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn bodies(s: &mut Store) -> Vec<String> {
-        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES).unwrap();
+        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         s.settle(&claimed, Outcome::Sent("t9"), T0).unwrap();
         claimed.into_iter().map(|d| d.body).collect()
     }
@@ -528,14 +566,14 @@ mod tests {
         let len = |s: &Store, id: i64| -> usize { s.conn.query_row("SELECT length(body) FROM deliveries WHERE id = ?1", [id], |r| r.get::<_, i64>(0)).unwrap() as usize };
         let budget = len(&s, 1) + SEPARATOR.len() + len(&s, 2);
         let ids = |ds: &[Delivery]| ds.iter().map(|d| d.what.clone()).collect::<Vec<_>>();
-        let (claimed, too_big) = s.claim_pending("nova", budget).unwrap();
+        let (claimed, too_big) = s.claim_pending("nova", budget, true).unwrap();
         assert_eq!((ids(&claimed), ids(&too_big)), (vec!["R-0001".to_string(), "R-0002".into()], vec!["R-0003".to_string()]));
         let why: String = s.conn.query_row("SELECT last_error FROM deliveries WHERE id = 3", [], |r| r.get(0)).unwrap();
         assert!(why.contains("more than one message holds"), "{why}");
         assert_eq!(s.pending().unwrap(), 1);
         s.settle(&claimed, Outcome::Sent("t9"), T0).unwrap();
         // One at least, even past the budget it is under on its own.
-        let (claimed, too_big) = s.claim_pending("nova", len(&s, 4)).unwrap();
+        let (claimed, too_big) = s.claim_pending("nova", len(&s, 4), true).unwrap();
         assert_eq!((ids(&claimed), too_big.len()), (vec!["R-0004".to_string()], 0));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -549,7 +587,7 @@ mod tests {
         s.fire("R-0002", T0).unwrap();
         assert_eq!(s.pending().unwrap(), 2);
         // Surely not sent: back to pending, sent next time.
-        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES).unwrap();
+        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         assert_eq!(claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>(), ["R-0001", "R-0002"]);
         assert_eq!(s.pending().unwrap(), 0);
         s.settle(&claimed, Outcome::Retry("hc send: exit:3: no terminal"), T0).unwrap();
@@ -558,15 +596,15 @@ mod tests {
         // Maybe sent: never again.
         add(&mut s, "c", T0, None, None);
         s.fire("R-0003", T0).unwrap();
-        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES).unwrap();
+        let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         s.settle(&claimed, Outcome::Lost("hc send: timeout"), T0).unwrap();
         assert_eq!((s.pending().unwrap(), s.lost().unwrap()), (0, 1));
         // Cut off while sending: never again.
         add(&mut s, "d", T0, None, None);
         s.fire("R-0004", T0).unwrap();
-        s.claim_pending("nova", BATCH_BYTES).unwrap();
+        s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         assert_eq!(s.lose_sending().unwrap(), 1);
-        assert!(s.claim_pending("nova", BATCH_BYTES).unwrap().0.is_empty());
+        assert!(s.claim_pending("nova", BATCH_BYTES, true).unwrap().0.is_empty());
         assert_eq!(s.lost().unwrap(), 2);
         // Each bot's own; one no longer there loses what waits for it.
         let other = NewReminder { content: "e".into(), next_fire_at: T0, every: None, check: None, check_once: false, check_until: None, bot: "ops".into() };
@@ -575,7 +613,7 @@ mod tests {
         s.fire("R-0005", T0).unwrap();
         s.fire("R-0006", T0).unwrap();
         assert_eq!(s.pending_bots().unwrap(), [("ops".to_string(), 1), ("nova".to_string(), 1)]);
-        assert_eq!(s.claim_pending("ops", BATCH_BYTES).unwrap().0[0].what, "R-0005");
+        assert_eq!(s.claim_pending("ops", BATCH_BYTES, true).unwrap().0[0].what, "R-0005");
         s.lose_sending().unwrap();
         assert_eq!(s.lose_pending("nova", "no bot nova").unwrap(), 1);
         assert_eq!((s.pending().unwrap(), s.lost().unwrap()), (0, 4));
