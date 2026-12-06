@@ -78,7 +78,7 @@ pub fn talk_or_terminal(live: Live, address: String, name: String, talks: bool) 
 }
 
 /// Whether a terminal's agent can be shown as a conversation, from the
-/// core's record of it: Pi, Claude Code or codex, whose sessions are
+/// core's record of it: Pi, Claude Code, codex or agy, whose sessions are
 /// files (a bot runs in none of the spaces' panes: no agent of the view's).
 pub fn readable_record(t: &serde_json::Value) -> bool {
     harness_of(t).is_some()

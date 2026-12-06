@@ -171,7 +171,7 @@ async fn a_pi_session_is_found_by_its_label_or_folder_and_read_as_it_grows() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn claude_code_and_codex_sessions_are_found_by_their_label_or_folder() {
+async fn claude_code_codex_and_agy_sessions_are_found_by_their_label_or_folder() {
     use herdc_engine::tools::transcript::{self, Harness};
     let session = Session::new();
     let there = There::new(session.connect().await, None);
@@ -199,6 +199,21 @@ async fn claude_code_and_codex_sessions_are_found_by_their_label_or_folder() {
     // A label of another harness's (it ran Pi before): as if none.
     assert_eq!(transcript::find(&there, Harness::Codex, Some("pi:id:01a1"), "/work/nova").await.unwrap().as_deref(), Some(path.as_str()));
     assert_eq!(transcript::find(&there, Harness::Codex, None, "/work/elsewhere").await.unwrap(), None);
+
+    // agy's: by its conversation id, else the one its prompts' history
+    // last names for the cwd (none before its first prompt).
+    let agy = home.join(".gemini/antigravity-cli");
+    let transcript = |id: &str| agy.join(format!("brain/{id}/.system_generated/logs/transcript_full.jsonl"));
+    for id in ["0a1b-c2", "0a1b-c3"] {
+        std::fs::create_dir_all(transcript(id).parent().unwrap()).unwrap();
+        std::fs::write(transcript(id), "{}\n").unwrap();
+    }
+    let prompt = |cwd: &str, id: &str| format!("{{\"display\":\"hi\",\"timestamp\":1,\"workspace\":\"{cwd}\",\"conversationId\":\"{id}\"}}\n");
+    std::fs::write(agy.join("history.jsonl"), [prompt("/work/nova", "0a1b-c2"), prompt("/work/ops", "0a1b-c3"), prompt("/work/nova", "0a1b-c3")].concat()).unwrap();
+    let (c2, c3) = (transcript("0a1b-c2").to_string_lossy().into_owned(), transcript("0a1b-c3").to_string_lossy().into_owned());
+    assert_eq!(transcript::find(&there, Harness::Agy, Some("antigravity:id:0a1b-c2"), "/nowhere").await.unwrap().as_deref(), Some(c2.as_str()));
+    assert_eq!(transcript::find(&there, Harness::Agy, None, "/work/nova").await.unwrap().as_deref(), Some(c3.as_str()));
+    assert_eq!(transcript::find(&there, Harness::Agy, None, "/work/elsewhere").await.unwrap(), None);
 }
 
 /// Going back in a real Pi's session by its keys, against the Pi it was

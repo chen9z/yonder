@@ -1262,14 +1262,15 @@ fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     assert_eq!(theirs.len(), 1, "{theirs:?}");
 }
 
-/// A bot whose session the app can't read (agy's) is its terminal, written
-/// to from the field under it, with nothing to turn it to.
+/// A bot whose session the app can't read (an agent it doesn't know) is
+/// its terminal, written to from the field under it, with nothing to turn
+/// it to.
 #[test]
 fn a_bot_not_read_as_a_conversation_is_its_terminal() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    let address = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=idle:app=antigravity\033\\'; exec sleep 100000", "");
+    let address = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=idle:app=example-agent\033\\'; exec sleep 100000", "");
     runtime.block_on(async {
         let core = session.connect().await;
         core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "ops" } })).await.unwrap();

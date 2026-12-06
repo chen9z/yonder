@@ -1,7 +1,7 @@
-//! An agent's session as a conversation: Pi's, Claude Code's or codex's
-//! ([`Harness`]), each from the file the harness writes. Below, Pi's;
-//! Claude Code's and codex's are read the same way, line by line as the
-//! file grows ([`claude`], [`codex`]).
+//! An agent's session as a conversation: Pi's, Claude Code's, codex's or
+//! agy's ([`Harness`]), each from the file the harness writes. Below,
+//! Pi's; the others are read the same way, line by line as the file
+//! grows ([`claude`], [`codex`], [`agy`]).
 //!
 //! Pi keeps each session in a file of
 //! its own (`~/.pi/agent/sessions/<folder>/<time>_<id>.jsonl`), one entry
@@ -38,6 +38,9 @@ pub enum Harness {
     /// codex: `~/.codex/sessions/<y>/<m>/<d>/rollout-<time>-<id>.jsonl`,
     /// one line after another (no chain).
     Codex,
+    /// Antigravity's CLI: `~/.gemini/antigravity-cli/brain/<id>/
+    /// .system_generated/logs/transcript_full.jsonl`, a step a line.
+    Agy,
 }
 
 impl Harness {
@@ -48,6 +51,7 @@ impl Harness {
             "pi" => Some(Harness::Pi),
             "claude" | "claude-code" => Some(Harness::Claude),
             "codex" => Some(Harness::Codex),
+            "antigravity" | "agy" => Some(Harness::Agy),
             _ => None,
         }
     }
@@ -58,6 +62,7 @@ impl Harness {
             Harness::Pi => "pi:id:",
             Harness::Claude => "claude:id:",
             Harness::Codex => "codex:id:",
+            Harness::Agy => "antigravity:id:",
         }
     }
 
@@ -205,9 +210,12 @@ impl Transcript {
             Harness::Pi => pi(&v),
             Harness::Claude => claude::entry(&v),
             Harness::Codex => codex::entry(&v, n),
+            Harness::Agy => agy::entry(&v),
         };
         let Some((id, parent, kind)) = got else { return };
-        let at = v["timestamp"].as_str().and_then(epoch_ms).unwrap_or(0);
+        // agy's steps in their order: one written again later replaces it.
+        let n = if self.harness == Harness::Agy { v["step_index"].as_u64().map_or(n, |s| s as usize) } else { n };
+        let at = v["timestamp"].as_str().or(v["created_at"].as_str()).and_then(epoch_ms).unwrap_or(0);
         self.entries.insert(id.clone(), Entry { parent, kind, at, n });
         if self.last.as_ref().is_none_or(|(m, _)| n >= *m) {
             self.last = Some((n, id));
@@ -235,10 +243,10 @@ fn pi(v: &Value) -> Option<(String, Option<String>, Kind)> {
 
 impl Transcript {
     /// What is said now, oldest first: the branch the last entry is on
-    /// (codex's: every line, in order).
+    /// (codex's and agy's: every one, in order).
     pub fn lines(&self) -> Vec<Line> {
         let mut branch = Vec::new();
-        if self.harness == Harness::Codex {
+        if matches!(self.harness, Harness::Codex | Harness::Agy) {
             branch = self.entries.iter().map(|(id, e)| (id.clone(), e)).collect();
             branch.sort_by_key(|(_, e)| e.n);
         } else {
@@ -252,6 +260,15 @@ impl Transcript {
                 at = entry.parent.clone();
             }
             branch.reverse();
+        }
+        // agy's failed tries, tried again and answered after: not failures.
+        if self.harness == Harness::Agy {
+            let answered = branch.iter().rposition(|(_, e)| matches!(&e.kind, Kind::Answer { parts, .. } if !parts.is_empty()));
+            let mut at = 0;
+            branch.retain(|(_, e)| {
+                at += 1;
+                !(matches!(e.kind, Kind::Answer { failed: Some(_), .. }) && answered.is_some_and(|a| at - 1 < a))
+            });
         }
         let results: HashMap<&str, (&str, bool)> = branch
             .iter()
@@ -411,6 +428,12 @@ pub fn going(screen: &str, most: usize) -> Vec<String> {
     }
     let shown: Vec<String> = lines[end.saturating_sub(most)..end].iter().map(|l| l.trim_end().to_owned()).collect();
     shown.into_iter().skip_while(|l| l.is_empty()).collect()
+}
+
+/// What is between `open` and `close` in `text`, trimmed.
+fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(open)?;
+    Some(rest.split_once(close)?.0.trim())
 }
 
 /// What a tool was given, in a line: the command, the file, the search.
@@ -583,10 +606,6 @@ pub mod claude {
         Kind::Answer { parts, failed: None, stopped: false }
     }
 
-    fn between<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
-        let (_, rest) = text.split_once(open)?;
-        Some(rest.split_once(close)?.0.trim())
-    }
 }
 
 /// codex's session file (`rollout-…jsonl`): a record a line, in order;
@@ -711,6 +730,71 @@ pub mod codex {
     }
 }
 
+/// agy's session file (`transcript_full.jsonl`): a step a line, numbered
+/// (`step_index`), each written once it is whole. A reply's tool calls
+/// have no ids: what call `k` of the reply at step `p` gave back is the
+/// step right after it, `p + 1 + k` (as agy writes them). The person's
+/// words are its `<USER_REQUEST>`; agy's own messages to the model, and
+/// its thinking, aren't shown.
+pub mod agy {
+    use super::*;
+
+    pub(super) fn entry(v: &Value) -> Option<(String, Option<String>, Kind)> {
+        let step = v["step_index"].as_u64()?;
+        let text = || v["content"].as_str().unwrap_or_default();
+        let kind = match v["type"].as_str()? {
+            "USER_INPUT" => {
+                let said = text();
+                Kind::You { text: between(said, "<USER_REQUEST>", "</USER_REQUEST>").unwrap_or(said.trim()).to_owned(), images: 0 }
+            }
+            "PLANNER_RESPONSE" => {
+                let words = Some(text().trim()).filter(|w| !w.is_empty()).map(|w| Part::Words(w.to_owned()));
+                let calls = v["tool_calls"].as_array().into_iter().flatten().enumerate().map(|(k, c)| {
+                    let (name, args) = tool(c["name"].as_str().unwrap_or_default(), &c["args"]);
+                    Part::Call(call(&format!("a{}", step + 1 + k as u64), name, &args))
+                });
+                Kind::Answer { parts: words.into_iter().chain(calls).collect(), failed: None, stopped: v["status"] == "CANCELED" }
+            }
+            "GENERIC" => {
+                let (output, code) = result(text());
+                let error = v["error"].as_str().filter(|e| !e.is_empty());
+                let output = if output.is_empty() { error.unwrap_or_default().to_owned() } else { output };
+                Kind::Results(vec![(format!("a{step}"), cut(&output, RESULT), v["status"] == "ERROR" || code.is_some_and(|c| c != 0))])
+            }
+            "ERROR_MESSAGE" => Kind::Answer { parts: Vec::new(), failed: Some(v["error"].as_str().unwrap_or_default().to_owned()), stopped: false },
+            "CHECKPOINT" => Kind::Compacted,
+            _ => return None,
+        };
+        Some((format!("a{step}"), None, kind))
+    }
+
+    /// A tool as Pi's, with Pi's arguments: `run_command` is `bash`, the
+    /// files' `read`, `write` and `edit` (one edit, or `Edits`); others as
+    /// they are.
+    fn tool<'a>(name: &'a str, args: &Value) -> (&'a str, Value) {
+        let s = |k: &str| args[k].clone();
+        let edit = |e: &Value| json!({ "oldText": e["Target"], "newText": e["Replacement"] });
+        match name {
+            "run_command" => ("bash", json!({ "command": s("CommandLine") })),
+            "read_file" => ("read", json!({ "path": s("Path") })),
+            "write_file" => ("write", json!({ "path": s("Path"), "content": s("Content") })),
+            "edit_file" => {
+                let edits: Vec<Value> = args["Edits"].as_array().map_or_else(|| vec![edit(args)], |all| all.iter().map(edit).collect());
+                ("edit", json!({ "path": s("Path"), "edits": edits }))
+            }
+            other => (other, args.clone()),
+        }
+    }
+
+    /// What a tool gave back, without the times agy puts first
+    /// (`Created At:`, `Completed At:`), and a command's exit code.
+    fn result(text: &str) -> (String, Option<i64>) {
+        let body: Vec<&str> = text.lines().skip_while(|l| l.starts_with("Created At:") || l.starts_with("Completed At:") || l.trim().is_empty()).collect();
+        let code = body.iter().find_map(|l| l.strip_prefix("Command exited with code ")?.trim_end_matches('.').parse().ok());
+        (body.join("\n").trim_end().to_owned(), code)
+    }
+}
+
 /// Lines a read gave: from `first` (from 1), and how many the file has.
 #[derive(Clone, Debug, Default)]
 pub struct Read {
@@ -722,13 +806,15 @@ pub struct Read {
 /// The session file of `harness`'s agent running in `cwd`: the one
 /// its terminal's label names (`alma.session`: `pi:id:<id>`; named and
 /// not there yet: none, not another), else the newest there (codex's:
-/// the newest of the last two days begun in `cwd`).
+/// the newest of the last two days begun in `cwd`; agy's: the one its
+/// prompts' history last names for `cwd`).
 pub async fn find(there: &There, harness: Harness, label: Option<&str>, cwd: &str) -> Result<Option<String>, String> {
     let id = label.and_then(|l| harness.id_in(l)).unwrap_or_default();
     let (name, folder) = match harness {
         Harness::Pi => ("pi", folder(cwd)),
         Harness::Claude => ("claude", claude_folder(cwd)),
         Harness::Codex => ("codex", String::new()),
+        Harness::Agy => ("agy", String::new()),
     };
     let ran = there.run(&["sh", "-c", FIND, "sh", name, id, &folder, cwd], None, Duration::from_secs(15)).await?;
     Ok(Some(ran.out()).filter(|p| ran.ok() && p.ends_with(".jsonl")))
@@ -748,6 +834,10 @@ codex) d="$HOME/.codex/sessions"
   for f in $(find "$d" -name 'rollout-*.jsonl' -mtime -2 2>/dev/null | xargs ls -t 2>/dev/null); do
     head -n 1 "$f" | grep -qF "\"cwd\":\"$4\"" && { printf %s "$f"; exit 0; }
   done;;
+agy) d="$HOME/.gemini/antigravity-cli"; id=$2
+  [ -n "$id" ] || id=$(grep -F "\"workspace\":\"$4\"" "$d/history.jsonl" 2>/dev/null | tail -n 1 | sed -n 's/.*"conversationId":"\([0-9a-f-]*\)".*/\1/p')
+  f="$d/brain/$id/.system_generated/logs/transcript_full.jsonl"
+  [ -n "$id" ] && [ -f "$f" ] && printf %s "$f";;
 esac"#;
 
 /// Pi's folder for the sessions started in `cwd`.
@@ -1128,6 +1218,55 @@ mod tests {
             Said::Told { from: Some("t3 ops".into()), text: "all green".into() },
             Said::Failed("API Error: 529".into()),
         ]);
+    }
+
+    /// Shaped as agy 1.5 writes them (seen in real sessions; the words
+    /// made up): a step a line, a reply's calls answered by the steps
+    /// right after it, a step written again replacing the first.
+    #[test]
+    fn an_agy_session_is_its_steps_in_order_calls_answered_by_the_next() {
+        let step = |n: u64, kind: &str, more: Value| {
+            let mut v = json!({"step_index": n, "source": "MODEL", "type": kind, "status": "DONE", "created_at": "2026-12-04T14:02:02Z"});
+            v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            v
+        };
+        let lines = [
+            step(0, "USER_INPUT", json!({"content": "<USER_REQUEST>\ncheck the disk\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>"})),
+            step(1, "SYSTEM_MESSAGE", json!({"content": "<SYSTEM_MESSAGE>rules</SYSTEM_MESSAGE>"})),
+            step(2, "PLANNER_RESPONSE", json!({"content": "Looking.", "thinking": "hm", "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "df -h", "toolSummary": "disk"}},
+                {"name": "edit_file", "args": {"Path": "/tmp/example/notes.md", "Edits": [{"Target": "a", "Replacement": "b"}]}}]})),
+            step(3, "GENERIC", json!({"content": "Created At: 2026-12-04T14:02:03Z\nCompleted At: 2026-12-04T14:02:04Z\nCommand exited with code 1.\n\nCommand output:\n90% used", "error": ""})),
+            step(4, "GENERIC", json!({"content": "Created At: 2026-12-04T14:02:05Z\nMade 1 replacement", "error": ""})),
+            step(5, "PLANNER_RESPONSE", json!({"content": "**90%** used.", "tool_calls": []})),
+            step(6, "USER_INPUT", json!({"content": "<USER_REQUEST>\n<hc from=\"t3 ops\">all green</hc>\n</USER_REQUEST>"})),
+            step(7, "PLANNER_RESPONSE", json!({"status": "CANCELED", "content": "", "tool_calls": []})),
+            // Tried again and answered: not a failure; the last one is.
+            step(8, "ERROR_MESSAGE", json!({"error": "API error (attempt 1)"})),
+            step(9, "PLANNER_RESPONSE", json!({"content": "Done.", "tool_calls": []})),
+            step(10, "CHECKPOINT", json!({"content": "# Resuming"})),
+            step(11, "ERROR_MESSAGE", json!({"error": "API error (attempt 3)"})),
+            // Written again after a resume: it replaces the first.
+            step(5, "PLANNER_RESPONSE", json!({"content": "**91%** used.", "tool_calls": []})),
+        ];
+        let mut t = Transcript::new(Harness::Agy);
+        t.take(&read(&lines, 1));
+        assert_eq!(said(&t), vec![
+            Said::You { text: "check the disk".into(), images: 0 },
+            Said::Reply("Looking.".into()),
+            Said::Tools(vec![
+                Call { id: "a3".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("Command exited with code 1.\n\nCommand output:\n90% used".into()), error: true, ..Call::default() },
+                Call { id: "a4".into(), name: "edit".into(), said: "/tmp/example/notes.md".into(), input: "/tmp/example/notes.md\n\n- a\n+ b".into(), diff: true, result: Some("Made 1 replacement".into()), ..Call::default() },
+            ]),
+            Said::Reply("**91%** used.".into()),
+            Said::Told { from: Some("t3 ops".into()), text: "all green".into() },
+            Said::Stopped,
+            Said::Reply("Done.".into()),
+            Said::Compacted,
+            Said::Failed("API error (attempt 3)".into()),
+        ]);
+        assert_eq!(t.lines()[0].at, epoch_ms("2026-12-04T14:02:02Z").unwrap());
+        assert_eq!((Harness::of("antigravity"), Harness::of("agy")), (Some(Harness::Agy), Some(Harness::Agy)));
     }
 
     /// Shaped as codex 0.172 writes them (seen in real sessions; the
