@@ -103,6 +103,10 @@ A message from Yonder starts with a header line in square brackets:
   output changes; add `--once` to stop after the first change, and
   `--for 2d` to say how long to watch (default 7d).
 - It is delivered while you run; if you are not running, it waits for you.
+- Its text and `--check` command are kept as written in Yonder's ledger,
+  and what the check prints is typed into your terminal: no passwords,
+  keys or tokens in any of them; a check that needs one reads it from
+  where it is kept.
 
 ## Other agents
 
