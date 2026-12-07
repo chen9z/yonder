@@ -143,6 +143,9 @@ impl Store {
         let gone = |p: &Path| std::fs::remove_file(p).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) });
         gone(&to).map_err(|e| StoreError::Dir(dir.into(), e))?;
         self.conn.execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+        // SQLite makes it as the umask says; only its owner may read it, like the ledger.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o600)).map_err(|e| StoreError::Dir(to.clone(), e))?;
         let mut made: Vec<PathBuf> = std::fs::read_dir(dir)
             .map_err(|e| StoreError::Dir(dir.into(), e))?
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -431,6 +434,8 @@ mod tests {
         let mut left: Vec<String> = std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, ["ledger-2026-01-02.db", "ledger-2026-01-03.db"]);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(backups.join("ledger-2026-01-03.db")).unwrap().permissions().mode() & 0o777, 0o600);
         let copy = Connection::open(backups.join("ledger-2026-01-03.db")).unwrap();
         let n: i64 = copy.query_row("SELECT count(*) FROM reminders", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
