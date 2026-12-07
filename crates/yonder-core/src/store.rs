@@ -13,16 +13,18 @@ use crate::redact::redact;
 use crate::when::{Rule, format_utc};
 
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
-/// (`schema.sql`); one a version before is brought to it (`schema12.sql`).
-const VERSION: i64 = 12;
+/// (`schema.sql`); older ones are brought to it a version at a time
+/// (`schema12.sql`, `schema13.sql`).
+const VERSION: i64 = 13;
 const SCHEMA: &str = include_str!("schema.sql");
 const FROM_11: &str = include_str!("schema12.sql");
+const FROM_12: &str = include_str!("schema13.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
 
 pub(crate) const REMINDER_COLS: &str = "id, content, state, next_fire_at, every_spec, snooze_until, check_cmd, check_hash, \
-     check_once, check_until, last_checked_at, check_failures, check_error, last_fired_at, bot, created_at, updated_at";
+     check_once, check_until, last_checked_at, check_failures, check_error, last_fired_at, bot, created_at, updated_at, how";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -71,6 +73,14 @@ pub(crate) type Result<T> = std::result::Result<T, StoreError>;
 /// The longest reminder, in bytes: its envelope must fit one message.
 pub const MAX_CONTENT: usize = 4096;
 
+/// Where the files saying how to do reminders are, in Yonder's home: one
+/// a reminder, `<id>.md`.
+pub const HOW_DIR: &str = "reminders";
+
+/// The longest file saying how to do a reminder, in bytes: it goes whole
+/// into each delivery, which must fit one message.
+pub const MAX_HOW: usize = 64 << 10;
+
 /// Yonder's home (`home::dir`), or why there is none.
 pub fn home_dir() -> Result<PathBuf> {
     Ok(crate::home::dir()?)
@@ -90,10 +100,14 @@ pub struct NewReminder {
     pub check_until: Option<i64>,
     /// The bot it is delivered to.
     pub bot: String,
+    /// How to do it, written to its file in [`HOW_DIR`].
+    pub how: Option<String>,
 }
 
 pub struct Store {
     pub(crate) conn: Connection,
+    /// Yonder's home, where the ledger is.
+    pub(crate) dir: PathBuf,
 }
 
 impl Store {
@@ -110,7 +124,7 @@ impl Store {
         wal(&conn)?;
         conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
         migrate(&mut conn)?;
-        Ok(Store { conn })
+        Ok(Store { conn, dir: dir.into() })
     }
 
     #[cfg(test)]
@@ -160,15 +174,20 @@ impl Store {
         if new.bot.trim().is_empty() {
             return Err(StoreError::Empty("the bot it is for"));
         }
+        let how = new.how.as_deref().map(how_text).transpose()?;
         let now = format_utc(now);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = next_id(&tx, "reminders", "R")?;
         let (cmd, hash) = new.check.clone().unzip();
         let until = new.check.as_ref().and(new.check_until).map(format_utc);
-        tx.execute(
+        let file = match &how {
+            Some(text) => Some(write_how(&self.dir, &id, text)?),
+            None => None,
+        };
+        let added = tx.execute(
             "INSERT INTO reminders (id, content, state, next_fire_at, every_spec, check_cmd, check_hash, check_once, check_until,
-                                    bot, created_at, updated_at)
-             VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                                    bot, created_at, updated_at, how)
+             VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
             params![
                 id,
                 content,
@@ -179,12 +198,46 @@ impl Store {
                 new.check.is_some() && new.check_once,
                 until,
                 new.bot,
-                now
+                now,
+                file.as_ref().map(|_| how_name(&id)),
             ],
-        )?;
-        let reminder = get_reminder(&tx, &id)?;
+        );
+        let done = added.map_err(StoreError::from).and_then(|_| get_reminder(&tx, &id)).and_then(|r| Ok(tx.commit().map(|_| r)?));
+        if done.is_err()
+            && let Some(file) = file
+        {
+            let _ = std::fs::remove_file(file);
+        }
+        done
+    }
+
+    /// The file saying how to do `r`, if it has one.
+    pub fn how_path(&self, r: &Reminder) -> Option<PathBuf> {
+        r.how.as_ref().map(|name| self.dir.join(HOW_DIR).join(name))
+    }
+
+    /// Gives reminder `id` a file saying how to do it, `text` (what was
+    /// there is replaced); or, with None, takes its file away.
+    pub fn set_how(&mut self, id: &str, text: Option<&str>, now: i64) -> Result<Reminder> {
+        let text = text.map(how_text).transpose()?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let r = get_reminder(&tx, id)?;
+        let name = match &text {
+            Some(text) => {
+                write_how(&self.dir, &r.id, text)?;
+                Some(how_name(&r.id))
+            }
+            None => {
+                if let Some(path) = r.how.as_ref().map(|name| self.dir.join(HOW_DIR).join(name)) {
+                    std::fs::remove_file(&path).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }).map_err(|e| StoreError::Dir(path, e))?;
+                }
+                None
+            }
+        };
+        tx.execute("UPDATE reminders SET how = ?2, updated_at = ?3 WHERE id = ?1", params![r.id, name, format_utc(now)])?;
+        let r = get_reminder(&tx, id)?;
         tx.commit()?;
-        Ok(reminder)
+        Ok(r)
     }
 
     pub fn reminder(&self, id: &str) -> Result<Reminder> {
@@ -258,6 +311,39 @@ fn wal(conn: &Connection) -> Result<()> {
     }
 }
 
+/// `text` as it is kept to say how to do a reminder: trimmed, not empty,
+/// not too long, and with no secret in it.
+fn how_text(text: &str) -> Result<String> {
+    let text = redact(text.trim());
+    if text.is_empty() {
+        return Err(StoreError::Empty("how to do it"));
+    }
+    if text.len() > MAX_HOW {
+        return Err(StoreError::TooLong("how to do it", text.len()));
+    }
+    Ok(text + "\n")
+}
+
+/// The name of reminder `id`'s file saying how to do it.
+fn how_name(id: &str) -> String {
+    format!("{id}.md")
+}
+
+/// Writes `text` as reminder `id`'s file saying how to do it, whole or
+/// not at all (beside it first, then moved over it).
+fn write_how(home: &Path, id: &str, text: &str) -> Result<PathBuf> {
+    let dir = home.join(HOW_DIR);
+    let fail = |e| StoreError::Dir(dir.clone(), e);
+    crate::home::ensure(&dir).map_err(fail)?;
+    let file = dir.join(how_name(id));
+    let aside = dir.join(format!(".{}.{}", how_name(id), std::process::id()));
+    std::fs::write(&aside, text).and_then(|_| std::fs::rename(&aside, &file)).map_err(|e| {
+        let _ = std::fs::remove_file(&aside);
+        fail(e)
+    })?;
+    Ok(file)
+}
+
 fn migrate(conn: &mut Connection) -> Result<()> {
     let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
     if version(conn)? == VERSION {
@@ -268,7 +354,8 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        11 => tx.execute_batch(FROM_11)?,
+        11 => tx.execute_batch(&format!("{FROM_11}\n{FROM_12}"))?,
+        12 => tx.execute_batch(FROM_12)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
     }
@@ -317,6 +404,7 @@ fn reminder_row(r: &Row) -> rusqlite::Result<Reminder> {
         bot: r.get(14)?,
         created_at: r.get(15)?,
         updated_at: r.get(16)?,
+        how: r.get(17)?,
     })
 }
 
@@ -335,7 +423,7 @@ mod tests {
     #[test]
     fn the_ledger_is_copied_a_day_at_a_time() {
         let (mut s, dir) = store("the_ledger_is_copied_a_day_at_a_time");
-        s.add_reminder(&NewReminder { content: "stand-up".into(), next_fire_at: T0 + 60, every: None, check: None, check_once: false, check_until: None, bot: "nova".into() }, T0).unwrap();
+        s.add_reminder(&NewReminder { content: "stand-up".into(), next_fire_at: T0 + 60, every: None, check: None, check_once: false, check_until: None, bot: "nova".into(), how: None }, T0).unwrap();
         let backups = dir.join("backups");
         for day in ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-03"] {
             s.back_up(&backups, day, 2).unwrap();
@@ -381,6 +469,7 @@ mod tests {
             check_once: false,
             check_until: None,
             bot: "nova".into(),
+            how: None,
         }
     }
 
@@ -535,6 +624,7 @@ mod tests {
             check_once: true,
             check_until: Some(T0 + 7 * 86400),
             bot: "trainer".into(),
+            how: None,
         };
         let r = s.add_reminder(&new, T0).unwrap();
         assert_eq!(r.every.as_deref(), Some("5m"));

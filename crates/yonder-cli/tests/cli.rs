@@ -138,6 +138,33 @@ fn reminder_due_snooze_cancel() {
     assert!(due(now + 3700).is_empty());
 }
 
+/// A reminder's file saying how to do it: given with it or later, kept in
+/// reminders/, shown, and taken away.
+#[test]
+fn a_reminder_says_how_to_do_it_in_a_file_of_its_own() {
+    let l = Ledger::new("a_reminder_says_how_to_do_it_in_a_file_of_its_own");
+    let steps = l.0.join("steps.md");
+    std::fs::write(&steps, "1. look\n2. tell\n").unwrap();
+    let file = l.0.join("reminders/R-0001.md");
+    let set = l.ok(&["remind", "set", "早报", "--every", "daily@09:00", "--how", steps.to_str().unwrap()]);
+    assert!(set.contains(&format!("how to do it: {}", file.display())), "{set}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "1. look\n2. tell\n");
+    assert!(l.ok(&["remind", "ls"]).contains("[how: reminders/R-0001.md]"));
+    assert_eq!(l.json(&["remind", "ls", "--json"])[0]["how"], "R-0001.md");
+    assert_eq!(l.ok(&["remind", "how", "R-0001"]), format!("R-0001: how to do it is in {}\n1. look\n2. tell\n", file.display()));
+    // Later, for one set without.
+    l.ok(&["remind", "set", "喝水", "--every", "2h"]);
+    assert_eq!(l.ok(&["remind", "how", "R-0002"]), "R-0002: no file says how to do it\n");
+    l.ok(&["remind", "how", "R-0002", steps.to_str().unwrap()]);
+    assert!(l.0.join("reminders/R-0002.md").exists());
+    assert_eq!(l.ok(&["remind", "how", "R-0002", "--none"]), "R-0002: no file says how to do it\n");
+    assert!(!l.0.join("reminders/R-0002.md").exists());
+    let out = l.run(&["remind", "set", "x", "--in", "5m", "--how", "/tmp/example/none.md"]);
+    assert!(!out.status.success() && stderr(&out).starts_with("bad_input: /tmp/example/none.md: "), "{}", stderr(&out));
+    let out = l.run(&["remind", "how", "R-0009", steps.to_str().unwrap()]);
+    assert!(stderr(&out).starts_with("not_found: no reminder R-0009"), "{}", stderr(&out));
+}
+
 #[test]
 fn daily_reminder_shows_next_local_time() {
     let l = Ledger::new("daily_reminder_shows_next_local_time");
@@ -396,6 +423,7 @@ fn yonderd_stops_in_time_with_a_check_running() {
         check_once: false,
         check_until: None,
         bot: "nova".into(),
+        how: None,
     };
     l.nova();
     store.add_reminder(&new, when::now()).unwrap();

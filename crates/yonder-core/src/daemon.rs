@@ -867,6 +867,7 @@ mod tests {
             check_once: false,
             check_until: None,
             bot: "nova".into(),
+            how: None,
         };
         d.store.add_reminder(&new, T0).unwrap();
     }
@@ -972,7 +973,7 @@ mod tests {
         let log = logged.clone();
         let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| log.borrow_mut().push(l.into()))).unwrap();
         let add = |d: &mut Daemon<FakeHc, FakeNotifier>, content: &str, bot: &str| {
-            let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: None, check: None, check_once: false, check_until: None, bot: bot.into() };
+            let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: None, check: None, check_once: false, check_until: None, bot: bot.into(), how: None };
             d.store.add_reminder(&new, T0).unwrap();
         };
         add(&mut d, "water", "nova");

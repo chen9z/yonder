@@ -19,6 +19,7 @@ CREATE TABLE reminders (
     bot             TEXT,                      -- whose it is; NULL: set before reminders had one
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
+    how             TEXT,                      -- its file in reminders/ (R-0006.md): how to do it, read at each firing
 
     CHECK (check_cmd IS NULL OR (every_spec IS NOT NULL AND check_hash IS NOT NULL))
 );

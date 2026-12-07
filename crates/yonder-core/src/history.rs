@@ -13,10 +13,11 @@ use crate::when::Rule;
 /// When the day's commit is made: each day at 23:50, local time.
 pub const AT: Rule = Rule::Daily { hour: 23, min: 50 };
 
-/// What is committed, as git pathspecs from the home: `USER.md`, and in
-/// each bot's folder `bot.toml`, `SOUL.md` and everything in `memory/`
-/// and `scripts/`.
-const KEPT: [&str; 5] = ["USER.md", ":(glob)bots/*/bot.toml", ":(glob)bots/*/SOUL.md", ":(glob)bots/*/memory/**", ":(glob)bots/*/scripts/**"];
+/// What is committed, as git pathspecs from the home: `USER.md`, the
+/// files saying how to do reminders, and in each bot's folder `bot.toml`,
+/// `SOUL.md` and everything in `memory/` and `scripts/`.
+const KEPT: [&str; 6] =
+    ["USER.md", ":(glob)reminders/*.md", ":(glob)bots/*/bot.toml", ":(glob)bots/*/SOUL.md", ":(glob)bots/*/memory/**", ":(glob)bots/*/scripts/**"];
 
 /// A file bigger than this is left out: once in git's history it would
 /// stay there.
@@ -134,9 +135,15 @@ mod tests {
         std::fs::write(home.join("USER.md"), "- answers in short lines\n").unwrap();
         std::fs::write(home.join("ledger.db"), "data").unwrap();
         std::fs::write(home.join("other.md"), "staged").unwrap();
+        std::fs::create_dir_all(home.join("reminders")).unwrap();
+        std::fs::write(home.join("reminders/R-0001.md"), "1. look\n").unwrap();
+        std::fs::write(home.join("reminders/.R-0001.md.77"), "half").unwrap();
         run(&home, &["add", "other.md"]);
-        assert_eq!(commit(&home), Ok(Done::Committed(2, vec![])));
-        assert_eq!(out(&home, &["show", "--name-only", "--format=%s"]), "bots: daily commit (2 files)\n\nUSER.md\nbots/ops/memory/MEMORY.md");
+        assert_eq!(commit(&home), Ok(Done::Committed(3, vec![])));
+        assert_eq!(
+            out(&home, &["show", "--name-only", "--format=%s"]),
+            "bots: daily commit (3 files)\n\nUSER.md\nbots/ops/memory/MEMORY.md\nreminders/R-0001.md"
+        );
         assert_eq!(commit(&home), Ok(Done::Nothing(vec![])));
         // A removed file is committed as removed; what was staged elsewhere stays staged.
         std::fs::remove_file(home.join("USER.md")).unwrap();

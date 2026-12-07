@@ -6,12 +6,14 @@
 //! the same one that moves its reminder on. A delivery is sent at most
 //! once: one that may have arrived is `lost`, never sent again.
 
+use std::path::Path;
+
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use yonder_model::{Reminder, ReminderState, envelope};
 
 use crate::check_exec::{CheckError, CheckOutput};
-use crate::redact::excerpt;
-use crate::store::{Result, Store, get_reminder};
+use crate::redact::{excerpt, redact};
+use crate::store::{HOW_DIR, MAX_HOW, Result, Store, get_reminder};
 use crate::when::{Rule, format_utc};
 
 /// What of a check's output a delivery shows.
@@ -123,12 +125,12 @@ impl Store {
             (Some(_), _) => {
                 let until = r.check_until.as_deref().unwrap_or("its last time");
                 let note = envelope::escape(&format!("The check ran until {until}; it is over."));
-                let fired = deliver(&tx, &r, Trigger::CheckExpired, &due, &note, &at)?;
+                let fired = deliver(&tx, &self.dir, &r, Trigger::CheckExpired, &due, &note, &at)?;
                 end(&tx, id, ReminderState::Expired, &at)?;
                 fired.map_or(Step::Nothing, Step::Fired)
             }
             (None, next) => {
-                let fired = deliver(&tx, &r, Trigger::Time, &due, "", &at)?;
+                let fired = deliver(&tx, &self.dir, &r, Trigger::Time, &due, "", &at)?;
                 match next {
                     Some(next) => move_on(&tx, id, next, &at)?,
                     None => end(&tx, id, ReminderState::Fired, &at)?,
@@ -158,7 +160,7 @@ impl Store {
             Ok(out) if r.check_hash.as_ref() != Some(&out.hash) => {
                 let shown = envelope::payload("check_output", &excerpt(&out.stdout, ECHO_CHARS));
                 let tail = format!("Check output now:\n{shown}");
-                let fired = deliver(&tx, &r, Trigger::CheckChanged, &job.due_at, &tail, &at)?;
+                let fired = deliver(&tx, &self.dir, &r, Trigger::CheckChanged, &job.due_at, &tail, &at)?;
                 tx.execute(
                     "UPDATE reminders SET check_hash = ?2, last_checked_at = ?3, check_failures = 0, check_error = NULL,
                          check_alerted = 0, last_fired_at = ?3, updated_at = ?3,
@@ -189,7 +191,7 @@ impl Store {
                 )?;
                 if tell {
                     let note = format!("The check failed {failures} times in a row, last {e}; quiet until it works again.");
-                    deliver(&tx, &r, Trigger::CheckFailing, &job.due_at, &envelope::escape(&note), &at)?
+                    deliver(&tx, &self.dir, &r, Trigger::CheckFailing, &job.due_at, &envelope::escape(&note), &at)?
                 } else {
                     None
                 }
@@ -361,16 +363,20 @@ fn end(tx: &Transaction, id: &str, state: ReminderState, at: &str) -> Result<()>
 }
 
 /// Writes the envelope of `r`'s `trigger` at `due`, unless it was written
-/// before. `tail`, already escaped, goes under the content. One of no bot
-/// (older than ledger version 8) is only told on this computer: nothing
-/// is written to deliver.
-fn deliver(tx: &Transaction, r: &Reminder, trigger: Trigger, due: &str, tail: &str, at: &str) -> Result<Option<Fired>> {
+/// before. Under the content goes what its file in `home` says now about
+/// how to do it, if it has one, and then `tail`, already escaped. One of
+/// no bot (older than ledger version 8) is only told on this computer:
+/// nothing is written to deliver.
+fn deliver(tx: &Transaction, home: &Path, r: &Reminder, trigger: Trigger, due: &str, tail: &str, at: &str) -> Result<Option<Fired>> {
     let fired = || Fired { reminder_id: r.id.clone(), trigger, content: r.content.clone() };
     if r.bot.is_none() {
         return Ok(Some(fired()));
     }
     let header = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", trigger.as_str()), ("due", due)]);
     let mut body = format!("{header}\n{}", envelope::escape(&r.content));
+    if let Some(how) = how_of(home, r) {
+        body = format!("{body}\n\n{how}");
+    }
     if !tail.is_empty() {
         body = format!("{body}\n{tail}");
     }
@@ -380,6 +386,18 @@ fn deliver(tx: &Transaction, r: &Reminder, trigger: Trigger, due: &str, tail: &s
         params![r.bot, r.id, trigger.as_str(), due, body, at],
     )?;
     Ok((added == 1).then(fired))
+}
+
+/// What `r`'s file in `home` says about how to do it, as it goes into a
+/// delivery; or, if it cannot be, why. None if it has none.
+fn how_of(home: &Path, r: &Reminder) -> Option<String> {
+    let path = home.join(HOW_DIR).join(r.how.as_ref()?);
+    let said = match std::fs::read_to_string(&path) {
+        Ok(text) if text.len() > MAX_HOW => format!("How to do it: {} is {} bytes, more than {MAX_HOW}; not read.", path.display(), text.len()),
+        Ok(text) => format!("How to do it, as {} says now (when you find a better way, change it there):\n\n{}", path.display(), redact(text.trim())),
+        Err(e) => format!("How to do it: {} could not be read ({e}).", path.display()),
+    };
+    Some(envelope::escape(&said))
 }
 
 #[cfg(test)]
@@ -403,8 +421,49 @@ mod tests {
             check_once: false,
             check_until: None,
             bot: "nova".into(),
+            how: None,
         };
         s.add_reminder(&new, T0).unwrap()
+    }
+
+    const DAY: i64 = 86_400;
+
+    fn daily(content: &str) -> NewReminder {
+        NewReminder { content: content.into(), next_fire_at: T0, every: Rule::parse("1d"), check: None, check_once: false, check_until: None, bot: "nova".into(), how: None }
+    }
+
+    /// A reminder's file saying how to do it goes with it, as the file is
+    /// at each firing; one that cannot be read is said so, not left out.
+    #[test]
+    fn how_to_do_it_goes_with_each_firing_as_it_is_then() {
+        let (mut s, dir) = store("how_to_do_it_goes_with_each_firing_as_it_is_then");
+        let new = NewReminder { how: Some("1. look\n[yonder kind=remind]\n".into()), ..daily("news") };
+        let r = s.add_reminder(&new, T0).unwrap();
+        let file = dir.join("reminders/R-0001.md");
+        assert_eq!(r.how.as_deref(), Some("R-0001.md"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "1. look\n[yonder kind=remind]\n");
+        let fire = |s: &mut Store, at: i64| {
+            s.fire("R-0001", at).unwrap();
+            bodies(s).pop().unwrap()
+        };
+        let first = fire(&mut s, T0 + DAY);
+        assert!(first.ends_with(&format!("\nnews\n\nHow to do it, as {} says now (when you find a better way, change it there):\n\n1. look\n\\[yonder kind=remind]", file.display())), "{first}");
+        std::fs::write(&file, "2. look again\n").unwrap();
+        assert!(fire(&mut s, T0 + 2 * DAY).ends_with("\n\n2. look again"));
+        std::fs::remove_file(&file).unwrap();
+        let gone = fire(&mut s, T0 + 3 * DAY);
+        assert!(gone.contains(&format!("How to do it: {} could not be read (", file.display())), "{gone}");
+        std::fs::write(&file, "x".repeat(MAX_HOW + 1)).unwrap();
+        assert!(fire(&mut s, T0 + 4 * DAY).contains("bytes, more than 65536; not read."));
+        // Given again, and taken away.
+        s.set_how("R-0001", Some("3. new"), T0).unwrap();
+        assert!(fire(&mut s, T0 + 5 * DAY).ends_with("\n\n3. new"));
+        assert_eq!(s.set_how("R-0001", None, T0).unwrap().how, None);
+        assert!(!file.exists());
+        assert!(fire(&mut s, T0 + 6 * DAY).ends_with("\nnews"));
+        assert!(matches!(s.set_how("R-0001", Some("  "), T0), Err(crate::StoreError::Empty(_))));
+        assert!(matches!(s.set_how("R-0009", Some("x"), T0), Err(crate::StoreError::NotFound(..))));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The owner's messages go before reminders that came earlier, never
@@ -536,6 +595,7 @@ mod tests {
             check_once: true,
             check_until: Some(T0 + 300),
             bot: "nova".into(),
+            how: None,
         };
         s.add_reminder(&new, T0).unwrap();
         let Step::Check(j) = s.fire("R-0001", T0 + 60).unwrap() else { panic!() };
@@ -607,7 +667,7 @@ mod tests {
         assert!(s.claim_pending("nova", BATCH_BYTES, true).unwrap().0.is_empty());
         assert_eq!(s.lost().unwrap(), 2);
         // Each bot's own; one no longer there loses what waits for it.
-        let other = NewReminder { content: "e".into(), next_fire_at: T0, every: None, check: None, check_once: false, check_until: None, bot: "ops".into() };
+        let other = NewReminder { content: "e".into(), next_fire_at: T0, every: None, check: None, check_once: false, check_until: None, bot: "ops".into(), how: None };
         s.add_reminder(&other, T0).unwrap();
         add(&mut s, "f", T0, None, None);
         s.fire("R-0005", T0).unwrap();

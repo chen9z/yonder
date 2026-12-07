@@ -1,9 +1,8 @@
 # Yonder, for agents
 
 Yonder runs on the owner's own computer, beside hc. It starts you with
-your SOUL.md, the owner's USER.md and your memory, and keeps reminders:
-each one, when due, is typed into the terminal of the bot it belongs to. `yonder --help` lists
-every command.
+your SOUL.md, the owner's USER.md and your memory, and types each
+reminder into its bot's terminal. `yonder --help` lists every command.
 
 When a command fails, it prints one line: a code, what went wrong and what
 to do next, such as `not_found: no reminder R-0009; see yonder remind ls --all`.
@@ -104,12 +103,14 @@ A message from Yonder starts with a header line in square brackets:
 - `--check` runs a shell command on each repeat and tells you when its
   output changes; add `--once` to stop after the first change, and
   `--for 2d` to say how long to watch (default 7d).
+- `--how <file>` says how to do it: kept as `reminders/<id>.md` in
+  Yonder's home, it comes whole under the text each time. Follow it over
+  how it went before; to do better next time, change that file.
 - It comes while you run, once the turn you are in ends, never with the
   owner's messages; if you are not running, it waits for you.
-- Its text and `--check` command are kept as written in Yonder's ledger,
-  and what the check prints is typed into your terminal: no passwords,
-  keys or tokens in any of them; a check that needs one reads it from
-  where it is kept.
+- Its text, file and `--check` command are kept as written, and what the
+  check prints is typed into your terminal: no passwords, keys or tokens
+  in any of them; a check that needs one reads it from where it is kept.
 
 ## Other agents
 

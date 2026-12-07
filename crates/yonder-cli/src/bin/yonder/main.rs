@@ -243,6 +243,17 @@ enum RemindCmd {
     },
     /// Cancel a reminder.
     Cancel { id: String },
+    /// Show, give or take away the file saying how to do a reminder.
+    How {
+        id: String,
+        /// Its new text, from this file (- for stdin); without it, where
+        /// its file is and what it says.
+        #[arg(value_name = "FILE")]
+        file: Option<String>,
+        /// Take its file away.
+        #[arg(long, conflicts_with = "file")]
+        none: bool,
+    },
     /// List the reminders due now; changes nothing.
     Due {
         /// Instead of now: YYYY-MM-DDTHH:MM:SSZ.
@@ -272,6 +283,11 @@ struct SetArgs {
     /// bot unless said otherwise.
     #[arg(long, value_name = "BOT")]
     to: Option<String>,
+    /// How to do it, from this file (- for stdin): kept as
+    /// reminders/<id>.md in Yonder's home, and delivered with it each time
+    /// as that file says then.
+    #[arg(long, value_name = "FILE")]
+    how: Option<String>,
 }
 
 #[derive(Args)]
@@ -403,6 +419,23 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             print_reminder(&store.snooze(&id, later(now, &by)?, now)?);
         }
         Cmd::Remind(RemindCmd::Cancel { id }) => print_reminder(&store.cancel_reminder(&id, now)?),
+        Cmd::Remind(RemindCmd::How { id, file, none }) => {
+            let r = match (file, none) {
+                (Some(file), _) => store.set_how(&id, Some(&read_how(&file)?), now)?,
+                (None, true) => store.set_how(&id, None, now)?,
+                (None, false) => store.reminder(&id)?,
+            };
+            match store.how_path(&r) {
+                Some(path) => {
+                    println!("{}: how to do it is in {}", r.id, path.display());
+                    match std::fs::read_to_string(&path) {
+                        Ok(text) => print!("{text}"),
+                        Err(e) => println!("(it cannot be read: {e})"),
+                    }
+                }
+                None => println!("{}: no file says how to do it", r.id),
+            }
+        }
         Cmd::Remind(RemindCmd::Due { now: at, json }) => {
             let at = match at {
                 None => now,
@@ -424,8 +457,9 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
 }
 
 fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> {
-    let SetArgs { content, when, check, check_for, once, to } = args;
+    let SetArgs { content, when, check, check_for, once, to, how } = args;
     let bot = owner(to)?;
+    let how = how.as_deref().map(read_how).transpose()?;
     let (next_fire_at, every) = match (when.after, when.at, when.every) {
         (Some(d), _, _) => (later(now, &d)?, None),
         (_, Some(at), _) => {
@@ -479,9 +513,12 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
             Some((cmd, out.hash))
         }
     };
-    let new = NewReminder { content, next_fire_at, every, check, check_once: once, check_until, bot };
+    let new = NewReminder { content, next_fire_at, every, check, check_once: once, check_until, bot, how };
     let r = store.add_reminder(&new, now)?;
     println!("{} set for {}: {}", r.id, new.bot, r.content);
+    if let Some(path) = store.how_path(&r) {
+        println!("how to do it: {}", path.display());
+    }
     println!("next: {} local ({}), {}", when::format_local(next_fire_at), r.next_fire_at, rule_of(&r));
     if let Some(out) = baseline {
         let until = r.check_until.as_deref().map_or("forever".into(), local);
@@ -490,6 +527,12 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
         println!("check baseline:\n{}", excerpt(&out, ECHO_CHARS));
     }
     Ok(())
+}
+
+/// The text of `file` (`-`: stdin), saying how to do a reminder.
+fn read_how(file: &str) -> Result<String, Fail> {
+    let read = if file == "-" { std::io::read_to_string(std::io::stdin()) } else { std::fs::read_to_string(file) };
+    read.map_err(|e| Fail { code: "bad_input", msg: format!("{file}: {e}"), hint: "give a text file that says how to do it, or - for stdin" })
 }
 
 /// Who a reminder is for: `--to`, else `$YONDER_BOT` (set in a bot's
@@ -1030,6 +1073,9 @@ fn print_reminder(r: &Reminder) {
             extra += &format!(" ({e})");
         }
         extra += "]";
+    }
+    if let Some(how) = &r.how {
+        extra += &format!("  [how: {}/{how}]", store::HOW_DIR);
     }
     let bot = r.bot.as_deref().unwrap_or("-");
     println!("{}  {:<9}  {}  {:<14}  {bot:<16}  {}{extra}", r.id, r.state, local(&r.next_fire_at), rule_of(r), r.content);
