@@ -477,7 +477,7 @@ mod tests {
             s.conn
                 .execute(
                     "INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at) VALUES ('nova', ?1, 'message', 't', ?2, 'pending', 't')",
-                    [format!("wechat/{id}"), format!("[yonder kind=message via=wechat from=owner id={id} at=t]\nhi")],
+                    [format!("wechat/{id}"), format!("[yonder kind=message id={id} at=t]\nhi")],
                 )
                 .unwrap()
         };

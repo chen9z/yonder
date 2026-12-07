@@ -11,6 +11,7 @@ use std::sync::atomic::AtomicBool;
 
 use clap::{Args, Parser, Subcommand};
 use yonder_core::bot::{self, Bot, BotError, Level};
+use yonder_core::commands::Harness;
 use yonder_core::config::Config;
 use yonder_core::exec;
 use yonder_core::firing::ECHO_CHARS;
@@ -24,9 +25,22 @@ use yonder_model::{BotDef, Reminder};
 /// What agents are told about Yonder: `yonder manual`, and the end of the
 /// context `yonder bot exec` gives a bot.
 const MANUAL: &str = include_str!("../../manual.md");
-/// The parts of the manual only a bot linked to WeChat, or Feishu, gets.
-const MANUAL_WECHAT: &str = include_str!("../../manual-wechat.md");
-const MANUAL_FEISHU: &str = include_str!("../../manual-feishu.md");
+/// The manual's part for a bot the owner talks to in chat, in pieces
+/// (`@@ name` lines), each only for the bots it holds for (`chat_manual`).
+const MANUAL_CHAT: &str = include_str!("../../manual-chat.md");
+
+/// The manual's part on chat for a bot linked to `platforms`: what holds
+/// on any, then what holds on each. `answers`: its harness's last words
+/// go back as the answer (`replies`); else it answers with `yonder send`.
+fn chat_manual(platforms: &[&str], answers: bool) -> String {
+    let piece = |name: &str| {
+        MANUAL_CHAT.split("@@ ").find_map(|p| p.strip_prefix(name).and_then(|p| p.strip_prefix('\n'))).expect("a piece of manual-chat.md")
+    };
+    let mut names = vec!["head", if answers { "answers" } else { "answer-yourself" }, "send"];
+    names.extend(["wechat", "feishu"].into_iter().filter(|p| platforms.contains(p)));
+    names.push("commands");
+    names.into_iter().map(piece).collect()
+}
 
 /// `print!` and `println!` that drop what they print once stdout is closed
 /// (`yonder ctl status | head -1`): the command still does all it does and
@@ -96,6 +110,19 @@ enum Cmd {
     /// Feishu: a bot its owner talks to there, alone or in a group.
     #[command(subcommand)]
     Feishu(FeishuCmd),
+    /// Send text (TEXT, or stdin without it) to the bot's owner, in the
+    /// chat of their latest message: WeChat or Feishu, whichever it is
+    /// linked to that they wrote on last. --file sends a picture or a file
+    /// after it (WeChat only).
+    Send {
+        text: Option<String>,
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<std::path::PathBuf>,
+        /// The bot it is from. In a bot's terminal ($YONDER_BOT), that bot
+        /// unless said otherwise.
+        #[arg(long, value_name = "BOT")]
+        to: Option<String>,
+    },
     /// How agents work with Yonder, for them to read.
     Manual,
     /// The end of the daemon's log (logs/yonderd.log in Yonder's home).
@@ -383,6 +410,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Daemon { once, now } => return daemon_cmd::run(once, now),
         Cmd::Bot(cmd) => return bot_cmd(cmd),
         Cmd::Log { lines } => return show_log(lines),
+        Cmd::Send { text, files, to } => return send(text, files, to),
         Cmd::Wechat(WechatCmd::Link { name }) => return wechat_cmd::link(&name),
         Cmd::Wechat(WechatCmd::Send { text, files, to }) => return wechat_cmd::send(text, files, to),
         Cmd::Wechat(WechatCmd::Ls { json }) => return wechat_cmd::ls(json),
@@ -392,7 +420,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Feishu(FeishuCmd::Ls { json }) => return feishu_cmd::ls(json),
         Cmd::Feishu(FeishuCmd::Unlink { name }) => return feishu_cmd::unlink(&name),
         Cmd::Manual => {
-            print!("{MANUAL}\n{MANUAL_WECHAT}\n{MANUAL_FEISHU}");
+            print!("{MANUAL}\n{}", chat_manual(&["wechat", "feishu"], true));
             return Ok(());
         }
         cmd => cmd,
@@ -402,7 +430,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
     match cmd {
         Cmd::Remind(RemindCmd::Set(args)) => set_reminder(&mut store, args, now)?,
         Cmd::Ctl(CtlCmd::Status { json }) => status(&store, json)?,
-        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Wechat(_) | Cmd::Feishu(_) => {
+        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Send { .. } | Cmd::Wechat(_) | Cmd::Feishu(_) => {
             unreachable!("handled before the ledger opens")
         }
         Cmd::Remind(RemindCmd::Ls { all, json }) => {
@@ -527,6 +555,28 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
         println!("check baseline:\n{}", excerpt(&out, ECHO_CHARS));
     }
     Ok(())
+}
+
+/// `yonder send`: by the link the owner wrote on last (one revoked only
+/// if none is linked, to say so), as `yonder wechat send` or `yonder
+/// feishu send` would.
+fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<String>) -> Result<(), Fail> {
+    let bot = owner(to)?;
+    let links = Store::open_default()?.links()?;
+    let link = links.into_iter().filter(|l| l.bot == bot).max_by(|a, b| (a.state == "linked", &a.heard_at).cmp(&(b.state == "linked", &b.heard_at))).ok_or_else(|| Fail {
+        code: "not_linked",
+        msg: format!("{bot} is not linked to WeChat or Feishu"),
+        hint: "link it: yonder wechat link <bot>, or yonder feishu link <bot>",
+    })?;
+    match link.platform.as_str() {
+        "feishu" if !files.is_empty() => Err(Fail {
+            code: "bad_input",
+            msg: "files go only on WeChat, and the owner last wrote on Feishu".into(),
+            hint: "send the text, saying where the file is on this computer",
+        }),
+        "feishu" => feishu_cmd::send(text, Some(bot)),
+        _ => wechat_cmd::send(text, files, Some(bot)),
+    }
 }
 
 /// The text of `file` (`-`: stdin), saying how to do a reminder.
@@ -947,10 +997,10 @@ fn bot_exec(home: &std::path::Path, bots: &std::path::Path, name: &str) -> Resul
     let user = own_file(&user_path, "")?;
     let memory = own_file(&memory_path, &bot::new_memory(name))?;
     let mut manual = MANUAL.to_owned();
-    for (platform, part) in [("wechat", MANUAL_WECHAT), ("feishu", MANUAL_FEISHU)] {
-        if linked.iter().any(|p| p == platform) {
-            manual = format!("{manual}\n{part}");
-        }
+    if !linked.is_empty() {
+        let platforms: Vec<&str> = linked.iter().map(String::as_str).collect();
+        let answers = !matches!(Harness::of(Some(exec::program(&def.harness))), Harness::Other);
+        manual = format!("{manual}\n{}", chat_manual(&platforms, answers));
     }
     let text = exec::context(def, (&soul_path, &soul), (&user_path, &user), (&memory_path, &memory), &manual);
     let run = home.join("run");
@@ -1083,4 +1133,22 @@ fn print_reminder(r: &Reminder) {
 
 fn rule_of(r: &Reminder) -> &str {
     r.every.as_deref().unwrap_or("once")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each bot gets the pieces that hold for it, in order, each once.
+    #[test]
+    fn the_chat_manual_is_what_holds_for_the_bot() {
+        let wechat = chat_manual(&["wechat"], true);
+        assert!(wechat.starts_with("## Your owner in chat\n") && wechat.ends_with("`/new` starts you afresh.\n"), "{wechat}");
+        assert!(wechat.contains("go back to them as") && wechat.contains("yonder send --file") && !wechat.contains("group="), "{wechat}");
+        assert!(!wechat.contains("@@") && !wechat.contains("Nothing you say here reaches them"), "{wechat}");
+        // A harness whose words are not sent back: it answers with yonder send.
+        let other = chat_manual(&["feishu"], false);
+        assert!(other.contains("Nothing you say here reaches them") && !other.contains("go back to them as"), "{other}");
+        assert!(other.contains("group=<chat id>") && !other.contains("--file"), "{other}");
+    }
 }

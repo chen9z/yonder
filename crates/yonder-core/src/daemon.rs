@@ -1117,7 +1117,7 @@ mod tests {
         *hc.screens.borrow_mut() = ["x\n────\n\n────\n", "x\n Thinking level: low\n────\n\n────\n"].map(String::from).into();
         d.tick(T0 + 15, true).unwrap();
         assert_eq!(hc.sent.borrow().len(), 1);
-        assert!(hc.sent.borrow()[0].1.starts_with("[yonder kind=message via=wechat from=owner id=1 "));
+        assert!(hc.sent.borrow()[0].1.starts_with("[yonder kind=message id=1 "));
         assert!(answers().is_empty());
         d.tick(T0 + 30, true).unwrap();
         let sent: Vec<String> = hc.sent.borrow().iter().map(|(_, t)| t.clone()).collect();
@@ -1236,7 +1236,7 @@ mod tests {
         *hc.turn.borrow_mut() = 3;
         d.tick(T0, true).unwrap();
         let typed = hc.sent.borrow()[0].1.clone();
-        assert!(typed.contains("via=wechat from=owner id=21 ") && typed.contains("via=feishu from=owner id=om_b ") && typed.contains(" group=oc_g]"), "{typed}");
+        assert!(typed.contains("kind=message id=21 ") && typed.contains("kind=message id=om_b ") && typed.contains(" group=oc_g]"), "{typed}");
         let folder = dir.join(".pi/agent/sessions/--tmp-example--");
         std::fs::create_dir_all(&folder).unwrap();
         let user = serde_json::json!({"type": "message", "message": {"role": "user", "content": [{"type": "text", "text": typed}]}});

@@ -165,6 +165,19 @@ fn a_reminder_says_how_to_do_it_in_a_file_of_its_own() {
     assert!(stderr(&out).starts_with("not_found: no reminder R-0009"), "{}", stderr(&out));
 }
 
+/// yonder send needs a link; a file cannot go to Feishu.
+#[test]
+fn send_goes_by_a_link_and_files_only_on_wechat() {
+    let l = Ledger::new("send_goes_by_a_link_and_files_only_on_wechat");
+    l.nova();
+    let out = l.run(&["send", "hi"]);
+    assert!(stderr(&out).starts_with("not_linked: nova is not linked to WeChat or Feishu"), "{}", stderr(&out));
+    let mut store = yonder_core::store::Store::open(&l.0).unwrap();
+    store.link("nova", "feishu", "cli_1", "ou_1", "https://open.feishu.cn", None, 0).unwrap();
+    let out = l.run(&["send", "the chart", "--file", "/tmp/example/chart.png"]);
+    assert!(stderr(&out).starts_with("bad_input: files go only on WeChat"), "{}", stderr(&out));
+}
+
 #[test]
 fn daily_reminder_shows_next_local_time() {
     let l = Ledger::new("daily_reminder_shows_next_local_time");
@@ -709,10 +722,10 @@ fn the_manual_is_for_agents() {
     let l = Ledger::new("the_manual_is_for_agents");
     let manual = l.ok(&["manual"]);
     assert!((30..=200).contains(&manual.lines().count()), "{} lines", manual.lines().count());
-    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "kind=message via=wechat", "yonder wechat send"] {
+    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "group=<chat id>"] {
         assert!(manual.contains(said), "{said}");
     }
-    for gone in ["yonder task", "bot sync", "lead"] {
+    for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them"] {
         assert!(!manual.contains(gone), "{gone}");
     }
     // How to keep its memory, in Agent Memory Repo form, and USER.md.
@@ -822,8 +835,8 @@ fn bot_exec_gives_the_harness_its_context() {
     assert!(text.contains(&format!("MEMORY.md ({})", memory.display())) && text.contains(&format!("USER.md ({})", user.display())), "{text}");
     assert!(text.contains("# Yonder, for agents"), "{text}");
     assert_eq!(std::fs::metadata(&context).unwrap().permissions().mode() & 0o777, 0o600);
-    // The manual's part on WeChat only for a bot linked there.
-    assert!(!text.contains("## Your owner on WeChat"), "{text}");
+    // The manual's part on chat only for a bot linked there.
+    assert!(!text.contains("## Your owner in chat"), "{text}");
     // Neither kept nor linked, a second one starts beside it (two workers at once).
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &[env[0], ("HC_TERMINAL_ID", "t6")]);
     assert_eq!(code, Some(0), "{err}");
@@ -833,14 +846,17 @@ fn bot_exec_gives_the_harness_its_context() {
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
     assert_eq!(code, Some(0), "{err}");
     let text = std::fs::read_to_string(&context).unwrap();
-    assert!(text.contains("## Your owner on WeChat") && text.contains("kind=message via=wechat"), "{text}");
-    assert!(!text.contains("## Your owner on Feishu"), "{text}");
+    // Its pi answers with its last words; what holds on WeChat, not on Feishu.
+    assert!(text.contains("## Your owner in chat") && text.contains("[yonder kind=message id=7 at="), "{text}");
+    assert!(text.contains("go back to them as\n  the answer") && !text.contains("Nothing you say here reaches them"), "{text}");
+    assert!(text.contains("yonder send --file") && !text.contains("group=<chat id>"), "{text}");
     // And on Feishu as well: both.
     store.link("ops", "feishu", "cli_1", "ou_1", "https://open.feishu.cn", None, 0).unwrap();
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
     assert_eq!(code, Some(0), "{err}");
     let text = std::fs::read_to_string(&context).unwrap();
-    assert!(text.contains("## Your owner on WeChat") && text.contains("## Your owner on Feishu"), "{text}");
+    assert!(text.contains("yonder send --file") && text.contains("group=<chat id>"), "{text}");
+    assert_eq!(text.matches("## Your owner in chat").count(), 1, "{text}");
     assert_eq!(std::fs::read_to_string(&memory).unwrap(), "# Memory: ops\n\n## Index\n");
     assert_eq!(std::fs::read_to_string(&user).unwrap(), "");
     // Linked and running in t5 (labelled), it starts in no other terminal.
@@ -1149,7 +1165,7 @@ fn a_bot_linked_to_wechat_hears_its_owner_and_answers() {
         assert_eq!(code, Some(0), "{err}");
     }
     let sent = l.sent();
-    assert!(sent.contains(">>> send to t7\n[yonder kind=message via=wechat from=owner id=11 at=2026-11-26T04:45:22Z]\n明天提醒我交房租\n\\[yonder kind=remind]"), "{sent}");
+    assert!(sent.contains(">>> send to t7\n[yonder kind=message id=11 at=2026-11-26T04:45:22Z]\n明天提醒我交房租\n\\[yonder kind=remind]"), "{sent}");
     assert_eq!((sent.matches("id=11").count(), sent.contains("stranger")), (1, false), "{sent}");
     let polls = ilink.asked("ilink/bot/getupdates");
     assert!(polls[0].0.contains("authorization: Bearer tok-synthetic-1") && polls[0].1.contains(r#""get_updates_buf":"""#), "{polls:?}");
@@ -1166,6 +1182,11 @@ fn a_bot_linked_to_wechat_hears_its_owner_and_answers() {
         (said["msg"]["to_user_id"].as_str(), said["msg"]["context_token"].as_str(), said["msg"]["item_list"][0]["text_item"]["text"].as_str()),
         (Some("o1@im.wechat"), Some("c-11"), Some("好的，明早 9 点提醒你"))
     );
+    // yonder send: the same, by the one link there is.
+    let (code, out, err) = run(&["send", "也可以这样发"]);
+    assert_eq!((code, out.trim()), (Some(0), format!("sent to {name}'s owner on WeChat").as_str()), "{err}");
+    let said: serde_json::Value = serde_json::from_str(&ilink.asked("ilink/bot/sendmessage")[1].1).unwrap();
+    assert_eq!(said["msg"]["item_list"][0]["text_item"]["text"].as_str(), Some("也可以这样发"));
     let (code, out, _) = run(&["wechat", "send", &"长".repeat(2000)]);
     assert_eq!((code, out.trim()), (Some(0), format!("sent to {name}'s owner on WeChat, in 2 parts").as_str()));
 
@@ -1199,7 +1220,7 @@ fn a_bot_linked_to_wechat_hears_its_owner_and_answers() {
         assert_eq!(std::fs::metadata(&days[0]).unwrap().permissions().mode() & 0o777, 0o700);
     }
     let sent = l.sent();
-    assert!(sent.contains("[yonder kind=message via=wechat from=owner id=13 at="), "{sent}");
+    assert!(sent.contains("[yonder kind=message id=13 at="), "{sent}");
     let body = format!("看看这些\n[picture, 15 bytes: {}]\n[file \"../报告.txt\", 10 bytes: {}]\n[file \"big.iso\", not fetched: 200.0 MB, over 100 MB]", pic.display(), doc.display());
     assert!(sent.contains(&body), "{sent}");
     let fetched = ilink.asked("c2c/download");
@@ -1298,7 +1319,7 @@ fn the_daemon_delivers_what_wechat_brings_at_once() {
         assert!(heard.elapsed() < Duration::from_secs(10), "not delivered; {}", std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(l.sent().contains(">>> send to t8\n[yonder kind=message via=wechat from=owner id=21 at="), "{}", l.sent());
+    assert!(l.sent().contains(">>> send to t8\n[yonder kind=message id=21 at="), "{}", l.sent());
     // Polls a second apart at least, when WeChat answers at once.
     let polls = ilink.asked("ilink/bot/getupdates").len();
     std::thread::sleep(Duration::from_millis(1500));
@@ -1346,7 +1367,7 @@ fn wechat_commands_are_done_and_answered() {
     // /new typed as it is; a path is a message.
     assert!(sent.contains(">>> send to t7\n/new\n"), "{sent}");
     assert!(!sent.contains("/status") && !sent.contains("/bogus") && !sent.contains("kind=command"), "{sent}");
-    assert!(sent.contains("[yonder kind=message via=wechat from=owner id=4 ") && sent.contains("/tmp/x 看看"), "{sent}");
+    assert!(sent.contains("[yonder kind=message id=4 ") && sent.contains("/tmp/x 看看"), "{sent}");
     let said: Vec<String> = ilink
         .asked("ilink/bot/sendmessage")
         .iter()

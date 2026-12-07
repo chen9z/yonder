@@ -6,9 +6,10 @@
 //! screen.
 //!
 //! The owner's message is found in the file by its envelope
-//! (`[yonder kind=message via=<app> from=owner id=<id> ...]`, at the
-//! start of a line; a body's own is escaped, `envelope::escape`); the
-//! apps' ids do not meet (WeChat's are numbers, Feishu's `om_...`). What
+//! (`[yonder kind=message id=<id> ...]`, at the start of a line; a body's
+//! own is escaped, `envelope::escape`; one written before 2026-12-08 has
+//! `via=<app> from=owner` before its id); the apps' ids do not meet
+//! (WeChat's are numbers, Feishu's `om_...`). What
 //! ends a turn: pi's assistant message with `stopReason` `stop` (`toolUse`
 //! is a step on the way; `error` and `aborted` end it too), codex's
 //! assistant message not in its `commentary` phase (`final_answer`), or
@@ -29,10 +30,9 @@ use crate::commands::Harness;
 use crate::store::{Result, Store};
 use crate::when::format_utc;
 
-/// How an owner's message starts in the bot's terminal: the app it
-/// came by, then `OWNER` and its id.
-const START: &str = "[yonder kind=message via=";
-const OWNER: &str = " from=owner id=";
+/// How an owner's message starts in the bot's terminal; its id is
+/// among the fields after.
+const START: &str = "[yonder kind=message ";
 
 /// What ended the turn that answers the owner's messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,8 +78,8 @@ enum Event {
 pub fn ids_in(text: &str) -> Vec<String> {
     text.lines()
         .filter_map(|l| l.strip_prefix(START))
-        .filter_map(|rest| rest.split_once(OWNER).filter(|(via, _)| !via.is_empty() && !via.contains([' ', ']'])))
-        .filter_map(|(_, rest)| rest.split([' ', ']']).next().filter(|id| !id.is_empty()).map(String::from))
+        .filter_map(|rest| rest.split_once(']').map(|(fields, _)| fields))
+        .filter_map(|fields| fields.split(' ').find_map(|f| f.strip_prefix("id=")).filter(|id| !id.is_empty()).map(String::from))
         .collect()
 }
 
@@ -250,7 +250,8 @@ pub fn look(h: Harness, files: &[PathBuf], ids: &[&str]) -> Found {
             break;
         }
         let Ok(text) = std::fs::read_to_string(file) else { continue };
-        if !left.iter().any(|id| text.contains(&format!("{OWNER}{id} "))) {
+        // A quick look first: the id as an envelope's field.
+        if !left.iter().any(|id| text.contains(&format!(" id={id} "))) {
             continue;
         }
         let here = answers(h, &text, &left);
@@ -369,7 +370,7 @@ impl Store {
 mod tests {
     use super::*;
 
-    const MARK: &str = "[yonder kind=message via=wechat from=owner id=";
+    const MARK: &str = "[yonder kind=message id=";
 
     fn env(id: &str, text: &str) -> String {
         format!("{MARK}{id} at=2026-11-30T15:58:32Z]\n{text}")
@@ -411,8 +412,12 @@ mod tests {
         assert_eq!(ids_in(&two), ["111", "222"]);
         // A body's envelope is escaped; one inside a line is not one.
         assert!(ids_in(&format!("x\n\\{MARK}333 at=t]\nsee {MARK}444 ")).is_empty());
-        assert_eq!(ids_in("[yonder kind=message via=feishu from=owner id=om_5 at=t]\nhi"), ["om_5"]);
-        assert!(ids_in("[yonder kind=message via= from=owner id=6 at=t]").is_empty());
+        assert_eq!(ids_in("[yonder kind=message id=om_5 at=t group=oc_1]\nhi"), ["om_5"]);
+        // As written before the app was left out, in a conversation gone on with.
+        assert_eq!(ids_in("[yonder kind=message via=wechat from=owner id=7 at=t]\nhi"), ["7"]);
+        assert!(ids_in("[yonder kind=message id= at=t]").is_empty());
+        assert!(ids_in("[yonder kind=message id=8 at=t").is_empty());
+        assert!(ids_in("[yonder kind=remind id=R-0001 trigger=time due=t]").is_empty());
     }
 
     /// pi: the steps on the way (`toolUse`, even with words) are not the

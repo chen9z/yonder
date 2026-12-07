@@ -66,12 +66,14 @@ fn row(r: &Row) -> rusqlite::Result<Link> {
     })
 }
 
-/// What a message from the owner is in the bot's terminal; a command
-/// (`/new`, `commands::parse`) is `kind=command`, done by the daemon
-/// instead (`firing::COMMAND`). One said in a group says which.
-pub fn envelope_of(m: &Inbound, via: &str, at: &str) -> String {
+/// What a message from the owner is in the bot's terminal: its id (how
+/// its answer is found, `replies`) and when it was said; which app it
+/// came by is the ledger's, not the bot's to know. A command (`/new`,
+/// `commands::parse`) is `kind=command`, done by the daemon instead
+/// (`firing::COMMAND`). One said in a group says which.
+pub fn envelope_of(m: &Inbound, at: &str) -> String {
     let kind = if crate::commands::parse(&m.text).is_some() { "command" } else { "message" };
-    let mut fields = vec![("kind", kind), ("via", via), ("from", "owner"), ("id", &m.id), ("at", at)];
+    let mut fields = vec![("kind", kind), ("id", &m.id), ("at", at)];
     if let Some(group) = &m.group {
         fields.push(("group", group));
     }
@@ -142,7 +144,7 @@ impl Store {
             heard.taken += tx.execute(
                 "INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, created_at) VALUES (?1, ?2, 'message', ?3, ?4, ?5)
                  ON CONFLICT (bot, message_id) DO NOTHING",
-                params![link.bot, format!("{}/{}", link.platform, m.id), sent, envelope_of(m, &link.platform, &sent), at],
+                params![link.bot, format!("{}/{}", link.platform, m.id), sent, envelope_of(m, &sent), at],
             )?;
             context = m.context.clone().or(context);
         }
@@ -181,7 +183,7 @@ mod tests {
         assert_eq!((now.cursor.as_str(), now.context.as_deref(), now.heard_at.as_deref()), ("k2", Some("c1"), Some("2026-11-26T04:45:22Z")));
         let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         assert_eq!(claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>(), ["wechat/1", "wechat/3"]);
-        assert_eq!(claimed[0].body, "[yonder kind=message via=wechat from=owner id=1 at=2026-11-26T04:45:17Z]\nhi\n\\[yonder kind=remind]");
+        assert_eq!(claimed[0].body, "[yonder kind=message id=1 at=2026-11-26T04:45:17Z]\nhi\n\\[yonder kind=remind]");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -219,7 +221,7 @@ mod tests {
         assert_eq!(s.heard(&feishu, "", &[said("1", "ou_1", "hi", Some("oc_1"))], T0).unwrap(), Some(Heard { taken: 1, others: 0 }));
         let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         assert_eq!(claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>(), ["wechat/1", "feishu/1"]);
-        assert!(claimed[1].body.starts_with("[yonder kind=message via=feishu from=owner id=1 "));
+        assert!(claimed[1].body.starts_with("[yonder kind=message id=1 "));
         assert_eq!(s.link_of("nova", "feishu").unwrap().unwrap().context.as_deref(), Some("oc_1"));
         assert_eq!(s.link_of("nova", "wechat").unwrap().unwrap().context.as_deref(), Some("c1"));
         // Unlinking one leaves the other.
