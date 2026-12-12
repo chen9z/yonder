@@ -1,6 +1,9 @@
 //! Bot definitions: `<home>/bots/<name>/bot.toml`, with the owner's
 //! `SOUL.md` beside it and the bot's memory in `memory/` (its own, which
-//! it changes itself; `memory/MEMORY.md` the entry point). Reading one never
+//! it changes itself; `memory/MEMORY.md` the entry point); and worker
+//! definitions, the same in `<home>/workers/<name>/worker.toml`, whose
+//! memory its workers only read (`Kind`). Bots and workers share one set
+//! of names: hc's templates are one folder. Reading one never
 //! fails: what is wrong with it is a list of problems, so one broken
 //! definition never hides the others. Yonder only writes a new bot's
 //! files (`create`, each made anew, never over one there); it never
@@ -11,8 +14,71 @@ use std::path::{Path, PathBuf};
 
 use yonder_model::BotDef;
 
-/// The files a bot's directory may hold, in the order they are shown.
-pub const FILES: &[&str] = &["bot.toml", "SOUL.md", "memory/MEMORY.md"];
+/// What a definition is: a bot (kept up, talked to, in one terminal at a
+/// time, its memory its own) or a worker (started for one job, as many at
+/// once as asked, its memory only read). The two are alike on disk, in
+/// their own folders, and on their terminals, each by its own label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Bot,
+    Worker,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Bot, Kind::Worker];
+
+    /// `bot`, `worker`: as the commands say it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Kind::Bot => "bot",
+            Kind::Worker => "worker",
+        }
+    }
+
+    /// Its definition file: `bot.toml`, `worker.toml`.
+    pub fn file(self) -> &'static str {
+        match self {
+            Kind::Bot => "bot.toml",
+            Kind::Worker => "worker.toml",
+        }
+    }
+
+    /// The key of the label on its terminals: `yonder.bot`, `yonder.worker`.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Kind::Bot => "yonder.bot",
+            Kind::Worker => "yonder.worker",
+        }
+    }
+
+    /// The variable its harness gets its name in: `YONDER_BOT`, `YONDER_WORKER`.
+    pub fn env(self) -> &'static str {
+        match self {
+            Kind::Bot => "YONDER_BOT",
+            Kind::Worker => "YONDER_WORKER",
+        }
+    }
+
+    pub fn other(self) -> Kind {
+        match self {
+            Kind::Bot => Kind::Worker,
+            Kind::Worker => Kind::Bot,
+        }
+    }
+
+    /// Where they are defined in `home`: `bots/`, `workers/`.
+    pub fn root(self, home: &Path) -> PathBuf {
+        match self {
+            Kind::Bot => crate::home::bots_dir(home),
+            Kind::Worker => crate::home::workers_dir(home),
+        }
+    }
+
+    /// The files its directory may hold, in the order they are shown.
+    pub fn files(self) -> [&'static str; 3] {
+        [self.file(), "SOUL.md", "memory/MEMORY.md"]
+    }
+}
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
 const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels", "keep"];
@@ -49,10 +115,11 @@ pub struct Problem {
     pub message: String,
 }
 
-/// A bot's directory as read: its definition if it holds one, what is
-/// wrong with it, and which of `FILES` are there.
+/// A bot's (or a worker's) directory as read: its definition if it holds
+/// one, what is wrong with it, and which of its files are there.
 #[derive(Clone, Debug)]
 pub struct Bot {
+    pub kind: Kind,
     /// Its directory's name.
     pub name: String,
     pub dir: PathBuf,
@@ -76,10 +143,13 @@ impl Bot {
 pub enum BotError {
     #[error("{0:?} is not a bot name")]
     BadName(String),
-    #[error("bot {0} exists, at {1}")]
-    Exists(String, PathBuf),
-    #[error("no bot {0}")]
-    NotFound(String),
+    #[error("{kind} {1} exists, at {2}", kind = .0.word())]
+    Exists(Kind, String, PathBuf),
+    /// The name is the other kind's: bots and workers share one set.
+    #[error("{1} is a {kind} already, at {2}: bots and workers share one set of names", kind = .0.word())]
+    Taken(Kind, String, PathBuf),
+    #[error("no {kind} {1}", kind = .0.word())]
+    NotFound(Kind, String),
     #[error("{0} is a symbolic link; it is not followed")]
     Link(PathBuf),
     #[error("{0}: {1}")]
@@ -92,7 +162,8 @@ impl BotError {
         match self {
             BotError::BadName(_) => "bad_name",
             BotError::Exists(..) => "bot_exists",
-            BotError::NotFound(_) => "not_found",
+            BotError::Taken(..) => "name_taken",
+            BotError::NotFound(..) => "not_found",
             BotError::Link(_) => "symlink",
             BotError::Io(..) => "home",
         }
@@ -126,26 +197,27 @@ fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// The bot in `dir`. A directory or `bot.toml` that is a symbolic link is
-/// not read: the bot is invalid.
-pub fn load(dir: &Path) -> Bot {
+/// The bot (or worker, `kind`) in `dir`. A directory or its `bot.toml`
+/// that is a symbolic link is not read: it is invalid.
+pub fn load(kind: Kind, dir: &Path) -> Bot {
     let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut bot = Bot { name, dir: dir.into(), def: None, labels: Vec::new(), problems: Vec::new(), files: Vec::new() };
+    let mut bot = Bot { kind, name, dir: dir.into(), def: None, labels: Vec::new(), problems: Vec::new(), files: Vec::new() };
+    let (word, toml) = (kind.word(), kind.file());
     if is_link(dir) {
-        bot.problems.push(error("the bot's directory is a symbolic link; it is not read".into()));
+        bot.problems.push(error(format!("the {word}'s directory is a symbolic link; it is not read")));
         return bot;
     }
     let regular = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file());
-    bot.files = FILES.iter().map(|f| (*f, dir.join(f))).filter(|(_, p)| regular(p)).collect();
-    let path = dir.join("bot.toml");
+    bot.files = kind.files().iter().map(|f| (*f, dir.join(f))).filter(|(_, p)| regular(p)).collect();
+    let path = dir.join(toml);
     match std::fs::symlink_metadata(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bot.problems.push(error("no bot.toml".into())),
-        Err(e) => bot.problems.push(error(format!("reading bot.toml: {e}"))),
-        Ok(m) if m.file_type().is_symlink() => bot.problems.push(error("bot.toml is a symbolic link; it is not read".into())),
-        Ok(m) if !m.file_type().is_file() => bot.problems.push(error("bot.toml is not a regular file; it is not read".into())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => bot.problems.push(error(format!("no {toml}"))),
+        Err(e) => bot.problems.push(error(format!("reading {toml}: {e}"))),
+        Ok(m) if m.file_type().is_symlink() => bot.problems.push(error(format!("{toml} is a symbolic link; it is not read"))),
+        Ok(m) if !m.file_type().is_file() => bot.problems.push(error(format!("{toml} is not a regular file; it is not read"))),
         Ok(_) => match std::fs::read_to_string(&path) {
-            Ok(text) => (bot.def, bot.labels, bot.problems) = read(&bot.name, &text),
-            Err(e) => bot.problems.push(error(format!("reading bot.toml: {e}"))),
+            Ok(text) => (bot.def, bot.labels, bot.problems) = read_as(kind, &bot.name, &text),
+            Err(e) => bot.problems.push(error(format!("reading {toml}: {e}"))),
         },
     }
     let memory = bot.files.iter().find(|(f, _)| *f == "memory/MEMORY.md").and_then(|(_, p)| std::fs::metadata(p).ok());
@@ -153,10 +225,14 @@ pub fn load(dir: &Path) -> Bot {
         && m.len() > crate::exec::MEMORY_LIMIT as u64
     {
         let limit = crate::exec::MEMORY_LIMIT / 1024;
-        bot.problems.push(warning(format!("memory/MEMORY.md is {} KiB, over {limit} KiB; it is asked to trim it at its next start", m.len().div_ceil(1024))));
+        let then = match kind {
+            Kind::Bot => "it is asked to trim it at its next start",
+            Kind::Worker => "its workers only read it: trim it yourself, or have a bot do it",
+        };
+        bot.problems.push(warning(format!("memory/MEMORY.md is {} KiB, over {limit} KiB; {then}", m.len().div_ceil(1024))));
     }
     if bot.def.is_some() && regular(&dir.join("MEMORY.md")) {
-        bot.problems.push(warning("MEMORY.md beside bot.toml is not read; the bot's memory is memory/MEMORY.md".into()));
+        bot.problems.push(warning(format!("MEMORY.md beside {toml} is not read; the {word}'s memory is memory/MEMORY.md")));
     }
     if bot.def.is_some() {
         let folder = dir.join(crate::exec::MEMORY_DIR);
@@ -267,10 +343,10 @@ fn links(line: &str) -> Vec<&str> {
     out
 }
 
-/// Every bot in `bots` (`home::bots_dir`), by name; none if it isn't there.
-/// Entries that aren't directories, or start with `.`, are not bots; a
-/// symbolic link is listed, as invalid.
-pub fn list(bots: &Path) -> Result<Vec<Bot>, BotError> {
+/// Every bot (or worker, `kind`) in `bots` (`Kind::root`), by name; none
+/// if it isn't there. Entries that aren't directories, or start with `.`,
+/// are not bots; a symbolic link is listed, as invalid.
+pub fn list(kind: Kind, bots: &Path) -> Result<Vec<Bot>, BotError> {
     if is_link(bots) {
         return Err(BotError::Link(bots.into()));
     }
@@ -283,17 +359,17 @@ pub fn list(bots: &Path) -> Result<Vec<Bot>, BotError> {
     for entry in entries {
         let entry = entry.map_err(|e| BotError::Io(bots.into(), e))?;
         let hidden = entry.file_name().to_string_lossy().starts_with('.');
-        let kind = entry.file_type().map_err(|e| BotError::Io(entry.path(), e))?;
-        if !hidden && (kind.is_dir() || kind.is_symlink()) {
-            found.push(load(&entry.path()));
+        let is = entry.file_type().map_err(|e| BotError::Io(entry.path(), e))?;
+        if !hidden && (is.is_dir() || is.is_symlink()) {
+            found.push(load(kind, &entry.path()));
         }
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(found)
 }
 
-/// The bot `name` in `bots`.
-pub fn find(bots: &Path, name: &str) -> Result<Bot, BotError> {
+/// The bot (or worker, `kind`) `name` in `bots`.
+pub fn find(kind: Kind, bots: &Path, name: &str) -> Result<Bot, BotError> {
     if !valid_name(name) {
         return Err(BotError::BadName(name.into()));
     }
@@ -302,23 +378,56 @@ pub fn find(bots: &Path, name: &str) -> Result<Bot, BotError> {
     }
     let dir = bots.join(name);
     match std::fs::symlink_metadata(&dir) {
-        Ok(m) if m.is_dir() || m.file_type().is_symlink() => Ok(load(&dir)),
-        _ => Err(BotError::NotFound(name.into())),
+        Ok(m) if m.is_dir() || m.file_type().is_symlink() => Ok(load(kind, &dir)),
+        _ => Err(BotError::NotFound(kind, name.into())),
     }
 }
 
-/// A new bot `name` in `home`'s `bots/`: its directory, a commented
-/// `bot.toml`, an empty `SOUL.md`, and `memory/MEMORY.md` with only its
-/// title and index heading. A new home is made
-/// as `home::ensure` makes it. Never over one that exists, nor through a
-/// symbolic link.
-pub fn create(home: &Path, name: &str, harness: Option<&str>) -> Result<PathBuf, BotError> {
+/// Where `name` is defined as the other kind than `kind` in `home`, if it
+/// is (a directory, or a link, as `list` lists them).
+pub fn elsewhere(home: &Path, kind: Kind, name: &str) -> Option<PathBuf> {
+    let there = kind.other().root(home).join(name);
+    std::fs::symlink_metadata(&there).is_ok_and(|m| m.is_dir() || m.file_type().is_symlink()).then_some(there)
+}
+
+/// `bot`, invalid if its name is the other kind's too.
+fn alone(home: &Path, mut bot: Bot) -> Bot {
+    if let Some(there) = elsewhere(home, bot.kind, &bot.name) {
+        let other = bot.kind.other().word();
+        bot.problems.push(error(format!("{} is a {other} too, at {}: bots and workers share one set of names; keep one", bot.name, there.display())));
+        (bot.def, bot.labels) = (None, Vec::new());
+    }
+    bot
+}
+
+/// Every bot (or worker) in `home`, as `list`; one whose name is the
+/// other kind's too is invalid.
+pub fn list_in(home: &Path, kind: Kind) -> Result<Vec<Bot>, BotError> {
+    Ok(list(kind, &kind.root(home))?.into_iter().map(|b| alone(home, b)).collect())
+}
+
+/// The bot (or worker) `name` in `home`, as `find`; invalid if its name
+/// is the other kind's too.
+pub fn find_in(home: &Path, kind: Kind, name: &str) -> Result<Bot, BotError> {
+    find(kind, &kind.root(home), name).map(|b| alone(home, b))
+}
+
+/// A new bot (or worker, `kind`) `name` in `home`: its directory in
+/// `bots/` (`workers/`), a commented `bot.toml` (`worker.toml`), an empty
+/// `SOUL.md`, and `memory/MEMORY.md` with only its title and index
+/// heading. A new home is made as `home::ensure` makes it. Never over one
+/// that exists, nor through a symbolic link, nor with a name the other
+/// kind has.
+pub fn create(home: &Path, kind: Kind, name: &str, harness: Option<&str>) -> Result<PathBuf, BotError> {
     if !valid_name(name) {
         return Err(BotError::BadName(name.into()));
     }
     let io = |p: &Path, e| BotError::Io(p.into(), e);
     crate::home::ensure(home).map_err(|e| io(home, e))?;
-    let bots = crate::home::bots_dir(home);
+    if let Some(there) = elsewhere(home, kind, name) {
+        return Err(BotError::Taken(kind.other(), name.into(), there));
+    }
+    let bots = kind.root(home);
     match std::fs::create_dir(&bots) {
         Err(_) if is_link(&bots) => return Err(BotError::Link(bots)),
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(io(&bots, e)),
@@ -327,10 +436,14 @@ pub fn create(home: &Path, name: &str, harness: Option<&str>) -> Result<PathBuf,
     let dir = bots.join(name);
     match std::fs::create_dir(&dir) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(BotError::Exists(name.into(), dir)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(BotError::Exists(kind, name.into(), dir)),
         Err(e) => return Err(io(&dir, e)),
     }
-    for (file, text) in [("bot.toml", template(name, harness)), ("SOUL.md", String::new())] {
+    let toml = match kind {
+        Kind::Bot => template(name, harness),
+        Kind::Worker => worker_template(name, harness),
+    };
+    for (file, text) in [(kind.file(), toml), ("SOUL.md", String::new())] {
         write_new(&dir.join(file), &text)?;
     }
     let memory = crate::exec::memory_path(&dir);
@@ -372,6 +485,28 @@ fn template(name: &str, harness: Option<&str>) -> String {
          # Names only; the values are kept in the keychain.\n\
          # env = [\"EXAMPLE_API_KEY\"]\n\
          # More labels on its terminal, key=value (yonder.bot=<name> is always there).\n\
+         # labels = [\"herdr.space=...\"]\n"
+    )
+}
+
+/// The `worker.toml` that `create` writes, as `template`.
+fn worker_template(name: &str, harness: Option<&str>) -> String {
+    let harness = toml_string(harness.unwrap_or(""));
+    format!(
+        "# The worker {name}: started for one job, as many at once as asked. Check it with: yonder worker check {name}\n\
+         name = \"{name}\"\n\
+         description = \"{PLACEHOLDER}what {name} does, in one line\"\n\
+         # codex | pi | claude | another program\n\
+         harness = {harness}\n\
+         # Where it works: a folder of its own, not a bot's; left out, where its terminal starts.\n\
+         # cwd = \"~/workers/{name}\"\n\
+         # model = \"\"\n\
+         # args = []\n\
+         # Its Nowledge identity (NMEM_AGENT_ID).\n\
+         # memory_id = \"{name}\"\n\
+         # Names only; the values are kept in the keychain.\n\
+         # env = [\"EXAMPLE_API_KEY\"]\n\
+         # More labels on its terminals, key=value (yonder.worker=<name> is always there).\n\
          # labels = [\"herdr.space=...\"]\n"
     )
 }
@@ -434,6 +569,13 @@ pub fn parse(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Problem>) {
 
 /// `parse`, and the bot's `labels` (none while any of them is wrong).
 pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Problem>) {
+    read_as(Kind::Bot, dir_name, text)
+}
+
+/// `read`, of a bot's `bot.toml` or a worker's `worker.toml` (`kind`):
+/// a worker is never kept up.
+pub fn read_as(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Problem>) {
+    let (word, file) = (kind.word(), kind.file());
     let mut problems = Vec::new();
     let table: toml::Table = match toml::from_str(text) {
         Ok(table) => table,
@@ -441,7 +583,7 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
             let line = e.span().map(|s| text[..s.start.min(text.len())].matches('\n').count() + 1);
             let at = line.map_or(String::new(), |l| format!(" line {l}"));
             let said = e.message().lines().next().unwrap_or("not TOML").trim();
-            return (None, Vec::new(), vec![error(format!("bot.toml{at}: {said}"))]);
+            return (None, Vec::new(), vec![error(format!("{file}{at}: {said}"))]);
         }
     };
     let mut string = |key: &str, required: bool| -> Option<String> {
@@ -492,25 +634,28 @@ pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Pro
             false
         }
     };
+    if keep && kind == Kind::Worker {
+        problems.push(error("keep = true: a worker is never kept up, it starts for a job; one kept up is a bot, in bots/".into()));
+    }
 
     if !valid_name(dir_name) {
-        problems.push(error(format!("the directory {dir_name:?} is not a bot name: ^[a-z][a-z0-9-]{{0,31}}$")));
+        problems.push(error(format!("the directory {dir_name:?} is not a {word} name: ^[a-z][a-z0-9-]{{0,31}}$")));
     }
     if let Some(name) = &name {
         if !valid_name(name) {
-            problems.push(error(format!("name {name:?} is not a bot name: ^[a-z][a-z0-9-]{{0,31}}$")));
+            problems.push(error(format!("name {name:?} is not a {word} name: ^[a-z][a-z0-9-]{{0,31}}$")));
         } else if name != dir_name {
             problems.push(error(format!("name {name:?} is not its directory's name {dir_name:?}")));
         }
     }
     if description.as_deref().is_some_and(|d| d.starts_with(PLACEHOLDER)) {
-        problems.push(warning("description is still the placeholder bot new wrote".into()));
+        problems.push(warning(format!("description is still the placeholder {word} new wrote")));
     }
     if let Some(cwd) = cwd.as_deref().filter(|c| !c.starts_with('/') && !c.starts_with("~/")) {
         problems.push(error(format!("cwd {cwd:?} is neither absolute nor under ~/")));
     }
     if let Some(m) = machine.as_deref().map(str::trim).filter(|m| !m.is_empty() && *m != "local") {
-        problems.push(error(format!("machine {m:?}: bots run on this computer; one works {m} through hc (hc exec --on, hc file)")));
+        problems.push(error(format!("machine {m:?}: {word}s run on this computer; one works {m} through hc (hc exec --on, hc file)")));
     }
     if table.contains_key("kind") {
         problems.push(warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into()));
@@ -696,13 +841,13 @@ mod tests {
         let elsewhere = home.join("elsewhere/ops");
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::write(elsewhere.join("bot.toml"), "name = \"ops\"\ndescription = \"x\"\nharness = \"pi\"\n").unwrap();
-        create(&home, "trainer", Some("pi")).unwrap();
+        create(&home, Kind::Bot, "trainer", Some("pi")).unwrap();
         symlink(&elsewhere, bots.join("ops")).unwrap();
         std::fs::create_dir(bots.join("nova")).unwrap();
         symlink(elsewhere.join("bot.toml"), bots.join("nova/bot.toml")).unwrap();
         std::fs::create_dir(bots.join("gpu")).unwrap();
         std::fs::create_dir(bots.join("gpu/bot.toml")).unwrap();
-        let all = list(&bots).unwrap();
+        let all = list(Kind::Bot, &bots).unwrap();
         let said: Vec<_> = all.iter().map(|b| (b.name.as_str(), b.def.is_some(), errors(&b.problems).join(""))).collect();
         assert_eq!(said, [
             ("gpu", false, "bot.toml is not a regular file; it is not read".to_owned()),
@@ -711,13 +856,13 @@ mod tests {
             ("trainer", true, String::new()),
         ]);
         assert!(all.iter().find(|b| b.name == "ops").unwrap().files.is_empty());
-        assert!(find(&bots, "ops").unwrap().invalid());
+        assert!(find(Kind::Bot, &bots, "ops").unwrap().invalid());
         // bots/ itself a link: nothing is read through it, nothing made in it.
         let other = crate::test_dir("bot-links-home");
         symlink(&bots, other.join("bots")).unwrap();
-        assert!(matches!(list(&other.join("bots")), Err(BotError::Link(_))));
-        assert!(matches!(find(&other.join("bots"), "trainer"), Err(BotError::Link(_))));
-        assert!(matches!(create(&other, "homelab", None), Err(BotError::Link(_))));
+        assert!(matches!(list(Kind::Bot, &other.join("bots")), Err(BotError::Link(_))));
+        assert!(matches!(find(Kind::Bot, &other.join("bots"), "trainer"), Err(BotError::Link(_))));
+        assert!(matches!(create(&other, Kind::Bot, "homelab", None), Err(BotError::Link(_))));
         assert!(!bots.join("homelab").exists());
         std::fs::remove_dir_all(other).unwrap();
         std::fs::remove_dir_all(home).unwrap();
@@ -729,14 +874,14 @@ mod tests {
     fn a_memory_over_the_limit_is_warned_of() {
         let home = crate::test_dir("bot-memory-limit");
         let bots = home.join("bots");
-        create(&home, "trainer", Some("codex")).unwrap();
+        create(&home, Kind::Bot, "trainer", Some("codex")).unwrap();
         std::fs::write(bots.join("trainer/bot.toml"), TRAINER).unwrap();
-        create(&home, "ops", Some("pi")).unwrap();
+        create(&home, Kind::Bot, "ops", Some("pi")).unwrap();
         let big = format!("- {} [added: 2026-01-05]", "x".repeat(crate::exec::MEMORY_LIMIT - 21));
         for b in ["trainer", "ops"] {
             std::fs::write(bots.join(b).join("memory/MEMORY.md"), &big).unwrap();
         }
-        let warned = |b: &str| find(&bots, b).unwrap().problems.into_iter().filter(|p| p.message.contains("MEMORY.md")).collect::<Vec<_>>();
+        let warned = |b: &str| find(Kind::Bot, &bots, b).unwrap().problems.into_iter().filter(|p| p.message.contains("MEMORY.md")).collect::<Vec<_>>();
         let over = warning("memory/MEMORY.md is 9 KiB, over 8 KiB; it is asked to trim it at its next start".into());
         assert_eq!(warned("trainer"), std::slice::from_ref(&over));
         assert_eq!(warned("ops"), [over]);
@@ -754,13 +899,13 @@ mod tests {
     fn notes_off_the_form_are_warned_of() {
         let home = crate::test_dir("bot-memory-form");
         let bots = home.join("bots");
-        create(&home, "trainer", Some("codex")).unwrap();
+        create(&home, Kind::Bot, "trainer", Some("codex")).unwrap();
         std::fs::write(bots.join("trainer/bot.toml"), TRAINER).unwrap();
         let memory = bots.join("trainer/memory");
         std::fs::create_dir(memory.join("machines")).unwrap();
         std::fs::write(memory.join("machines/gpu-box.md"), "# gpu-box\n\n- 2 GPUs [source: /tmp/example/s.jsonl; added: 2026-01-05]\n").unwrap();
         std::fs::write(memory.join("MEMORY.md"), "# Memory: trainer\n\n- see `[[x]]` [added: 2026-01-05]\n\n## Index\n- [[machines/gpu-box]]\n").unwrap();
-        let warned = || find(&bots, "trainer").unwrap().problems.into_iter().map(|p| p.message).filter(|m| m.contains("manual")).collect::<Vec<_>>();
+        let warned = || find(Kind::Bot, &bots, "trainer").unwrap().problems.into_iter().map(|p| p.message).filter(|m| m.contains("manual")).collect::<Vec<_>>();
         assert!(warned().is_empty(), "{:?}", warned());
         let bad = "# gpu-box\n\nA paragraph.\n| a | b |\n- no date\n- [[gone]] [added: 2026-01-05]\n";
         std::fs::write(memory.join("machines/gpu-box.md"), bad).unwrap();
@@ -774,7 +919,7 @@ mod tests {
         let huge = vec![b'x'; crate::history::FILE_LIMIT as usize + 1];
         std::fs::write(memory.join("machines/dump.json"), &huge).unwrap();
         std::fs::write(bots.join("trainer/scripts/dump.bin"), &huge).unwrap();
-        let big = find(&bots, "trainer").unwrap().problems.into_iter().map(|p| p.message).filter(|m| m.contains("KiB")).collect::<Vec<_>>();
+        let big = find(Kind::Bot, &bots, "trainer").unwrap().problems.into_iter().map(|p| p.message).filter(|m| m.contains("KiB")).collect::<Vec<_>>();
         let over = |f: &str| format!("{f} is over 1024 KiB; it is not committed with the day's history");
         assert_eq!(big, [over("memory/machines/dump.json"), over("scripts/dump.bin")]);
         std::fs::remove_dir_all(home).unwrap();
@@ -801,7 +946,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::test_dir("bot-new-home");
         let home = dir.join("home");
-        create(&home, "trainer", None).unwrap();
+        create(&home, Kind::Bot, "trainer", None).unwrap();
         assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -810,28 +955,73 @@ mod tests {
     fn new_bots_are_listed_and_never_written_over() {
         let home = crate::test_dir("bots");
         let bots = home.join("bots");
-        let dir = create(&home, "trainer", Some("codex")).unwrap();
+        let dir = create(&home, Kind::Bot, "trainer", Some("codex")).unwrap();
         for f in ["bot.toml", "SOUL.md", "memory/MEMORY.md"] {
             assert!(dir.join(f).is_file(), "{f}");
         }
         assert_eq!(std::fs::read_to_string(dir.join("memory/MEMORY.md")).unwrap(), "# Memory: trainer\n\n## Index\n");
-        assert!(matches!(create(&home, "trainer", None), Err(BotError::Exists(..))));
-        assert!(matches!(create(&home, "Trainer", None), Err(BotError::BadName(_))));
+        assert!(matches!(create(&home, Kind::Bot, "trainer", None), Err(BotError::Exists(..))));
+        assert!(matches!(create(&home, Kind::Bot, "Trainer", None), Err(BotError::BadName(_))));
         // Fresh: good (the description a placeholder), with no cwd.
-        let bot = find(&bots, "trainer").unwrap();
+        let bot = find(Kind::Bot, &bots, "trainer").unwrap();
         assert!(!bot.invalid(), "{:?}", bot.problems);
         assert_eq!(bot.def.unwrap().harness, "codex");
         // With no --harness, it needs one.
-        create(&home, "ops", None).unwrap();
-        assert_eq!(errors(&find(&bots, "ops").unwrap().problems), ["harness is required, and empty"]);
+        create(&home, Kind::Bot, "ops", None).unwrap();
+        assert_eq!(errors(&find(Kind::Bot, &bots, "ops").unwrap().problems), ["harness is required, and empty"]);
         // A broken one is listed with the others.
         std::fs::create_dir(bots.join("broken")).unwrap();
         std::fs::create_dir(bots.join(".git")).unwrap();
         std::fs::write(bots.join("notes.txt"), "").unwrap();
-        let names: Vec<_> = list(&bots).unwrap().into_iter().map(|b| (b.name, b.def.is_some())).collect();
+        let names: Vec<_> = list(Kind::Bot, &bots).unwrap().into_iter().map(|b| (b.name, b.def.is_some())).collect();
         assert_eq!(names, [("broken".to_owned(), false), ("ops".into(), false), ("trainer".into(), true)]);
-        assert!(matches!(find(&bots, "nova"), Err(BotError::NotFound(_))));
-        assert!(list(&home.join("nothing")).unwrap().is_empty());
+        assert!(matches!(find(Kind::Bot, &bots, "nova"), Err(BotError::NotFound(..))));
+        assert!(list(Kind::Bot, &home.join("nothing")).unwrap().is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// A worker is a bot's twin in workers/, in worker.toml, never kept
+    /// up; a name is a bot's or a worker's, never both.
+    #[test]
+    fn workers_are_beside_bots_and_share_their_names() {
+        let home = crate::test_dir("workers");
+        let dir = create(&home, Kind::Worker, "trainer", Some("pi")).unwrap();
+        assert_eq!(dir, home.join("workers/trainer"));
+        for f in ["worker.toml", "SOUL.md", "memory/MEMORY.md"] {
+            assert!(dir.join(f).is_file(), "{f}");
+        }
+        assert!(!dir.join("bot.toml").exists());
+        let trainer = find_in(&home, Kind::Worker, "trainer").unwrap();
+        assert_eq!((trainer.kind, trainer.invalid()), (Kind::Worker, false), "{:?}", trainer.problems);
+        assert_eq!(trainer.files.iter().map(|(f, _)| *f).collect::<Vec<_>>(), ["worker.toml", "SOUL.md", "memory/MEMORY.md"]);
+        assert!(trainer.problems.iter().any(|p| p.message == "description is still the placeholder worker new wrote"), "{:?}", trainer.problems);
+        // Not a bot, and its name is taken for one.
+        assert!(matches!(find_in(&home, Kind::Bot, "trainer"), Err(BotError::NotFound(Kind::Bot, _))));
+        assert!(matches!(create(&home, Kind::Bot, "trainer", None), Err(BotError::Taken(Kind::Worker, ..))));
+        assert!(!home.join("bots/trainer").exists());
+        create(&home, Kind::Bot, "nova", Some("pi")).unwrap();
+        let taken = create(&home, Kind::Worker, "nova", None).unwrap_err();
+        assert_eq!((taken.code(), taken.to_string().contains("nova is a bot already")), ("name_taken", true), "{taken}");
+        // Made both by hand: each is invalid, saying where the other is.
+        std::fs::create_dir_all(home.join("bots/trainer")).unwrap();
+        std::fs::write(home.join("bots/trainer/bot.toml"), "name = \"trainer\"\ndescription = \"x\"\nharness = \"pi\"\n").unwrap();
+        for kind in Kind::ALL {
+            let b = find_in(&home, kind, "trainer").unwrap();
+            assert!(b.invalid() && b.labels.is_empty(), "{kind:?}");
+            let said = errors(&b.problems).join("");
+            assert!(said.starts_with(&format!("trainer is a {} too, at ", kind.other().word())) && said.ends_with("share one set of names; keep one"), "{said}");
+        }
+        assert!(list_in(&home, Kind::Bot).unwrap().iter().find(|b| b.name == "nova").is_some_and(|b| !b.invalid()));
+        // Never kept up; what it says of itself, in its own file's words.
+        let text = "name = \"trainer\"\ndescription = \"x\"\nharness = \"pi\"\nkeep = true\n";
+        let (def, _, problems) = read_as(Kind::Worker, "trainer", text);
+        assert!(def.is_none());
+        assert_eq!(errors(&problems), ["keep = true: a worker is never kept up, it starts for a job; one kept up is a bot, in bots/"]);
+        assert!(read_as(Kind::Bot, "trainer", text).0.is_some_and(|d| d.keep));
+        let (_, _, problems) = read_as(Kind::Worker, "trainer", "name = \"trainer\"\nkind = \n");
+        assert!(problems[0].message.starts_with("worker.toml line 2: "), "{problems:?}");
+        std::fs::remove_file(home.join("workers/trainer/worker.toml")).unwrap();
+        assert_eq!(errors(&load(Kind::Worker, &home.join("workers/trainer")).problems), ["no worker.toml"]);
         std::fs::remove_dir_all(home).unwrap();
     }
 }

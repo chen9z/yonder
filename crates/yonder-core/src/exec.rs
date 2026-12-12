@@ -1,13 +1,16 @@
 //! How a bot starts: hc starts it from the template `yonder bot templates`
 //! writes for it (`~/.config/herdr-core/templates/<name>.md`, whose
-//! `command` is `yonder bot exec <name>`), from Herdr, `hc run <name>` or
+//! `command` is `yonder bot exec <name>`, a worker's `yonder worker exec
+//! <name>`), from Herdr, `hc run <name>` or
 //! the app. `yonder bot exec`, inside its terminal, labels the terminal
-//! `yonder.bot=<name>` (what reminders are delivered by), writes its
+//! `yonder.bot=<name>` (what reminders are delivered by; a worker's
+//! `yonder.worker=<name>`, never both), writes its
 //! context (who it is, the manual, and its `SOUL.md`, the owner's
 //! `USER.md` and its `memory/MEMORY.md` as they are now, unless its
 //! harness reads them itself) and becomes its
 //! harness with that context added to its system prompt, its env values
-//! from the keychain, `YONDER_BOT=<name>`, in its cwd. Bots on this
+//! from the keychain, `YONDER_BOT=<name>` (a worker's `YONDER_WORKER`),
+//! in its cwd. Bots on this
 //! computer only: one elsewhere is worked through hc
 //! (`hc exec --on`, `hc file`) by a bot here.
 //!
@@ -35,11 +38,42 @@ use std::path::{Path, PathBuf};
 
 use yonder_model::BotDef;
 
+use crate::bot::Kind;
 use crate::hc::{CheckFail, HcBots};
 
 /// The label on every bot's terminal: `yonder.bot=<name>`.
 pub fn label(bot: &str) -> String {
-    format!("yonder.bot={bot}")
+    label_of(Kind::Bot, bot)
+}
+
+/// The label on a bot's or a worker's terminal: `yonder.bot=<name>`,
+/// `yonder.worker=<name>`.
+pub fn label_of(kind: Kind, name: &str) -> String {
+    format!("{}={name}", kind.label_key())
+}
+
+/// Held while a bot's start looks for another terminal of it and labels
+/// its own (`run/<name>.lock`, `flock`): of two starting at once, the
+/// second finds the first. Let go when dropped, and at `exec` (the file
+/// is closed there).
+pub struct StartLock(#[allow(dead_code)] std::fs::File);
+
+impl StartLock {
+    /// The lock of bot `name`, in `run`; None if another start held it all
+    /// of `patience`.
+    pub fn take(run: &Path, name: &str, patience: std::time::Duration) -> std::io::Result<Option<StartLock>> {
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(run)?;
+        let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).open(run.join(format!("{name}.lock")))?;
+        let until = std::time::Instant::now() + patience;
+        while !crate::daemon::flock(&file, libc::LOCK_EX)? {
+            if std::time::Instant::now() >= until {
+                return Ok(None);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(Some(StartLock(file)))
+    }
 }
 
 /// The owner's file in a bot's directory in `bots/`.
@@ -90,10 +124,11 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// The shell line a bot's template runs: `exec <yonder> bot exec <name>`,
-/// with Yonder's home and keychain service if they are not the defaults
-/// (a terminal has hc's environment, not this shell's).
-pub fn template_command(yonder: &Path, name: &str, home: Option<&Path>, service: Option<&str>) -> String {
+/// The shell line a bot's template runs: `exec <yonder> bot exec <name>`
+/// (a worker's, `worker exec`), with Yonder's home and keychain service
+/// if they are not the defaults (a terminal has hc's environment, not
+/// this shell's).
+pub fn template_command(yonder: &Path, kind: Kind, name: &str, home: Option<&Path>, service: Option<&str>) -> String {
     let mut line = String::from("exec ");
     if home.is_some() || service.is_some() {
         line.push_str("env ");
@@ -104,7 +139,7 @@ pub fn template_command(yonder: &Path, name: &str, home: Option<&Path>, service:
             line += &format!("YONDER_KEYCHAIN_SERVICE={} ", sh_quote(service));
         }
     }
-    line += &format!("{} bot exec {name}", sh_quote(&yonder.display().to_string()));
+    line += &format!("{} {} exec {name}", sh_quote(&yonder.display().to_string()), kind.word());
     line
 }
 
@@ -199,12 +234,28 @@ pub const MEMORY_HEADING: &str = "## MEMORY.md";
 /// reads them itself, the manual, then the heading its `SOUL.md`
 /// follows (agy, the manual alone). Either way it is told that what it changes is read at its
 /// next start (the owner's wording, 2026-11-30), though pi reads them
-/// again at a new session too.
-pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (&Path, &str), manual: &str) -> String {
+/// again at a new session too. A worker (`kind`) is told the three are
+/// only to read: what it learns goes in its report.
+pub fn context(kind: Kind, def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (&Path, &str), manual: &str) -> String {
     let name = &def.name;
     let shown = |text: &str| if text.trim().is_empty() { "(empty)".to_string() } else { text.trim_end().to_string() };
     let folder = memory.0.parent().unwrap_or(memory.0);
-    let head = format!(
+    let head = if kind == Kind::Worker {
+        format!(
+            "# You are {name}\n\n{description}\n\n\
+             You are {name}, a worker: one of the owner's agents starts you for one job, and Yonder runs you in an hc terminal. Three files are in your system prompt, all of them only to read:\n\n\
+             - SOUL.md ({soul_path}): who you are: your role, how you work, what you will not do. It is the owner's word.\n\
+             - USER.md ({user_path}): who the owner is and how they want things done, shared by all the owner's agents.\n\
+             - MEMORY.md ({memory_path}): the entry point of what workers like you learned before, the folder {folder}.\n\n\
+             Change none of them, nor anything in {folder}: other workers like you may be reading them as you work. What you learn that is worth keeping goes at the end of your report, under \"Worth keeping\", for whoever started you to keep. What follows is what they held when you started.",
+            description = def.description,
+            soul_path = soul.0.display(),
+            user_path = user.0.display(),
+            memory_path = memory.0.display(),
+            folder = folder.display(),
+        )
+    } else {
+        format!(
         "# You are {name}\n\n{description}\n\n\
          You are {name}, one of the owner's agents, run by Yonder in an hc terminal. Three files are in your system prompt:\n\n\
          - SOUL.md ({soul_path}): who you are: your role, your character, how you work, what you will not do. It is the owner's word: change it only when the owner tells you to; if you think it should change, ask them.\n\
@@ -218,7 +269,8 @@ pub fn context(def: &BotDef, soul: (&Path, &str), user: (&Path, &str), memory: (
         user_path = user.0.display(),
         memory_path = memory.0.display(),
         folder = folder.display(),
-    );
+        )
+    };
     let text = format!("{head}\n\n---\n\n{}", manual.trim_end());
     match program(&def.harness) {
         "agy" => text,
@@ -660,7 +712,7 @@ mod tests {
     const MEMORY_AT: &str = "/tmp/example/bots/ops/memory/MEMORY.md";
 
     fn of<'a>(d: &BotDef, soul: &'a str, user: &'a str, memory: &'a str, manual: &str) -> String {
-        context(d, (Path::new(SOUL_AT), soul), (Path::new(USER_AT), user), (Path::new(MEMORY_AT), memory), manual)
+        context(Kind::Bot, d, (Path::new(SOUL_AT), soul), (Path::new(USER_AT), user), (Path::new(MEMORY_AT), memory), manual)
     }
 
     #[test]
@@ -684,6 +736,37 @@ mod tests {
         // agy reads them from links of their own: the manual ends it.
         let text = of(&def("agy"), "I keep the homelab up.\n", "", "", "# Manual\n");
         assert!(text.ends_with("\n\n---\n\n# Manual") && !text.contains("I keep the homelab up"), "{text}");
+    }
+
+    /// A worker is told its three files are only to read, and that what it
+    /// learns goes in its report; it is never asked to trim them.
+    #[test]
+    fn a_worker_reads_its_files_and_reports_what_it_learned() {
+        let big = "x".repeat(MEMORY_LIMIT + 1);
+        for harness in ["codex", "pi", "agy"] {
+            let text = context(Kind::Worker, &def(harness), (Path::new(SOUL_AT), "I look.\n"), (Path::new(USER_AT), &big), (Path::new(MEMORY_AT), &big), "# Manual\n");
+            assert!(text.starts_with("# You are ops\n\nhomelab ops\n\nYou are ops, a worker: "), "{text}");
+            assert!(text.contains("all of them only to read") && text.contains("Change none of them, nor anything in /tmp/example/bots/ops/memory"), "{text}");
+            assert!(text.contains("under \"Worth keeping\""), "{text}");
+            assert!(!text.contains("It is yours") && !text.contains("Any of you may change it") && !text.contains("trim it yourself"), "{text}");
+            assert!(text.contains("\n\n---\n\n# Manual"), "{text}");
+        }
+        let codex = context(Kind::Worker, &def("codex"), (Path::new(SOUL_AT), "I look.\n"), (Path::new(USER_AT), ""), (Path::new(MEMORY_AT), ""), "# Manual\n");
+        assert!(codex.ends_with("## SOUL.md\n\nI look.\n\n## USER.md\n\n(empty)\n\n## MEMORY.md\n\n(empty)"), "{codex}");
+    }
+
+    /// Of two starts of a bot at once, the second waits for the first.
+    #[test]
+    fn a_bot_s_start_lock_is_one_at_a_time() {
+        let dir = crate::test_dir("exec-start-lock");
+        let run = dir.join("run");
+        let wait = std::time::Duration::from_millis(100);
+        let first = StartLock::take(&run, "ops", wait).unwrap().unwrap();
+        assert!(StartLock::take(&run, "ops", wait).unwrap().is_none());
+        assert!(StartLock::take(&run, "nova", wait).unwrap().is_some());
+        drop(first);
+        assert!(StartLock::take(&run, "ops", wait).unwrap().is_some());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Every bot, with a cwd or not, gets the manual, which tells it how
@@ -722,9 +805,10 @@ mod tests {
     #[test]
     fn templates_run_bot_exec_and_are_known_by_their_mark() {
         let yonder = Path::new("/tmp/example/bin/yonder");
-        assert_eq!(template_command(yonder, "ops", None, None), "exec '/tmp/example/bin/yonder' bot exec ops");
+        assert_eq!(template_command(yonder, Kind::Bot, "ops", None, None), "exec '/tmp/example/bin/yonder' bot exec ops");
+        assert_eq!(template_command(yonder, Kind::Worker, "trainer", None, None), "exec '/tmp/example/bin/yonder' worker exec trainer");
         assert_eq!(
-            template_command(yonder, "ops", Some(Path::new("/tmp/it's")), Some("dev.yonder.test")),
+            template_command(yonder, Kind::Bot, "ops", Some(Path::new("/tmp/it's")), Some("dev.yonder.test")),
             "exec env YONDER_HOME='/tmp/it'\\''s' YONDER_KEYCHAIN_SERVICE='dev.yonder.test' '/tmp/example/bin/yonder' bot exec ops"
         );
         let t = template("ops", "homelab\nops", "exec x");

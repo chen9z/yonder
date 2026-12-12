@@ -47,10 +47,18 @@ fn templated(v: &View) -> impl Iterator<Item = &Template> {
     v.templates.iter().filter(|t| t.command.split_whitespace().rev().take(3).eq([t.name.as_str(), "exec", "bot"]))
 }
 
+/// Whether the core's template `name` starts a worker (`yonder bot
+/// templates` writes `worker exec <its name>`): not a bot, though the
+/// phone may have seen it run as one before it moved to workers/.
+fn worker(v: &View, name: &str) -> bool {
+    v.templates.iter().any(|t| t.name == name && t.command.split_whitespace().rev().take(3).eq([name, "exec", "worker"]))
+}
+
 /// How `bot` starts: its template's command, as `hc run` runs it (else
-/// the one it last ran), in the space it last ran in.
+/// the one it last ran, unless it is a worker's now), in the space it
+/// last ran in.
 fn launch(v: &View, seen: &[Lead], bot: &str) -> Option<Lead> {
-    let last = seen.iter().find(|b| b.bot == bot);
+    let last = seen.iter().find(|b| b.bot == bot).filter(|_| !worker(v, bot));
     let command = templated(v)
         .find(|t| t.name == bot)
         .map(|t| vec!["sh".to_owned(), "-c".to_owned(), t.command.clone()])
@@ -109,10 +117,13 @@ pub struct Row {
 
 /// The rows of the bots running, those with a template, `seen` (seen
 /// running before) and `first` (talked to first), each once: it at the
-/// top, the rest by name.
+/// top, the rest by name. One seen or first that is a worker now is not
+/// a bot's row.
 pub fn listed(v: &View, seen: &[String], first: Option<&str>) -> Vec<Row> {
     let defined = templated(v).map(|t| t.name.clone());
-    let mut names: Vec<String> = bots(v).into_iter().chain(defined).chain(seen.iter().cloned()).chain(first.map(str::to_owned)).collect();
+    let first = first.filter(|f| !worker(v, f));
+    let seen = seen.iter().filter(|s| !worker(v, s)).cloned();
+    let mut names: Vec<String> = bots(v).into_iter().chain(defined).chain(seen).chain(first.map(str::to_owned)).collect();
     names.sort();
     names.dedup();
     names.sort_by_key(|n| Some(n.as_str()) != first);
@@ -445,6 +456,25 @@ mod tests {
         let ops = [Lead { bot: "ops".into(), command: vec!["/tmp/example/yonder".into()], space: None }];
         assert_eq!(launch(&v, &ops, "ops").map(|l| l.command), Some(vec!["/tmp/example/yonder".to_owned()]));
         assert_eq!(launch(&v, &[], "ops"), None);
+    }
+
+    /// A bot moved to workers/ (its template now `worker exec`) is no
+    /// longer a row, seen before or talked to first, nor started as it last
+    /// ran; one still running as a bot is.
+    #[test]
+    fn a_bot_moved_to_workers_is_no_row() {
+        let template = |name: &str, command: &str| Template { name: name.into(), description: String::new(), command: command.into() };
+        let mut v = View {
+            templates: vec![template("nova", "exec '/tmp/example/yonder' bot exec nova"), template("ops", "exec '/tmp/example/yonder' worker exec ops")],
+            ..View::default()
+        };
+        let names = |rows: Vec<Row>| rows.into_iter().map(|r| (r.name, r.first)).collect::<Vec<_>>();
+        let seen = ["ops".to_owned(), "trainer".to_owned()];
+        assert_eq!(names(listed(&v, &seen, Some("ops"))), [("nova".into(), false), ("trainer".into(), false)]);
+        let old = [Lead { bot: "ops".into(), command: vec!["/tmp/example/yonder".into(), "bot".into(), "exec".into(), "ops".into()], space: Some("sp1".into()) }];
+        assert_eq!(launch(&v, &old, "ops"), None);
+        v.terminals.push(terminal("t1", "ops", "live", "pi", "pi"));
+        assert_eq!(names(listed(&v, &seen, None)), [("nova".into(), false), ("ops".into(), false), ("trainer".into(), false)]);
     }
 
     #[test]

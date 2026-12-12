@@ -61,7 +61,7 @@ impl Ledger {
             .env("FAKE_HC_TERMINAL", "t9");
         // The fake hc's switches only as a test sets them, not as the shell
         // running the tests left them.
-        for switch in ["FAKE_HC_SEND_ERROR", "FAKE_HC_LABEL_ERROR", "FAKE_HC_AGENT", "HC_TERMINAL_ID", "YONDER_KEYCHAIN_SERVICE"] {
+        for switch in ["FAKE_HC_SEND_ERROR", "FAKE_HC_LABEL_ERROR", "FAKE_HC_GET_ERROR", "FAKE_HC_AGENT", "HC_TERMINAL_ID", "YONDER_KEYCHAIN_SERVICE", "YONDER_WORKER"] {
             cmd.env_remove(switch);
         }
         cmd
@@ -741,6 +741,15 @@ fn bot(l: &Ledger, name: &str, toml: &str) {
     std::fs::write(dir.join("bot.toml"), toml).unwrap();
 }
 
+/// A worker, as `bot` makes a bot, with an empty SOUL.md and memory.
+fn worker(l: &Ledger, name: &str, toml: &str) {
+    let dir = l.0.join("workers").join(name);
+    std::fs::create_dir_all(dir.join("memory")).unwrap();
+    std::fs::write(dir.join("worker.toml"), toml).unwrap();
+    std::fs::write(dir.join("SOUL.md"), "").unwrap();
+    std::fs::write(dir.join("memory/MEMORY.md"), "").unwrap();
+}
+
 /// Runs `args` with `env` set; its exit code, stdout and stderr.
 fn with_env(l: &Ledger, args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, String) {
     let out = l.cmd(args).envs(env.iter().copied()).output().unwrap();
@@ -785,8 +794,68 @@ fn bots_get_hc_templates_that_run_bot_exec() {
     let (code, out, _) = with_env(&l, &["bot", "templates", "ops"], &[("HOME", home.to_str().unwrap())]);
     assert_eq!((code, out), (Some(0), format!("ops: updated, {}\n", ops.display())));
     assert!(std::fs::read_to_string(&ops).unwrap().contains("description: the homelab\n"));
-    let (code, _, err) = with_env(&l, &["bot", "templates", "nobody"], &[("HOME", home.to_str().unwrap())]);
-    assert!(code == Some(1) && err.starts_with("templates_incomplete: nobody"), "{err}");
+    let (code, out, err) = with_env(&l, &["bot", "templates", "nobody"], &[("HOME", home.to_str().unwrap())]);
+    assert!(code == Some(1) && err.starts_with("templates_incomplete: nobody") && out == "error: nobody: no bot or worker nobody\n", "{out}{err}");
+}
+
+/// Workers get templates too, from the same command, that run `yonder
+/// worker exec`; a bot moved to workers/ gets its template updated, one
+/// named alone too. A broken definition keeps its template; one no longer
+/// in either folder loses it; and a name both a bot's and a worker's
+/// stops it all before anything is written.
+#[test]
+fn workers_get_templates_beside_the_bots() {
+    let l = Ledger::new("workers_get_templates_beside_the_bots");
+    let home = l.0.join("someone");
+    let dir = home.join(".config/herdr-core/templates");
+    let h = [("HOME", home.to_str().unwrap())];
+    let yonder = std::fs::canonicalize(env!("CARGO_BIN_EXE_yonder")).unwrap();
+    let command = |kind: &str, name: &str| format!("exec env YONDER_HOME='{}' '{}' {kind} exec {name}", l.0.display(), yonder.display());
+    bot(&l, "nova", "name = \"nova\"\ndescription = \"the lead\"\nharness = \"pi\"\n");
+    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"looks\"\nharness = \"pi\"\n");
+    bot(&l, "broken", "name = \"broken\"\nkind = ");
+    worker(&l, "ops", "name = \"ops\"\ndescription = \"writes code\"\nharness = \"codex\"\n");
+    let (code, out, err) = with_env(&l, &["bot", "templates"], &h);
+    assert!(code == Some(1) && err.starts_with("templates_incomplete: broken; "), "{out}{err}");
+    let read = |name: &str| std::fs::read_to_string(dir.join(format!("{name}.md"))).unwrap_or_default();
+    assert!(read("ops").contains(&format!("command: {}\n", command("worker", "ops"))), "{}", read("ops"));
+    assert!(read("trainer").contains(&format!("command: {}\n", command("bot", "trainer"))), "{}", read("trainer"));
+    // Broken since: its template stays (it is there, only unread).
+    std::fs::write(dir.join("broken.md"), "---\nname: broken\ngenerated-by: yonder\ncommand: x\n---\n").unwrap();
+    let (_, out, _) = with_env(&l, &["bot", "templates"], &h);
+    assert!(out.contains("error: broken: bot.toml line 2") && !out.contains("broken: removed"), "{out}");
+    assert!(dir.join("broken.md").exists());
+    // trainer moves to workers/, its bot.toml now worker.toml: its template
+    // is updated, named alone too.
+    std::fs::rename(l.0.join("bots/trainer"), l.0.join("workers/trainer")).unwrap();
+    std::fs::rename(l.0.join("workers/trainer/bot.toml"), l.0.join("workers/trainer/worker.toml")).unwrap();
+    let (code, out, err) = with_env(&l, &["bot", "templates", "trainer"], &h);
+    assert_eq!((code, out), (Some(0), format!("trainer: updated, {}\n", dir.join("trainer.md").display())), "{err}");
+    assert!(read("trainer").contains(&format!("command: {}\n", command("worker", "trainer"))), "{}", read("trainer"));
+    // ops gone from workers/: its template goes, when all are written.
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+    let (_, out, _) = with_env(&l, &["bot", "templates"], &h);
+    assert!(out.contains("ops: removed ") && out.contains("no such bot or worker here"), "{out}");
+    assert!(!dir.join("ops.md").exists() && dir.join("trainer.md").exists());
+    // trainer a bot again too: nothing is written, whichever is asked for.
+    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"looks\"\nharness = \"pi\"\n");
+    let toml = l.0.join("bots/nova/bot.toml");
+    std::fs::write(&toml, std::fs::read_to_string(&toml).unwrap().replace("the lead", "the first")).unwrap();
+    for args in [&["bot", "templates"][..], &["bot", "templates", "trainer"]] {
+        let (code, out, err) = with_env(&l, args, &h);
+        assert!(code == Some(1) && out.is_empty() && err.starts_with("name_taken: trainer each a bot and a worker"), "{args:?}: {out}{err}");
+        assert!(read("nova").contains("description: the lead\n") && read("trainer").contains("worker exec trainer"), "{args:?}");
+    }
+    // Another name asked for alone is written.
+    let (code, out, _) = with_env(&l, &["bot", "templates", "nova"], &h);
+    assert_eq!((code, out), (Some(0), format!("nova: updated, {}\n", dir.join("nova.md").display())));
+    // A folder not read whole: nothing is written or removed.
+    std::fs::remove_dir_all(l.0.join("bots/trainer")).unwrap();
+    std::fs::rename(l.0.join("workers"), l.0.join("workers-real")).unwrap();
+    std::os::unix::fs::symlink(l.0.join("workers-real"), l.0.join("workers")).unwrap();
+    let (code, out, err) = with_env(&l, &["bot", "templates"], &h);
+    assert!(code == Some(1) && out.is_empty() && err.starts_with("symlink: "), "{out}{err}");
+    assert!(dir.join("trainer.md").exists());
 }
 
 /// `bot exec`, as a template runs it in a terminal: the terminal labelled
@@ -794,7 +863,8 @@ fn bots_get_hc_templates_that_run_bot_exec() {
 /// run/<name>.md for the harness's system prompt, and for pi its SOUL.md,
 /// the owner's USER.md and its memory/MEMORY.md themselves after it,
 /// `YONDER_BOT`, its cwd; USER.md and memory/MEMORY.md made if missing.
-/// One running already, or elsewhere, does not start.
+/// One running already, kept, linked or neither, does not start; nor one
+/// outside a terminal, or whose terminal hc does not label.
 #[test]
 fn bot_exec_gives_the_harness_its_context() {
     use std::os::unix::fs::PermissionsExt;
@@ -828,7 +898,7 @@ fn bot_exec_gives_the_harness_its_context() {
             std::fs::canonicalize(&work).unwrap().display()
         )
     );
-    assert!(l.sent().contains(">>> label t5 yonder.bot=ops where=homelab\n"), "{}", l.sent());
+    assert!(l.sent().contains(">>> label t5 yonder.bot=ops yonder.worker= where=homelab\n"), "{}", l.sent());
     let text = std::fs::read_to_string(&context).unwrap();
     assert!(text.starts_with("# You are ops\n\nhomelab ops\n"), "{text}");
     assert!(!text.contains("I keep the homelab up.") && text.ends_with("\n\n---\n\n## SOUL.md"), "{text}");
@@ -837,10 +907,12 @@ fn bot_exec_gives_the_harness_its_context() {
     assert_eq!(std::fs::metadata(&context).unwrap().permissions().mode() & 0o777, 0o600);
     // The manual's part on chat only for a bot linked there.
     assert!(!text.contains("## Your owner in chat"), "{text}");
-    // Neither kept nor linked, a second one starts beside it (two workers at once).
+    // Neither kept nor linked, a second one does not start beside it
+    // either: every bot runs in one terminal (workers, in workers/, start
+    // as many as asked).
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &[env[0], ("HC_TERMINAL_ID", "t6")]);
-    assert_eq!(code, Some(0), "{err}");
-    std::fs::remove_file(l.0.join("hc/terms/t6")).unwrap();
+    assert!(code == Some(1) && err.starts_with("running: ops already runs in t5"), "{err}");
+    assert!(!l.0.join("hc/terms/t6").exists());
     let mut store = yonder_core::store::Store::open(&l.0).unwrap();
     store.link("ops", "wechat", "b1@im.bot", "o1@im.wechat", "https://ilinkai.weixin.qq.com", None, 0).unwrap();
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
@@ -869,12 +941,14 @@ fn bot_exec_gives_the_harness_its_context() {
     let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &[env[0], ("HC_TERMINAL_ID", "t6")]);
     assert!(code == Some(1) && err.starts_with("running: trainer already runs in t5"), "{err}");
     std::fs::remove_file(l.0.join("hc/terms/t5")).unwrap();
-    // Outside a terminal it still starts, and says reminders won't find it;
-    // a label hc refuses is the same.
+    // Outside a terminal, or with a label hc refuses, it does not start:
+    // where else it runs is not known, and nothing would find it.
+    std::fs::remove_file(&got).unwrap();
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env[..1]);
-    assert!(code == Some(0) && err.contains("warning: ops: not in an hc terminal"), "{err}");
+    assert!(code == Some(1) && err.starts_with("no_terminal: ops is not in an hc terminal"), "{err}");
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &[env[0], env[1], ("FAKE_HC_LABEL_ERROR", "not_found")]);
-    assert!(code == Some(0) && err.contains("warning: ops: its terminal is not labelled"), "{err}");
+    assert!(code == Some(1) && err.starts_with("label_failed: ops: its terminal is not labelled"), "{err}");
+    assert!(!got.exists());
     bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
     let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &env);
     assert!(code == Some(1) && err.starts_with("bot_invalid: trainer: machine \"gpu-box\": bots run on this computer"), "{err}");
@@ -906,13 +980,211 @@ fn bot_exec_finds_hc_where_it_is_installed() {
     let out = run(&home);
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(!stderr(&out).contains("not labelled"), "{}", stderr(&out));
-    assert!(l.sent().contains(">>> label t5 yonder.bot=ops\n"), "{}", l.sent());
-    // Nowhere: it still starts, and says so.
+    assert!(l.sent().contains(">>> label t5 yonder.bot=ops yonder.worker=\n"), "{}", l.sent());
+    // Nowhere: it does not start, as who started it is not known.
     let out = run(&l.0.join("nobody"));
-    assert!(out.status.success() && stderr(&out).contains("its terminal is not labelled (hc label: cannot run hc"), "{}", stderr(&out));
+    assert!(!out.status.success() && stderr(&out).starts_with("recursion_unknown: whether a worker started ops is not known (hc get: cannot run hc"), "{}", stderr(&out));
 }
 
-/// A kept agy goes on with the conversation it last had in its folder;
+/// Workers are made, listed, shown and checked as bots are, in workers/;
+/// a name is a bot's or a worker's, never both; a worker is never kept up.
+#[test]
+fn workers_are_made_listed_and_checked() {
+    let l = Ledger::new("workers_are_made_listed_and_checked");
+    let made = l.ok(&["worker", "new", "trainer", "--harness", "pi"]);
+    assert!(made.starts_with(&format!("trainer made: {}", l.0.join("workers/trainer").display())) && made.contains("worker.toml"), "{made}");
+    for f in ["worker.toml", "SOUL.md", "memory/MEMORY.md"] {
+        assert!(l.0.join("workers/trainer").join(f).is_file(), "{f}");
+    }
+    let taken = l.run(&["bot", "new", "trainer"]);
+    assert!(stderr(&taken).starts_with("name_taken: trainer is a worker already, at "), "{}", stderr(&taken));
+    assert!(!l.0.join("bots/trainer").exists());
+    l.ok(&["bot", "new", "nova", "--harness", "pi"]);
+    let taken = l.run(&["worker", "new", "nova"]);
+    assert!(stderr(&taken).starts_with("name_taken: nova is a bot already, at "), "{}", stderr(&taken));
+    let listed = l.ok(&["worker", "ls"]);
+    assert!(listed.starts_with("trainer ") && listed.contains("pi") && listed.contains("worker.toml SOUL.md memory/MEMORY.md") && !listed.contains("nova"), "{listed}");
+    assert!(!l.ok(&["bot", "ls"]).contains("trainer"));
+    let shown: serde_json::Value = serde_json::from_str(&l.ok(&["worker", "show", "trainer", "--json"])).unwrap();
+    assert_eq!((shown["name"].as_str(), shown["valid"].as_bool()), (Some("trainer"), Some(true)));
+    assert!(!l.ok(&["worker", "show", "trainer"]).contains("keep"));
+    let said = l.ok(&["worker", "check", "trainer"]);
+    assert!(said.contains("warning: trainer: description is still the placeholder worker new wrote") && !said.contains("error:"), "{said}");
+    let missing = l.run(&["worker", "show", "nova"]);
+    assert!(stderr(&missing).starts_with("not_found: no worker nova; see yonder worker ls"), "{}", stderr(&missing));
+    // Kept up: a bot's, never a worker's.
+    let toml = l.0.join("workers/trainer/worker.toml");
+    std::fs::write(&toml, std::fs::read_to_string(&toml).unwrap() + "keep = true\n").unwrap();
+    let check = l.run(&["worker", "check"]);
+    let said = String::from_utf8_lossy(&check.stdout);
+    assert!(check.status.code() == Some(1) && stderr(&check).starts_with("worker_invalid: "), "{}", stderr(&check));
+    assert!(said.contains("error: trainer: keep = true: a worker is never kept up"), "{said}");
+    // Made both by hand: each check says so.
+    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"x\"\nharness = \"pi\"\n");
+    let check = l.run(&["bot", "check", "trainer"]);
+    assert!(String::from_utf8_lossy(&check.stdout).contains("error: trainer: trainer is a worker too, at "), "{}", String::from_utf8_lossy(&check.stdout));
+    // Nor does either start.
+    std::fs::write(&toml, std::fs::read_to_string(&toml).unwrap().replace("keep = true\n", "")).unwrap();
+    for (kind, code) in [("bot", "bot_invalid"), ("worker", "worker_invalid")] {
+        let out = l.cmd(&[kind, "exec", "trainer"]).env("HC_TERMINAL_ID", "t5").output().unwrap();
+        assert!(stderr(&out).starts_with(&format!("{code}: trainer: trainer is a {} too, at ", if kind == "bot" { "worker" } else { "bot" })), "{}", stderr(&out));
+    }
+    assert!(!l.sent().contains(">>> label"), "{}", l.sent());
+}
+
+/// `worker exec`, as a worker's template runs it: labelled
+/// `yonder.worker=<name>` only (a `yonder.bot` its terminal had is taken
+/// away), as many at once as asked, told it only reads its files and
+/// given its own manual, with `YONDER_WORKER` and never `YONDER_BOT`;
+/// none of its files is made for it.
+#[test]
+fn worker_exec_starts_as_many_as_asked_and_reads_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Ledger::new("worker_exec_starts_as_many_as_asked_and_reads_only");
+    let work = l.0.join("work");
+    std::fs::create_dir(&work).unwrap();
+    let bin = l.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let got = l.0.join("got");
+    std::fs::write(bin.join("pi"), format!("#!/bin/sh\nprintf '%s|' \"$@\" \"bot=$YONDER_BOT\" \"worker=$YONDER_WORKER\" > {}.$HC_TERMINAL_ID\n", got.display())).unwrap();
+    std::fs::set_permissions(bin.join("pi"), PermissionsExt::from_mode(0o755)).unwrap();
+    let profile = l.0.join("profile");
+    std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
+    worker(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"looks around\"\ncwd = \"{}\"\nharness = \"pi\"\nlabels = [\"where=homelab\"]\n", work.display()));
+    let at = |t: &'static str| [("ENV", profile.to_str().unwrap()), ("HC_TERMINAL_ID", t)];
+    // USER.md is not there: a worker's start does not make it.
+    let (code, _, err) = with_env(&l, &["worker", "exec", "trainer"], &at("t7"));
+    assert!(code == Some(1) && err.starts_with(&format!("missing_file: {} is not there", l.0.join("USER.md").display())), "{err}");
+    assert!(!l.0.join("USER.md").exists() && !l.sent().contains(">>> label"));
+    std::fs::write(l.0.join("USER.md"), "- short answers\n").unwrap();
+    // Its terminal was a bot's: that label goes.
+    std::fs::create_dir_all(l.0.join("hc/terms")).unwrap();
+    std::fs::write(l.0.join("hc/terms/t7"), "t7\nyonder.bot=old\n").unwrap();
+    let (code, _, err) = with_env(&l, &["worker", "exec", "trainer"], &at("t7"));
+    assert_eq!(code, Some(0), "{err}");
+    assert!(l.sent().contains(">>> label t7 yonder.worker=trainer yonder.bot= where=homelab\n"), "{}", l.sent());
+    assert_eq!(std::fs::read_to_string(l.0.join("hc/terms/t7")).unwrap(), "t7\nyonder.worker=trainer\nwhere=homelab\n");
+    let said = std::fs::read_to_string(l.0.join("got.t7")).unwrap();
+    assert!(said.ends_with("|bot=|worker=trainer|"), "{said}");
+    let text = std::fs::read_to_string(l.0.join("run/trainer.md")).unwrap();
+    assert!(text.starts_with("# You are trainer\n\nlooks around\n\nYou are trainer, a worker: "), "{text}");
+    assert!(text.contains("# Yonder, for workers") && text.contains("Worth keeping"), "{text}");
+    assert!(!text.contains("## Your memory") && !text.contains("## Reminders") && !text.contains("## Your owner in chat"), "{text}");
+    // Four at once: all start, each labelled a worker's, none a bot's.
+    let started: Vec<_> = ["t11", "t12", "t13", "t14"].into_iter().map(|t| (t, l.cmd(&["worker", "exec", "trainer"]).envs(at(t)).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap())).collect();
+    for (t, child) in started {
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{t}: {}", stderr(&out));
+        assert_eq!(std::fs::read_to_string(l.0.join("hc/terms").join(t)).unwrap(), format!("{t}\nyonder.worker=trainer\nwhere=homelab\n"));
+        assert!(l.0.join(format!("got.{t}")).exists(), "{t}");
+    }
+    // Outside a terminal, or with a label hc refuses: not at all.
+    let (code, _, err) = with_env(&l, &["worker", "exec", "trainer"], &at("t7")[..1]);
+    assert!(code == Some(1) && err.starts_with("no_terminal: trainer is not in an hc terminal"), "{err}");
+    let (code, _, err) = with_env(&l, &["worker", "exec", "trainer"], &[at("t8")[0], at("t8")[1], ("FAKE_HC_LABEL_ERROR", "not_found")]);
+    assert!(code == Some(1) && err.starts_with("label_failed: trainer: its terminal is not labelled"), "{err}");
+    assert!(!l.0.join("got.t8").exists());
+    // It made none of its files, and changed none.
+    assert_eq!(std::fs::read_to_string(l.0.join("workers/trainer/memory/MEMORY.md")).unwrap(), "");
+    let bot_exec = l.run(&["bot", "exec", "trainer"]);
+    assert!(stderr(&bot_exec).starts_with("not_found: no bot trainer; see yonder bot ls"), "{}", stderr(&bot_exec));
+}
+
+/// Neither a worker nor a bot starts from a worker: one whose terminal's
+/// parent is a worker's, or run with a worker's environment; when hc cannot
+/// say who started it, neither starts. A bot may start workers.
+#[test]
+fn nothing_starts_from_a_worker() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Ledger::new("nothing_starts_from_a_worker");
+    let bin = l.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("pi"), format!("#!/bin/sh\ntouch {}/started.$HC_TERMINAL_ID\n", l.0.display())).unwrap();
+    std::fs::set_permissions(bin.join("pi"), PermissionsExt::from_mode(0o755)).unwrap();
+    let profile = l.0.join("profile");
+    std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
+    std::fs::write(l.0.join("USER.md"), "").unwrap();
+    worker(&l, "trainer", "name = \"trainer\"\ndescription = \"looks\"\nharness = \"pi\"\n");
+    worker(&l, "ops", "name = \"ops\"\ndescription = \"builds\"\nharness = \"pi\"\n");
+    bot(&l, "nova", "name = \"nova\"\ndescription = \"the lead\"\nharness = \"pi\"\n");
+    for dir in ["hc/terms", "hc/parents"] {
+        std::fs::create_dir_all(l.0.join(dir)).unwrap();
+    }
+    std::fs::write(l.0.join("hc/terms/t1"), "t1\nyonder.worker=trainer\n").unwrap();
+    std::fs::write(l.0.join("hc/terms/t2"), "t2\nyonder.bot=nova\n").unwrap();
+    for (t, parent) in [("t20", "t1"), ("t21", "t1"), ("t22", "t2")] {
+        std::fs::write(l.0.join("hc/parents").join(t), parent).unwrap();
+    }
+    let run = |kind: &str, name: &str, t: &str, more: &[(&str, &str)]| {
+        let out = l.cmd(&[kind, "exec", name]).env("ENV", &profile).env("HC_TERMINAL_ID", t).envs(more.iter().copied()).output().unwrap();
+        (out.status.code(), stderr(&out))
+    };
+    let (code, err) = run("worker", "ops", "t20", &[]);
+    assert!(code == Some(1) && err.starts_with("recursion: ops would be started by the worker trainer"), "{err}");
+    let (code, err) = run("bot", "nova", "t21", &[]);
+    assert!(code == Some(1) && err.starts_with("recursion: nova would be started by the worker trainer"), "{err}");
+    let (code, err) = run("worker", "ops", "t23", &[("YONDER_WORKER", "trainer")]);
+    assert!(code == Some(1) && err.starts_with("recursion: ops would be started by the worker trainer"), "{err}");
+    let (code, err) = run("worker", "ops", "t23", &[("FAKE_HC_GET_ERROR", "timeout")]);
+    assert!(code == Some(1) && err.starts_with("recursion_unknown: whether a worker started ops is not known (hc get: exit:3: timeout"), "{err}");
+    assert!(!["t20", "t21", "t23"].iter().any(|t| l.0.join(format!("started.{t}")).exists()));
+    assert!(!l.sent().contains(">>> label"), "{}", l.sent());
+    // From a bot's terminal, or from none (no parent): it starts.
+    assert_eq!(run("worker", "ops", "t22", &[]).0, Some(0));
+    assert_eq!(run("worker", "ops", "t24", &[]).0, Some(0));
+    assert!(l.0.join("started.t22").exists() && l.0.join("started.t24").exists());
+}
+
+/// Of a bot started in several terminals at once, one starts; the others
+/// find it, under its lock.
+#[test]
+fn a_bot_started_at_once_in_many_terminals_starts_in_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Ledger::new("a_bot_started_at_once_in_many_terminals_starts_in_one");
+    let bin = l.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("pi"), format!("#!/bin/sh\ntouch {}/started.$HC_TERMINAL_ID\n", l.0.display())).unwrap();
+    std::fs::set_permissions(bin.join("pi"), PermissionsExt::from_mode(0o755)).unwrap();
+    let profile = l.0.join("profile");
+    std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
+    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\nharness = \"pi\"\n");
+    let terminals = ["t31", "t32", "t33", "t34", "t35", "t36"];
+    let started: Vec<_> = terminals.iter().map(|t| l.cmd(&["bot", "exec", "ops"]).env("ENV", &profile).env("HC_TERMINAL_ID", t).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap()).collect();
+    let outs: Vec<Output> = started.into_iter().map(|c| c.wait_with_output().unwrap()).collect();
+    let ran: Vec<&str> = terminals.iter().copied().filter(|t| l.0.join(format!("started.{t}")).exists()).collect();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(outs.iter().filter(|o| o.status.success()).count(), 1);
+    for o in outs.iter().filter(|o| !o.status.success()) {
+        assert_eq!(stderr(o).lines().next(), Some(format!("running: ops already runs in {}; talk to it there (hc attach), or end it first (hc kill)", ran[0]).as_str()));
+    }
+    // When hc cannot say where it runs, it does not start.
+    let out = l.cmd(&["bot", "exec", "ops"]).env("ENV", &profile).env("HC_TERMINAL_ID", "t37").env("YONDER_HC", l.0.join("no-such-hc")).output().unwrap();
+    assert!(stderr(&out).starts_with("recursion_unknown: "), "{}", stderr(&out));
+}
+
+/// A worker says nothing to the owner in chat, whichever way it asks, and
+/// gets no reminders; it may set one for a bot.
+#[test]
+fn a_worker_neither_sends_nor_gets_reminders() {
+    let l = Ledger::new("a_worker_neither_sends_nor_gets_reminders");
+    l.nova();
+    worker(&l, "trainer", "name = \"trainer\"\ndescription = \"looks\"\nharness = \"pi\"\n");
+    let w = [("YONDER_WORKER", "trainer")];
+    for args in [&["send", "hi"][..], &["send", "hi", "--to", "nova"], &["wechat", "send", "hi", "--to", "nova"], &["feishu", "send", "hi", "--to", "nova"]] {
+        let (code, _, err) = with_env(&l, args, &w);
+        assert!(code == Some(1) && err.starts_with("worker: trainer is a worker: what goes to the owner in chat is for bots"), "{args:?}: {err}");
+    }
+    let (code, _, err) = with_env(&l, &["remind", "set", "x", "--in", "5m"], &w);
+    assert!(code == Some(1) && err.starts_with("no_bot: trainer is a worker, and gets no reminders; add --to <bot>"), "{err}");
+    let (code, out, err) = with_env(&l, &["remind", "set", "x", "--in", "5m", "--to", "nova"], &w);
+    assert!(code == Some(0) && out.starts_with("R-0001 set for nova: x"), "{err}");
+    let (code, _, err) = with_env(&l, &["remind", "set", "x", "--in", "5m", "--to", "trainer"], &[]);
+    assert!(code == Some(1) && err.starts_with("not_a_bot: trainer is a worker"), "{err}");
+    let (code, _, err) = with_env(&l, &["wechat", "link", "trainer"], &[]);
+    assert!(code == Some(1) && err.starts_with("not_a_bot: trainer is a worker"), "{err}");
+}
+
+/// A bot's agy goes on with the conversation it last had in its folder;
 /// started again in it within minutes (it failed there), afresh. A worker
 /// always starts afresh.
 #[test]
@@ -934,7 +1206,9 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     let profile = l.0.join("profile");
     std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
     let start = |name: &str| {
-        let (code, _, err) = with_env(&l, &["bot", "exec", name], &[("ENV", profile.to_str().unwrap()), ("HOME", home.to_str().unwrap())]);
+        let kind = if l.0.join("workers").join(name).exists() { "worker" } else { "bot" };
+        let env = [("ENV", profile.to_str().unwrap()), ("HOME", home.to_str().unwrap()), ("HC_TERMINAL_ID", "t5"), ("FAKE_HC_TERMINAL", "")];
+        let (code, _, err) = with_env(&l, &[kind, "exec", name], &env);
         assert_eq!(code, Some(0), "{err}");
         let said = std::fs::read_to_string(&got).unwrap();
         said.split_once("--conversation|").map(|(_, id)| id.split('|').next().unwrap().to_owned())
@@ -945,7 +1219,11 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     // Another conversation since: that one.
     std::fs::write(&history, line(&work, "c-1") + &line(&work, "c-3")).unwrap();
     assert_eq!(start("trainer").as_deref(), Some("c-3"));
-    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
+    // A bot neither kept nor linked: the same, as it runs in one terminal too.
+    bot(&l, "nova", &format!("name = \"nova\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
+    std::fs::write(&history, line(&work, "c-4")).unwrap();
+    assert_eq!(start("nova").as_deref(), Some("c-4"));
+    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
     assert_eq!(start("ops"), None);
 }
 

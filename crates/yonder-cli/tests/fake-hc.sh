@@ -10,8 +10,14 @@
 #   interrupt <t> --json    logs ">>> interrupt <t>"; "stopped"
 #   keys <t> <key>...       logs ">>> keys <t> <key>..."
 #   label <t> <k=v>...      logs ">>> label <t> <k=v>..." and keeps the labels
-#                           in terms/; with FAKE_HC_LABEL_ERROR=<kind>, fails
-#                           with that kind, exit 3
+#                           in terms/ (`k=` takes k away); with
+#                           FAKE_HC_LABEL_ERROR=<kind>, fails with that kind,
+#                           exit 3
+#   get --json <t>          the terminal <t>, live, with its labels from terms/
+#                           and its parent from parents/<t> (a file holding
+#                           its address), else none; with
+#                           FAKE_HC_GET_ERROR=<kind>, fails with that kind,
+#                           exit 3
 #   send [--json] <address> <text>   appends the address and the text to $FAKE_HC_LOG
 # With FAKE_HC_SEND_ERROR=<kind>, send then fails as hc does (exit 5, the
 # error on stderr): having typed the text first, unless the kind is
@@ -58,8 +64,30 @@ label)
     mkdir -p "${FAKE_HC_ROOT:?set FAKE_HC_ROOT}/terms"
     f=$(term "$t")
     [ -f "$f" ] || printf '%s\n' "$t" > "$f"
-    for kv in "$@"; do printf '%s\n' "$kv" >> "$f"; done
+    for kv in "$@"; do
+        k=${kv%%=*}
+        { head -1 "$f"; tail -n +2 "$f" | grep -v "^$k="; } > "$f.new" || true
+        mv "$f.new" "$f"
+        [ "$kv" = "$k=" ] || printf '%s\n' "$kv" >> "$f"
+    done
     echo '{"labels":{}}'
+    ;;
+get)
+    [ "$2" = --json ] && shift
+    t=$2
+    if [ -n "$FAKE_HC_GET_ERROR" ]; then
+        printf '{"error":{"kind":"%s","message":"the fake hc fails"}}\n' "$FAKE_HC_GET_ERROR" >&2
+        exit 3
+    fi
+    f=$(term "$t")
+    labels=
+    if [ -f "$f" ]; then
+        for kv in $(tail -n +2 "$f"); do labels="$labels${labels:+,}\"${kv%%=*}\":\"${kv#*=}\""; done
+    fi
+    p="${FAKE_HC_ROOT:?set FAKE_HC_ROOT}/parents/$t"
+    parent=null
+    [ -f "$p" ] && parent="\"$(cat "$p")\""
+    printf '{"address":"%s","labels":{%s},"parent":%s,"state":"live"}\n' "$t" "$labels" "$parent"
     ;;
 send)
     [ "$2" = --json ] && shift
@@ -99,7 +127,7 @@ exec)
     ;;
 *)
     # On stderr, as hc puts its errors.
-    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, send, read, interrupt, keys and exec"}}' >&2
+    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, get, send, read, interrupt, keys and exec"}}' >&2
     exit 2
     ;;
 esac

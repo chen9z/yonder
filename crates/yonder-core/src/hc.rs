@@ -9,7 +9,9 @@
 //! failure may have.
 //!
 //! `HcBots` is what `yonder bot` needs: `hc label <t> k=v...` (a bot's
-//! terminal labels itself as it starts, `yonder bot exec`), `hc exec`
+//! terminal labels itself as it starts, `yonder bot exec`; `k=` takes
+//! one away), `hc ls --label` for another terminal of it, `hc get` for
+//! who started it (`parent`, and that one's `labels`), `hc exec`
 //! for `bot check --live`, `hc --version`. `hc exec` without `--json`
 //! exits with the program's code and prints what it wrote; hc's own
 //! failures are its error line (`--json` would exit 0 with the code
@@ -187,7 +189,7 @@ impl Deliver for Hc {
     }
 
     fn kept(&self) -> Vec<String> {
-        let bots = crate::bot::list(&self.bots).unwrap_or_default();
+        let bots = crate::bot::list(crate::bot::Kind::Bot, &self.bots).unwrap_or_default();
         bots.into_iter().filter(|b| b.def.as_ref().is_some_and(|d| d.keep)).map(|b| b.name).collect()
     }
 
@@ -264,6 +266,14 @@ pub struct HcBots {
     pub stop: &'static AtomicBool,
 }
 
+/// A terminal, as much of it as Yonder asks about.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Terminal {
+    /// The terminal it was started from, if any.
+    pub parent: Option<String>,
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
 /// What a bot's startup check found wrong.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CheckFail {
@@ -288,10 +298,32 @@ impl HcBots {
         self.call(&args, None, LOOK_TIMEOUT).map(drop)
     }
 
-    /// The live terminals other than `own` where `bot` runs.
-    pub fn running(&self, bot: &str, own: Option<&str>) -> Result<Vec<String>, String> {
-        let out = self.call(&["ls", "--json", "--label", &crate::exec::label(bot)], None, LOOK_TIMEOUT).map_err(|e| e.to_string())?;
+    /// The live terminals other than `own` labelled `label` (`key=value`:
+    /// `exec::label_of`) where its bot runs.
+    pub fn running(&self, label: &str, own: Option<&str>) -> Result<Vec<String>, String> {
+        let out = self.call(&["ls", "--json", "--label", label], None, LOOK_TIMEOUT).map_err(|e| e.to_string())?;
         Ok(all_running(&out)?.into_iter().map(|r| r.address).filter(|a| Some(a.as_str()) != own).collect())
+    }
+
+    /// Terminal `address` as `hc get --json` has it (hc 0.1.23, as tried
+    /// on a core of its own: `"parent": "t1"` or null, `"labels": {...}`).
+    pub fn get(&self, address: &str) -> Result<Terminal, HcFail> {
+        let out = self.call(&["get", "--json", address], None, LOOK_TIMEOUT)?;
+        let text = String::from_utf8_lossy(&out);
+        let found = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["address"].is_string());
+        let Some(t) = found else {
+            return Err(HcFail::Other(format!("hc get: no terminal in {:?}", first_line(&out))));
+        };
+        let labels = t["labels"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()).unwrap_or_default();
+        Ok(Terminal { parent: t["parent"].as_str().filter(|p| !p.is_empty()).map(String::from), labels })
+    }
+
+    /// The worker that started terminal `own`, if one did: its parent,
+    /// when that is labelled `yonder.worker`. Its address and name.
+    pub fn started_by_worker(&self, own: &str) -> Result<Option<(String, String)>, HcFail> {
+        let Some(parent) = self.get(own)?.parent else { return Ok(None) };
+        let worker = self.get(&parent)?.labels.remove(crate::bot::Kind::Worker.label_key());
+        Ok(worker.map(|w| (parent, w)))
     }
 
     /// `hc --version`'s first line.
@@ -335,9 +367,8 @@ fn all_running(out: &[u8]) -> Result<Vec<Running>, String> {
         .collect())
 }
 
-/// The first of [`all_running`]: a bot the owner talks to runs in one
-/// terminal (`yonder bot exec` starts no second); a worker's reminder
-/// goes to the first of its terminals.
+/// The first of [`all_running`]: a bot runs in one terminal (`yonder bot
+/// exec` starts no second); workers, labelled otherwise, get no reminders.
 fn first_running(out: &[u8]) -> Result<Option<Running>, String> {
     all_running(out).map(|r| r.into_iter().next())
 }
@@ -468,6 +499,37 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("labelled")).unwrap(), "label t9 yonder.bot=nova where=homelab\n");
         let missing = Hc { bin: dir.join("nope"), ..hc };
         assert!(matches!(missing.call(&["ls"], LS_TIMEOUT), Err(SendError::NotSent(e)) if e.contains("cannot run")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Who started a terminal, as `hc get --json` says it (its lines as
+    /// hc 0.1.23 printed them, cut down): a worker's terminal is known by
+    /// its label; one hc cannot say is an error.
+    #[test]
+    fn the_worker_that_started_a_terminal_is_found() {
+        let dir = crate::test_dir("hc-get");
+        let bin = dir.join("hc");
+        let script = r#"#!/bin/sh
+case $3 in
+ t1) echo '{"address":"t1","labels":{"yonder.worker":"trainer"},"parent":null,"state":"live"}' ;;
+ t2) echo '{"address":"t2","labels":{},"parent":"t1","state":"live"}' ;;
+ t3) echo '{"address":"t3","labels":{"yonder.bot":"nova"},"parent":null,"state":"live"}' ;;
+ t4) echo '{"address":"t4","labels":{},"parent":"t3","state":"live"}' ;;
+ t5) echo '{"address":"t5","labels":{},"parent":"t9","state":"live"}' ;;
+ t6) echo 'garbled' ;;
+ *) echo '{"error":{"hint":"see `hc ls --all`","kind":"not_found","message":"no terminal"}}' >&2; exit 3 ;;
+esac
+"#;
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let hc = HcBots { bin, stop: &NEVER };
+        assert_eq!(hc.get("t2").unwrap(), Terminal { parent: Some("t1".into()), labels: Default::default() });
+        assert_eq!(hc.get("t1").unwrap().labels.get("yonder.worker").map(String::as_str), Some("trainer"));
+        assert_eq!(hc.started_by_worker("t2").unwrap(), Some(("t1".into(), "trainer".into())));
+        assert_eq!(hc.started_by_worker("t4").unwrap(), None);
+        assert_eq!(hc.started_by_worker("t1").unwrap(), None);
+        assert_eq!(hc.started_by_worker("t5").unwrap_err().kind(), Some("not_found"));
+        assert!(matches!(hc.started_by_worker("t6"), Err(HcFail::Other(e)) if e.starts_with("hc get: no terminal in")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

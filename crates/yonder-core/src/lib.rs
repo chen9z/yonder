@@ -1,5 +1,5 @@
 //! What the `yonder` programs share: Yonder's home directory (`home`), bot
-//! definitions (`bot`), what a bot's terminal runs and the hc template that
+//! and worker definitions (`bot`), what a bot's terminal runs and the hc template that
 //! starts it (`exec`) with values from the keychain (`keychain`), the
 //! ledger (`store`, and `firing` for what yonderd does to it), times and
 //! repeat rules (`when`), running reminder checks (`check_exec`), hc

@@ -18,9 +18,9 @@ What your owner writes you in chat comes into your terminal:
 @@ send
 - To tell them something yourself when it matters (a long job done or
   stuck, a decision only they can make): `yonder send "..."` (or text on
-  stdin), once; nothing when there is nothing to say. It goes to the chat
-  of their latest message. When it fails with `uncertain`, it may have
-  arrived: do not send it again.
+  stdin), once; nothing when there is nothing to say. It goes where they
+  wrote last, on Feishu to their private chat with you. When it fails
+  with `uncertain`, it may have arrived: do not send it again.
 @@ wechat
 - A picture or file they send on WeChat is kept for you, and its line
   says where: `[picture, 85 KB: /path/to/7-1.jpg]`, `[file "a.pdf", 2 MB:

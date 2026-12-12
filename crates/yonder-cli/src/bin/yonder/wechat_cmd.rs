@@ -10,9 +10,9 @@ use std::time::Instant;
 use yonder_core::keychain::{Keychain, wechat_account};
 use yonder_core::links::Link;
 use yonder_core::wechat::{self, Ilink, Scan};
-use yonder_core::{Store, bot, home, store};
+use yonder_core::{Store, store};
 
-use super::{Fail, local, owner, print_json, valid};
+use super::{Fail, a_bot, local, not_a_worker, owner, print_json};
 
 fn failed(e: wechat::Error) -> Fail {
     let hint = match &e {
@@ -42,7 +42,7 @@ fn linked(store: &Store, bot: &str) -> Result<Link, Fail> {
 
 /// `yonder wechat link <bot>`.
 pub fn link(name: &str) -> Result<(), Fail> {
-    valid(&bot::find(&home::bots_dir(&store::home_dir()?), name)?)?;
+    a_bot(&store::home_dir()?, name)?;
     let mut store = Store::open_default()?;
     let keychain = Keychain::from_env();
     let ilink = Ilink::from_env().map_err(failed)?;
@@ -110,6 +110,7 @@ fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), Fail> {
 /// `yonder wechat send [--to <bot>] [TEXT] [--file PATH]...`: TEXT, or
 /// stdin when there is neither it nor a file; then each file.
 pub fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<String>) -> Result<(), Fail> {
+    not_a_worker()?;
     let bot = owner(to)?;
     let text = match text {
         Some(t) if t != "-" => t,

@@ -107,7 +107,7 @@ fn fetch(ilink: &Ilink, home: &Path, bot: &str, m: &mut Inbound) {
 /// Says `text` to `bot`'s owner about their message `about`
 /// (`<platform>/<its id>`), where it came: on WeChat in parts if long,
 /// with the context of their latest message; on Feishu in reply to it
-/// (in the chat it was in), else in the chat of their latest. How the
+/// (in the chat it was in), else said in that chat (`said_in`). How the
 /// daemon answers. A WeChat token no longer taken revokes the link.
 pub fn answer(store: &mut Store, bot: &str, about: &str, text: &str) -> Result<(), String> {
     let (via, id) = about.split_once('/').unwrap_or((about, ""));
@@ -120,8 +120,8 @@ pub fn answer(store: &mut Store, bot: &str, about: &str, text: &str) -> Result<(
         let token = feishu.token(&link.account, &secret).map_err(|e| e.to_string())?;
         let replied = if id.is_empty() { Err(feishu::Error::Refused("no message to reply to".into())) } else { feishu.reply(&token, id, text) };
         return match replied {
-            // Not taken (the message gone, say): said in the chat instead.
-            Err(feishu::Error::Refused(_)) => feishu.send(&token, link.context.as_deref().unwrap_or(&link.owner), text),
+            // Not taken (the message gone, say): said in its chat instead.
+            Err(feishu::Error::Refused(_)) => feishu.send(&token, &said_in(store, bot, about, &link.owner), text),
             done => done,
         }
         .map_err(|e| e.to_string());
@@ -137,6 +137,14 @@ pub fn answer(store: &mut Store, bot: &str, about: &str, text: &str) -> Result<(
         }
     }
     Ok(())
+}
+
+/// The Feishu chat the owner's message `about` was said in: its group (its
+/// envelope's `group`), else their private chat with the bot (`owner`,
+/// their open_id); also when that is not known. Never the chat they wrote
+/// in last: that may be a group the answer is not for.
+fn said_in(store: &Store, bot: &str, about: &str, owner: &str) -> String {
+    store.group_of(bot, about).ok().flatten().unwrap_or_else(|| owner.to_owned())
 }
 
 /// The app's name: `wechat` is WeChat, `feishu` Feishu.
@@ -345,6 +353,24 @@ mod tests {
     use super::*;
     use crate::feishu::tests::event;
     use serde_json::json;
+
+    /// An answer that cannot be a reply goes to the chat its message was
+    /// said in: its group, else the private chat; never the chat the owner
+    /// wrote in last (here a group).
+    #[test]
+    fn an_answer_not_taken_as_a_reply_stays_in_its_chat() {
+        let dir = crate::test_dir("an_answer_not_taken_as_a_reply_stays_in_its_chat");
+        let mut s = Store::open(&dir).unwrap();
+        let link = s.link("nova", "feishu", "cli_1", "ou_owner", "https://open.feishu.cn", Some("ou_nova\nnova"), 0).unwrap();
+        let nova = json!([{ "key": "@_user_1", "id": { "open_id": "ou_nova" }, "name": "nova" }]);
+        hear_feishu(&mut s, &link, &event("om_1", "ou_owner", "oc_p", false, "in private", json!([]))).unwrap();
+        hear_feishu(&mut s, &link, &event("om_2", "ou_owner", "oc_g", true, "@_user_1 in the group", nova)).unwrap();
+        assert_eq!(s.link_of("nova", "feishu").unwrap().unwrap().context.as_deref(), Some("oc_g"));
+        assert_eq!(said_in(&s, "nova", "feishu/om_1", "ou_owner"), "ou_owner");
+        assert_eq!(said_in(&s, "nova", "feishu/om_2", "ou_owner"), "oc_g");
+        assert_eq!(said_in(&s, "nova", "feishu/", "ou_owner"), "ou_owner");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// On Feishu its owner's messages to the bot are taken: in a private
     /// chat, or @-mentioning it in a group; another's are dropped.

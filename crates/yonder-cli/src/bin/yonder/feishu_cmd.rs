@@ -12,9 +12,9 @@ use qrcode::render::unicode::Dense1x2;
 use yonder_core::feishu::{self, Feishu, Scan};
 use yonder_core::keychain::{Keychain, feishu_account};
 use yonder_core::links::Link;
-use yonder_core::{Store, bot, home, store};
+use yonder_core::{Store, store};
 
-use super::{Fail, local, owner, print_json, valid};
+use super::{Fail, a_bot, local, not_a_worker, owner, print_json};
 
 fn failed(e: feishu::Error) -> Fail {
     let (code, hint) = match &e {
@@ -36,7 +36,7 @@ fn linked(store: &Store, bot: &str) -> Result<Link, Fail> {
 
 /// `yonder feishu link <bot>`.
 pub fn link(name: &str) -> Result<(), Fail> {
-    valid(&bot::find(&home::bots_dir(&store::home_dir()?), name)?)?;
+    a_bot(&store::home_dir()?, name)?;
     let mut store = Store::open_default()?;
     let feishu = Feishu::from_env().map_err(failed)?;
     let mut qr = feishu.begin(name).map_err(failed)?;
@@ -73,8 +73,11 @@ pub fn link(name: &str) -> Result<(), Fail> {
     Err(Fail { code: "expired", msg: "the QR code expired before it was confirmed".into(), hint: "run yonder feishu link again" })
 }
 
-/// `yonder feishu send [--to <bot>] [TEXT]`: TEXT, or stdin.
+/// `yonder feishu send [--to <bot>] [TEXT]`: TEXT, or stdin; in the
+/// owner's private chat with the bot, never a group (the chat they wrote
+/// in last may be one, and what a bot says unasked may be private).
 pub fn send(text: Option<String>, to: Option<String>) -> Result<(), Fail> {
+    not_a_worker()?;
     let bot = owner(to)?;
     let text = match text {
         Some(t) if t != "-" => t,
@@ -97,7 +100,7 @@ pub fn send(text: Option<String>, to: Option<String>) -> Result<(), Fail> {
     })?;
     let feishu = Feishu::from_env().map_err(failed)?;
     let token = feishu.token(&link.account, &secret).map_err(failed)?;
-    feishu.send(&token, link.context.as_deref().unwrap_or(&link.owner), text).map_err(failed)?;
+    feishu.send(&token, &link.owner, text).map_err(failed)?;
     println!("sent to {bot}'s owner on Feishu");
     Ok(())
 }

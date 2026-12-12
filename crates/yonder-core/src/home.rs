@@ -1,6 +1,6 @@
 //! Yonder's home: `$YONDER_HOME`, else `~/.yonder`. Everything Yonder keeps
-//! is under it: `config.toml`, `ledger.db`, yonderd's lock, `logs/` and
-//! `bots/`. It must be an absolute path: yonderd, started by launchd from
+//! is under it: `config.toml`, `ledger.db`, yonderd's lock, `logs/`,
+//! `bots/` and `workers/`. It must be an absolute path: yonderd, started by launchd from
 //! elsewhere, has to find the same one as the yonder that set it up.
 
 use std::ffi::OsString;
@@ -47,6 +47,11 @@ pub fn config_path(home: &Path) -> PathBuf {
 /// Where the bots are defined in `home`, one directory each.
 pub fn bots_dir(home: &Path) -> PathBuf {
     home.join("bots")
+}
+
+/// Where the workers are defined in `home`, one directory each.
+pub fn workers_dir(home: &Path) -> PathBuf {
+    home.join("workers")
 }
 
 #[cfg(test)]

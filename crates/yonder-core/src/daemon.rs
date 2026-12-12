@@ -730,7 +730,7 @@ pub fn running_pid(home: &Path) -> std::io::Result<Option<u32>> {
 }
 
 /// Takes a lock without waiting; false if someone else has it.
-fn flock(file: &File, how: libc::c_int) -> std::io::Result<bool> {
+pub(crate) fn flock(file: &File, how: libc::c_int) -> std::io::Result<bool> {
     // SAFETY: flock on a descriptor we own.
     if unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } == 0 {
         return Ok(true);

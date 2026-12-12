@@ -1,11 +1,11 @@
 # AGENTS.md
 
-Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core（`hc`）里，多机器、多 CLI、agent 互发消息是 herdr 现成的；Yonder 只补它没有的：提醒（各投各的 bot）、bot 的定义和 `SOUL.md` / `USER.md` / `memory/MEMORY.md`（经 hc 模板和 `yonder bot exec` 放进系统提示词），个人微信和飞书（owner 在微信、飞书私聊或飞书群里和 bot 说话，`yonder wechat`、`yonder feishu`），以及手机 app。不做什么、为什么这样做见 `docs/adr/`。
+Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core（`hc`）里，多机器、多 CLI、agent 互发消息是 herdr 现成的；Yonder 只补它没有的：提醒（各投各的 bot）、bot 和 worker 的定义（`bots/`、`workers/`）和 `SOUL.md` / `USER.md` / `memory/MEMORY.md`（经 hc 模板和 `yonder bot exec` 放进系统提示词），个人微信和飞书（owner 在微信、飞书私聊或飞书群里和 bot 说话，`yonder wechat`、`yonder feishu`），以及手机 app。不做什么、为什么这样做见 `docs/adr/`。
 
 ## 代码地图
 
 - `crates/yonder-cli`：二进制 `yonder`，后台进程是 `yonder daemon`；给 bot 看的用法在 `src/manual.md`；集成测试 `tests/cli.rs`，假 hc `tests/fake-hc.sh`。
-- `crates/yonder-core`：台账、提醒、投递、bot 和 `bot exec`、微信、飞书；hc 只经 `hc.rs`，iLink 只经 `wechat.rs`，飞书只经 `feishu.rs`。
+- `crates/yonder-core`：台账、提醒、投递、bot、worker 和 `bot exec`、`worker exec`、微信、飞书；hc 只经 `hc.rs`，iLink 只经 `wechat.rs`，飞书只经 `feishu.rs`。
 - `crates/yonder-model`：共享类型和投递信封。
 - `crates/herdc-*`：手机 app 的连接、协议、终端、引擎（`herdc-engine/src/tools/transcript.rs` 把各家 harness 的会话读成对话）和测试工具（`herdc-testkit` 起隔离的 hc core）。
 - `app/`：Android app，独立 workspace，不依赖 `yonder-*`。

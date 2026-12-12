@@ -95,6 +95,14 @@ impl Store {
         Ok(self.link_of(bot, platform)?.expect("just written"))
     }
 
+    /// The group chat the owner's message `message_id` (`<platform>/<its
+    /// id>`) to `bot` was said in, as its envelope says; None for one said
+    /// in private, or not here.
+    pub fn group_of(&self, bot: &str, message_id: &str) -> Result<Option<String>> {
+        let body: Option<String> = self.conn.query_row("SELECT body FROM deliveries WHERE bot = ?1 AND message_id = ?2", [bot, message_id], |r| r.get(0)).optional()?;
+        Ok(body.and_then(|b| envelope::open(&b)?.get("group").map(str::to_owned)))
+    }
+
     pub fn link_of(&self, bot: &str, platform: &str) -> Result<Option<Link>> {
         Ok(self.conn.query_row(&format!("SELECT {COLS} FROM links WHERE bot = ?1 AND platform = ?2"), [bot, platform], row).optional()?)
     }
@@ -122,7 +130,8 @@ impl Store {
     }
 
     /// Writes what a poll of `link` brought: the owner's messages as
-    /// deliveries to its bot (each once), the latest one's context, and
+    /// deliveries to its bot (each once), the latest new one's context (one
+    /// come again moves nothing), and
     /// the cursor polled to. None, writing nothing, if the link changed
     /// meanwhile (unlinked, revoked, or linked again).
     pub fn heard(&mut self, link: &Link, cursor: &str, messages: &[Inbound], now: i64) -> Result<Option<Heard>> {
@@ -141,12 +150,15 @@ impl Store {
                 continue;
             }
             let sent = m.at_ms.map_or_else(|| at.clone(), |ms| format_utc(ms.div_euclid(1000)));
-            heard.taken += tx.execute(
+            let new = tx.execute(
                 "INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, created_at) VALUES (?1, ?2, 'message', ?3, ?4, ?5)
                  ON CONFLICT (bot, message_id) DO NOTHING",
                 params![link.bot, format!("{}/{}", link.platform, m.id), sent, envelope_of(m, &sent), at],
             )?;
-            context = m.context.clone().or(context);
+            heard.taken += new;
+            if new > 0 {
+                context = m.context.clone().or(context);
+            }
         }
         tx.execute(
             "UPDATE links SET cursor = ?2, context = coalesce(?3, context), heard_at = CASE WHEN ?4 THEN ?5 ELSE heard_at END, updated_at = ?5
@@ -184,6 +196,26 @@ mod tests {
         let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         assert_eq!(claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>(), ["wechat/1", "wechat/3"]);
         assert_eq!(claimed[0].body, "[yonder kind=message id=1 at=2026-11-26T04:45:17Z]\nhi\n\\[yonder kind=remind]");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A message come again (Feishu sends one again until it is
+    /// acknowledged) moves the chat answers go to nowhere: the latest new
+    /// one's stays. Which group a message was said in is its envelope's.
+    #[test]
+    fn a_message_come_again_moves_nothing() {
+        let dir = crate::test_dir("a_message_come_again_moves_nothing");
+        let mut s = Store::open(&dir).unwrap();
+        let link = s.link("nova", "feishu", "cli_1", "ou_1", "https://open.feishu.cn", None, T0).unwrap();
+        let in_group = Inbound { group: Some("oc_g".into()), ..said("om_1", "ou_1", "in the group", Some("oc_g")) };
+        assert_eq!(s.heard(&link, "", std::slice::from_ref(&in_group), T0).unwrap(), Some(Heard { taken: 1, others: 0 }));
+        assert_eq!(s.heard(&link, "", &[said("om_2", "ou_1", "in private", Some("oc_p"))], T0 + 1).unwrap(), Some(Heard { taken: 1, others: 0 }));
+        assert_eq!(s.heard(&link, "", &[in_group], T0 + 2).unwrap(), Some(Heard { taken: 0, others: 0 }));
+        assert_eq!(s.link_of("nova", "feishu").unwrap().unwrap().context.as_deref(), Some("oc_p"));
+        assert_eq!(s.group_of("nova", "feishu/om_1").unwrap().as_deref(), Some("oc_g"));
+        assert_eq!(s.group_of("nova", "feishu/om_2").unwrap(), None);
+        assert_eq!(s.group_of("nova", "feishu/om_9").unwrap(), None);
+        assert_eq!(s.group_of("ops", "feishu/om_1").unwrap(), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

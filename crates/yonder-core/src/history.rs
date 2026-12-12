@@ -1,4 +1,4 @@
-//! The bots' owner files, memory and scripts, and `USER.md`, committed
+//! The bots' and workers' owner files, memory and scripts, and `USER.md`, committed
 //! once a day in Yonder's home when the home is a git repository of its own:
 //! the history of what the bots changed, as they never commit. What a
 //! bot makes for a job in its folder (reports, drafts, downloads) is not
@@ -15,9 +15,23 @@ pub const AT: Rule = Rule::Daily { hour: 23, min: 50 };
 
 /// What is committed, as git pathspecs from the home: `USER.md`, the
 /// files saying how to do reminders, and in each bot's folder `bot.toml`,
-/// `SOUL.md` and everything in `memory/` and `scripts/`.
-const KEPT: [&str; 6] =
-    ["USER.md", ":(glob)reminders/*.md", ":(glob)bots/*/bot.toml", ":(glob)bots/*/SOUL.md", ":(glob)bots/*/memory/**", ":(glob)bots/*/scripts/**"];
+/// `SOUL.md` and everything in `memory/` and `scripts/`; in each
+/// worker's, the same with `worker.toml`.
+const KEPT: [&str; 10] = [
+    "USER.md",
+    ":(glob)reminders/*.md",
+    ":(glob)bots/*/bot.toml",
+    ":(glob)bots/*/SOUL.md",
+    ":(glob)bots/*/memory/**",
+    ":(glob)bots/*/scripts/**",
+    ":(glob)workers/*/worker.toml",
+    ":(glob)workers/*/SOUL.md",
+    ":(glob)workers/*/memory/**",
+    ":(glob)workers/*/scripts/**",
+];
+
+/// Where a file git knows that is gone is committed as removed.
+const WATCHED: [&str; 2] = ["bots", "workers"];
 
 /// A file bigger than this is left out: once in git's history it would
 /// stay there.
@@ -48,7 +62,7 @@ fn listed(out: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Commits what changed among `KEPT` (a file not ignored, at most
-/// `FILE_LIMIT`), and any file under `bots/` git knows that is gone
+/// `FILE_LIMIT`), and any file under `bots/` or `workers/` git knows that is gone
 /// (moved or removed); nothing staged elsewhere.
 pub fn commit(home: &Path) -> Result<Done, String> {
     let own = git(home, &["rev-parse", "--show-toplevel"]).ok().map(|t| Path::new(t.trim()).to_path_buf());
@@ -56,7 +70,7 @@ pub fn commit(home: &Path) -> Result<Done, String> {
         return Ok(Done::NoRepo);
     }
     let kept = git(home, &[&["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"][..], &KEPT[..]].concat())?;
-    let gone = git(home, &["ls-files", "-z", "--deleted", "--", "bots"])?;
+    let gone = git(home, &[&["ls-files", "-z", "--deleted", "--"][..], &WATCHED[..]].concat())?;
     let mut paths: Vec<&str> = Vec::new();
     let mut too_big = Vec::new();
     for p in listed(&kept).chain(listed(&gone)) {
@@ -153,6 +167,39 @@ mod tests {
         let inner = home.join("inner");
         std::fs::create_dir_all(inner.join("bots")).unwrap();
         assert_eq!(commit(&inner), Ok(Done::NoRepo));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// A worker's folder is kept as a bot's is, with its worker.toml; a
+    /// bot moved to workers/ is committed as moved.
+    #[test]
+    fn workers_are_kept_as_bots_are() {
+        let home = crate::test_dir("history-workers");
+        for d in ["bots/trainer/memory", "workers/ops/memory/procedures", "workers/ops/scripts", "workers/ops/runs"] {
+            std::fs::create_dir_all(home.join(d)).unwrap();
+        }
+        run(&home, &["init", "-q"]);
+        run(&home, &["config", "user.name", "nova"]);
+        run(&home, &["config", "user.email", "nova@example.com"]);
+        std::fs::write(home.join("bots/trainer/bot.toml"), "x\n").unwrap();
+        std::fs::write(home.join("bots/trainer/memory/MEMORY.md"), "# Memory: trainer\n").unwrap();
+        assert_eq!(commit(&home), Ok(Done::Committed(2, vec![])));
+        for f in ["worker.toml", "SOUL.md", "memory/MEMORY.md", "memory/procedures/run.md", "scripts/check.sh", "runs/r1.md", "notes.md"] {
+            std::fs::write(home.join("workers/ops").join(f), "x\n").unwrap();
+        }
+        std::fs::create_dir_all(home.join("workers/trainer")).unwrap();
+        std::fs::rename(home.join("bots/trainer/memory"), home.join("workers/trainer/memory")).unwrap();
+        std::fs::rename(home.join("bots/trainer/bot.toml"), home.join("workers/trainer/worker.toml")).unwrap();
+        // How many it says depends on git's finding renames; what it committed does not.
+        assert!(matches!(commit(&home), Ok(Done::Committed(_, big)) if big.is_empty()));
+        let shown = out(&home, &["show", "--name-status", "--no-renames", "--format="]);
+        assert_eq!(
+            shown,
+            "D\tbots/trainer/bot.toml\nD\tbots/trainer/memory/MEMORY.md\nA\tworkers/ops/SOUL.md\nA\tworkers/ops/memory/MEMORY.md\nA\tworkers/ops/memory/procedures/run.md\nA\tworkers/ops/scripts/check.sh\nA\tworkers/ops/worker.toml\nA\tworkers/trainer/memory/MEMORY.md\nA\tworkers/trainer/worker.toml"
+        );
+        // A worker's file gone is committed as removed.
+        std::fs::remove_file(home.join("workers/ops/scripts/check.sh")).unwrap();
+        assert_eq!(commit(&home), Ok(Done::Committed(1, vec![])));
         std::fs::remove_dir_all(home).unwrap();
     }
 
