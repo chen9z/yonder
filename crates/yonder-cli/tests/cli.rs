@@ -1314,6 +1314,8 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
     assert_eq!(start("ops"), None);
     assert_eq!(start("trainer"), None);
+    // Its cwd shared, whoever the folder says: c-8 skipped at once.
+    assert!(std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|id| id == "c-8"));
     // ops gone, c-8 is still not known to be trainer's: never gone on
     // with; one since, trainer alone there, is.
     std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();

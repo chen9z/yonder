@@ -1387,10 +1387,11 @@ const OWNER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 ///   `unknown`;
 /// - a bot that goes on, the folder its own: itself, going on with the
 ///   last one there unless on its skip list (`exec::skips`);
-/// - its cwd another's too: the last one there skipped, `unknown`;
-/// - the folder another's, or `unknown`: itself once the last one there,
-///   its cwd its own, is skipped; else (history not read, the skip list
-///   not read or written, its cwd another's too) `unknown`, so that
+/// - its cwd another's too, whoever the folder says: the last one there
+///   skipped, `unknown`;
+/// - the folder another's, or `unknown`, its cwd its own: itself once the
+///   last one there is skipped; else (history not read, the skip list not
+///   read or written) `unknown`, so that
 ///   whoever takes it next skips what it leaves there.
 fn agy_resume(home: &std::path::Path, b: &Bot, def: &yonder_model::BotDef, linked: bool, cwd: Option<&std::path::Path>, here: &std::path::Path, trusted: &[std::path::PathBuf]) -> Result<(Option<String>, exec::OwnerChange), Fail> {
     let run = home.join("run");
@@ -1426,14 +1427,14 @@ fn agy_resume(home: &std::path::Path, b: &Bot, def: &yonder_model::BotDef, linke
                 }
                 me.clone()
             }
-            (true, false) => {
+            (_, false) => {
                 if let Some(id) = &last {
                     skip(id);
                 }
                 "unknown".to_owned()
             }
             (false, true) if last.as_deref().is_some_and(skip) => me.clone(),
-            (false, _) => {
+            (false, true) => {
                 eprintln!("{}: what agy last had in {} is not known to be skipped; the folder is nobody's now", b.name, here.display());
                 "unknown".to_owned()
             }
