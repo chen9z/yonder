@@ -851,7 +851,6 @@ fn defs(home: &std::path::Path, kind: Kind, def: Def) -> Result<(), Fail> {
                     ("harness", d.harness.clone()),
                     ("model", d.model.clone().unwrap_or_else(none)),
                     ("args", format!("{:?}", d.args)),
-                    ("memory_id", d.memory_id.clone().unwrap_or_else(none)),
                     ("env", format!("{:?}", d.env)),
                     ("labels", if b.labels.is_empty() { none() } else { b.labels.join(", ") }),
                 ];
@@ -1349,9 +1348,6 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
         let argv: Vec<std::ffi::OsString> = argv.into_iter().map(Into::into).collect();
         let mut command = std::process::Command::new(&argv[0]);
         command.args(&argv[1..]).envs(values).env(kind.env(), name).env_remove(kind.other().env());
-        if let Some(id) = &def.memory_id {
-            command.env("NMEM_AGENT_ID", id);
-        }
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }

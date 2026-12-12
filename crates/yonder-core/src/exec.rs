@@ -870,7 +870,6 @@ mod tests {
             harness: harness.into(),
             model: None,
             args: vec!["--x".into()],
-            memory_id: None,
             env: vec![],
             keep: false,
         }

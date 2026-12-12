@@ -1505,7 +1505,7 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
     std::fs::create_dir(&work).unwrap();
     let got = l.0.join("got");
     let toml = format!(
-        "name = \"{name}\"\ndescription = \"x\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\nargs = [\"-c\", \"printf '%s|%s|%s' \\\"$EXAMPLE_API_KEY\\\" \\\"$NMEM_AGENT_ID\\\" \\\"$PWD\\\" > {}\"]\nmemory_id = \"m-1\"\nenv = [\"EXAMPLE_API_KEY\"]\n",
+        "name = \"{name}\"\ndescription = \"x\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\nargs = [\"-c\", \"printf '%s|%s' \\\"$EXAMPLE_API_KEY\\\" \\\"$PWD\\\" > {}\"]\nenv = [\"EXAMPLE_API_KEY\"]\n",
         work.display(),
         got.display()
     );
@@ -1532,7 +1532,7 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
     assert_eq!(code, Some(0), "{err}");
     // The value, the memory id, and its cwd (bot exec goes there).
     let said = std::fs::read_to_string(&got).unwrap();
-    assert!(said.starts_with("synthetic \"v1\"|m-1|/") && said.ends_with("/work"), "{said}");
+    assert!(said.starts_with("synthetic \"v1\"|/") && said.ends_with("/work"), "{said}");
     assert!(!l.sent().contains("synthetic"), "{}", l.sent());
     assert!(!std::fs::read_to_string(l.0.join(format!("run/{name}.md"))).unwrap().contains("synthetic"));
     forget();

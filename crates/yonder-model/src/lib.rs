@@ -53,8 +53,6 @@ pub struct BotDef {
     pub harness: String,
     pub model: Option<String>,
     pub args: Vec<String>,
-    /// Its Nowledge identity (`NMEM_AGENT_ID`), if any.
-    pub memory_id: Option<String>,
     /// Names of the environment variables it gets; their values are never here.
     pub env: Vec<String>,
     /// Started again by yonderd whenever it has no live terminal.

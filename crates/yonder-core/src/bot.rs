@@ -81,6 +81,9 @@ impl Kind {
 }
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
+/// What `memory_id`, from before, is said to be.
+const MEMORY_ID_GONE: &str = "memory_id is no longer read: Yonder knows no memory service; a variable the harness needs goes in env (yonder bot env set)";
+
 const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels", "keep"];
 
 /// The most `labels` a bot may have, and the longest value of one.
@@ -493,8 +496,6 @@ fn template(name: &str, harness: Option<&str>) -> String {
          # cwd = \"~/bots/{name}\"\n\
          # model = \"\"\n\
          # args = []\n\
-         # Its Nowledge identity (NMEM_AGENT_ID).\n\
-         # memory_id = \"{name}\"\n\
          # Names only; the values are kept in the keychain.\n\
          # env = [\"EXAMPLE_API_KEY\"]\n\
          # More labels on its terminal, key=value (yonder.bot=<name> is always there).\n\
@@ -515,8 +516,6 @@ fn worker_template(name: &str, harness: Option<&str>) -> String {
          # cwd = \"~/workers/{name}\"\n\
          # model = \"\"\n\
          # args = []\n\
-         # Its Nowledge identity (NMEM_AGENT_ID).\n\
-         # memory_id = \"{name}\"\n\
          # Names only; the values are kept in the keychain.\n\
          # env = [\"EXAMPLE_API_KEY\"]\n\
          # More labels on its terminals, key=value (yonder.worker=<name> is always there).\n\
@@ -623,7 +622,6 @@ pub fn read_as(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<S
     let cwd = string("cwd", false).filter(|c| !c.trim().is_empty());
     let harness = string("harness", true);
     let model = string("model", false).filter(|m| !m.is_empty());
-    let memory_id = string("memory_id", false).filter(|m| !m.is_empty());
     let mut strings = |key: &str| -> Vec<String> {
         match table.get(key) {
             None => Vec::new(),
@@ -673,6 +671,9 @@ pub fn read_as(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<S
     if table.contains_key("kind") {
         problems.push(warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into()));
     }
+    if table.contains_key("memory_id") {
+        problems.push(warning(MEMORY_ID_GONE.into()));
+    }
     for (i, var) in env.iter().enumerate() {
         if let Some(p) = env_problem(var) {
             problems.push(error(p));
@@ -707,7 +708,6 @@ pub fn read_as(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<S
             harness,
             model,
             args,
-            memory_id,
             env,
             keep,
         }),
@@ -747,7 +747,7 @@ mod tests {
 
     #[test]
     fn a_whole_definition() {
-        let text = format!("{TRAINER}model = \"m1\"\nargs = [\"--no-daemon\"]\nmemory_id = \"trainer\"\nenv = [\"EXAMPLE_API_KEY\"]\nmachine = \"local\"\n");
+        let text = format!("{TRAINER}model = \"m1\"\nargs = [\"--no-daemon\"]\nenv = [\"EXAMPLE_API_KEY\"]\nmachine = \"local\"\n");
         let (def, problems) = parse("trainer", &text);
         assert_eq!(problems, []);
         let def = def.unwrap();
@@ -771,6 +771,10 @@ mod tests {
         let (def, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\nharness = \"pi\"\n");
         assert!(def.is_some_and(|d| d.cwd.is_none()));
         assert_eq!(problems, [warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into())]);
+        // memory_id, from before: said to be left alone too.
+        let (def, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nmemory_id = \"ops\"\nharness = \"pi\"\n");
+        assert!(def.is_some());
+        assert_eq!(problems, [warning(MEMORY_ID_GONE.into())]);
         for cwd in ["work/x", "~", "~nova/x", "./x"] {
             let (def, problems) = parse("trainer", &TRAINER.replace("~/bots/trainer", cwd));
             assert!(def.is_none(), "{cwd}");
