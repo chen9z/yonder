@@ -392,6 +392,86 @@ pub fn agy_owner_path(run: &Path, here: &Path) -> PathBuf {
     run.join(format!("agy-{hex}.owner"))
 }
 
+/// A folder's agy owner (`agy_owner_path`) being read and written: its
+/// lock (`<file>.owner.lock`) held till `set`. The file says `<who> <gen>`:
+/// `bot:<name>`, `worker:<name>` or `unknown` (whose the last
+/// conversation there is is not known), and how many times it was
+/// written, each one more.
+pub struct Owning {
+    path: PathBuf,
+    lock: PathBuf,
+    before: Option<String>,
+    _held: Lock,
+}
+
+/// A folder's agy owner as one start wrote it: what was there before (as
+/// it was, or none), and what it wrote, `<who> <gen>\n`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnerChange {
+    pub path: PathBuf,
+    pub lock: PathBuf,
+    pub before: Option<String>,
+    pub wrote: String,
+}
+
+/// Who and which time an owner file's text says (an old one, who alone:
+/// time 0).
+pub fn parse_owner(text: &str) -> (&str, u64) {
+    let text = text.trim();
+    match text.rsplit_once(' ').map(|(who, time)| (who, time.parse::<u64>())) {
+        Some((who, Ok(time))) => (who, time),
+        _ => (text, 0),
+    }
+}
+
+/// Where a folder's owner file's lock is.
+fn owner_lock(path: &Path) -> PathBuf {
+    path.with_extension("owner.lock")
+}
+
+impl Owning {
+    /// Folder owner file `path`, locked; None if another held its lock
+    /// all of `patience`. One that cannot be read is an error.
+    pub fn take(path: &Path, patience: std::time::Duration) -> std::io::Result<Option<Owning>> {
+        let lock = owner_lock(path);
+        let Some(held) = Lock::take(&lock, patience)? else { return Ok(None) };
+        let before = match std::fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Some(Owning { path: path.to_owned(), lock, before, _held: held }))
+    }
+
+    /// Who it says now, if anyone.
+    pub fn who(&self) -> Option<&str> {
+        self.before.as_deref().map(|b| parse_owner(b).0).filter(|w| !w.is_empty())
+    }
+
+    /// `who` written, one time more than before; the lock let go.
+    pub fn set(self, who: &str) -> std::io::Result<OwnerChange> {
+        let time = self.before.as_deref().map_or(0, |b| parse_owner(b).1) + 1;
+        let wrote = format!("{who} {time}\n");
+        write_whole(&self.path, &wrote)?;
+        Ok(OwnerChange { path: self.path.clone(), lock: self.lock.clone(), before: self.before.clone(), wrote })
+    }
+}
+
+/// `change` undone (the folder's owner as it was, none if none was), only
+/// if the file still says what it wrote, that time too: whether it did.
+pub fn unown(change: &OwnerChange, patience: std::time::Duration) -> std::io::Result<bool> {
+    let held = || std::io::Error::other(format!("{}: held by another start", change.lock.display()));
+    let _held = Lock::take(&change.lock, patience)?.ok_or_else(held)?;
+    if std::fs::read_to_string(&change.path).ok().as_deref() != Some(change.wrote.as_str()) {
+        return Ok(false);
+    }
+    match &change.before {
+        Some(before) => write_whole(&change.path, before)?,
+        None => std::fs::remove_file(&change.path)?,
+    }
+    Ok(true)
+}
+
 /// Writes `text` to `path` whole or not at all: to a file beside it, then
 /// renamed over it.
 pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
@@ -912,6 +992,44 @@ mod tests {
         write_whole(&path, "worker:ops\n").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "worker:ops\n");
         assert_eq!(std::fs::read_dir(&run).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A folder's owner is written one time more each time; undone only
+    /// while it says what that start wrote, its time too: not over a later
+    /// one, though by the same one.
+    #[test]
+    fn a_folder_s_owner_is_undone_only_as_it_was_written() {
+        let dir = crate::test_dir("exec-owner-gen");
+        let path = dir.join("agy-0.owner");
+        let wait = std::time::Duration::from_secs(1);
+        assert_eq!((parse_owner("bot:trainer 7\n"), parse_owner("bot:trainer"), parse_owner("unknown 2")), (("bot:trainer", 7), ("bot:trainer", 0), ("unknown", 2)));
+        // None before: its first time; undone, none again.
+        let first = Owning::take(&path, wait).unwrap().unwrap();
+        assert_eq!(first.who(), None);
+        let made = first.set("bot:trainer").unwrap();
+        assert_eq!(made.wrote, "bot:trainer 1\n");
+        assert!(unown(&made, wait).unwrap());
+        assert!(!path.exists());
+        let made = Owning::take(&path, wait).unwrap().unwrap().set("bot:trainer").unwrap();
+        // Two starts of ops, one after the other: the first failing late
+        // leaves the second's alone.
+        let a = Owning::take(&path, wait).unwrap().unwrap();
+        assert_eq!(a.who(), Some("bot:trainer"));
+        let a = a.set("worker:ops").unwrap();
+        let b = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops").unwrap();
+        assert_eq!((a.wrote.as_str(), b.wrote.as_str()), ("worker:ops 2\n", "worker:ops 3\n"));
+        assert!(!unown(&a, wait).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "worker:ops 3\n");
+        // One alone: as it was.
+        assert!(unown(&b, wait).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "worker:ops 2\n");
+        assert_eq!(made.wrote, "bot:trainer 1\n");
+        // Its lock held: it waits, then says so.
+        let held = Owning::take(&path, wait).unwrap().unwrap();
+        assert!(Owning::take(&path, std::time::Duration::from_millis(50)).unwrap().is_none());
+        assert!(unown(&b, std::time::Duration::from_millis(50)).is_err());
+        drop(held);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

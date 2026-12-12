@@ -1330,6 +1330,9 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     std::fs::write(&history, line(&work, "c-13")).unwrap();
     assert_eq!(start("trainer"), None);
     std::fs::remove_dir_all(l.0.join("bots/nova")).unwrap();
+    // nova gone, the folder (nobody's since) is trainer's again once what
+    // was there (c-13) is skipped.
+    assert_eq!(start("trainer"), None);
     // A pi worker without a cwd writes no agy history: no matter.
     worker(&l, "ops", "name = \"ops\"\ndescription = \"worker\"\nharness = \"pi\"\n");
     std::fs::write(&history, line(&work, "c-14")).unwrap();
@@ -1350,22 +1353,21 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     assert_eq!(start("trainer"), None);
     std::fs::write(&history, line(&work, "c-10") + &line(&work, "c-11")).unwrap();
     assert_eq!(start("trainer").as_deref(), Some("c-11"));
-    // Its history gone when trainer starts after another: the folder
-    // stays the other's, till what it left there (c-20) is skipped.
-    let owners = || -> Vec<String> {
-        let all = std::fs::read_dir(l.0.join("run")).unwrap().filter_map(|e| Some(e.ok()?.path()));
-        all.filter(|p| p.extension().is_some_and(|e| e == "owner")).map(|p| std::fs::read_to_string(p).unwrap()).collect()
-    };
+    // Its history gone when trainer starts after another: the folder is
+    // nobody's (unknown), till what was left there (c-20) is skipped.
+    let owner_file = yonder_core::exec::agy_owner_path(&l.0.join("run"), &work);
+    let owner = || std::fs::read_to_string(&owner_file).unwrap();
+    let who = || yonder_core::exec::parse_owner(&owner()).0.to_owned();
     worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
     assert_eq!(start("ops"), None);
     std::fs::write(&history, line(&work, "c-20")).unwrap();
     std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
     std::fs::remove_file(&history).unwrap();
     assert_eq!(start("trainer"), None);
-    assert!(owners().contains(&"worker:ops\n".to_owned()), "{:?}", owners());
+    assert_eq!(who(), "unknown");
     std::fs::write(&history, line(&work, "c-20")).unwrap();
     assert_eq!(start("trainer"), None);
-    assert!(owners().contains(&"bot:trainer\n".to_owned()) && !owners().contains(&"worker:ops\n".to_owned()), "{:?}", owners());
+    assert_eq!(who(), "bot:trainer");
     assert_eq!(start("trainer"), None);
     std::fs::write(&history, line(&work, "c-20") + &line(&work, "c-21")).unwrap();
     assert_eq!(start("trainer").as_deref(), Some("c-21"));
@@ -1377,11 +1379,27 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"ops\"\ncwd = \"{}\"\nharness = \"{}\"\n", work.display(), stub.join("agy").display()));
     std::fs::write(&history, line(&work, "c-22")).unwrap();
     let env = [("ENV", profile.to_str().unwrap()), ("HOME", home.to_str().unwrap()), ("HC_TERMINAL_ID", "t5"), ("FAKE_HC_TERMINAL", "")];
+    let was = owner();
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
     assert!(code == Some(1) && err.lines().any(|l| l.starts_with("exec_failed: ")), "{err}");
-    assert!(owners().contains(&"bot:trainer\n".to_owned()) && !owners().contains(&"bot:ops\n".to_owned()), "{:?}", owners());
+    assert_eq!(owner(), was);
     std::fs::remove_dir_all(l.0.join("bots/ops")).unwrap();
     assert_eq!(start("trainer").as_deref(), Some("c-22"));
+    // trainer's folder, its history gone: nova starting there makes it
+    // nobody's, so trainer, back, does not go on with what nova left
+    // (c-30); it skips it and takes the folder, then goes on with c-31.
+    assert_eq!(who(), "bot:trainer");
+    std::fs::remove_file(&history).unwrap();
+    bot(&l, "nova", &format!("name = \"nova\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", work.display()));
+    assert_eq!(start("nova"), None);
+    assert_eq!(who(), "unknown");
+    std::fs::write(&history, line(&work, "c-30")).unwrap();
+    std::fs::remove_dir_all(l.0.join("bots/nova")).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert!(std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|id| id == "c-30"));
+    assert_eq!(who(), "bot:trainer");
+    std::fs::write(&history, line(&work, "c-30") + &line(&work, "c-31")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-31"));
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv
