@@ -1252,25 +1252,28 @@ fn a_worker_neither_sends_nor_gets_reminders() {
     assert!(code == Some(1) && err.starts_with("not_a_bot: trainer is a worker"), "{err}");
 }
 
-/// A kept (or linked) bot's agy goes on with the conversation it last had
-/// in its folder, when that folder is its own (no other agy bot or worker
-/// is, or may be, there, and none ran agy there since it did); started
-/// again in it within minutes (it failed there), afresh; one whose it is
-/// was not known, never. Any other bot, and a worker, always starts
-/// afresh.
+/// A kept (or linked) bot's agy goes on with its last conversation in its
+/// folder, once it has taken the folder, and only with one that came
+/// since: whatever was there before (another's maybe) never. A folder
+/// shared, or with another's agy still running there, is nobody's. Any
+/// other bot, and a worker, always starts afresh. (What each start does
+/// with a folder is agy::decide's, tested there.)
 #[test]
 fn a_kept_agy_goes_on_with_its_conversation() {
     use std::os::unix::fs::PermissionsExt;
+    use yonder_core::agy::{self, Owner};
     let l = Ledger::new("a_kept_agy_goes_on_with_its_conversation");
-    let work = l.0.join("work");
+    // Their own paths, as they are: a temporary folder may be through a
+    // link (/var on macOS).
+    let (work, own) = (l.0.join("work"), l.0.join("own"));
     std::fs::create_dir(&work).unwrap();
-    // Its own path, as it is: a temporary folder may be through a link.
-    let work = work.canonicalize().unwrap();
+    std::fs::create_dir(&own).unwrap();
+    let (work, own) = (work.canonicalize().unwrap(), own.canonicalize().unwrap());
     let home = l.0.join("someone");
     let history = home.join(".gemini/antigravity-cli/history.jsonl");
     std::fs::create_dir_all(history.parent().unwrap()).unwrap();
     let line = |w: &std::path::Path, id: &str| format!("{{\"display\":\"hi\",\"workspace\":\"{}\",\"conversationId\":\"{id}\"}}\n", w.display());
-    std::fs::write(&history, line(&work, "c-1") + &line(&l.0.join("elsewhere"), "c-2")).unwrap();
+    let said = |ids: &[&str]| std::fs::write(&history, ids.iter().map(|id| line(&work, id)).collect::<String>()).unwrap();
     let bin = l.0.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let got = l.0.join("got");
@@ -1287,243 +1290,98 @@ fn a_kept_agy_goes_on_with_its_conversation() {
         let said = std::fs::read_to_string(&got).unwrap();
         said.split_once("--conversation|").map(|(_, id)| id.split('|').next().unwrap().to_owned())
     };
-    let start_in = |name: &str, terminal: &str| start_with(name, terminal, &[]);
-    let start = |name: &str| start_in(name, "t5");
-    bot(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", work.display()));
-    // No start of agy written there, but agy has c-1 there (left by a
-    // Yonder before folders were written, or anyone): not known to be
-    // trainer's; skipped as trainer takes the folder.
+    let start = |name: &str| start_with(name, "t5", &[]);
+    let state = || agy::read_state(&agy::state_path(&l.0.join("run"), &work)).unwrap();
+    let trainers = || matches!(state().owner, Owner::Bot { ref name, .. } if name == "trainer");
+    let agy_bot = |name: &str, cwd: &std::path::Path, keep: bool| bot(&l, name, &format!("name = \"{name}\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = {keep}\n", cwd.display()));
+    let ops_worker = || worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
+
+    // c-1 was there before trainer: not known to be its, never gone on
+    // with; it takes the folder. One since is its own; started again in it
+    // within minutes (it failed there), afresh.
+    said(&["c-1"]);
+    agy_bot("trainer", &work, true);
     assert_eq!(start("trainer"), None);
-    assert!(std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|id| id == "c-1"));
-    // Another conversation since: that one; started again in it within
-    // minutes (it failed there), afresh.
-    std::fs::write(&history, line(&work, "c-1") + &line(&work, "c-3")).unwrap();
+    assert!(trainers());
+    assert_eq!(start("trainer"), None);
+    said(&["c-1", "c-3"]);
     assert_eq!(start("trainer").as_deref(), Some("c-3"));
     assert_eq!(start("trainer"), None);
-    std::fs::write(&history, line(&work, "c-1") + &line(&work, "c-3") + &line(&work, "c-3b")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-3b"));
-    // A bot neither kept nor linked, in a folder of its own: afresh.
-    let own = l.0.join("own");
-    std::fs::create_dir(&own).unwrap();
-    let own = own.canonicalize().unwrap();
-    bot(&l, "nova", &format!("name = \"nova\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\n", own.display()));
-    std::fs::write(&history, line(&own, "c-4")).unwrap();
+    said(&["c-1", "c-3", "c-1", "c-4"]);
+    assert_eq!(start("trainer").as_deref(), Some("c-4"));
+    // Neither kept nor linked, in a folder of its own: afresh.
+    agy_bot("nova", &own, false);
+    std::fs::write(&history, line(&own, "c-5")).unwrap();
     assert_eq!(start("nova"), None);
-    // Kept, without a cwd of its own: afresh (whose the last one in ~ is,
-    // agy does not say).
-    bot(&l, "nova", "name = \"nova\"\ndescription = \"lead\"\nharness = \"agy\"\nkeep = true\n");
-    std::fs::write(&history, line(&home, "c-5")).unwrap();
-    assert_eq!(start("nova"), None);
-    // Kept, its cwd trainer's too (here through a link): neither goes on
-    // with the last conversation there, the other's maybe.
+    // Kept, its cwd trainer's too through a link: neither goes on, and the
+    // folder is nobody's.
     std::os::unix::fs::symlink(&work, l.0.join("work-link")).unwrap();
-    bot(&l, "nova", &format!("name = \"nova\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", l.0.join("work-link").display()));
-    std::fs::write(&history, line(&work, "c-6") + &line(&l.0.join("work-link"), "c-7")).unwrap();
+    agy_bot("nova", &l.0.join("work-link"), true);
+    said(&["c-4", "c-6"]);
     assert_eq!(start("nova"), None);
     assert_eq!(start("trainer"), None);
-    // A worker's cwd counts too; it always starts afresh itself.
+    assert_eq!(state().owner, Owner::Unknown);
     std::fs::remove_dir_all(l.0.join("bots/nova")).unwrap();
-    std::fs::write(&history, line(&work, "c-8")).unwrap();
-    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
-    assert_eq!(start("ops"), None);
+    // An agy worker there: afresh while it is defined; its definition gone,
+    // still while its terminal runs; then trainer takes the folder, with
+    // what the worker left (c-8), and goes on with what came since.
+    ops_worker();
+    assert_eq!(start_with("ops", "t6", &[]), None);
+    assert_eq!(state().owner, Owner::Worker { name: "ops".into() });
+    said(&["c-6", "c-8"]);
     assert_eq!(start("trainer"), None);
-    // Its cwd shared, whoever the folder says: c-8 skipped at once.
-    assert!(std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|id| id == "c-8"));
-    // ops gone, c-8 is still not known to be trainer's: never gone on
-    // with; one since, trainer alone there, is.
     std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
     assert_eq!(start("trainer"), None);
-    std::fs::write(&history, line(&work, "c-8") + &line(&work, "c-9")).unwrap();
+    assert_eq!(state().owner, Owner::Unknown);
+    std::fs::remove_file(l.0.join("hc/terms/t6")).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert!(trainers());
+    assert_eq!(start("trainer"), None);
+    said(&["c-6", "c-8", "c-9"]);
     assert_eq!(start("trainer").as_deref(), Some("c-9"));
-    // An agy worker without a cwd may be in any folder: afresh.
-    worker(&l, "ops", "name = \"ops\"\ndescription = \"worker\"\nharness = \"agy\"\n");
-    std::fs::write(&history, line(&work, "c-12")).unwrap();
-    assert_eq!(start("trainer"), None);
-    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
-    // A definition not read whole: whether it runs agy there is not known.
-    bot(&l, "nova", "name = \"nova\"\nkind = ");
-    std::fs::write(&history, line(&work, "c-13")).unwrap();
-    assert_eq!(start("trainer"), None);
-    std::fs::remove_dir_all(l.0.join("bots/nova")).unwrap();
-    // nova gone, the folder (nobody's since) is trainer's again once what
-    // was there (c-13) is skipped.
-    assert_eq!(start("trainer"), None);
-    // A pi worker without a cwd writes no agy history: no matter.
-    worker(&l, "ops", "name = \"ops\"\ndescription = \"worker\"\nharness = \"pi\"\n");
-    std::fs::write(&history, line(&work, "c-14")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-14"));
-    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
-    // An agy worker ran there last (trainer not running meanwhile), and is
-    // gone since: its c-10 is not trainer's, then or later; c-11 is.
-    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
-    assert_eq!(start("ops"), None);
-    std::fs::write(&history, line(&work, "c-10")).unwrap();
-    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
-    assert_eq!(start("trainer"), None);
-    assert!(std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|id| id == "c-10"));
-    // Its history gone a while, then back: c-10 is still skipped.
+    // agy's history gone a while: its own still, afresh; another's folder
+    // then is nobody's, till the history is back and trainer takes it.
     std::fs::remove_file(&history).unwrap();
     assert_eq!(start("trainer"), None);
-    std::fs::write(&history, line(&work, "c-10")).unwrap();
+    assert!(trainers());
+    ops_worker();
+    assert_eq!(start_with("ops", "t7", &[]), None);
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+    std::fs::remove_file(l.0.join("hc/terms/t7")).unwrap();
     assert_eq!(start("trainer"), None);
-    std::fs::write(&history, line(&work, "c-10") + &line(&work, "c-11")).unwrap();
+    assert_eq!(state().owner, Owner::Unknown);
+    said(&["c-9", "c-10"]);
+    assert_eq!(start("trainer"), None);
+    said(&["c-9", "c-10", "c-11"]);
     assert_eq!(start("trainer").as_deref(), Some("c-11"));
-    // Its history gone when trainer starts after another: the folder is
-    // nobody's (unknown), till what was left there (c-20) is skipped.
-    let owner_file = yonder_core::exec::agy_owner_path(&l.0.join("run"), &work);
-    let owner = || std::fs::read_to_string(&owner_file).unwrap();
-    let who = || yonder_core::exec::parse_owner(&owner()).0.to_owned();
-    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
-    assert_eq!(start("ops"), None);
-    std::fs::write(&history, line(&work, "c-20")).unwrap();
-    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
-    std::fs::remove_file(&history).unwrap();
-    assert_eq!(start("trainer"), None);
-    assert_eq!(who(), "unknown");
-    std::fs::write(&history, line(&work, "c-20")).unwrap();
-    assert_eq!(start("trainer"), None);
-    assert_eq!(who(), "bot:trainer");
-    assert_eq!(start("trainer"), None);
-    std::fs::write(&history, line(&work, "c-20") + &line(&work, "c-21")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-21"));
-    // An agy that does not run gives the folder back: trainer's still, it
-    // goes on with its own.
+    // An agy that does not run gives the folder back as it was.
     let stub = l.0.join("stub");
     std::fs::create_dir(&stub).unwrap();
     std::fs::write(stub.join("agy"), "#!/bin/sh\n").unwrap();
     bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"ops\"\ncwd = \"{}\"\nharness = \"{}\"\n", work.display(), stub.join("agy").display()));
-    std::fs::write(&history, line(&work, "c-22")).unwrap();
-    let env = [("ENV", profile.to_str().unwrap()), ("HOME", home.to_str().unwrap()), ("HC_TERMINAL_ID", "t5"), ("FAKE_HC_TERMINAL", "")];
-    let was = owner();
+    let was = state();
+    let env = [("ENV", profile.to_str().unwrap()), ("HOME", home.to_str().unwrap()), ("HC_TERMINAL_ID", "t8"), ("FAKE_HC_TERMINAL", "")];
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
     assert!(code == Some(1) && err.lines().any(|l| l.starts_with("exec_failed: ")), "{err}");
-    assert_eq!(owner(), was);
+    assert_eq!(state(), was);
     std::fs::remove_dir_all(l.0.join("bots/ops")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-22"));
-    // trainer's folder, its history gone: nova starting there makes it
-    // nobody's, so trainer, back, does not go on with what nova left
-    // (c-30); it skips it and takes the folder, then goes on with c-31.
-    assert_eq!(who(), "bot:trainer");
-    std::fs::remove_file(&history).unwrap();
-    bot(&l, "nova", &format!("name = \"nova\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", work.display()));
-    assert_eq!(start("nova"), None);
-    assert_eq!(who(), "unknown");
-    std::fs::write(&history, line(&work, "c-30")).unwrap();
-    std::fs::remove_dir_all(l.0.join("bots/nova")).unwrap();
-    assert_eq!(start("trainer"), None);
-    assert!(std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|id| id == "c-30"));
-    assert_eq!(who(), "bot:trainer");
-    std::fs::write(&history, line(&work, "c-30") + &line(&work, "c-31")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-31"));
-    let skipped = |id: &str| std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|s| s == id);
-    // An agy worker still running there, its definition gone: nothing
-    // there is trainer's while its terminal is live; once gone, its last
-    // one (c-51) is skipped as trainer takes the folder back.
-    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
-    assert_eq!(start_in("ops", "t6"), None);
-    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
-    std::fs::write(&history, line(&work, "c-50")).unwrap();
-    assert_eq!(start("trainer"), None);
-    assert_eq!(who(), "unknown");
-    std::fs::write(&history, line(&work, "c-50") + &line(&work, "c-51")).unwrap();
-    assert_eq!(start("trainer"), None);
-    assert_eq!(who(), "unknown");
-    std::fs::remove_file(l.0.join("hc/terms/t6")).unwrap();
-    assert_eq!(start("trainer"), None);
-    assert_eq!(who(), "bot:trainer");
-    assert!(skipped("c-50") && skipped("c-51"));
-    std::fs::write(&history, line(&work, "c-51") + &line(&work, "c-52")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-52"));
-    // A start there whose it was cannot be read: whether it runs is not
-    // known that once; it is not kept, and the folder is taken back next.
-    let live = owner_file.with_extension("live");
-    std::fs::write(&live, "t7 nobody\n").unwrap();
-    std::fs::write(&history, line(&work, "c-52") + &line(&work, "c-53")).unwrap();
-    assert_eq!(start("trainer"), None);
-    assert_eq!(who(), "unknown");
-    assert!(!std::fs::read_to_string(&live).unwrap().contains("t7"));
-    assert_eq!(start("trainer"), None);
-    assert_eq!(who(), "bot:trainer");
-    std::fs::write(&history, line(&work, "c-53") + &line(&work, "c-54")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-54"));
-    // A start there whose terminal is back at its shell, labelled still:
-    // it runs while it may be starting, not after.
-    let live_now = std::fs::read_to_string(&live).unwrap();
-    std::fs::write(l.0.join("hc/terms/t8"), "t8\nyonder.worker=ops\n").unwrap();
-    std::fs::write(&live, format!("{live_now}t8 worker:ops {}\n", yonder_core::when::now())).unwrap();
-    std::fs::write(&history, line(&work, "c-54") + &line(&work, "c-55")).unwrap();
-    assert_eq!(start_with("trainer", "t5", &[("FAKE_HC_LS_AGENT", "zsh")]), None);
-    assert_eq!(who(), "unknown");
-    std::fs::write(&live, format!("{live_now}t8 worker:ops 1000\n")).unwrap();
-    assert_eq!(start_with("trainer", "t5", &[("FAKE_HC_LS_AGENT", "zsh")]), None);
-    assert_eq!(who(), "bot:trainer");
-    assert!(!std::fs::read_to_string(&live).unwrap().contains("t8"));
-    std::fs::remove_file(l.0.join("hc/terms/t8")).unwrap();
-    std::fs::write(&history, line(&work, "c-55") + &line(&work, "c-56")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-56"));
-    // Its skip list not read: what was to be skipped (c-60, ops's maybe)
-    // stays in the folder's file, through another bot's start there that
-    // puts it on its own list, and goes on trainer's as it takes the
-    // folder back; the folder still says it.
-    let list = l.0.join("run/trainer.skip");
-    std::fs::set_permissions(&list, PermissionsExt::from_mode(0o000)).unwrap();
-    if std::fs::read_to_string(&list).is_err() {
-        worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
-        std::fs::write(&history, line(&work, "c-60")).unwrap();
-        assert_eq!(start("trainer"), None);
-        assert_eq!((who(), yonder_core::exec::owner_skips(&owner())), ("unknown".to_owned(), vec!["c-60".to_owned()]));
-        bot(&l, "nova", &format!("name = \"nova\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", work.display()));
-        assert_eq!(start("nova"), None);
-        assert!(std::fs::read_to_string(l.0.join("run/nova.skip")).unwrap().lines().any(|s| s == "c-60"));
-        assert_eq!(yonder_core::exec::owner_skips(&owner()), ["c-60"]);
-        std::fs::remove_dir_all(l.0.join("bots/nova")).unwrap();
-        std::fs::set_permissions(&list, PermissionsExt::from_mode(0o600)).unwrap();
-        std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
-        std::fs::write(&history, line(&work, "c-60") + &line(&work, "c-61")).unwrap();
-        assert_eq!(start("trainer"), None);
-        assert_eq!((who(), yonder_core::exec::owner_skips(&owner())), ("bot:trainer".to_owned(), vec!["c-60".to_owned()]));
-        assert!(skipped("c-60") && skipped("c-61"));
-        std::fs::write(&history, line(&work, "c-60")).unwrap();
-        assert_eq!(start("trainer"), None);
-        std::fs::write(&history, line(&work, "c-60") + &line(&work, "c-62")).unwrap();
-        assert_eq!(start("trainer").as_deref(), Some("c-62"));
-    }
-    std::fs::set_permissions(&list, PermissionsExt::from_mode(0o600)).unwrap();
-    // Its cwd a path that was another folder when agy wrote under it (c-80,
-    // nova's), a link to trainer's since: a cwd through a link never goes
-    // on (what it leads to changes), and its folder, known by its own path
-    // only, never has c-80.
-    let real = work.canonicalize().unwrap();
-    let was = l.0.join("was-nova");
-    std::fs::create_dir(&was).unwrap();
-    std::fs::write(&history, line(&real, "c-90") + &line(&was, "c-80")).unwrap();
-    std::fs::remove_dir(&was).unwrap();
-    std::os::unix::fs::symlink(&real, &was).unwrap();
-    let trainer_in = |cwd: &std::path::Path| bot(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", cwd.display()));
-    trainer_in(&was);
-    assert_eq!(start("trainer"), None);
-    std::fs::write(&history, line(&real, "c-90") + &line(&was, "c-80") + &line(&was, "c-91")).unwrap();
-    assert_eq!(start("trainer"), None);
-    trainer_in(&real);
-    assert_eq!(start("trainer"), None);
-    assert!(!skipped("c-80"));
-    std::fs::write(&history, line(&real, "c-90") + &line(&was, "c-80") + &line(&real, "c-92") + &line(&was, "c-93")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-92"));
-    std::fs::write(&history, line(&real, "c-90") + &line(&was, "c-80") + &line(&real, "c-92") + &line(&was, "c-93") + &line(&real, "c-94")).unwrap();
-    // A login shell that says another Yonder home, its config broken: the
+    said(&["c-9", "c-10", "c-11", "c-12"]);
+    assert_eq!(start("trainer").as_deref(), Some("c-12"));
+    // A login shell that names another Yonder home, its config broken: the
     // start keeps to its own, for hc too, and so does its harness.
     let other = l.0.join("other-home");
     std::fs::create_dir(&other).unwrap();
     std::fs::write(other.join("config.toml"), "[hc\n").unwrap();
     let elsewhere = l.0.join("profile-elsewhere");
     std::fs::write(&elsewhere, format!("PATH={}:$PATH; export PATH; YONDER_HOME={}; export YONDER_HOME\n", bin.display(), other.display())).unwrap();
-    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", l.0.join("own").display()));
     let home_of = || std::fs::read_to_string(l.0.join("got.home")).unwrap();
+    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", own.display()));
     std::fs::write(l.0.join("got.home"), "").unwrap();
     assert_eq!(start_with("ops", "t9", &[("ENV", elsewhere.to_str().unwrap())]), None);
     assert_eq!(home_of(), l.0.display().to_string());
     std::fs::write(l.0.join("got.home"), "").unwrap();
-    assert_eq!(start_with("trainer", "t5", &[("ENV", elsewhere.to_str().unwrap())]).as_deref(), Some("c-94"));
+    said(&["c-12", "c-13"]);
+    assert_eq!(start_with("trainer", "t5", &[("ENV", elsewhere.to_str().unwrap())]).as_deref(), Some("c-13"));
     assert_eq!(home_of(), l.0.display().to_string());
 }
 

@@ -18,7 +18,8 @@ use yonder_model::BotDef;
 /// time, its memory its own) or a worker (started for one job, as many at
 /// once as asked, its memory only read). The two are alike on disk, in
 /// their own folders, and on their terminals, each by its own label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Bot,
     Worker,

@@ -7,6 +7,7 @@
 //! masking secrets (`redact`), the config file (`config`) and personal
 //! WeChat (`wechat`, and `links` for what the ledger keeps of it).
 
+pub mod agy;
 pub mod bot;
 pub mod check_exec;
 pub mod commands;

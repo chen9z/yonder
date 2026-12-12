@@ -11,7 +11,6 @@ use std::sync::atomic::AtomicBool;
 
 use clap::{Args, Parser, Subcommand};
 use yonder_core::bot::{self, Bot, BotError, Kind, Level};
-use yonder_core::commands::Harness;
 use yonder_core::config::Config;
 use yonder_core::exec;
 use yonder_core::firing::ECHO_CHARS;
@@ -65,6 +64,7 @@ fn out(text: std::fmt::Arguments) {
 }
 
 mod daemon_cmd;
+mod exec_cmd;
 mod feishu_cmd;
 mod wechat_cmd;
 
@@ -74,10 +74,6 @@ static NEVER: AtomicBool = AtomicBool::new(false);
 /// How long a check runs if --for does not say, and the most it may say.
 const CHECK_FOR: &str = "7d";
 const CHECK_FOR_MAX: i64 = 90 * 86400;
-
-/// How long a bot's start waits for another start of it to be done (each
-/// of its hc calls is bounded well within it).
-const START_PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 
 #[derive(Parser)]
 #[command(name = "yonder", version, about = "Reminders for your bots, and the bots' SOUL.md, USER.md and memory, on hc")]
@@ -874,7 +870,7 @@ fn defs(home: &std::path::Path, kind: Kind, def: Def) -> Result<(), Fail> {
             if all.is_empty() {
                 println!("no {word}s in {}", root.display());
             }
-            let (hc, mut live_wrong) = (live.then(hc_bots).transpose()?, false);
+            let (hc, mut live_wrong) = (live.then(|| hc_for(home)).transpose()?, false);
             let user_home = std::env::var_os("HOME");
             let codex_home = std::env::var_os("CODEX_HOME");
             for b in &all {
@@ -903,7 +899,7 @@ fn defs(home: &std::path::Path, kind: Kind, def: Def) -> Result<(), Fail> {
             }
         }
         Def::Env(EnvCmd::Set { name, var }) => env_set(home, kind, &name, &var)?,
-        Def::Exec { name, in_shell } => return start(home, kind, &name, in_shell),
+        Def::Exec { name, in_shell } => return exec_cmd::start(home, kind, &name, in_shell),
     }
     Ok(())
 }
@@ -1029,19 +1025,11 @@ fn templates(home: &std::path::Path, names: Vec<String>) -> Result<(), Fail> {
     Err(Fail { code: "templates_incomplete", msg: incomplete.join(", "), hint: "see the lines above" })
 }
 
-fn config() -> Result<Config, Fail> {
-    Config::load_default().map_err(|e| Fail { code: "config", msg: e.to_string(), hint: "fix the config file" })
-}
-
-fn hc_bots() -> Result<HcBots, Fail> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-    Ok(HcBots { bin: Hc::bin(&config()?.hc.bin, &home), stop: &NEVER })
-}
-
-/// hc for `bot exec`, as `hc_bots` finds it; when that is `hc` from a
-/// PATH without it (an hc terminal has the core's short PATH), where hc
-/// is installed (`exec::installed_hc`).
-fn hc_here(home: &std::path::Path) -> Result<HcBots, Fail> {
+/// hc as Yonder's home `home` configures it (its config, not one a
+/// profile's YONDER_HOME names); when that is `hc` from a PATH without it
+/// (an hc terminal has the core's short PATH), where hc is installed
+/// (`exec::installed_hc`).
+fn hc_for(home: &std::path::Path) -> Result<HcBots, Fail> {
     let config = Config::load(&yonder_core::home::config_path(home)).map_err(|e| Fail { code: "config", msg: e.to_string(), hint: "fix the config file" })?;
     let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     let mut hc = HcBots { bin: Hc::bin(&config.hc.bin, &user_home), stop: &NEVER };
@@ -1124,412 +1112,6 @@ fn read_secret(prompt: &str) -> std::io::Result<String> {
     eprintln!();
     read?;
     Ok(line.strip_suffix('\n').map(String::from).unwrap_or(line))
-}
-
-/// A file the bot fills, made with `first` (and its folder) if it is not
-/// there, and what it holds.
-fn own_file(path: &std::path::Path, first: &str) -> Result<String, Fail> {
-    use std::io::Write;
-    let io = |e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", path.display()), hint: "check its permissions" };
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder).map_err(io)?;
-    }
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(mut f) => f.write_all(first.as_bytes()).map(|()| first.to_owned()).map_err(io),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => std::fs::read_to_string(path).map_err(io),
-        Err(e) => Err(io(e)),
-    }
-}
-
-/// A file a worker reads (made by nobody at its start), and what it holds.
-fn read_only(path: &std::path::Path) -> Result<String, Fail> {
-    std::fs::read_to_string(path).map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => Fail {
-            code: "missing_file",
-            msg: format!("{} is not there; a worker's start makes none of its files", path.display()),
-            hint: "make it: yonder worker new makes SOUL.md and memory/MEMORY.md, a bot's start USER.md",
-        },
-        _ => Fail { code: "home", msg: format!("{}: {e}", path.display()), hint: "check its permissions" },
-    })
-}
-
-/// Whether `cwd`, bot `b`'s, is one it gave and no other agy bot or
-/// worker can be in: each other one running agy (only agy writes agy's
-/// history) has a cwd of its own, another (as given and resolved). One
-/// not read whole, or running agy without a cwd (in whatever folder it
-/// was started from), and it is not known: it is not.
-fn own_cwd(home: &std::path::Path, b: &Bot, cwd: Option<&std::path::Path>) -> bool {
-    let Some(cwd) = cwd else {
-        eprintln!("{}: no cwd of its own; it starts afresh", b.name);
-        return false;
-    };
-    let user_home = std::env::var_os("HOME");
-    let mut others = Vec::new();
-    for kind in Kind::ALL {
-        let Ok(all) = bot::list_in(home, kind) else {
-            eprintln!("{}: whose its cwd is too is not known; it starts afresh", b.name);
-            return false;
-        };
-        for o in all.iter().filter(|o| (o.kind, &o.name) != (b.kind, &b.name)) {
-            let Some(def) = o.def.as_ref() else {
-                eprintln!("{}: the {} {} is not read whole, so whether it runs agy in its cwd is not known; it starts afresh", b.name, o.kind.word(), o.name);
-                return false;
-            };
-            if exec::program(&def.harness) != "agy" {
-                continue;
-            }
-            match exec::cwd(def, user_home.as_ref()) {
-                Ok(Some(theirs)) => others.push(theirs),
-                _ => {
-                    eprintln!("{}: the {} {} runs agy without a cwd of its own, maybe in this one; it starts afresh", b.name, o.kind.word(), o.name);
-                    return false;
-                }
-            }
-        }
-    }
-    let alone = exec::alone_in(cwd, &others);
-    if !alone {
-        eprintln!("{}: its cwd {} is another's too; it starts afresh", b.name, cwd.display());
-    }
-    alone
-}
-
-/// Why `name` does not start: the worker `worker` started it.
-fn recursion(name: &str, worker: &str) -> Fail {
-    Fail { code: "recursion", msg: format!("{name} would be started by the worker {worker}"), hint: "a worker starts no workers nor bots: it says in its report what should be started" }
-}
-
-/// Becomes the harness of bot (or worker, `kind`) `name`: refuses if a
-/// worker started it (its terminal's parent is labelled `yonder.worker`,
-/// or `$YONDER_WORKER` is set), or for a bot if it runs in another
-/// terminal already, and whenever hc cannot say; labels its terminal
-/// (taking the other kind's label away); writes its context
-/// (`exec::context`, for a bot the manual's parts on WeChat and Feishu
-/// only if it is linked there, for a worker its own manual) to `run/` in
-/// Yonder's home (`exec::write_context`) and adds it (and for pi and agy
-/// its SOUL.md, USER.md and memory/MEMORY.md) to the harness's system
-/// prompt, with its env from the keychain and `YONDER_BOT`
-/// (`YONDER_WORKER`; never both), in its cwd. A bot's missing files are
-/// made; a worker's are not.
-///
-/// A bot or worker goes through its login shell first, holding nothing
-/// (yonder runs itself again there, `in_shell`): a shell slow to start
-/// holds no lock, label, start or folder (`agy_resume`). Then, under its lock (`exec::start_lock`), it
-/// looks for another terminal of it, writes its start down
-/// (`exec::starting_path`), labels its own and becomes its harness at
-/// once: the lock goes with exec. Failing after its start is written,
-/// that and its label go. Returns only on failure.
-fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Result<(), Fail> {
-    use std::os::unix::process::CommandExt;
-    let b = bot::find_in(home, kind, name)?;
-    let def = valid(&b)?;
-    if let Some(worker) = std::env::var("YONDER_WORKER").ok().filter(|w| !w.is_empty()) {
-        return Err(recursion(name, &worker));
-    }
-    let terminal = std::env::var("HC_TERMINAL_ID").ok().filter(|t| !t.is_empty()).ok_or_else(|| Fail {
-        code: "no_terminal",
-        msg: format!("{name} is not in an hc terminal: who started it, and where else it runs, are not known"),
-        hint: "start it with hc run <name>, from Herdr or the app",
-    })?;
-    if !in_shell {
-        let me = std::env::current_exe().map_err(|e| Fail { code: "exec_failed", msg: format!("where yonder is: {e}"), hint: "run yonder bot templates again" })?;
-        let again: Vec<std::ffi::OsString> = vec![me.into(), kind.word().into(), "exec".into(), "--in-shell".into(), "--home".into(), home.into(), "--".into(), name.into()];
-        let argv = exec::login_exec(again);
-        let e = std::process::Command::new(&argv[0]).args(&argv[1..]).exec();
-        return Err(Fail { code: "exec_failed", msg: format!("its login shell: {e}"), hint: "check SHELL" });
-    }
-    let linked: Vec<String> = match kind {
-        Kind::Worker => Vec::new(),
-        Kind::Bot => match Store::open(home).and_then(|s| s.links()) {
-            Ok(links) => links.into_iter().filter(|l| l.bot == name && l.state == "linked").map(|l| l.platform).collect(),
-            Err(e) => {
-                eprintln!("warning: {name}: whether it is linked to WeChat or Feishu is not known ({e}); it starts without the manual's parts on them");
-                vec![]
-            }
-        },
-    };
-    let keychain = Keychain::from_env();
-    let mut values = Vec::new();
-    for var in &def.env {
-        match keychain.get(&keychain::account(name, var))? {
-            Some(value) => values.push((var.as_str(), value)),
-            None => {
-                return Err(Fail { code: "env_missing", msg: var.clone(), hint: "keep it first: yonder bot env set <bot> <variable> < value-file" });
-            }
-        }
-    }
-    let (soul_path, user_path, memory_path) = (b.dir.join(exec::SOUL), home.join(exec::USER), exec::memory_path(&b.dir));
-    let read = match kind {
-        Kind::Worker => Some((read_only(&soul_path)?, read_only(&user_path)?, read_only(&memory_path)?)),
-        Kind::Bot => None,
-    };
-    let hc = hc_here(home)?;
-    match hc.started_by_worker(&terminal) {
-        Ok(Some((_, worker))) => return Err(recursion(name, &worker)),
-        Ok(None) => {}
-        Err(e) => return Err(Fail { code: "recursion_unknown", msg: format!("whether a worker started {name} is not known ({e})"), hint: "it starts once hc says who started it; try again" }),
-    }
-    let run = home.join("run");
-    let home_fail = |path: &std::path::Path, e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", path.display()), hint: "check the permissions of Yonder's home" };
-    let mut labels = vec![exec::label_of(kind, name), format!("{}=", kind.other().label_key())];
-    labels.extend(b.labels.iter().cloned());
-    // A bot runs in one terminal: its messages and answers go to that one.
-    // Its lock is held from looking for another until it becomes its
-    // harness (let go at exec); hc not yet seeing its harness there, its
-    // start is written down for the next one to see (`exec::occupied`).
-    let starting = exec::starting_path(&run, name);
-    let _lock = match kind {
-        Kind::Worker => None,
-        Kind::Bot => {
-            let path = exec::start_lock(&run, name);
-            let held = || Fail { code: "running_unknown", msg: format!("another start of {name} held its lock for {} s", START_PATIENCE.as_secs()), hint: "try again; whether it runs is not known" };
-            Some(exec::Lock::take(&path, START_PATIENCE).map_err(|e| home_fail(&path, e))?.ok_or_else(held)?)
-        }
-    };
-    if kind == Kind::Bot {
-        let now = yonder_core::when::now();
-        let holders = hc.holders(&exec::label_of(kind, name), Some(&terminal)).map_err(|e| Fail {
-            code: "running_unknown",
-            msg: format!("whether {name} already runs is not known ({e})"),
-            hint: "it starts once hc says; try again",
-        })?;
-        let other = exec::occupied(&holders, std::fs::read_to_string(&starting).ok().as_deref(), now);
-        if !other.is_empty() {
-            return Err(Fail { code: "running", msg: format!("{name} already runs in {}", other.join(", ")), hint: "talk to it there (hc attach), or end it first (hc kill)" });
-        }
-        std::fs::write(&starting, format!("{terminal} {now}\n")).map_err(|e| home_fail(&starting, e))?;
-    }
-    if let Err(e) = hc.label(&terminal, &labels) {
-        if kind == Kind::Bot {
-            let _ = std::fs::remove_file(&starting);
-        }
-        return Err(Fail {
-            code: "label_failed",
-            msg: format!("{name}: its terminal is not labelled ({e})"),
-            hint: "it starts only labelled, for reminders, the app and its next start to find it; try again",
-        });
-    }
-    let mut owned = None;
-    let failed = (|| -> Result<std::io::Error, Fail> {
-        let (soul, user, memory) = match read {
-            Some(read) => read,
-            None => (own_file(&soul_path, "")?, own_file(&user_path, "")?, own_file(&memory_path, &bot::new_memory(name))?),
-        };
-        let manual = match kind {
-            Kind::Worker => MANUAL_WORKER.to_owned(),
-            Kind::Bot if linked.is_empty() => MANUAL.to_owned(),
-            Kind::Bot => {
-                let platforms: Vec<&str> = linked.iter().map(String::as_str).collect();
-                let answers = !matches!(Harness::of(Some(exec::program(&def.harness))), Harness::Other);
-                format!("{MANUAL}\n{}", chat_manual(&platforms, answers))
-            }
-        };
-        let text = exec::context(kind, def, (&soul_path, &soul), (&user_path, &user), (&memory_path, &memory), &manual);
-        let own = [soul_path.as_path(), &user_path, &memory_path];
-        let file = exec::write_context(&run, name, &def.harness, &text, own).map_err(|e| home_fail(&run, e))?;
-        let cwd = exec::cwd(def, std::env::var_os("HOME").as_ref()).map_err(|e| Fail { code: "bad_input", msg: e, hint: "fix cwd in its definition" })?;
-        let here = match &cwd {
-            Some(cwd) => cwd.clone(),
-            None => std::env::current_dir().map_err(|e| Fail { code: "home", msg: format!("the current directory: {e}"), hint: "start it from a directory that exists" })?,
-        };
-        let mut trusted = vec![here.clone()];
-        trusted.extend(here.canonicalize().ok().filter(|real| *real != here));
-        let (mut argv, warnings) = exec::harness_argv(def, &file, &text, own, &trusted);
-        for w in warnings {
-            eprintln!("warning: {name}: {w}");
-        }
-        if exec::program(&def.harness) == "agy" {
-            let (resumed, change) = agy_resume(home, &b, def, !linked.is_empty(), cwd.as_deref(), &here, (&hc, &terminal))?;
-            owned = Some(change);
-            if let Some(id) = resumed {
-                eprintln!("{name}: going on with conversation {id}");
-                argv.extend(["--conversation".to_owned(), id]);
-            }
-        }
-        // In its login shell already: it becomes its harness.
-        let argv: Vec<std::ffi::OsString> = argv.into_iter().map(Into::into).collect();
-        let mut command = std::process::Command::new(&argv[0]);
-        command.args(&argv[1..]).envs(values).env(kind.env(), name).env_remove(kind.other().env()).env("YONDER_HOME", home);
-        // Its PWD the folder's own path, as a shell starting there has it,
-        // not one handed down from where yonder ran.
-        if let Some(cwd) = cwd {
-            let pwd = cwd.canonicalize().unwrap_or_else(|_| cwd.clone());
-            command.current_dir(&cwd).env("PWD", pwd);
-        }
-        Ok(command.exec())
-    })();
-    let fail = match failed {
-        Ok(e) => Fail { code: "exec_failed", msg: format!("{}: {e}", def.harness), hint: "check the harness with yonder bot check --live" },
-        Err(fail) => fail,
-    };
-    // Not started: nothing says it runs here, its lock still held; nor
-    // that it ran agy in its folder.
-    if let Some(owned) = owned {
-        match exec::unown(&owned, OWNER_PATIENCE) {
-            Ok(false) => eprintln!("warning: {}: written since by another start; left as it is", owned.path.display()),
-            Ok(_) => {}
-            Err(e) => eprintln!("warning: {}: not given back ({e})", owned.path.display()),
-        }
-    }
-    if kind == Kind::Bot {
-        if let Err(e) = std::fs::remove_file(&starting) {
-            eprintln!("warning: {name}: {}: {e}", starting.display());
-        }
-        if let Err(e) = hc.label(&terminal, &[format!("{}=", kind.label_key())]) {
-            eprintln!("warning: {name}: its terminal's {} label is not taken away ({e})", kind.label_key());
-        }
-    }
-    Err(fail)
-}
-
-/// How long a start waits for another writing a folder's agy owner.
-const OWNER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
-
-/// The conversation agy goes on with for `b` (`def`), if any, and how it
-/// wrote its folder's owner (`exec::Owning`), every start of agy writing
-/// it and its line in the folder's `.live`. Only a bot the owner talks to
-/// (kept, or `linked`) goes on, when its cwd is its own (`own_cwd`), no
-/// other start of agy there may still run (its terminal live, labelled as
-/// it was; hc not saying, it may), and its folder says it is its own:
-/// agy's history knows a conversation only by its folder.
-/// As written:
-///
-/// - a worker, or a bot it does not go on for: itself, or (a bot not
-///   already) `unknown`; the ids the folder says to skip kept;
-/// - a bot that goes on, the folder its own: itself, once what the folder
-///   says to skip is on its skip list (`exec::skips`), going on with the
-///   last one there unless skipped;
-/// - its cwd another's too, or agy there another's still, whoever the
-///   folder says: the last one there skipped, `unknown`;
-/// - the folder another's, or `unknown`, its cwd its own: itself once the
-///   last one there, and what is to be skipped, are skipped; else (history
-///   not read, the skip list not read or written) `unknown`.
-///
-/// What a skip list does not take stays in the folder's file, for any bot
-/// taking the folder to skip first.
-#[allow(clippy::too_many_arguments)]
-fn agy_resume(
-    home: &std::path::Path,
-    b: &Bot,
-    def: &yonder_model::BotDef,
-    linked: bool,
-    cwd: Option<&std::path::Path>,
-    here: &std::path::Path,
-    (hc, terminal): (&HcBots, &str),
-) -> Result<(Option<String>, exec::OwnerChange), Fail> {
-    let run = home.join("run");
-    let home_fail = |path: &std::path::Path, e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", path.display()), hint: "check the permissions of Yonder's home" };
-    let me = format!("{}:{}", b.kind.word(), b.name);
-    let path = exec::agy_owner_path(&run, here);
-    let held = || home_fail(&path, std::io::Error::other(format!("held by another start for over {} s", OWNER_PATIENCE.as_secs())));
-    // hc is asked before the folder's lock is taken, once a label (`.live`
-    // is written whole); what it says holds for the starts it was asked
-    // about, as of when it said it. A start written since runs.
-    let seen = std::fs::read_to_string(path.with_extension("live")).map(|t| exec::parse_live(&t)).unwrap_or_default();
-    let asked = holders_of(hc, seen.iter().filter(|r| r.terminal != terminal).filter_map(|r| exec::runner_label(&r.who)));
-    let owning = exec::Owning::take(&path, OWNER_PATIENCE).map_err(|e| home_fail(&path, e))?.ok_or_else(held)?;
-    let now = yonder_core::when::now();
-    let (running, unsure) = exec::still_running(owning.running(), &seen, &asked, terminal);
-    let mine = owning.who() == Some(me.as_str());
-    let kept = owning.skips();
-    let mut to_skip = kept.clone();
-    let mut resumed = None;
-    let who = if b.kind == Kind::Worker {
-        me.clone()
-    } else if !(def.keep || linked) {
-        if mine { me.clone() } else { "unknown".to_owned() }
-    } else {
-        // agy's history, if read (not there: not known, as it may be gone
-        // a while), and its last conversation in this folder.
-        let history = std::env::var_os("HOME").and_then(|h| std::fs::read_to_string(std::path::PathBuf::from(h).join(exec::AGY_HISTORY)).ok());
-        // Its folder is known by one path, as it is: agy's history says a
-        // folder by a path, and what a link leads to changes.
-        let real = here.canonicalize().ok().filter(|real| real == here);
-        let last = history.as_deref().zip(real.as_ref()).and_then(|(h, real)| exec::agy_conversation(h, std::slice::from_ref(real)));
-        let known = history.is_some();
-        let skip_path = exec::skip_path(&run, &b.name);
-        let skips = exec::skips(&skip_path).inspect_err(|e| eprintln!("warning: {}: {}: {e}; it starts afresh", b.name, skip_path.display())).ok();
-        let others: Vec<String> = running.iter().filter(|r| r.who != me).map(|r| format!("{} in {}", r.who, r.terminal)).collect();
-        if real.is_none() {
-            eprintln!("{}: its cwd {} goes through a link; it starts afresh", b.name, here.display());
-        }
-        let alone = real.is_some()
-            && own_cwd(home, b, cwd)
-            && match (&unsure, others.is_empty()) {
-                (Some(e), _) => {
-                    eprintln!("{}: whether agy still runs in {} is not known ({e}); it starts afresh", b.name, here.display());
-                    false
-                }
-                (None, false) => {
-                    eprintln!("{}: agy still runs in {} as {}; it starts afresh", b.name, here.display(), others.join(", "));
-                    false
-                }
-                (None, true) => true,
-            };
-        if !mine && let Some(o) = owning.who() {
-            eprintln!("{}: agy last ran in {} as {o}; it starts afresh", b.name, here.display());
-        }
-        // A folder nobody wrote but where agy has a conversation (left by
-        // a Yonder before it wrote folders, or by any other) is not its own
-        // till that one is skipped.
-        let own = alone && (mine || (owning.who().is_none() && known && last.is_none()));
-        if !own {
-            to_skip.extend(last.clone());
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        to_skip.retain(|id| seen.insert(id.clone()));
-        let done: Vec<String>;
-        (done, to_skip) = to_skip.into_iter().partition(|id| skips.is_some() && exec::skip(&skip_path, id).inspect_err(|e| eprintln!("warning: {}: {}: {e}", b.name, skip_path.display())).is_ok());
-        if !to_skip.is_empty() {
-            eprintln!("warning: {}: {} not on its skip list; the folder keeps them for any bot taking it to skip", b.name, to_skip.join(", "));
-        }
-        match (own, alone) {
-            (true, _) if to_skip.is_empty() => {
-                if let Some(skips) = &skips {
-                    let marker = run.join(format!("{}.resume", b.name));
-                    let last = last.filter(|id| !skips.contains(id) && !done.contains(id));
-                    let (id, mark) = exec::resume(last, std::fs::read_to_string(&marker).ok().as_deref(), now);
-                    std::fs::write(&marker, mark).map_err(|e| home_fail(&marker, e))?;
-                    resumed = id;
-                }
-                me.clone()
-            }
-            (true, _) | (false, false) => "unknown".to_owned(),
-            (false, true) if known && to_skip.is_empty() => me.clone(),
-            (false, true) => {
-                eprintln!("{}: what agy last had in {} is not known to be skipped; the folder is nobody's now", b.name, here.display());
-                "unknown".to_owned()
-            }
-        }
-    };
-    // Each bot's skip list is its own: what the folder says to skip stays.
-    let skips: Vec<String> = kept.into_iter().chain(to_skip).collect();
-    let me = exec::Run { terminal: terminal.to_owned(), who: me, at: now, id: exec::Run::new_id() };
-    let change = owning.set(&who, &skips, &running, &me).map_err(|e| home_fail(&path, e))?;
-    Ok((resumed, change))
-}
-
-/// How long a start asks hc, all told, whether starts of agy in its folder
-/// still run; those not asked by then are not known.
-const ASK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// [`exec::Asked`] for each of `labels`, each asked once, all within
-/// [`ASK_PATIENCE`].
-fn holders_of(hc: &HcBots, labels: impl Iterator<Item = String>) -> exec::Asked {
-    let until = std::time::Instant::now() + ASK_PATIENCE;
-    let mut asked = exec::Asked::new();
-    for label in labels {
-        if asked.contains_key(&label) {
-            continue;
-        }
-        let at = yonder_core::when::now();
-        let said = match until.checked_duration_since(std::time::Instant::now()).filter(|left| !left.is_zero()) {
-            Some(left) => hc.holders_within(&label, None, left),
-            None => Err(format!("hc not asked about {label}: over {} s", ASK_PATIENCE.as_secs())),
-        };
-        asked.insert(label, (said, at));
-    }
-    asked
 }
 
 /// The end of yonderd's log.
