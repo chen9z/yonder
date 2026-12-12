@@ -351,12 +351,6 @@ pub fn resume(last: Option<String>, marker: Option<&str>, now: i64) -> (Option<S
     }
 }
 
-/// The id a `.resume` written before the skip list had its own file says
-/// never to go on with (`skip <id>`), if it says one.
-pub fn old_skip(marker: &str) -> Option<&str> {
-    marker.trim().strip_prefix("skip ").map(str::trim).filter(|id| !id.is_empty())
-}
-
 /// Where the conversations bot `name` never goes on with are, in `run`
 /// (`<name>.skip`, an id a line): those agy had in its folder when whose
 /// they were was not known. Apart from `<name>.resume`, which each start
@@ -403,9 +397,9 @@ pub fn agy_owner_path(run: &Path, here: &Path) -> PathBuf {
 /// `<who> <gen>`: `bot:<name>`, `worker:<name>` or `unknown` (whose the
 /// last conversation there is is not known), and how many times it was
 /// written, each one more; then a line `skip <id>` for each conversation
-/// whoever takes the folder skips first (one a skip list did not take).
-/// Beside it, `<hash>.live`: a line `<terminal> <who>` for each start of
-/// agy there that may still run.
+/// any bot taking the folder skips first (one a skip list did not take:
+/// kept, as each bot's list is its own). Beside it, `<hash>.live`: a
+/// [`Run`] a line for each start of agy there that may still run.
 pub struct Owning {
     path: PathBuf,
     lock: PathBuf,
@@ -425,6 +419,30 @@ pub struct OwnerChange {
     pub before: Option<String>,
     pub wrote: String,
     pub running: String,
+}
+
+/// A start of agy in a folder, as its `.live` has it: `<terminal> <who>
+/// <secs>`, `who` being `bot:<name>` or `worker:<name>` (an old or broken
+/// line: what is there, time 0).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub terminal: String,
+    pub who: String,
+    pub at: i64,
+}
+
+impl Run {
+    fn line(&self) -> String {
+        format!("{} {} {}", self.terminal, self.who, self.at)
+    }
+
+    /// Whether it may still run agy, as `holders` (the live terminals
+    /// labelled as it was: `hc::HcBots::holders`) say at `now`: its
+    /// terminal among them, its harness up there, or at a shell under
+    /// [`START_GRACE`] after it started (not up yet).
+    pub fn may_run(&self, holders: &[crate::hc::Holder], now: i64) -> bool {
+        holders.iter().any(|h| h.address == self.terminal && (!h.shell || now - self.at < START_GRACE))
+    }
 }
 
 /// Who and which time an owner file's first line says (an old one, who
@@ -452,9 +470,16 @@ fn owner_text(who: &str, time: u64, skips: &[String]) -> String {
     text
 }
 
-/// The starts of agy a `.live` file lists: terminal and who.
-pub fn parse_live(text: &str) -> Vec<(String, String)> {
-    text.lines().filter_map(|l| l.trim().split_once(' ')).map(|(t, w)| (t.to_owned(), w.trim().to_owned())).filter(|(t, w)| !t.is_empty() && !w.is_empty()).collect()
+/// The starts of agy a `.live` file lists.
+pub fn parse_live(text: &str) -> Vec<Run> {
+    text.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let terminal = words.next()?.to_owned();
+            let who = words.next().unwrap_or("").to_owned();
+            Some(Run { terminal, who, at: words.next().and_then(|a| a.parse().ok()).unwrap_or(0) })
+        })
+        .collect()
 }
 
 fn read_or_none(path: &Path) -> std::io::Result<Option<String>> {
@@ -504,29 +529,31 @@ impl Owning {
     }
 
     /// The starts of agy in the folder that may still run: terminal, who.
-    pub fn running(&self) -> Vec<(String, String)> {
+    pub fn running(&self) -> Vec<Run> {
         self.live_before.as_deref().map(parse_live).unwrap_or_default()
     }
 
     /// `who` written, one time more than before, with `skips`; `.live`
-    /// written as `running` and this start, `runs` (`bot:<name>`,
-    /// `worker:<name>`) in `terminal`. The lock let go. `.live` is as it
-    /// was if the owner is not written.
-    pub fn set(self, who: &str, skips: &[String], running: &[(String, String)], (terminal, runs): (&str, &str)) -> std::io::Result<OwnerChange> {
+    /// written as `running` and this start, `me`. The lock let go. `.live`
+    /// is as it was if the owner is not written; if it cannot be put back,
+    /// the error says so too.
+    pub fn set(self, who: &str, skips: &[String], running: &[Run], me: &Run) -> std::io::Result<OwnerChange> {
         let time = self.before.as_deref().map_or(0, |b| parse_owner(b).1) + 1;
         let wrote = owner_text(who, time, skips);
-        let me = format!("{terminal} {runs}");
-        let mut lines: Vec<String> = running.iter().map(|(t, w)| format!("{t} {w}")).filter(|l| *l != me).collect();
-        lines.push(me.clone());
+        let mut lines: Vec<String> = running.iter().filter(|r| r.terminal != me.terminal).map(Run::line).collect();
+        lines.push(me.line());
         write_lines(&self.live, &lines)?;
         if let Err(e) = write_whole(&self.path, &wrote) {
-            let _ = match &self.live_before {
+            let back = match &self.live_before {
                 Some(text) => write_whole(&self.live, text),
                 None => std::fs::remove_file(&self.live),
             };
-            return Err(e);
+            return Err(match back {
+                Ok(()) => e,
+                Err(b) => std::io::Error::new(e.kind(), format!("{e}; and {} not put back: {b}", self.live.display())),
+            });
         }
-        Ok(OwnerChange { path: self.path.clone(), lock: self.lock.clone(), live: self.live.clone(), before: self.before.clone(), wrote, running: me })
+        Ok(OwnerChange { path: self.path.clone(), lock: self.lock.clone(), live: self.live.clone(), before: self.before.clone(), wrote, running: me.line() })
     }
 }
 
@@ -939,8 +966,6 @@ mod tests {
         assert_eq!(resume(last(), Some("100 c-1"), 1000).0.as_deref(), Some("c-1"));
         assert_eq!(resume(last(), Some("990 c-0"), 1000).0.as_deref(), Some("c-1"));
         assert_eq!(resume(None, Some("990 c-0"), 1000), (None, "1000 -\n".into()));
-        // What a `.resume` said before the skip list had a file of its own.
-        assert_eq!((old_skip("skip c-10\n"), old_skip("990 c-0"), old_skip("skip ")), (Some("c-10"), None, None));
     }
 
     /// The skip list is its own file: kept whatever a start writes to
@@ -1094,17 +1119,17 @@ mod tests {
         // None before: its first time; undone, none again.
         let first = Owning::take(&path, wait).unwrap().unwrap();
         assert_eq!(first.who(), None);
-        let made = first.set("bot:trainer", &[], &[], ("t1", "bot:trainer")).unwrap();
+        let made = first.set("bot:trainer", &[], &[], &run("t1", "bot:trainer", 1000)).unwrap();
         assert_eq!(made.wrote, "bot:trainer 1\n");
         assert!(unown(&made, wait).unwrap());
         assert!(!path.exists());
-        let made = Owning::take(&path, wait).unwrap().unwrap().set("bot:trainer", &[], &[], ("t1", "bot:trainer")).unwrap();
+        let made = Owning::take(&path, wait).unwrap().unwrap().set("bot:trainer", &[], &[], &run("t1", "bot:trainer", 1000)).unwrap();
         // Two starts of ops, one after the other: the first failing late
         // leaves the second's alone.
         let a = Owning::take(&path, wait).unwrap().unwrap();
         assert_eq!(a.who(), Some("bot:trainer"));
-        let a = a.set("worker:ops", &[], &[], ("t2", "worker:ops")).unwrap();
-        let b = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], ("t3", "worker:ops")).unwrap();
+        let a = a.set("worker:ops", &[], &[], &run("t2", "worker:ops", 1000)).unwrap();
+        let b = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], &run("t3", "worker:ops", 1000)).unwrap();
         assert_eq!((a.wrote.as_str(), b.wrote.as_str()), ("worker:ops 2\n", "worker:ops 3\n"));
         assert!(!unown(&a, wait).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "worker:ops 3\n");
@@ -1118,7 +1143,7 @@ mod tests {
         assert!(unown(&b, std::time::Duration::from_millis(50)).is_err());
         drop(held);
         // Not read (here: not text): an error, never taken for another's.
-        let c = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], ("t4", "worker:ops")).unwrap();
+        let c = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], &run("t4", "worker:ops", 1000)).unwrap();
         std::fs::write(&path, [0xff, 0xfe]).unwrap();
         assert!(unown(&c, wait).is_err());
         std::fs::remove_dir_all(dir).unwrap();
@@ -1134,14 +1159,14 @@ mod tests {
         let live = dir.join("agy-0.live");
         let wait = std::time::Duration::from_secs(1);
         let skip = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let ops = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], ("t6", "worker:ops")).unwrap();
-        assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops\n");
+        let ops = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], &run("t6", "worker:ops", 1000)).unwrap();
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops 1000\n");
         let owning = Owning::take(&path, wait).unwrap().unwrap();
-        assert_eq!(owning.running(), [("t6".to_owned(), "worker:ops".to_owned())]);
+        assert_eq!(owning.running(), [run("t6", "worker:ops", 1000)]);
         let running = owning.running();
-        let trainer = owning.set("unknown", &skip(&["c-10", "c-10"]), &running, ("t5", "bot:trainer")).unwrap();
+        let trainer = owning.set("unknown", &skip(&["c-10", "c-10"]), &running, &run("t5", "bot:trainer", 1100)).unwrap();
         assert_eq!(trainer.wrote, "unknown 2\nskip c-10\n");
-        assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops\nt5 bot:trainer\n");
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops 1000\nt5 bot:trainer 1100\n");
         let owning = Owning::take(&path, wait).unwrap().unwrap();
         assert_eq!((owning.who(), owning.skips()), (Some("unknown"), skip(&["c-10"])));
         assert_eq!((parse_owner(&trainer.wrote), owner_skips("worker:ops 3")), (("unknown", 2), vec![]));
@@ -1149,16 +1174,36 @@ mod tests {
         // Undone: back to ops, c-10 still to be skipped; its line gone.
         assert!(unown(&trainer, wait).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "worker:ops 1\nskip c-10\n");
-        assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops\n");
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops 1000\n");
         assert!(!unown(&ops, wait).unwrap());
         assert!(!live.exists());
         // Nobody's before, an id added: unknown, the id kept.
         std::fs::remove_file(&path).unwrap();
-        let one = Owning::take(&path, wait).unwrap().unwrap().set("unknown", &skip(&["c-11"]), &[], ("t5", "bot:trainer")).unwrap();
+        let one = Owning::take(&path, wait).unwrap().unwrap().set("unknown", &skip(&["c-11"]), &[], &run("t5", "bot:trainer", 1100)).unwrap();
         assert!(unown(&one, wait).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "unknown 0\nskip c-11\n");
-        assert_eq!(parse_live("t6 worker:ops\n\nbad\nt5 bot:trainer\n"), [("t6".to_owned(), "worker:ops".to_owned()), ("t5".to_owned(), "bot:trainer".to_owned())]);
+        // A line without a time (or a who) is read as far as it goes.
+        assert_eq!(parse_live("t6 worker:ops\n\nbad\nt5 bot:trainer 7\n"), [run("t6", "worker:ops", 0), run("bad", "", 0), run("t5", "bot:trainer", 7)]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn run(terminal: &str, who: &str, at: i64) -> Run {
+        Run { terminal: terminal.into(), who: who.into(), at }
+    }
+
+    /// A start may still run agy where its terminal is live and labelled
+    /// as it was: its harness up, or at a shell only while it starts.
+    #[test]
+    fn a_start_may_run_while_its_terminal_is_live() {
+        use crate::hc::Holder;
+        let up = [Holder { address: "t6".into(), shell: false }];
+        let shell = [Holder { address: "t6".into(), shell: true }];
+        let ops = run("t6", "worker:ops", 1000);
+        assert!(ops.may_run(&up, 99_999));
+        assert!(ops.may_run(&shell, 1000 + START_GRACE - 1));
+        assert!(!ops.may_run(&shell, 1000 + START_GRACE));
+        assert!(!ops.may_run(&[Holder { address: "t7".into(), shell: false }], 1000));
+        assert!(!ops.may_run(&[], 1000));
     }
 
     /// A cwd another bot or worker has too, as given or through a link, is
