@@ -470,6 +470,41 @@ fn owner_text(who: &str, time: u64, skips: &[String]) -> String {
     text
 }
 
+/// The label of whoever ran agy (`bot:<name>`, `worker:<name>`), as its
+/// terminal has it while it runs there.
+pub fn runner_label(who: &str) -> Option<String> {
+    Kind::ALL.into_iter().find_map(|k| who.strip_prefix(k.word()).and_then(|r| r.strip_prefix(':')).filter(|n| !n.is_empty()).map(|n| label_of(k, n)))
+}
+
+/// What hc said of each label: its live terminals (`hc::HcBots::holders`)
+/// or why that is not known, and when (secs) it was asked.
+pub type Asked = std::collections::BTreeMap<String, (Result<Vec<crate::hc::Holder>, String>, i64)>;
+
+/// Of the starts of agy a folder's `.live` lists (`runs`, under its lock),
+/// those that may still run, and why that is not known of some, if so.
+/// None in `terminal` (what ran there is gone: a start runs in it now).
+/// What hc said (`asked`, before the lock) holds only for the starts in
+/// `seen` (`.live` then), as of when it said it; a start written since
+/// runs. One whose who is not read: not known, and not kept.
+pub fn still_running(runs: Vec<Run>, seen: &[Run], asked: &Asked, terminal: &str) -> (Vec<Run>, Option<String>) {
+    let (mut running, mut unsure) = (Vec::new(), None);
+    for r in runs.into_iter().filter(|r| r.terminal != terminal) {
+        let Some(label) = runner_label(&r.who) else {
+            unsure.get_or_insert(format!("{} ran agy as {:?}", r.terminal, r.who));
+            continue;
+        };
+        match asked.get(&label).filter(|_| seen.contains(&r)) {
+            Some((Ok(holders), at)) if !r.may_run(holders, *at) => {}
+            Some((Ok(_), _)) | None => running.push(r),
+            Some((Err(e), _)) => {
+                unsure.get_or_insert(e.clone());
+                running.push(r);
+            }
+        }
+    }
+    (running, unsure)
+}
+
 /// The starts of agy a `.live` file lists.
 pub fn parse_live(text: &str) -> Vec<Run> {
     text.lines()
@@ -1189,6 +1224,27 @@ mod tests {
 
     fn run(terminal: &str, who: &str, at: i64) -> Run {
         Run { terminal: terminal.into(), who: who.into(), at }
+    }
+
+    /// What hc said before the lock holds for the starts it was asked
+    /// about, as of then: one of the same who written since runs; one at a
+    /// shell when asked, inside its grace then, runs though it is later.
+    #[test]
+    fn what_hc_said_holds_for_what_it_was_asked() {
+        use crate::hc::Holder;
+        let ops = "yonder.worker=ops".to_owned();
+        let (gone, late, slow) = (run("t6", "worker:ops", 1000), run("t8", "worker:ops", 2000), run("t9", "worker:ops", 1000));
+        let mut asked = Asked::new();
+        asked.insert(ops.clone(), (Ok(vec![Holder { address: "t9".into(), shell: true }]), 1295));
+        let (running, unsure) = still_running(vec![gone.clone(), late.clone(), slow.clone(), run("t5", "bot:trainer", 1)], &[gone.clone(), slow.clone()], &asked, "t5");
+        assert_eq!((running, unsure), (vec![late.clone(), slow.clone()], None));
+        // hc not saying: kept, not known; a who not read: not known, gone.
+        asked.insert(ops, (Err("hc ls: no".into()), 1295));
+        let (running, unsure) = still_running(vec![gone.clone(), run("t7", "nobody", 1)], std::slice::from_ref(&gone), &asked, "t5");
+        assert_eq!((running, unsure.as_deref()), (vec![gone], Some("hc ls: no")));
+        let (running, unsure) = still_running(vec![run("t7", "nobody", 1)], &[], &Asked::new(), "t5");
+        assert!(running.is_empty() && unsure.is_some_and(|u| u.contains("t7")));
+        assert_eq!((runner_label("worker:ops").as_deref(), runner_label("bot:nova").as_deref(), runner_label("bot:"), runner_label("x")), (Some("yonder.worker=ops"), Some("yonder.bot=nova"), None, None));
     }
 
     /// A start may still run agy where its terminal is live and labelled

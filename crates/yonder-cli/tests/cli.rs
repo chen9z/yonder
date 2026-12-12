@@ -1288,11 +1288,18 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     let start_in = |name: &str, terminal: &str| start_with(name, terminal, &[]);
     let start = |name: &str| start_in(name, "t5");
     bot(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", work.display()));
-    assert_eq!(start("trainer").as_deref(), Some("c-1"));
+    // No start of agy written there, but agy has c-1 there (left by a
+    // Yonder before folders were written, or anyone): not known to be
+    // trainer's; skipped as trainer takes the folder.
     assert_eq!(start("trainer"), None);
-    // Another conversation since: that one.
+    assert!(std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|id| id == "c-1"));
+    // Another conversation since: that one; started again in it within
+    // minutes (it failed there), afresh.
     std::fs::write(&history, line(&work, "c-1") + &line(&work, "c-3")).unwrap();
     assert_eq!(start("trainer").as_deref(), Some("c-3"));
+    assert_eq!(start("trainer"), None);
+    std::fs::write(&history, line(&work, "c-1") + &line(&work, "c-3") + &line(&work, "c-3b")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-3b"));
     // A bot neither kept nor linked, in a folder of its own: afresh.
     let own = l.0.join("own");
     std::fs::create_dir(&own).unwrap();

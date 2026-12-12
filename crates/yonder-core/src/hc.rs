@@ -358,7 +358,13 @@ impl HcBots {
     /// `exec::label_of`), those back at (or not yet past) a shell too: a
     /// bot's start is one until its harness says what it is.
     pub fn holders(&self, label: &str, own: Option<&str>) -> Result<Vec<Holder>, String> {
-        let out = self.call(&["ls", "--json", "--label", label], None, LOOK_TIMEOUT).map_err(|e| e.to_string())?;
+        self.holders_within(label, own, LOOK_TIMEOUT)
+    }
+
+    /// [`Self::holders`], hc given `timeout` at most (and never more than
+    /// it is usually given).
+    pub fn holders_within(&self, label: &str, own: Option<&str>, timeout: Duration) -> Result<Vec<Holder>, String> {
+        let out = self.call(&["ls", "--json", "--label", label], None, timeout.min(LOOK_TIMEOUT)).map_err(|e| e.to_string())?;
         let live = listed(&out).map_err(|e| format!("hc ls: {e}"))?.into_iter().filter(|t| t.state.as_deref().is_none_or(|s| s == "live"));
         Ok(live.filter(|t| Some(t.address.as_str()) != own).map(|t| Holder { shell: t.agent.as_deref().is_some_and(is_shell), address: t.address }).collect())
     }
