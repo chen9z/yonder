@@ -1272,7 +1272,7 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     let bin = l.0.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let got = l.0.join("got");
-    std::fs::write(bin.join("agy"), format!("#!/bin/sh\nprintf '%s|' \"$@\" > {}\n", got.display())).unwrap();
+    std::fs::write(bin.join("agy"), format!("#!/bin/sh\nprintf '%s|' \"$@\" > {}\nprintf '%s' \"$YONDER_HOME\" > {}.home\n", got.display(), got.display())).unwrap();
     std::fs::set_permissions(bin.join("agy"), PermissionsExt::from_mode(0o755)).unwrap();
     let profile = l.0.join("profile");
     std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
@@ -1486,6 +1486,31 @@ fn a_kept_agy_goes_on_with_its_conversation() {
         assert_eq!(start("trainer").as_deref(), Some("c-62"));
     }
     std::fs::set_permissions(&list, PermissionsExt::from_mode(0o600)).unwrap();
+    // Its cwd now a path that was another folder when agy wrote under it
+    // (c-80, nova's, there), a link to trainer's since: the folder is not
+    // known by that path as trainer's; c-80 is skipped as it takes it.
+    let was = l.0.join("was-nova");
+    std::fs::create_dir(&was).unwrap();
+    std::fs::write(&history, line(&work, "c-90") + &line(&was, "c-80")).unwrap();
+    std::fs::remove_dir(&was).unwrap();
+    std::os::unix::fs::symlink(&work, &was).unwrap();
+    bot(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", was.display()));
+    assert_eq!(start("trainer"), None);
+    assert!(skipped("c-80"));
+    assert!(yonder_core::exec::owner_paths(&owner()).contains(&was.display().to_string()));
+    std::fs::write(&history, line(&work, "c-90") + &line(&was, "c-80") + &line(&was, "c-91")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-91"));
+    // A login shell that says another Yonder home, its config broken: the
+    // start keeps to its own, for hc too, and so does its harness.
+    let other = l.0.join("other-home");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("config.toml"), "[hc\n").unwrap();
+    let elsewhere = l.0.join("profile-elsewhere");
+    std::fs::write(&elsewhere, format!("PATH={}:$PATH; export PATH; YONDER_HOME={}; export YONDER_HOME\n", bin.display(), other.display())).unwrap();
+    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", l.0.join("own").display()));
+    assert_eq!(start_with("ops", "t9", &[("ENV", elsewhere.to_str().unwrap())]), None);
+    assert_eq!(start_with("trainer", "t5", &[("ENV", elsewhere.to_str().unwrap())]), None);
+    assert_eq!(std::fs::read_to_string(l.0.join("got.home")).unwrap(), l.0.display().to_string());
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv

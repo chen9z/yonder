@@ -1041,8 +1041,10 @@ fn hc_bots() -> Result<HcBots, Fail> {
 /// hc for `bot exec`, as `hc_bots` finds it; when that is `hc` from a
 /// PATH without it (an hc terminal has the core's short PATH), where hc
 /// is installed (`exec::installed_hc`).
-fn hc_here() -> Result<HcBots, Fail> {
-    let mut hc = hc_bots()?;
+fn hc_here(home: &std::path::Path) -> Result<HcBots, Fail> {
+    let config = Config::load(&yonder_core::home::config_path(home)).map_err(|e| Fail { code: "config", msg: e.to_string(), hint: "fix the config file" })?;
+    let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+    let mut hc = HcBots { bin: Hc::bin(&config.hc.bin, &user_home), stop: &NEVER };
     if hc.bin.as_os_str() == "hc"
         && !exec::on_path("hc", std::env::var_os("PATH").as_deref())
         && let Some(found) = exec::installed_hc(std::env::var_os("HOME").as_deref())
@@ -1261,7 +1263,7 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
         Kind::Worker => Some((read_only(&soul_path)?, read_only(&user_path)?, read_only(&memory_path)?)),
         Kind::Bot => None,
     };
-    let hc = hc_here()?;
+    let hc = hc_here(home)?;
     match hc.started_by_worker(&terminal) {
         Ok(Some((_, worker))) => return Err(recursion(name, &worker)),
         Ok(None) => {}
@@ -1347,7 +1349,7 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
         // In its login shell already: it becomes its harness.
         let argv: Vec<std::ffi::OsString> = argv.into_iter().map(Into::into).collect();
         let mut command = std::process::Command::new(&argv[0]);
-        command.args(&argv[1..]).envs(values).env(kind.env(), name).env_remove(kind.other().env());
+        command.args(&argv[1..]).envs(values).env(kind.env(), name).env_remove(kind.other().env()).env("YONDER_HOME", home);
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
@@ -1426,7 +1428,14 @@ fn agy_resume(
     let owning = exec::Owning::take(&path, OWNER_PATIENCE).map_err(|e| home_fail(&path, e))?.ok_or_else(held)?;
     let now = yonder_core::when::now();
     let (running, unsure) = exec::still_running(owning.running(), &seen, &asked, terminal);
-    let mine = owning.who() == Some(me.as_str());
+    // Its own only as known by the same paths: one of them may have been
+    // another folder when agy wrote a conversation under it.
+    let paths = exec::path_strings(trusted);
+    let known_by = owning.paths();
+    let mine = owning.who() == Some(me.as_str()) && paths.iter().all(|p| known_by.contains(p));
+    if owning.who() == Some(me.as_str()) && !mine {
+        eprintln!("{}: {} was not known by {} when it was taken; it starts afresh", b.name, here.display(), paths.join(" and "));
+    }
     let kept = owning.skips();
     let mut to_skip = kept.clone();
     let mut resumed = None;
@@ -1493,8 +1502,8 @@ fn agy_resume(
     };
     // Each bot's skip list is its own: what the folder says to skip stays.
     let skips: Vec<String> = kept.into_iter().chain(to_skip).collect();
-    let me = exec::Run { terminal: terminal.to_owned(), who: me, at: now };
-    let change = owning.set(&who, &skips, &running, &me).map_err(|e| home_fail(&path, e))?;
+    let me = exec::Run { terminal: terminal.to_owned(), who: me, at: now, id: exec::Run::new_id() };
+    let change = owning.set(&who, &skips, &paths, &running, &me).map_err(|e| home_fail(&path, e))?;
     Ok((resumed, change))
 }
 
