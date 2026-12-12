@@ -1326,7 +1326,7 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
             eprintln!("warning: {name}: {w}");
         }
         if exec::program(&def.harness) == "agy" {
-            let (resumed, change) = agy_resume(home, &b, def, !linked.is_empty(), cwd.as_deref(), &here, &trusted)?;
+            let (resumed, change) = agy_resume(home, &b, def, !linked.is_empty(), cwd.as_deref(), &here, &trusted, (&hc, &terminal))?;
             owned = Some(change);
             if let Some(id) = resumed {
                 eprintln!("{name}: going on with conversation {id}");
@@ -1358,6 +1358,7 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
     // that it ran agy in its folder.
     if let Some(owned) = owned {
         match exec::unown(&owned, OWNER_PATIENCE) {
+            Ok(false) => eprintln!("warning: {}: written since by another start; left as it is", owned.path.display()),
             Ok(_) => {}
             Err(e) => eprintln!("warning: {}: not given back ({e})", owned.path.display()),
         }
@@ -1378,29 +1379,62 @@ const OWNER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The conversation agy goes on with for `b` (`def`), if any, and how it
 /// wrote its folder's owner (`exec::Owning`), every start of agy writing
-/// it. Only a bot the owner talks to (kept, or `linked`) goes on, when its
-/// cwd is its own (`own_cwd`) and its folder says it is its own: agy's
-/// history knows a conversation only by its folder. As written:
+/// it and its line in the folder's `.live`. Only a bot the owner talks to
+/// (kept, or `linked`) goes on, when its cwd is its own (`own_cwd`), no
+/// other start of agy there may still run (its terminal live, labelled as
+/// it was; hc not saying, it may), and its folder says it is its own:
+/// agy's history knows a conversation only by its folder.
+/// As written:
 ///
-/// - a worker: itself;
-/// - a bot it does not go on for: itself if the folder says so, else
-///   `unknown`;
-/// - a bot that goes on, the folder its own: itself, going on with the
-///   last one there unless on its skip list (`exec::skips`);
-/// - its cwd another's too, whoever the folder says: the last one there
-///   skipped, `unknown`;
+/// - a worker, or a bot it does not go on for: itself, or (a bot not
+///   already) `unknown`; the ids the folder says to skip kept;
+/// - a bot that goes on, the folder its own: itself, once what the folder
+///   and an old `.resume` (`exec::old_skip`) say to skip is on its skip
+///   list (`exec::skips`), going on with the last one there unless
+///   skipped;
+/// - its cwd another's too, or agy there another's still, whoever the
+///   folder says: the last one there skipped, `unknown`;
 /// - the folder another's, or `unknown`, its cwd its own: itself once the
-///   last one there is skipped; else (history not read, the skip list not
-///   read or written) `unknown`, so that
-///   whoever takes it next skips what it leaves there.
-fn agy_resume(home: &std::path::Path, b: &Bot, def: &yonder_model::BotDef, linked: bool, cwd: Option<&std::path::Path>, here: &std::path::Path, trusted: &[std::path::PathBuf]) -> Result<(Option<String>, exec::OwnerChange), Fail> {
+///   last one there, and what is to be skipped, are skipped; else (history
+///   not read, the skip list not read or written) `unknown`.
+///
+/// What a skip list does not take stays in the folder's file, for whoever
+/// takes the folder to skip first.
+#[allow(clippy::too_many_arguments)]
+fn agy_resume(
+    home: &std::path::Path,
+    b: &Bot,
+    def: &yonder_model::BotDef,
+    linked: bool,
+    cwd: Option<&std::path::Path>,
+    here: &std::path::Path,
+    trusted: &[std::path::PathBuf],
+    (hc, terminal): (&HcBots, &str),
+) -> Result<(Option<String>, exec::OwnerChange), Fail> {
     let run = home.join("run");
     let home_fail = |path: &std::path::Path, e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", path.display()), hint: "check the permissions of Yonder's home" };
     let me = format!("{}:{}", b.kind.word(), b.name);
     let path = exec::agy_owner_path(&run, here);
     let held = || home_fail(&path, std::io::Error::other(format!("held by another start for over {} s", OWNER_PATIENCE.as_secs())));
     let owning = exec::Owning::take(&path, OWNER_PATIENCE).map_err(|e| home_fail(&path, e))?.ok_or_else(held)?;
+    // What ran in this terminal is gone: this start runs in it now.
+    let (mut running, mut unsure) = (Vec::new(), None);
+    for (t, w) in owning.running().into_iter().filter(|(t, _)| t != terminal) {
+        let Some(label) = runner_label(&w) else {
+            unsure.get_or_insert(format!("{t} ran agy as {w}"));
+            continue;
+        };
+        match hc.holders(&label, None) {
+            Ok(holders) if holders.iter().any(|h| h.address == t) => running.push((t, w)),
+            Ok(_) => {}
+            Err(e) => {
+                unsure.get_or_insert(e);
+                running.push((t, w));
+            }
+        }
+    }
     let mine = owning.who() == Some(me.as_str());
+    let mut to_skip = owning.skips();
     let mut resumed = None;
     let who = if b.kind == Kind::Worker {
         me.clone()
@@ -1411,37 +1445,62 @@ fn agy_resume(home: &std::path::Path, b: &Bot, def: &yonder_model::BotDef, linke
         let last = history.and_then(|h| std::fs::read_to_string(h).ok()).and_then(|h| exec::agy_conversation(&h, trusted));
         let skip_path = exec::skip_path(&run, &b.name);
         let skips = exec::skips(&skip_path).inspect_err(|e| eprintln!("warning: {}: {}: {e}; it starts afresh", b.name, skip_path.display())).ok();
-        let skip = |id: &str| skips.is_some() && exec::skip(&skip_path, id).inspect_err(|e| eprintln!("warning: {}: {}: {e}", b.name, skip_path.display())).is_ok();
-        let alone = own_cwd(home, b, cwd);
+        let marker = run.join(format!("{}.resume", b.name));
+        let mark = std::fs::read_to_string(&marker).ok();
+        let others: Vec<String> = running.iter().filter(|(_, w)| *w != me).map(|(t, w)| format!("{w} in {t}")).collect();
+        let alone = own_cwd(home, b, cwd)
+            && match (&unsure, others.is_empty()) {
+                (Some(e), _) => {
+                    eprintln!("{}: whether agy still runs in {} is not known ({e}); it starts afresh", b.name, here.display());
+                    false
+                }
+                (None, false) => {
+                    eprintln!("{}: agy still runs in {} as {}; it starts afresh", b.name, here.display(), others.join(", "));
+                    false
+                }
+                (None, true) => true,
+            };
         if !mine && let Some(o) = owning.who() {
             eprintln!("{}: agy last ran in {} as {o}; it starts afresh", b.name, here.display());
         }
-        match (mine || owning.who().is_none(), alone) {
-            (true, true) => {
+        let own = (mine || owning.who().is_none()) && alone;
+        to_skip.extend(mark.as_deref().and_then(exec::old_skip).map(str::to_owned));
+        if !own {
+            to_skip.extend(last.clone());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        to_skip.retain(|id| seen.insert(id.clone()));
+        let done: Vec<String>;
+        (done, to_skip) = to_skip.into_iter().partition(|id| skips.is_some() && exec::skip(&skip_path, id).inspect_err(|e| eprintln!("warning: {}: {}: {e}", b.name, skip_path.display())).is_ok());
+        if !to_skip.is_empty() {
+            eprintln!("warning: {}: {} not on its skip list; the folder keeps them for whoever takes it to skip", b.name, to_skip.join(", "));
+        }
+        match (own, alone) {
+            (true, _) if to_skip.is_empty() => {
                 if let Some(skips) = &skips {
-                    let marker = run.join(format!("{}.resume", b.name));
-                    let last = last.filter(|id| !skips.contains(id));
-                    let (id, mark) = exec::resume(last, std::fs::read_to_string(&marker).ok().as_deref(), yonder_core::when::now());
+                    let last = last.filter(|id| !skips.contains(id) && !done.contains(id));
+                    let (id, mark) = exec::resume(last, mark.as_deref(), yonder_core::when::now());
                     std::fs::write(&marker, mark).map_err(|e| home_fail(&marker, e))?;
                     resumed = id;
                 }
                 me.clone()
             }
-            (_, false) => {
-                if let Some(id) = &last {
-                    skip(id);
-                }
-                "unknown".to_owned()
-            }
-            (false, true) if last.as_deref().is_some_and(skip) => me.clone(),
+            (true, _) | (false, false) => "unknown".to_owned(),
+            (false, true) if last.is_some() && to_skip.is_empty() => me.clone(),
             (false, true) => {
                 eprintln!("{}: what agy last had in {} is not known to be skipped; the folder is nobody's now", b.name, here.display());
                 "unknown".to_owned()
             }
         }
     };
-    let change = owning.set(&who).map_err(|e| home_fail(&path, e))?;
+    let change = owning.set(&who, &to_skip, &running, (terminal, &me)).map_err(|e| home_fail(&path, e))?;
     Ok((resumed, change))
+}
+
+/// The label of whoever ran agy (`bot:<name>`, `worker:<name>`), as its
+/// terminal has it while it runs there.
+fn runner_label(who: &str) -> Option<String> {
+    Kind::ALL.into_iter().find_map(|k| who.strip_prefix(k.word()).and_then(|r| r.strip_prefix(':')).filter(|n| !n.is_empty()).map(|n| exec::label_of(k, n)))
 }
 
 /// The end of yonderd's log.

@@ -1276,14 +1276,15 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     std::fs::set_permissions(bin.join("agy"), PermissionsExt::from_mode(0o755)).unwrap();
     let profile = l.0.join("profile");
     std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
-    let start = |name: &str| {
+    let start_in = |name: &str, terminal: &str| {
         let kind = if l.0.join("workers").join(name).exists() { "worker" } else { "bot" };
-        let env = [("ENV", profile.to_str().unwrap()), ("HOME", home.to_str().unwrap()), ("HC_TERMINAL_ID", "t5"), ("FAKE_HC_TERMINAL", "")];
+        let env = [("ENV", profile.to_str().unwrap()), ("HOME", home.to_str().unwrap()), ("HC_TERMINAL_ID", terminal), ("FAKE_HC_TERMINAL", "")];
         let (code, _, err) = with_env(&l, &[kind, "exec", name], &env);
         assert_eq!(code, Some(0), "{err}");
         let said = std::fs::read_to_string(&got).unwrap();
         said.split_once("--conversation|").map(|(_, id)| id.split('|').next().unwrap().to_owned())
     };
+    let start = |name: &str| start_in(name, "t5");
     bot(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", work.display()));
     assert_eq!(start("trainer").as_deref(), Some("c-1"));
     assert_eq!(start("trainer"), None);
@@ -1402,6 +1403,68 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     assert_eq!(who(), "bot:trainer");
     std::fs::write(&history, line(&work, "c-30") + &line(&work, "c-31")).unwrap();
     assert_eq!(start("trainer").as_deref(), Some("c-31"));
+    // A .resume written before the skip list had a file of its own
+    // (`skip <id>`): that one goes on the list, and is never gone on with.
+    let skipped = |id: &str| std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|s| s == id);
+    std::fs::write(&history, line(&work, "c-40")).unwrap();
+    std::fs::write(l.0.join("run/trainer.resume"), "skip c-40\n").unwrap();
+    assert_eq!(start("trainer"), None);
+    assert!(skipped("c-40"));
+    assert_eq!(start("trainer"), None);
+    std::fs::write(&history, line(&work, "c-40") + &line(&work, "c-41")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-41"));
+    // An agy worker still running there, its definition gone: nothing
+    // there is trainer's while its terminal is live; once gone, its last
+    // one (c-51) is skipped as trainer takes the folder back.
+    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
+    assert_eq!(start_in("ops", "t6"), None);
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+    std::fs::write(&history, line(&work, "c-50")).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert_eq!(who(), "unknown");
+    std::fs::write(&history, line(&work, "c-50") + &line(&work, "c-51")).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert_eq!(who(), "unknown");
+    std::fs::remove_file(l.0.join("hc/terms/t6")).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert_eq!(who(), "bot:trainer");
+    assert!(skipped("c-50") && skipped("c-51"));
+    std::fs::write(&history, line(&work, "c-51") + &line(&work, "c-52")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-52"));
+    // A start there whose it was cannot be read: whether it runs is not
+    // known that once; it is not kept, and the folder is taken back next.
+    let live = owner_file.with_extension("live");
+    std::fs::write(&live, "t7 nobody\n").unwrap();
+    std::fs::write(&history, line(&work, "c-52") + &line(&work, "c-53")).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert_eq!(who(), "unknown");
+    assert!(!std::fs::read_to_string(&live).unwrap().contains("t7"));
+    assert_eq!(start("trainer"), None);
+    assert_eq!(who(), "bot:trainer");
+    std::fs::write(&history, line(&work, "c-53") + &line(&work, "c-54")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-54"));
+    // Its skip list not read: what was to be skipped (c-60, ops's maybe)
+    // stays in the folder's file, and goes on the list as trainer takes
+    // the folder back.
+    let list = l.0.join("run/trainer.skip");
+    std::fs::set_permissions(&list, PermissionsExt::from_mode(0o000)).unwrap();
+    if std::fs::read_to_string(&list).is_err() {
+        worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
+        std::fs::write(&history, line(&work, "c-60")).unwrap();
+        assert_eq!(start("trainer"), None);
+        assert_eq!((who(), yonder_core::exec::owner_skips(&owner())), ("unknown".to_owned(), vec!["c-60".to_owned()]));
+        std::fs::set_permissions(&list, PermissionsExt::from_mode(0o600)).unwrap();
+        std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+        std::fs::write(&history, line(&work, "c-60") + &line(&work, "c-61")).unwrap();
+        assert_eq!(start("trainer"), None);
+        assert_eq!((who(), yonder_core::exec::owner_skips(&owner())), ("bot:trainer".to_owned(), vec![]));
+        assert!(skipped("c-60") && skipped("c-61"));
+        std::fs::write(&history, line(&work, "c-60")).unwrap();
+        assert_eq!(start("trainer"), None);
+        std::fs::write(&history, line(&work, "c-60") + &line(&work, "c-62")).unwrap();
+        assert_eq!(start("trainer").as_deref(), Some("c-62"));
+    }
+    std::fs::set_permissions(&list, PermissionsExt::from_mode(0o600)).unwrap();
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv

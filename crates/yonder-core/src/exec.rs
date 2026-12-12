@@ -351,6 +351,12 @@ pub fn resume(last: Option<String>, marker: Option<&str>, now: i64) -> (Option<S
     }
 }
 
+/// The id a `.resume` written before the skip list had its own file says
+/// never to go on with (`skip <id>`), if it says one.
+pub fn old_skip(marker: &str) -> Option<&str> {
+    marker.trim().strip_prefix("skip ").map(str::trim).filter(|id| !id.is_empty())
+}
+
 /// Where the conversations bot `name` never goes on with are, in `run`
 /// (`<name>.skip`, an id a line): those agy had in its folder when whose
 /// they were was not known. Apart from `<name>.resume`, which each start
@@ -393,35 +399,81 @@ pub fn agy_owner_path(run: &Path, here: &Path) -> PathBuf {
 }
 
 /// A folder's agy owner (`agy_owner_path`) being read and written: its
-/// lock (`<file>.owner.lock`) held till `set`. The file says `<who> <gen>`:
-/// `bot:<name>`, `worker:<name>` or `unknown` (whose the last
-/// conversation there is is not known), and how many times it was
-/// written, each one more.
+/// lock (`<file>.owner.lock`) held till `set`. The file's first line says
+/// `<who> <gen>`: `bot:<name>`, `worker:<name>` or `unknown` (whose the
+/// last conversation there is is not known), and how many times it was
+/// written, each one more; then a line `skip <id>` for each conversation
+/// whoever takes the folder skips first (one a skip list did not take).
+/// Beside it, `<hash>.live`: a line `<terminal> <who>` for each start of
+/// agy there that may still run.
 pub struct Owning {
     path: PathBuf,
     lock: PathBuf,
+    live: PathBuf,
     before: Option<String>,
+    live_before: Option<String>,
     _held: Lock,
 }
 
 /// A folder's agy owner as one start wrote it: what was there before (as
-/// it was, or none), and what it wrote, `<who> <gen>\n`.
+/// it was, or none), what it wrote, and its line in `.live`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnerChange {
     pub path: PathBuf,
     pub lock: PathBuf,
+    pub live: PathBuf,
     pub before: Option<String>,
     pub wrote: String,
+    pub running: String,
 }
 
-/// Who and which time an owner file's text says (an old one, who alone:
-/// time 0).
+/// Who and which time an owner file's first line says (an old one, who
+/// alone: time 0).
 pub fn parse_owner(text: &str) -> (&str, u64) {
-    let text = text.trim();
+    let text = text.lines().next().unwrap_or("").trim();
     match text.rsplit_once(' ').map(|(who, time)| (who, time.parse::<u64>())) {
         Some((who, Ok(time))) => (who, time),
         _ => (text, 0),
     }
+}
+
+/// The conversations an owner file says to skip before taking the folder.
+pub fn owner_skips(text: &str) -> Vec<String> {
+    text.lines().skip(1).filter_map(|l| l.trim().strip_prefix("skip ")).map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect()
+}
+
+/// An owner file's text: `who`, `time`, then the ids to skip, once each.
+fn owner_text(who: &str, time: u64, skips: &[String]) -> String {
+    let mut text = format!("{who} {time}\n");
+    let mut seen = std::collections::BTreeSet::new();
+    for id in skips.iter().filter(|id| seen.insert(id.as_str())) {
+        text.push_str(&format!("skip {id}\n"));
+    }
+    text
+}
+
+/// The starts of agy a `.live` file lists: terminal and who.
+pub fn parse_live(text: &str) -> Vec<(String, String)> {
+    text.lines().filter_map(|l| l.trim().split_once(' ')).map(|(t, w)| (t.to_owned(), w.trim().to_owned())).filter(|(t, w)| !t.is_empty() && !w.is_empty()).collect()
+}
+
+fn read_or_none(path: &Path) -> std::io::Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `lines` written to `path` whole, or the file removed when none.
+fn write_lines(path: &Path, lines: &[String]) -> std::io::Result<()> {
+    if lines.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    write_whole(path, &lines.iter().map(|l| format!("{l}\n")).collect::<String>())
 }
 
 /// Where a folder's owner file's lock is.
@@ -434,13 +486,11 @@ impl Owning {
     /// all of `patience`. One that cannot be read is an error.
     pub fn take(path: &Path, patience: std::time::Duration) -> std::io::Result<Option<Owning>> {
         let lock = owner_lock(path);
+        let live = path.with_extension("live");
         let Some(held) = Lock::take(&lock, patience)? else { return Ok(None) };
-        let before = match std::fs::read_to_string(path) {
-            Ok(text) => Some(text),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e),
-        };
-        Ok(Some(Owning { path: path.to_owned(), lock, before, _held: held }))
+        let before = read_or_none(path)?;
+        let live_before = read_or_none(&live)?;
+        Ok(Some(Owning { path: path.to_owned(), lock, live, before, live_before, _held: held }))
     }
 
     /// Who it says now, if anyone.
@@ -448,26 +498,61 @@ impl Owning {
         self.before.as_deref().map(|b| parse_owner(b).0).filter(|w| !w.is_empty())
     }
 
-    /// `who` written, one time more than before; the lock let go.
-    pub fn set(self, who: &str) -> std::io::Result<OwnerChange> {
+    /// The conversations it says to skip before taking the folder.
+    pub fn skips(&self) -> Vec<String> {
+        self.before.as_deref().map(owner_skips).unwrap_or_default()
+    }
+
+    /// The starts of agy in the folder that may still run: terminal, who.
+    pub fn running(&self) -> Vec<(String, String)> {
+        self.live_before.as_deref().map(parse_live).unwrap_or_default()
+    }
+
+    /// `who` written, one time more than before, with `skips`; `.live`
+    /// written as `running` and this start, `runs` (`bot:<name>`,
+    /// `worker:<name>`) in `terminal`. The lock let go. `.live` is as it
+    /// was if the owner is not written.
+    pub fn set(self, who: &str, skips: &[String], running: &[(String, String)], (terminal, runs): (&str, &str)) -> std::io::Result<OwnerChange> {
         let time = self.before.as_deref().map_or(0, |b| parse_owner(b).1) + 1;
-        let wrote = format!("{who} {time}\n");
-        write_whole(&self.path, &wrote)?;
-        Ok(OwnerChange { path: self.path.clone(), lock: self.lock.clone(), before: self.before.clone(), wrote })
+        let wrote = owner_text(who, time, skips);
+        let me = format!("{terminal} {runs}");
+        let mut lines: Vec<String> = running.iter().map(|(t, w)| format!("{t} {w}")).filter(|l| *l != me).collect();
+        lines.push(me.clone());
+        write_lines(&self.live, &lines)?;
+        if let Err(e) = write_whole(&self.path, &wrote) {
+            let _ = match &self.live_before {
+                Some(text) => write_whole(&self.live, text),
+                None => std::fs::remove_file(&self.live),
+            };
+            return Err(e);
+        }
+        Ok(OwnerChange { path: self.path.clone(), lock: self.lock.clone(), live: self.live.clone(), before: self.before.clone(), wrote, running: me })
     }
 }
 
-/// `change` undone (the folder's owner as it was, none if none was), only
-/// if the file still says what it wrote, that time too: whether it did.
+/// `change` undone: its line in `.live` taken out; the folder's owner as
+/// it was (none if none was) with the ids it said to skip kept, only if
+/// the file still says what it wrote, that time too: whether it did. A
+/// file not read is an error, not another's.
 pub fn unown(change: &OwnerChange, patience: std::time::Duration) -> std::io::Result<bool> {
     let held = || std::io::Error::other(format!("{}: held by another start", change.lock.display()));
     let _held = Lock::take(&change.lock, patience)?.ok_or_else(held)?;
-    if std::fs::read_to_string(&change.path).ok().as_deref() != Some(change.wrote.as_str()) {
+    if let Some(text) = read_or_none(&change.live)? {
+        let lines: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty() && *l != change.running).map(str::to_owned).collect();
+        write_lines(&change.live, &lines)?;
+    }
+    if read_or_none(&change.path)?.as_deref() != Some(change.wrote.as_str()) {
         return Ok(false);
     }
-    match &change.before {
-        Some(before) => write_whole(&change.path, before)?,
-        None => std::fs::remove_file(&change.path)?,
+    let had = change.before.as_deref().map(owner_skips).unwrap_or_default();
+    let more: Vec<String> = owner_skips(&change.wrote).into_iter().filter(|id| !had.contains(id)).collect();
+    match (&change.before, more.is_empty()) {
+        (Some(before), true) => write_whole(&change.path, before)?,
+        (None, true) => std::fs::remove_file(&change.path)?,
+        (before, false) => {
+            let (who, time) = before.as_deref().map_or(("unknown", 0), parse_owner);
+            write_whole(&change.path, &owner_text(who, time, &[had, more].concat()))?
+        }
     }
     Ok(true)
 }
@@ -854,6 +939,8 @@ mod tests {
         assert_eq!(resume(last(), Some("100 c-1"), 1000).0.as_deref(), Some("c-1"));
         assert_eq!(resume(last(), Some("990 c-0"), 1000).0.as_deref(), Some("c-1"));
         assert_eq!(resume(None, Some("990 c-0"), 1000), (None, "1000 -\n".into()));
+        // What a `.resume` said before the skip list had a file of its own.
+        assert_eq!((old_skip("skip c-10\n"), old_skip("990 c-0"), old_skip("skip ")), (Some("c-10"), None, None));
     }
 
     /// The skip list is its own file: kept whatever a start writes to
@@ -1007,17 +1094,17 @@ mod tests {
         // None before: its first time; undone, none again.
         let first = Owning::take(&path, wait).unwrap().unwrap();
         assert_eq!(first.who(), None);
-        let made = first.set("bot:trainer").unwrap();
+        let made = first.set("bot:trainer", &[], &[], ("t1", "bot:trainer")).unwrap();
         assert_eq!(made.wrote, "bot:trainer 1\n");
         assert!(unown(&made, wait).unwrap());
         assert!(!path.exists());
-        let made = Owning::take(&path, wait).unwrap().unwrap().set("bot:trainer").unwrap();
+        let made = Owning::take(&path, wait).unwrap().unwrap().set("bot:trainer", &[], &[], ("t1", "bot:trainer")).unwrap();
         // Two starts of ops, one after the other: the first failing late
         // leaves the second's alone.
         let a = Owning::take(&path, wait).unwrap().unwrap();
         assert_eq!(a.who(), Some("bot:trainer"));
-        let a = a.set("worker:ops").unwrap();
-        let b = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops").unwrap();
+        let a = a.set("worker:ops", &[], &[], ("t2", "worker:ops")).unwrap();
+        let b = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], ("t3", "worker:ops")).unwrap();
         assert_eq!((a.wrote.as_str(), b.wrote.as_str()), ("worker:ops 2\n", "worker:ops 3\n"));
         assert!(!unown(&a, wait).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "worker:ops 3\n");
@@ -1030,6 +1117,47 @@ mod tests {
         assert!(Owning::take(&path, std::time::Duration::from_millis(50)).unwrap().is_none());
         assert!(unown(&b, std::time::Duration::from_millis(50)).is_err());
         drop(held);
+        // Not read (here: not text): an error, never taken for another's.
+        let c = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], ("t4", "worker:ops")).unwrap();
+        std::fs::write(&path, [0xff, 0xfe]).unwrap();
+        assert!(unown(&c, wait).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The ids a folder says to skip stay through every start's write, and
+    /// through one undone; what may still run there is in `.live`, a line
+    /// a start, taken out when it is undone.
+    #[test]
+    fn a_folder_keeps_what_is_to_be_skipped_and_what_runs_there() {
+        let dir = crate::test_dir("exec-owner-skips");
+        let path = dir.join("agy-0.owner");
+        let live = dir.join("agy-0.live");
+        let wait = std::time::Duration::from_secs(1);
+        let skip = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let ops = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], ("t6", "worker:ops")).unwrap();
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops\n");
+        let owning = Owning::take(&path, wait).unwrap().unwrap();
+        assert_eq!(owning.running(), [("t6".to_owned(), "worker:ops".to_owned())]);
+        let running = owning.running();
+        let trainer = owning.set("unknown", &skip(&["c-10", "c-10"]), &running, ("t5", "bot:trainer")).unwrap();
+        assert_eq!(trainer.wrote, "unknown 2\nskip c-10\n");
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops\nt5 bot:trainer\n");
+        let owning = Owning::take(&path, wait).unwrap().unwrap();
+        assert_eq!((owning.who(), owning.skips()), (Some("unknown"), skip(&["c-10"])));
+        assert_eq!((parse_owner(&trainer.wrote), owner_skips("worker:ops 3")), (("unknown", 2), vec![]));
+        drop(owning);
+        // Undone: back to ops, c-10 still to be skipped; its line gone.
+        assert!(unown(&trainer, wait).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "worker:ops 1\nskip c-10\n");
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops\n");
+        assert!(!unown(&ops, wait).unwrap());
+        assert!(!live.exists());
+        // Nobody's before, an id added: unknown, the id kept.
+        std::fs::remove_file(&path).unwrap();
+        let one = Owning::take(&path, wait).unwrap().unwrap().set("unknown", &skip(&["c-11"]), &[], ("t5", "bot:trainer")).unwrap();
+        assert!(unown(&one, wait).unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "unknown 0\nskip c-11\n");
+        assert_eq!(parse_live("t6 worker:ops\n\nbad\nt5 bot:trainer\n"), [("t6".to_owned(), "worker:ops".to_owned()), ("t5".to_owned(), "bot:trainer".to_owned())]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
