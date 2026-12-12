@@ -1296,6 +1296,7 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
             hint: "it starts only labelled, for reminders, the app and its next start to find it; try again",
         });
     }
+    let mut owned = None;
     let failed = (|| -> Result<std::io::Error, Fail> {
         let (soul, user, memory) = match read {
             Some(read) => read,
@@ -1325,7 +1326,8 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
             eprintln!("warning: {name}: {w}");
         }
         if exec::program(&def.harness) == "agy" {
-            let resumed = agy_resume(home, &b, def, !linked.is_empty(), cwd.as_deref(), &here, &trusted)?;
+            let (resumed, wrote) = agy_resume(home, &b, def, !linked.is_empty(), cwd.as_deref(), &here, &trusted)?;
+            owned = wrote;
             if let Some(id) = resumed {
                 eprintln!("{name}: going on with conversation {id}");
                 argv.extend(["--conversation".to_owned(), id]);
@@ -1352,7 +1354,11 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
         Ok(e) => Fail { code: "exec_failed", msg: format!("{}: {e}", def.harness), hint: "check the harness with yonder bot check --live" },
         Err(fail) => fail,
     };
-    // Not started: nothing says it runs here, its lock still held.
+    // Not started: nothing says it runs here, its lock still held; nor
+    // that it ran agy in its folder.
+    if let Some(owned) = owned {
+        unown(owned);
+    }
     if kind == Kind::Bot {
         if let Err(e) = std::fs::remove_file(&starting) {
             eprintln!("warning: {name}: {}: {e}", starting.display());
@@ -1364,41 +1370,102 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
     Err(fail)
 }
 
-/// The conversation agy goes on with for `b` (`def`), if any. Only a bot
-/// the owner talks to (kept, or `linked`), whose cwd is its own
-/// (`own_cwd`), and that ran agy there last through Yonder (else none
-/// did): agy's history knows a conversation only by its folder. One not
-/// known to be its own is never gone on with (`exec::skip`). Whoever
-/// starts agy (a bot or a worker) is written down as the folder's last
-/// (`exec::agy_owner_path`).
-fn agy_resume(home: &std::path::Path, b: &Bot, def: &yonder_model::BotDef, linked: bool, cwd: Option<&std::path::Path>, here: &std::path::Path, trusted: &[std::path::PathBuf]) -> Result<Option<String>, Fail> {
+/// Folder `here`'s agy owner as one start wrote it (`agy_resume`): its
+/// file, what was there before, what it wrote.
+struct Owned {
+    path: std::path::PathBuf,
+    before: Option<String>,
+    wrote: String,
+}
+
+/// How long a start waits for another writing a folder's agy owner.
+const OWNER_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The conversation agy goes on with for `b` (`def`), if any, and the
+/// folder's owner if it was written. Only a bot the owner talks to (kept,
+/// or `linked`), whose cwd is its own (`own_cwd`), and that ran agy there
+/// last through Yonder (else none did): agy's history knows a
+/// conversation only by its folder. One not known to be its own goes to
+/// its skip list (`exec::skip`), never gone on with. Whoever starts agy is
+/// written down as the folder's last (`exec::agy_owner_path`): a worker
+/// always; a bot, from another, only once the last conversation there,
+/// the other's, is on its skip list (history not read, not yet).
+fn agy_resume(home: &std::path::Path, b: &Bot, def: &yonder_model::BotDef, linked: bool, cwd: Option<&std::path::Path>, here: &std::path::Path, trusted: &[std::path::PathBuf]) -> Result<(Option<String>, Option<Owned>), Fail> {
     let run = home.join("run");
     let home_fail = |path: &std::path::Path, e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", path.display()), hint: "check the permissions of Yonder's home" };
     let who = format!("{}:{}", b.kind.word(), b.name);
     let owner = exec::agy_owner_path(&run, here);
-    let before = std::fs::read_to_string(&owner).ok().map(|o| o.trim().to_owned());
+    let lock = owner.with_extension("lock");
+    let held = || home_fail(&lock, std::io::Error::other(format!("held by another start for over {} s", OWNER_PATIENCE.as_secs())));
+    let _lock = exec::Lock::take(&lock, OWNER_PATIENCE).map_err(|e| home_fail(&lock, e))?.ok_or_else(held)?;
+    let before = match std::fs::read_to_string(&owner) {
+        Ok(o) => Some(o.trim().to_owned()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(home_fail(&owner, e)),
+    };
     let mut resumed = None;
-    if b.kind == Kind::Bot && (def.keep || linked) {
+    let mut claim = true;
+    if b.kind == Kind::Bot {
         let history = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(exec::AGY_HISTORY));
         let last = history.and_then(|h| std::fs::read_to_string(h).ok()).and_then(|h| exec::agy_conversation(&h, trusted));
-        let marker = run.join(format!("{}.resume", b.name));
-        let another = before.as_deref().filter(|o| *o != who);
-        if let Some(o) = another {
-            eprintln!("{}: agy last ran in {} as {o}; it starts afresh", b.name, here.display());
+        let skip_path = exec::skip_path(&run, &b.name);
+        let skips = exec::skips(&skip_path);
+        if let Err(e) = &skips {
+            eprintln!("warning: {}: {}: {e}; it starts afresh", b.name, skip_path.display());
         }
-        let mark = if another.is_none() && own_cwd(home, b, cwd) {
-            let (id, mark) = exec::resume(last, std::fs::read_to_string(&marker).ok().as_deref(), yonder_core::when::now());
-            resumed = id;
-            Some(mark)
-        } else {
-            last.as_deref().map(exec::skip)
-        };
-        if let Some(mark) = mark {
-            std::fs::write(&marker, mark).map_err(|e| home_fail(&marker, e))?;
+        let another = before.as_deref().filter(|o| *o != who);
+        let talks = def.keep || linked;
+        if let Some(o) = another {
+            if talks {
+                eprintln!("{}: agy last ran in {} as {o}; it starts afresh", b.name, here.display());
+            }
+            // The folder's again once what the other left there is skipped.
+            claim = match (&last, &skips) {
+                (Some(id), Ok(_)) => {
+                    exec::skip(&skip_path, id).map_err(|e| home_fail(&skip_path, e))?;
+                    true
+                }
+                _ => false,
+            };
+        } else if talks && skips.is_ok() {
+            if own_cwd(home, b, cwd) {
+                let skipped = skips.as_ref().is_ok_and(|s| last.as_ref().is_some_and(|id| s.contains(id)));
+                let marker = run.join(format!("{}.resume", b.name));
+                let (id, mark) = exec::resume(last.filter(|_| !skipped), std::fs::read_to_string(&marker).ok().as_deref(), yonder_core::when::now());
+                std::fs::write(&marker, mark).map_err(|e| home_fail(&marker, e))?;
+                resumed = id;
+            } else if let Some(id) = &last {
+                exec::skip(&skip_path, id).map_err(|e| home_fail(&skip_path, e))?;
+            }
         }
     }
-    exec::write_whole(&owner, &format!("{who}\n")).map_err(|e| home_fail(&owner, e))?;
-    Ok(resumed)
+    if !claim {
+        eprintln!("{}: what agy last had in {} is not known (its history, or the skip list, not read), so the folder stays {}'s", b.name, here.display(), before.as_deref().unwrap_or("nobody's"));
+        return Ok((resumed, None));
+    }
+    let wrote = format!("{who}\n");
+    exec::write_whole(&owner, &wrote).map_err(|e| home_fail(&owner, e))?;
+    Ok((resumed, Some(Owned { path: owner, before, wrote })))
+}
+
+/// A start that did not become its harness gives the folder back: its
+/// owner as it was, unless another start wrote it since.
+fn unown(owned: Owned) {
+    let lock = owned.path.with_extension("lock");
+    let Ok(Some(_lock)) = exec::Lock::take(&lock, OWNER_PATIENCE) else {
+        eprintln!("warning: {}: not given back, its lock not taken", owned.path.display());
+        return;
+    };
+    if std::fs::read_to_string(&owned.path).ok().as_deref() != Some(owned.wrote.as_str()) {
+        return;
+    }
+    let undone = match &owned.before {
+        Some(before) => exec::write_whole(&owned.path, &format!("{before}\n")),
+        None => std::fs::remove_file(&owned.path),
+    };
+    if let Err(e) = undone {
+        eprintln!("warning: {}: not given back ({e})", owned.path.display());
+    }
 }
 
 /// The end of yonderd's log.

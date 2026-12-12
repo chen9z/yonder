@@ -1342,10 +1342,46 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     std::fs::write(&history, line(&work, "c-10")).unwrap();
     std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
     assert_eq!(start("trainer"), None);
-    assert_eq!(std::fs::read_to_string(l.0.join("run/trainer.resume")).unwrap(), "skip c-10\n");
+    assert!(std::fs::read_to_string(l.0.join("run/trainer.skip")).unwrap().lines().any(|id| id == "c-10"));
+    // Its history gone a while, then back: c-10 is still skipped.
+    std::fs::remove_file(&history).unwrap();
+    assert_eq!(start("trainer"), None);
+    std::fs::write(&history, line(&work, "c-10")).unwrap();
     assert_eq!(start("trainer"), None);
     std::fs::write(&history, line(&work, "c-10") + &line(&work, "c-11")).unwrap();
     assert_eq!(start("trainer").as_deref(), Some("c-11"));
+    // Its history gone when trainer starts after another: the folder
+    // stays the other's, till what it left there (c-20) is skipped.
+    let owners = || -> Vec<String> {
+        let all = std::fs::read_dir(l.0.join("run")).unwrap().filter_map(|e| Some(e.ok()?.path()));
+        all.filter(|p| p.extension().is_some_and(|e| e == "owner")).map(|p| std::fs::read_to_string(p).unwrap()).collect()
+    };
+    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
+    assert_eq!(start("ops"), None);
+    std::fs::write(&history, line(&work, "c-20")).unwrap();
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+    std::fs::remove_file(&history).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert!(owners().contains(&"worker:ops\n".to_owned()), "{:?}", owners());
+    std::fs::write(&history, line(&work, "c-20")).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert!(owners().contains(&"bot:trainer\n".to_owned()) && !owners().contains(&"worker:ops\n".to_owned()), "{:?}", owners());
+    assert_eq!(start("trainer"), None);
+    std::fs::write(&history, line(&work, "c-20") + &line(&work, "c-21")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-21"));
+    // An agy that does not run gives the folder back: trainer's still, it
+    // goes on with its own.
+    let stub = l.0.join("stub");
+    std::fs::create_dir(&stub).unwrap();
+    std::fs::write(stub.join("agy"), "#!/bin/sh\n").unwrap();
+    bot(&l, "ops", &format!("name = \"ops\"\ndescription = \"ops\"\ncwd = \"{}\"\nharness = \"{}\"\n", work.display(), stub.join("agy").display()));
+    std::fs::write(&history, line(&work, "c-22")).unwrap();
+    let env = [("ENV", profile.to_str().unwrap()), ("HOME", home.to_str().unwrap()), ("HC_TERMINAL_ID", "t5"), ("FAKE_HC_TERMINAL", "")];
+    let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
+    assert!(code == Some(1) && err.lines().any(|l| l.starts_with("exec_failed: ")), "{err}");
+    assert!(owners().contains(&"bot:trainer\n".to_owned()) && !owners().contains(&"bot:ops\n".to_owned()), "{:?}", owners());
+    std::fs::remove_dir_all(l.0.join("bots/ops")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-22"));
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv

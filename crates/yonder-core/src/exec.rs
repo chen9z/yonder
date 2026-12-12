@@ -338,15 +338,10 @@ pub fn agy_conversation(history: &str, cwds: &[PathBuf]) -> Option<String> {
 
 /// The conversation a bot that runs alone starts in, `last` again, but
 /// not when `marker` (`<secs> <id>`, written at its last start) says it
-/// was started in that one under [`RESUME_PATIENCE`] ago, nor ever when
-/// it says `skip <id>` (whose that one is was not known); and the marker
-/// to write now.
+/// was started in that one under [`RESUME_PATIENCE`] ago; and the marker
+/// to write now. One it never goes on with (`skips`) is taken out of
+/// `last` before.
 pub fn resume(last: Option<String>, marker: Option<&str>, now: i64) -> (Option<String>, String) {
-    if let Some(("skip", was)) = marker.and_then(|m| m.trim().split_once(' '))
-        && last.as_deref() == Some(was)
-    {
-        return (None, skip(was));
-    }
     let failing = |id: &str| {
         marker.and_then(|m| m.trim().split_once(' ')).is_some_and(|(at, was)| was == id && at.parse::<i64>().is_ok_and(|at| now - at < RESUME_PATIENCE))
     };
@@ -356,10 +351,32 @@ pub fn resume(last: Option<String>, marker: Option<&str>, now: i64) -> (Option<S
     }
 }
 
-/// The marker (`run/<bot>.resume`) that keeps a bot from ever going on
-/// with conversation `id`.
-pub fn skip(id: &str) -> String {
-    format!("skip {id}\n")
+/// Where the conversations bot `name` never goes on with are, in `run`
+/// (`<name>.skip`, an id a line): those agy had in its folder when whose
+/// they were was not known. Apart from `<name>.resume`, which each start
+/// writes again.
+pub fn skip_path(run: &Path, name: &str) -> PathBuf {
+    run.join(format!("{name}.skip"))
+}
+
+/// The ids in the skip list at `path` (`skip_path`); none if it is not
+/// there. One that cannot be read is an error: never taken for empty.
+pub fn skips(path: &Path) -> std::io::Result<Vec<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// `id` added to the skip list at `path`, once; the list written whole.
+pub fn skip(path: &Path, id: &str) -> std::io::Result<()> {
+    let mut all = skips(path)?;
+    if all.iter().any(|s| s == id) {
+        return Ok(());
+    }
+    all.push(id.to_owned());
+    write_whole(path, &all.iter().map(|s| format!("{s}\n")).collect::<String>())
 }
 
 /// Where who last ran agy through Yonder in folder `here` is written
@@ -757,12 +774,29 @@ mod tests {
         assert_eq!(resume(last(), Some("100 c-1"), 1000).0.as_deref(), Some("c-1"));
         assert_eq!(resume(last(), Some("990 c-0"), 1000).0.as_deref(), Some("c-1"));
         assert_eq!(resume(None, Some("990 c-0"), 1000), (None, "1000 -\n".into()));
-        // One whose it is was not known: never, however long since; a new
-        // one, at once.
-        assert_eq!(resume(last(), Some("skip c-1\n"), 1000), (None, "skip c-1\n".into()));
-        assert_eq!(resume(last(), Some("skip c-1"), 99_999), (None, "skip c-1\n".into()));
-        assert_eq!(resume(last(), Some("skip c-0\n"), 1000), (Some("c-1".into()), "1000 c-1\n".into()));
-        assert_eq!(resume(None, Some("skip c-1\n"), 1000), (None, "1000 -\n".into()));
+    }
+
+    /// The skip list is its own file: kept whatever a start writes to
+    /// `.resume`, each id once; one not read is an error, not empty.
+    #[test]
+    fn a_skipped_conversation_stays_skipped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_dir("exec-skips");
+        let path = skip_path(&dir, "trainer");
+        assert_eq!(path, dir.join("trainer.skip"));
+        assert!(skips(&path).unwrap().is_empty());
+        skip(&path, "c-10").unwrap();
+        skip(&path, "c-12").unwrap();
+        skip(&path, "c-10").unwrap();
+        assert_eq!(skips(&path).unwrap(), ["c-10", "c-12"]);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_to_string(&path).is_err() {
+            assert!(skips(&path).is_err());
+            assert!(skip(&path, "c-13").is_err());
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(skips(&path).unwrap(), ["c-10", "c-12"]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Workers of one bot starting at once each write it whole, and none
