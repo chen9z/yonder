@@ -1277,7 +1277,7 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     let bin = l.0.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let got = l.0.join("got");
-    std::fs::write(bin.join("agy"), format!("#!/bin/sh\nprintf '%s|' \"$@\" > {}\nprintf '%s' \"$YONDER_HOME\" > {}.home\n", got.display(), got.display())).unwrap();
+    std::fs::write(bin.join("agy"), format!("#!/bin/sh\nprintf '%s|' \"$@\" > {}\nprintf '%s' \"$YONDER_HOME\" > {}.home\nprintf '%s' \"$PWD\" > {}.pwd\n", got.display(), got.display(), got.display())).unwrap();
     std::fs::set_permissions(bin.join("agy"), PermissionsExt::from_mode(0o755)).unwrap();
     let profile = l.0.join("profile");
     std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
@@ -1365,6 +1365,13 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     assert!(code == Some(1) && err.lines().any(|l| l.starts_with("exec_failed: ")), "{err}");
     assert_eq!(state(), was);
     std::fs::remove_dir_all(l.0.join("bots/ops")).unwrap();
+    // A worker's too, its label taken away.
+    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"{}\"\n", work.display(), stub.join("agy").display()));
+    let (code, _, err) = with_env(&l, &["worker", "exec", "ops"], &env);
+    assert!(code == Some(1) && err.lines().any(|l| l.starts_with("exec_failed: ")), "{err}");
+    assert_eq!(state(), was);
+    assert!(l.sent().contains(">>> label t8 yonder.worker=\n"), "{}", l.sent());
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
     said(&["c-9", "c-10", "c-11", "c-12"]);
     assert_eq!(start("trainer").as_deref(), Some("c-12"));
     // A login shell that names another Yonder home, its config broken: the
@@ -1383,6 +1390,24 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     said(&["c-12", "c-13"]);
     assert_eq!(start_with("trainer", "t5", &[("ENV", elsewhere.to_str().unwrap())]).as_deref(), Some("c-13"));
     assert_eq!(home_of(), l.0.display().to_string());
+    // Its cwd through a link: the folder that resolves to, its PWD that.
+    // The link pointed elsewhere: another folder, not its own till it
+    // takes it, what was there before not its own.
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+    std::fs::remove_file(l.0.join("hc/terms/t9")).unwrap();
+    let link = l.0.join("trainer-link");
+    std::os::unix::fs::symlink(&work, &link).unwrap();
+    agy_bot("trainer", &link, true);
+    said(&["c-13", "c-14"]);
+    assert_eq!(start("trainer").as_deref(), Some("c-14"));
+    assert_eq!(std::fs::read_to_string(l.0.join("got.pwd")).unwrap(), work.display().to_string());
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&own, &link).unwrap();
+    std::fs::write(&history, line(&own, "c-15")).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert_eq!(std::fs::read_to_string(l.0.join("got.pwd")).unwrap(), own.display().to_string());
+    std::fs::write(&history, [line(&own, "c-15"), line(&own, "c-16")].concat()).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-16"));
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv

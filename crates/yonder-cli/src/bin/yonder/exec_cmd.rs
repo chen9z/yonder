@@ -132,7 +132,7 @@ pub(super) fn start(home: &Path, kind: Kind, name: &str, in_shell: bool) -> Resu
             Some(cwd) => cwd.clone(),
             None => std::env::current_dir().map_err(|e| Fail { code: "home", msg: format!("the current directory: {e}"), hint: "start it from a directory that exists" })?,
         };
-        let real = here.canonicalize().unwrap_or_else(|_| here.clone());
+        let real = here.canonicalize().map_err(|e| Fail { code: "bad_input", msg: format!("its cwd {}: {e}", here.display()), hint: "fix cwd in its definition, or make that folder" })?;
         let trusted: Vec<PathBuf> = std::iter::once(here.clone()).chain((real != here).then(|| real.clone())).collect();
         let (mut argv, warnings) = exec::harness_argv(def, &file, &text, own, &trusted);
         for w in warnings {
@@ -147,14 +147,12 @@ pub(super) fn start(home: &Path, kind: Kind, name: &str, in_shell: bool) -> Resu
                 argv.extend(["--conversation".to_owned(), id]);
             }
         }
-        // In its login shell already: it becomes its harness, its PWD its
-        // folder's own path, as a shell starting there has it.
+        // In its login shell already: it becomes its harness, in its
+        // folder as it resolved (where agy's history and the folder's file
+        // say it runs), its PWD that, as a shell starting there has it.
         let mut command = std::process::Command::new(&argv[0]);
         command.args(&argv[1..]).envs(values).env(kind.env(), name).env_remove(kind.other().env()).env("YONDER_HOME", home);
-        if let Some(cwd) = cwd {
-            command.current_dir(&cwd).env("PWD", &real);
-        }
-        Ok(command.exec())
+        Ok(command.current_dir(&real).env("PWD", &real).exec())
     })();
     let fail = match failed {
         Ok(e) => Fail { code: "exec_failed", msg: format!("{}: {e}", def.harness), hint: "check the harness with yonder bot check --live" },
@@ -226,6 +224,7 @@ impl Seat {
 /// `goes_on` if the owner talks to it (kept, or linked).
 fn agy_start(home: &Path, b: &Bot, goes_on: bool, cwd: Option<&Path>, folder: &Path, hc: &HcBots, terminal: &str) -> Result<(Option<String>, agy::Change), Fail> {
     let path = agy::state_path(&home.join("run"), folder);
+    let user_home = std::env::var_os("HOME");
     let me = agy::Agent { kind: b.kind, name: b.name.clone() };
     // hc is asked before the folder's lock is taken, once a label: what it
     // says holds for the starts there were then, as of when it said it.
@@ -235,8 +234,8 @@ fn agy_start(home: &Path, b: &Bot, goes_on: bool, cwd: Option<&Path>, folder: &P
     let taken = agy::Folder::take(&path, FOLDER_PATIENCE).map_err(|e| home_fail(&path, e))?.ok_or_else(held)?;
     let (running, unsure) = agy::still_running(&taken.state().runs, &seen, &asked, terminal);
     let goes_on = goes_on.then(|| agy::GoingOn {
-        alone: agy::alone(home, &me, cwd, &running, unsure.as_deref()),
-        history: std::env::var_os("HOME").and_then(|h| agy::History::read(Path::new(&h))),
+        alone: agy::alone(home, user_home.as_ref(), &me, cwd, &running, unsure.as_deref()),
+        history: user_home.as_ref().and_then(|h| agy::History::read(Path::new(h))),
     });
     let now = when::now();
     let decision = agy::decide(&taken.state().owner, &agy::Facts { me: me.clone(), folder: folder.to_owned(), goes_on, now });

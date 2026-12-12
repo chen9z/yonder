@@ -669,9 +669,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-
-
-
     /// Workers of one bot starting at once each write it whole, and none
     /// fails on another's.
     #[test]
@@ -766,12 +763,6 @@ mod tests {
         assert_eq!(occupied(&holders, Some("garbled"), 1000), ["t2"]);
         assert!(occupied(&[], Some("t1 999"), 1000).is_empty());
     }
-
-
-
-
-
-
 
     /// A cwd another bot or worker has too, as given or through a link, is
     /// not alone.

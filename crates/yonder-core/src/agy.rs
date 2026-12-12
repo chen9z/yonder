@@ -31,34 +31,64 @@ pub const HISTORY: &str = ".gemini/antigravity-cli/history.jsonl";
 pub const RESUME_PATIENCE: i64 = 300;
 
 /// agy's history, as much as Yonder reads of it: folder and conversation,
-/// oldest first.
+/// oldest first, and every conversation id in it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct History(Vec<(String, String)>);
+pub struct History {
+    lines: Vec<(String, String)>,
+    ids: BTreeSet<String>,
+}
 
 impl History {
-    /// Lines not read, and conversation ids not of letters, digits and
-    /// `-` (it goes into an argv), are left out.
-    pub fn parse(text: &str) -> History {
-        let entry = |v: serde_json::Value| Some((v["workspace"].as_str()?.to_owned(), v["conversationId"].as_str()?.to_owned()));
+    /// None while agy may be writing it: empty, or its last line not
+    /// written whole. agy only appends to it (`agy conversations clean`
+    /// and `compact` leave it as it is: agy 1.5.29, 2026-12-13). A line
+    /// not read still gives its ids to `ids` (one written on a line a
+    /// crash cut short); conversation ids not of letters, digits and `-`
+    /// (it goes into an argv) are left out.
+    pub fn parse(text: &str) -> Option<History> {
+        if !text.ends_with('\n') {
+            return None;
+        }
         let fine = |id: &str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-        History(text.lines().filter_map(|l| serde_json::from_str(l).ok()).filter_map(entry).filter(|(_, id)| fine(id)).collect())
+        let mut h = History::default();
+        for line in text.lines() {
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+                h.ids.extend(ids_in(line).filter(|id| fine(id)));
+                continue;
+            };
+            if let Some(id) = v["conversationId"].as_str().filter(|id| fine(id)) {
+                h.ids.insert(id.to_owned());
+                if let Some(w) = v["workspace"].as_str() {
+                    h.lines.push((w.to_owned(), id.to_owned()));
+                }
+            }
+        }
+        Some(h)
     }
 
     /// The history in the user's home, if it is read (not there: not
     /// known, as it may be gone a while).
     pub fn read(user_home: &Path) -> Option<History> {
-        std::fs::read_to_string(user_home.join(HISTORY)).ok().map(|t| History::parse(&t))
+        std::fs::read_to_string(user_home.join(HISTORY)).ok().and_then(|t| History::parse(&t))
     }
 
     /// Every conversation in it, whichever folder.
     pub fn ids(&self) -> BTreeSet<String> {
-        self.0.iter().map(|(_, id)| id.clone()).collect()
+        self.ids.clone()
     }
 
     /// The conversation last talked in in `folder` (as it resolves).
     pub fn last_in(&self, folder: &Path) -> Option<&str> {
-        self.0.iter().rev().find(|(w, _)| Path::new(w) == folder).map(|(_, id)| id.as_str())
+        self.lines.iter().rev().find(|(w, _)| Path::new(w) == folder).map(|(_, id)| id.as_str())
     }
+}
+
+/// The values of `"conversationId"` in a line not read as JSON.
+fn ids_in(line: &str) -> impl Iterator<Item = String> + '_ {
+    line.split("\"conversationId\"").skip(1).filter_map(|rest| {
+        let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        Some(rest[..rest.find('"')?].to_owned())
+    })
 }
 
 /// A bot or worker, as a folder's file has it.
@@ -266,10 +296,9 @@ pub fn still_running(runs: &[Run], seen: &[Run], asked: &Asked, terminal: &str) 
 /// each other bot or worker running agy (only agy writes agy's history)
 /// has a cwd of its own and another (as given and resolved), and no start
 /// of agy there by another may still run (`running`; not known,
-/// `unsure`). Why not, if not.
-pub fn alone(home: &Path, me: &Agent, cwd: Option<&Path>, running: &[Run], unsure: Option<&str>) -> Result<(), String> {
+/// `unsure`). Why not, if not. `user_home` is for a cwd under `~`.
+pub fn alone(home: &Path, user_home: Option<&std::ffi::OsString>, me: &Agent, cwd: Option<&Path>, running: &[Run], unsure: Option<&str>) -> Result<(), String> {
     let cwd = cwd.ok_or("no cwd of its own")?;
-    let user_home = std::env::var_os("HOME");
     let mut others = Vec::new();
     for kind in Kind::ALL {
         let all = bot::list_in(home, kind).map_err(|e| format!("whose its cwd is too is not known ({e})"))?;
@@ -278,7 +307,7 @@ pub fn alone(home: &Path, me: &Agent, cwd: Option<&Path>, running: &[Run], unsur
             if exec::program(&def.harness) != "agy" {
                 continue;
             }
-            match exec::cwd(def, user_home.as_ref()) {
+            match exec::cwd(def, user_home) {
                 Ok(Some(theirs)) => others.push(theirs),
                 _ => return Err(format!("the {} {} runs agy without a cwd of its own, maybe in this one", o.kind.word(), o.name)),
             }
@@ -330,7 +359,9 @@ pub struct Decision {
 /// - a bot that goes on, the folder not its alone: nobody's;
 /// - the folder its own: it goes on with its last conversation there, if
 ///   that is not from before it took it, and it was not started in that
-///   one under [`RESUME_PATIENCE`] ago (that one fails at once);
+///   one under [`RESUME_PATIENCE`] ago (that one fails at once: agy
+///   exits so on a conversation `agy conversations clean` took away);
+///   when it was, or agy's history is not read, `tried` stays as it was;
 /// - another's, or nobody's: it takes it, with every id agy's history has
 ///   now; that not read, nobody's.
 pub fn decide(owner: &Owner, f: &Facts) -> Decision {
@@ -349,16 +380,15 @@ pub fn decide(owner: &Owner, f: &Facts) -> Decision {
     }
     match (owner, &going.history) {
         (Owner::Bot { name, before, tried }, history) if owner.is(me) => {
-            let last = history.as_ref().and_then(|h| h.last_in(&f.folder)).filter(|id| !before.contains(*id));
-            let failing = |id: &str| tried.as_ref().is_some_and(|t| t.id == id && f.now - t.at < RESUME_PATIENCE);
-            let resume = last.filter(|id| !failing(id)).map(str::to_owned);
-            let tried = resume.clone().map(|id| Tried { id, at: f.now });
-            let owner = Owner::Bot { name: name.clone(), before: before.clone(), tried };
-            match (&resume, history, last) {
-                (Some(_), _, _) | (None, Some(_), None) => Decision { owner, resume, afresh: None },
-                (None, None, _) => afresh(owner, "agy's history is not read"),
-                (None, Some(_), Some(id)) => afresh(owner, &format!("{id} was started in under {RESUME_PATIENCE} s ago")),
+            let Some(history) = history else { return afresh(owner.clone(), "agy's history is not read") };
+            let Some(last) = history.last_in(&f.folder).filter(|id| !before.contains(*id)) else {
+                return Decision { owner: owner.clone(), resume: None, afresh: None };
+            };
+            if tried.as_ref().is_some_and(|t| t.id == last && f.now - t.at < RESUME_PATIENCE) {
+                return afresh(owner.clone(), &format!("{last} was started in under {RESUME_PATIENCE} s ago"));
             }
+            let tried = Some(Tried { id: last.to_owned(), at: f.now });
+            Decision { owner: Owner::Bot { name: name.clone(), before: before.clone(), tried }, resume: Some(last.to_owned()), afresh: None }
         }
         (_, Some(history)) => {
             let owner = Owner::Bot { name: me.name.clone(), before: history.ids(), tried: None };
@@ -381,25 +411,44 @@ mod tests {
     }
 
     fn history(lines: &[(&str, &str)]) -> History {
-        History(lines.iter().map(|(w, id)| (w.to_string(), id.to_string())).collect())
+        let lines: Vec<(String, String)> = lines.iter().map(|(w, id)| (w.to_string(), id.to_string())).collect();
+        History { ids: lines.iter().map(|(_, id)| id.clone()).collect(), lines }
     }
 
     const WORK: &str = "/tmp/example/work";
 
+    /// The last conversation in a folder, and every id in it, even in a
+    /// line not read; none while agy may be writing it.
     #[test]
     fn agy_s_history_is_read_for_a_folder_and_whole() {
         let text = [
+            r#"{"display":"a","workspace":"/tmp/example/work","conversationId":"c-0"}"#,
             r#"{"display":"a","workspace":"/tmp/example/work","conversationId":"c-1"}"#,
             r#"{"display":"b","workspace":"/tmp/example/other","conversationId":"c-2"}"#,
             "not json",
+            r#"{"display":"c","workspace":"/tmp/exa{"display":"d","workspace":"/tmp/example/work","conversationId" : "c-3"}"#,
+            r#"{"display":"e","conversationId":"c-4"}"#,
             r#"{"display":"/quit","workspace":"/tmp/example/work","type":"slash_command"}"#,
             r#"{"workspace":"/tmp/example/work","conversationId":"x; rm -rf"}"#,
+            "",
         ]
         .join("\n");
-        let h = History::parse(&text);
+        let h = History::parse(&text).unwrap();
         assert_eq!(h.last_in(Path::new(WORK)), Some("c-1"));
         assert_eq!(h.last_in(Path::new("/tmp/example/ops")), None);
-        assert_eq!(h.ids(), BTreeSet::from(["c-1".to_owned(), "c-2".to_owned()]));
+        assert_eq!(h.ids(), ["c-0", "c-1", "c-2", "c-3", "c-4"].map(String::from).into());
+        // Empty, or its last line being written: not read.
+        assert_eq!(History::parse(""), None);
+        assert_eq!(History::parse(&text[..text.len() - 1]), None);
+        assert_eq!(History::parse("{\"workspace\":\"/tmp/example/work\",\"conversationId\":\"c-1"), None);
+        let dir = crate::test_dir("agy-history");
+        assert_eq!(History::read(&dir), None);
+        std::fs::create_dir_all(dir.join(HISTORY).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(HISTORY), "").unwrap();
+        assert_eq!(History::read(&dir), None);
+        std::fs::write(dir.join(HISTORY), &text).unwrap();
+        assert_eq!(History::read(&dir), Some(h));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Each way a start can find a folder, and what it does.
@@ -425,14 +474,24 @@ mod tests {
         let since = history(&[(WORK, "c-1"), (WORK, "c-3")]);
         let d = decide(&mine(&["c-1"], None), &facts(trainer.clone(), on(Ok(()), Some(since.clone()))));
         assert_eq!((d.owner, d.resume.as_deref(), d.afresh), (mine(&["c-1"], Some(Tried { id: "c-3".into(), at: 1000 })), Some("c-3"), None));
-        // Started in it a minute ago: afresh; long ago, again.
-        let d = decide(&mine(&["c-1"], Some(Tried { id: "c-3".into(), at: 940 })), &facts(trainer.clone(), on(Ok(()), Some(since.clone()))));
-        assert_eq!((d.resume, d.owner), (None, mine(&["c-1"], None)));
-        let d = decide(&mine(&["c-1"], Some(Tried { id: "c-3".into(), at: 100 })), &facts(trainer.clone(), on(Ok(()), Some(since.clone()))));
-        assert_eq!(d.resume.as_deref(), Some("c-3"));
-        // History not read: its own still, afresh; not its own: nobody's.
-        let d = decide(&mine(&["c-1"], None), &facts(trainer.clone(), on(Ok(()), None)));
-        assert_eq!((d.owner, d.resume, d.afresh.is_some()), (mine(&["c-1"], None), None, true));
+        // Started in it under five minutes ago: afresh, as tried then (so
+        // till five minutes from then); five minutes ago, or another one
+        // since, again.
+        let tried = |at| Some(Tried { id: "c-3".into(), at });
+        let d = decide(&mine(&["c-1"], tried(940)), &facts(trainer.clone(), on(Ok(()), Some(since.clone()))));
+        assert_eq!((d.resume, d.owner, d.afresh.is_some()), (None, mine(&["c-1"], tried(940)), true));
+        let d = decide(&mine(&["c-1"], tried(1000 - RESUME_PATIENCE)), &facts(trainer.clone(), on(Ok(()), Some(since.clone()))));
+        assert_eq!((d.resume.as_deref(), d.owner), (Some("c-3"), mine(&["c-1"], tried(1000))));
+        let newer = history(&[(WORK, "c-3"), (WORK, "c-5")]);
+        let d = decide(&mine(&["c-1"], tried(990)), &facts(trainer.clone(), on(Ok(()), Some(newer))));
+        assert_eq!(d.resume.as_deref(), Some("c-5"));
+        // Nothing since it took it: afresh, quietly, as it was.
+        let d = decide(&mine(&["c-1"], tried(990)), &facts(trainer.clone(), on(Ok(()), Some(history(&[(WORK, "c-1")])))));
+        assert_eq!(d, Decision { owner: mine(&["c-1"], tried(990)), resume: None, afresh: None });
+        // History not read: its own still, as it was, afresh; not its own:
+        // nobody's.
+        let d = decide(&mine(&["c-1"], tried(990)), &facts(trainer.clone(), on(Ok(()), None)));
+        assert_eq!((d.owner, d.resume, d.afresh.is_some()), (mine(&["c-1"], tried(990)), None, true));
         assert_eq!(decide(&ops, &facts(trainer.clone(), on(Ok(()), None))).owner, Owner::Unknown);
         // Not its alone: nobody's, whoever it was.
         let d = decide(&mine(&["c-1"], None), &facts(trainer.clone(), on(Err("shared".into()), Some(since))));
@@ -446,6 +505,51 @@ mod tests {
         assert_eq!((d.owner, d.resume), (ops, None));
         // A worker named as the bot is not it.
         assert!(!Owner::Worker { name: "trainer".into() }.is(&trainer));
+    }
+
+    /// A folder is a bot's alone only as far as is known: it has a cwd,
+    /// every other bot or worker running agy has one of its own and
+    /// another (through a link too), every definition is read whole, and
+    /// no other start of agy may run there. Another harness does not count.
+    #[test]
+    fn a_folder_is_a_bot_s_alone_only_as_far_as_is_known() {
+        let home = crate::test_dir("agy-alone");
+        let (work, other) = (home.join("work"), home.join("other"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let define = |kind: Kind, name: &str, rest: &str| {
+            let dir = home.join(format!("{}s", kind.word())).join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(kind.file()), format!("name = \"{name}\"\ndescription = \"x\"\n{rest}")).unwrap();
+        };
+        let gone = |kind: Kind, name: &str| std::fs::remove_dir_all(home.join(format!("{}s", kind.word())).join(name)).unwrap();
+        let cwd = |p: &Path| format!("cwd = \"{}\"\n", p.display());
+        let trainer = bot("trainer");
+        let alone = |running: &[Run], unsure: Option<&str>| super::alone(&home, None, &trainer, Some(&work), running, unsure);
+        define(Kind::Bot, "trainer", &format!("harness = \"agy\"\n{}", cwd(&work)));
+        define(Kind::Bot, "nova", &format!("harness = \"agy\"\n{}", cwd(&other)));
+        define(Kind::Worker, "ops", "harness = \"pi\"\n");
+        assert_eq!(alone(&[], None), Ok(()));
+        assert!(super::alone(&home, None, &trainer, None, &[], None).is_err());
+        // An agy worker without a cwd; a bot's in the same folder, through a
+        // link; one not read whole.
+        define(Kind::Worker, "ops", "harness = \"agy\"\n");
+        assert!(alone(&[], None).unwrap_err().contains("worker ops"));
+        gone(Kind::Worker, "ops");
+        std::os::unix::fs::symlink(&work, home.join("link")).unwrap();
+        define(Kind::Bot, "nova", &format!("harness = \"agy\"\n{}", cwd(&home.join("link"))));
+        assert!(alone(&[], None).unwrap_err().contains("another's"));
+        define(Kind::Bot, "nova", "harness = [\n");
+        assert!(alone(&[], None).unwrap_err().contains("bot nova"));
+        gone(Kind::Bot, "nova");
+        assert_eq!(alone(&[], None), Ok(()));
+        // Another's agy still there, or not known if so; its own is not
+        // another's.
+        let ops = Agent { kind: Kind::Worker, name: "ops".into() };
+        assert!(alone(&[run("t6", ops, 1)], None).unwrap_err().contains("worker ops in t6"));
+        assert_eq!(alone(&[run("t4", trainer.clone(), 1)], None), Ok(()));
+        assert!(alone(&[], Some("hc ls: no")).unwrap_err().contains("hc ls: no"));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     /// What hc said before the lock holds for the starts it was asked
