@@ -115,8 +115,10 @@ fn ids(items: &[serde_json::Value]) -> Vec<&str> {
     items.iter().map(|i| i["id"].as_str().unwrap()).collect()
 }
 
+/// What `out` said on stderr; not what `sh -i` says when started off a
+/// terminal (a bot goes through its login shell before anything else).
 fn stderr(out: &Output) -> String {
-    String::from_utf8_lossy(&out.stderr).into_owned()
+    String::from_utf8_lossy(&out.stderr).lines().filter(|l| !l.ends_with(": no job control in this shell")).map(|l| format!("{l}\n")).collect()
 }
 
 #[test]
@@ -1181,6 +1183,53 @@ fn a_bot_started_at_once_in_many_terminals_starts_in_one() {
     assert!(l.0.join("started.t38").exists());
 }
 
+/// A bot slow in its login shell (its profile not done) holds nothing
+/// there: no lock, start or label; another start meanwhile starts, and it
+/// then finds that one. One whose harness cannot be run takes its start
+/// and its label away again.
+#[test]
+fn a_bot_slow_in_its_login_shell_holds_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let l = Ledger::new("a_bot_slow_in_its_login_shell_holds_nothing");
+    let bin = l.0.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    std::fs::write(bin.join("pi"), format!("#!/bin/sh\ntouch {}/started.$HC_TERMINAL_ID\n", l.0.display())).unwrap();
+    std::fs::set_permissions(bin.join("pi"), PermissionsExt::from_mode(0o755)).unwrap();
+    let (profile, slow) = (l.0.join("profile"), l.0.join("slow-profile"));
+    std::fs::write(&profile, format!("PATH={}:$PATH; export PATH\n", bin.display())).unwrap();
+    let (shelled, go) = (l.0.join("in-shell"), l.0.join("go"));
+    std::fs::write(&slow, format!("PATH={}:$PATH; export PATH\ntouch {}\nwhile [ ! -f {} ]; do sleep 0.05; done\n", bin.display(), shelled.display(), go.display())).unwrap();
+    bot(&l, "ops", "name = \"ops\"\ndescription = \"homelab ops\"\nharness = \"pi\"\n");
+    let first = l.cmd(&["bot", "exec", "ops"]).env("ENV", &slow).env("HC_TERMINAL_ID", "t41").stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !shelled.exists() {
+        assert!(std::time::Instant::now() < until, "its login shell never ran its profile");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(!l.0.join("run/ops.starting").exists());
+    assert!(!l.sent().contains(">>> label t41"), "{}", l.sent());
+    let out = l.cmd(&["bot", "exec", "ops"]).env("ENV", &profile).env("HC_TERMINAL_ID", "t42").output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(l.0.join("started.t42").exists());
+    std::fs::write(&go, "").unwrap();
+    let out = first.wait_with_output().unwrap();
+    assert_eq!((out.status.code(), stderr(&out).lines().next().map(str::to_owned)), (Some(1), Some("running: ops already runs in t42; talk to it there (hc attach), or end it first (hc kill)".to_owned())));
+    assert!(!l.0.join("started.t41").exists());
+    assert!(!l.sent().contains(">>> label t41"), "{}", l.sent());
+    // Its harness not runnable: not started, nothing says it runs there.
+    std::fs::write(bin.join("stub"), "#!/bin/sh\n").unwrap();
+    bot(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"looks\"\nharness = \"{}\"\n", bin.join("stub").display()));
+    let out = l.cmd(&["bot", "exec", "trainer"]).env("ENV", &profile).env("HC_TERMINAL_ID", "t43").output().unwrap();
+    assert!(out.status.code() == Some(1) && stderr(&out).lines().any(|l| l.starts_with("exec_failed: ") && l.contains("Permission denied")), "{}", stderr(&out));
+    assert!(!l.0.join("run/trainer.starting").exists());
+    assert!(l.sent().contains(">>> label t43 yonder.bot=trainer") && l.sent().contains(">>> label t43 yonder.bot=\n"), "{}", l.sent());
+    assert!(!std::fs::read_to_string(l.0.join("hc/terms/t43")).unwrap().contains("yonder.bot="));
+    bot(&l, "trainer", "name = \"trainer\"\ndescription = \"looks\"\nharness = \"pi\"\n");
+    let out = l.cmd(&["bot", "exec", "trainer"]).env("ENV", &profile).env("HC_TERMINAL_ID", "t44").output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(l.0.join("started.t44").exists());
+}
+
 /// A worker says nothing to the owner in chat, whichever way it asks, and
 /// gets no reminders; it may set one for a bot.
 #[test]
@@ -1204,9 +1253,11 @@ fn a_worker_neither_sends_nor_gets_reminders() {
 }
 
 /// A kept (or linked) bot's agy goes on with the conversation it last had
-/// in its folder, when that folder is its own; started again in it within
-/// minutes (it failed there), afresh. Any other bot, and a worker, always
-/// starts afresh.
+/// in its folder, when that folder is its own (no other agy bot or worker
+/// is, or may be, there, and none ran agy there since it did); started
+/// again in it within minutes (it failed there), afresh; one whose it is
+/// was not known, never. Any other bot, and a worker, always starts
+/// afresh.
 #[test]
 fn a_kept_agy_goes_on_with_its_conversation() {
     use std::os::unix::fs::PermissionsExt;
@@ -1263,8 +1314,38 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
     assert_eq!(start("ops"), None);
     assert_eq!(start("trainer"), None);
+    // ops gone, c-8 is still not known to be trainer's: never gone on
+    // with; one since, trainer alone there, is.
     std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
-    assert_eq!(start("trainer").as_deref(), Some("c-8"));
+    assert_eq!(start("trainer"), None);
+    std::fs::write(&history, line(&work, "c-8") + &line(&work, "c-9")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-9"));
+    // An agy worker without a cwd may be in any folder: afresh.
+    worker(&l, "ops", "name = \"ops\"\ndescription = \"worker\"\nharness = \"agy\"\n");
+    std::fs::write(&history, line(&work, "c-12")).unwrap();
+    assert_eq!(start("trainer"), None);
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+    // A definition not read whole: whether it runs agy there is not known.
+    bot(&l, "nova", "name = \"nova\"\nkind = ");
+    std::fs::write(&history, line(&work, "c-13")).unwrap();
+    assert_eq!(start("trainer"), None);
+    std::fs::remove_dir_all(l.0.join("bots/nova")).unwrap();
+    // A pi worker without a cwd writes no agy history: no matter.
+    worker(&l, "ops", "name = \"ops\"\ndescription = \"worker\"\nharness = \"pi\"\n");
+    std::fs::write(&history, line(&work, "c-14")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-14"));
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+    // An agy worker ran there last (trainer not running meanwhile), and is
+    // gone since: its c-10 is not trainer's, then or later; c-11 is.
+    worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
+    assert_eq!(start("ops"), None);
+    std::fs::write(&history, line(&work, "c-10")).unwrap();
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+    assert_eq!(start("trainer"), None);
+    assert_eq!(std::fs::read_to_string(l.0.join("run/trainer.resume")).unwrap(), "skip c-10\n");
+    assert_eq!(start("trainer"), None);
+    std::fs::write(&history, line(&work, "c-10") + &line(&work, "c-11")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-11"));
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv
@@ -1297,7 +1378,7 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
         (out.status.code(), stderr(&out))
     };
     // Missing: bot exec does not start the harness.
-    let (code, _, err) = with_env(&l, &["bot", "exec", &name], &service);
+    let (code, _, err) = with_env(&l, &["bot", "exec", &name], &[service[0], ("HC_TERMINAL_ID", "t5")]);
     assert_eq!((code, err.lines().next()), (Some(1), Some("env_missing: EXAMPLE_API_KEY; keep it first: yonder bot env set <bot> <variable> < value-file")));
     assert!(!got.exists());
     let (code, err) = set("OTHER_KEY", "x");

@@ -373,8 +373,10 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let mut on = match self.to.find(bot) {
             Ok(Some(on)) => on,
             Ok(None) => {
-                // One kept up is being started: its commands wait for it too.
-                let answered = if self.kept.iter().any(|b| b == bot) { 0 } else { self.answer_not_running(bot, now)? };
+                // One kept up is being started, or held till its name is
+                // its own: its commands wait for it too.
+                let waits = self.kept.iter().any(|b| b == bot) || self.held.contains_key(bot);
+                let answered = if waits { 0 } else { self.answer_not_running(bot, now)? };
                 let waiting = waiting - answered;
                 if waiting > 0 {
                     self.trouble(bot, format!("{bot} has no live terminal ({}); {waiting} waiting", crate::exec::label(bot)));
@@ -1103,7 +1105,8 @@ mod tests {
     }
 
     /// A bot with keep = true whose name is a worker's too is not started,
-    /// logged once; what waits for it stays, for once the name is one's.
+    /// logged once; what waits for it stays, its commands too, for once
+    /// the name is one's.
     #[test]
     fn a_kept_bot_named_as_a_worker_is_held() {
         use crate::wechat::Inbound;
@@ -1115,13 +1118,16 @@ mod tests {
         d.answer = answered;
         hc.held.borrow_mut().push(("nova".into(), "it is a worker too".into()));
         let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", None, T0).unwrap();
-        let got = vec![Inbound { id: "1".into(), from: "o1".into(), text: "hi".into(), media: vec![], context: None, at_ms: None, group: None }];
+        let got: Vec<Inbound> = ["hi", "/new"].iter().enumerate().map(|(i, t)| Inbound { id: i.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None, group: None }).collect();
         d.store.heard(&link, "", &got, T0).unwrap();
         for at in [T0, T0 + 60, T0 + 4000] {
             d.tick(at, true).unwrap();
         }
         assert!(hc.started.borrow().is_empty());
-        assert_eq!(d.store.pending().unwrap(), 1);
+        // The command waits with the message: not answered as for a bot
+        // not running.
+        assert_eq!(d.store.pending().unwrap(), 2);
+        assert!(answers().is_empty());
         let said = || logs.borrow().iter().filter(|l| l.starts_with("nova has keep = true but is not kept up: it is a worker too")).count();
         assert_eq!(said(), 1);
         // Its name its own again: kept up.

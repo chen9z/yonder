@@ -338,9 +338,15 @@ pub fn agy_conversation(history: &str, cwds: &[PathBuf]) -> Option<String> {
 
 /// The conversation a bot that runs alone starts in, `last` again, but
 /// not when `marker` (`<secs> <id>`, written at its last start) says it
-/// was started in that one under [`RESUME_PATIENCE`] ago; and the marker
+/// was started in that one under [`RESUME_PATIENCE`] ago, nor ever when
+/// it says `skip <id>` (whose that one is was not known); and the marker
 /// to write now.
 pub fn resume(last: Option<String>, marker: Option<&str>, now: i64) -> (Option<String>, String) {
+    if let Some(("skip", was)) = marker.and_then(|m| m.trim().split_once(' '))
+        && last.as_deref() == Some(was)
+    {
+        return (None, skip(was));
+    }
     let failing = |id: &str| {
         marker.and_then(|m| m.trim().split_once(' ')).is_some_and(|(at, was)| was == id && at.parse::<i64>().is_ok_and(|at| now - at < RESUME_PATIENCE))
     };
@@ -348,6 +354,35 @@ pub fn resume(last: Option<String>, marker: Option<&str>, now: i64) -> (Option<S
         Some(id) => (Some(id.clone()), format!("{now} {id}\n")),
         None => (None, format!("{now} -\n")),
     }
+}
+
+/// The marker (`run/<bot>.resume`) that keeps a bot from ever going on
+/// with conversation `id`.
+pub fn skip(id: &str) -> String {
+    format!("skip {id}\n")
+}
+
+/// Where who last ran agy through Yonder in folder `here` is written
+/// (`bot:<name>` or `worker:<name>`), in `run`: one file a folder, by the
+/// hash of its resolved path. agy's history says only the folder of a
+/// conversation, not whose it is.
+pub fn agy_owner_path(run: &Path, here: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+    let real = here.canonicalize().unwrap_or_else(|_| here.to_owned());
+    let hash = Sha256::digest(real.as_os_str().as_bytes());
+    let hex: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    run.join(format!("agy-{hex}.owner"))
+}
+
+/// Writes `text` to `path` whole or not at all: to a file beside it, then
+/// renamed over it.
+pub fn write_whole(path: &Path, text: &str) -> std::io::Result<()> {
+    let beside = path.with_extension(format!("new.{}", std::process::id()));
+    std::fs::write(&beside, text)?;
+    std::fs::rename(&beside, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&beside);
+    })
 }
 
 /// The program name of `harness`: `pi` for `/opt/bin/pi`.
@@ -452,9 +487,9 @@ pub fn harness_argv(def: &BotDef, file: &Path, text: &str, own: [&Path; 3], trus
 pub const LOGIN_EXEC: &str = r#"exec "${SHELL:-/bin/sh}" -lic 'exec "$@"' yonder-bot "$@""#;
 
 /// `argv`, run through `LOGIN_EXEC`.
-pub fn login_exec(argv: Vec<String>) -> Vec<String> {
-    let mut wrapped: Vec<String> = ["/bin/sh", "-c", LOGIN_EXEC, "yonder-bot"].map(String::from).into();
-    wrapped.extend(argv);
+pub fn login_exec<S: Into<OsString>>(argv: Vec<S>) -> Vec<OsString> {
+    let mut wrapped: Vec<OsString> = ["/bin/sh", "-c", LOGIN_EXEC, "yonder-bot"].map(OsString::from).into();
+    wrapped.extend(argv.into_iter().map(Into::into));
     wrapped
 }
 
@@ -722,6 +757,12 @@ mod tests {
         assert_eq!(resume(last(), Some("100 c-1"), 1000).0.as_deref(), Some("c-1"));
         assert_eq!(resume(last(), Some("990 c-0"), 1000).0.as_deref(), Some("c-1"));
         assert_eq!(resume(None, Some("990 c-0"), 1000), (None, "1000 -\n".into()));
+        // One whose it is was not known: never, however long since; a new
+        // one, at once.
+        assert_eq!(resume(last(), Some("skip c-1\n"), 1000), (None, "skip c-1\n".into()));
+        assert_eq!(resume(last(), Some("skip c-1"), 99_999), (None, "skip c-1\n".into()));
+        assert_eq!(resume(last(), Some("skip c-0\n"), 1000), (Some("c-1".into()), "1000 c-1\n".into()));
+        assert_eq!(resume(None, Some("skip c-1\n"), 1000), (None, "1000 -\n".into()));
     }
 
     /// Workers of one bot starting at once each write it whole, and none
@@ -817,6 +858,27 @@ mod tests {
         assert_eq!(occupied(&holders, Some("t9 990"), 1000), ["t2"]);
         assert_eq!(occupied(&holders, Some("garbled"), 1000), ["t2"]);
         assert!(occupied(&[], Some("t1 999"), 1000).is_empty());
+    }
+
+    /// A folder's agy owner is one file, through a link too; another
+    /// folder's another. Written whole.
+    #[test]
+    fn a_folder_s_agy_owner_is_one_file() {
+        let dir = crate::test_dir("exec-agy-owner");
+        let (a, b, run) = (dir.join("a"), dir.join("b"), dir.join("run"));
+        for d in [&a, &b, &run] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::os::unix::fs::symlink(&a, dir.join("link")).unwrap();
+        let path = agy_owner_path(&run, &a);
+        assert_eq!(path, agy_owner_path(&run, &dir.join("link")));
+        assert_ne!(path, agy_owner_path(&run, &b));
+        assert!(path.file_name().unwrap().to_str().unwrap().len() == "agy-.owner".len() + 16);
+        write_whole(&path, "bot:nova\n").unwrap();
+        write_whole(&path, "worker:ops\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "worker:ops\n");
+        assert_eq!(std::fs::read_dir(&run).unwrap().count(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A cwd another bot or worker has too, as given or through a link, is
