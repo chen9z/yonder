@@ -54,6 +54,31 @@ fn worker(v: &View, name: &str) -> bool {
     v.templates.iter().any(|t| t.name == name && t.command.split_whitespace().rev().take(3).eq([name, "exec", "worker"]))
 }
 
+/// `lead`, the bot talked to first, unless the core's templates say it is
+/// a worker now; before they are known (none yet), it stands.
+pub fn lead(v: &View, lead: Option<String>) -> Option<String> {
+    lead.filter(|l| !worker(v, l))
+}
+
+/// The lead to let go, if the core's templates say it is a worker now.
+fn moved(v: &View, lead: Option<&str>) -> Option<String> {
+    lead.filter(|l| worker(v, l)).map(str::to_owned)
+}
+
+/// Once the core's templates say computer `id`'s lead is a worker (it
+/// moved to workers/): it is no longer talked to first, and its page the
+/// app opened on is closed. Nothing is let go before they are known.
+pub fn let_go_of_workers(view: Signal<std::sync::Arc<View>>, prefs: Prefs, id: String) {
+    effect(move || {
+        let lead = prefs.lead(&id).map(|l| l.bot);
+        let Some(gone) = view.with(|v| moved(v, lead.as_deref())) else { return };
+        untracked(|| {
+            prefs.choose_lead(&id, None);
+            nav::routes().update(|r| r.0.retain(|at| *at != Route::Bot(gone.clone())));
+        });
+    });
+}
+
 /// How `bot` starts: its template's command, as `hc run` runs it (else
 /// the one it last ran, unless it is a worker's now), in the space it
 /// last ran in.
@@ -98,11 +123,12 @@ pub fn find(v: &View, bot: &str) -> Option<Found> {
     })
 }
 
-/// The bot this computer talks to first (followed).
+/// The bot this computer talks to first (followed): none while the
+/// templates say it is a worker.
 pub fn chosen(live: &Live) -> Memo<Option<String>> {
     let prefs = use_context::<Prefs>().expect("prefs");
-    let id = live.computer.id();
-    computed(move || prefs.lead(&id).map(|l| l.bot))
+    let (world, id) = (live.view, live.computer.id());
+    computed(move || world.with(|v| lead(v, prefs.lead(&id).map(|l| l.bot))))
 }
 
 /// A bot as its row shows it.
@@ -320,7 +346,7 @@ pub fn pick(live: &Live) {
     spawn(async move {
         use crate::pick::{self, Icon, Item};
         let id = live.computer.id();
-        let now = prefs.lead(&id).map(|l| l.bot);
+        let now = live.view.with_untracked(|v| lead(v, untracked(|| prefs.lead(&id)).map(|l| l.bot)));
         let seen: Vec<String> = untracked(|| prefs.bots(&id)).into_iter().map(|b| b.bot).collect();
         let bots: Vec<String> = live.view.with_untracked(|v| listed(v, &seen, now.as_deref())).into_iter().map(|r| r.name).collect();
         let mut items = vec![Item::new("none", t!("None"), Icon::None).checked(now.is_none())];
@@ -475,6 +501,23 @@ mod tests {
         assert_eq!(launch(&v, &old, "ops"), None);
         v.terminals.push(terminal("t1", "ops", "live", "pi", "pi"));
         assert_eq!(names(listed(&v, &seen, None)), [("nova".into(), false), ("ops".into(), false), ("trainer".into(), false)]);
+    }
+
+    /// A lead moved to workers/ is talked to first no longer, once the
+    /// templates say so; before they are known, and while its template
+    /// starts a bot, it stands.
+    #[test]
+    fn a_lead_moved_to_workers_is_let_go_once_known() {
+        let template = |name: &str, command: &str| Template { name: name.into(), description: String::new(), command: command.into() };
+        let mut v = View::default();
+        assert_eq!((lead(&v, Some("ops".into())), moved(&v, Some("ops"))), (Some("ops".into()), None));
+        v.templates = vec![template("nova", "exec '/tmp/example/yonder' bot exec nova")];
+        assert_eq!((lead(&v, Some("ops".into())), moved(&v, Some("ops"))), (Some("ops".into()), None));
+        assert_eq!((lead(&v, Some("nova".into())), moved(&v, Some("nova"))), (Some("nova".into()), None));
+        v.templates.push(template("ops", "exec '/tmp/example/yonder' worker exec ops"));
+        assert_eq!((lead(&v, Some("ops".into())), moved(&v, Some("ops"))), (None, Some("ops".into())));
+        assert_eq!((lead(&v, Some("nova".into())), moved(&v, Some("nova"))), (Some("nova".into()), None));
+        assert_eq!((lead(&v, None), moved(&v, None)), (None, None));
     }
 
     #[test]

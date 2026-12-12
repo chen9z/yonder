@@ -674,9 +674,10 @@ fn owner(to: Option<String>) -> Result<String, Fail> {
 /// The bot `name` in `home`, valid; a worker is not one.
 fn a_bot(home: &std::path::Path, name: &str) -> Result<Bot, Fail> {
     match bot::find_in(home, Kind::Bot, name) {
-        Err(BotError::NotFound(..)) if bot::elsewhere(home, Kind::Bot, name).is_some() => {
-            Err(Fail { code: "not_a_bot", msg: format!("{name} is a worker"), hint: "reminders and chat are for bots; see yonder bot ls" })
-        }
+        Err(e @ BotError::NotFound(..)) => match bot::elsewhere(home, Kind::Bot, name)? {
+            Some(_) => Err(Fail { code: "not_a_bot", msg: format!("{name} is a worker"), hint: "reminders and chat are for bots; see yonder bot ls" }),
+            None => Err(e.into()),
+        },
         found => {
             let b = found?;
             valid(&b)?;
@@ -902,8 +903,8 @@ fn this_yonder() -> Result<std::path::PathBuf, Fail> {
 }
 
 /// One line a bot or worker: its template written, updated, unchanged, or
-/// why not. Both folders are read whole first: one not read whole, or a
-/// name both a bot's and a worker's among those asked for, and nothing is
+/// why not. Both folders are read whole first: one not read whole, or any
+/// name both a bot's and a worker's (asked for or not), and nothing is
 /// written. When all are asked for, Yonder's own templates for names in
 /// neither folder are removed; one whose definition is broken is kept.
 /// Exits 1 if any could not be written.
@@ -922,6 +923,18 @@ fn templates(home: &std::path::Path, names: Vec<String>) -> Result<(), Fail> {
     for kind in Kind::ALL {
         found.extend(bot::list_in(home, kind)?);
     }
+    // hc's templates are one folder: while a name is both, which one hc
+    // starts by it is anyone's guess, whatever is asked for.
+    let mut both: Vec<&str> = found.iter().filter(|b| b.kind == Kind::Bot && found.iter().any(|w| w.kind == Kind::Worker && w.name == b.name)).map(|b| b.name.as_str()).collect();
+    both.sort_unstable();
+    both.dedup();
+    if !both.is_empty() {
+        return Err(Fail {
+            code: "name_taken",
+            msg: format!("{} each a bot and a worker; which one hc would start is not known", both.join(", ")),
+            hint: "keep each name in one of bots/ and workers/; no template was written",
+        });
+    }
     let all = names.is_empty();
     let mut chosen: Vec<Result<&Bot, (String, String)>> = Vec::new();
     if all {
@@ -934,16 +947,6 @@ fn templates(home: &std::path::Path, names: Vec<String>) -> Result<(), Fail> {
             true => chosen.push(Err((name.clone(), format!("no bot or worker {name}")))),
             false => chosen.extend(theirs.into_iter().map(Ok)),
         }
-    }
-    let mut both: Vec<&str> = chosen.iter().filter_map(|c| c.as_ref().ok()).filter(|b| bot::elsewhere(home, b.kind, &b.name).is_some()).map(|b| b.name.as_str()).collect();
-    both.sort_unstable();
-    both.dedup();
-    if !both.is_empty() {
-        return Err(Fail {
-            code: "name_taken",
-            msg: format!("{} each a bot and a worker; which one hc would start is not known", both.join(", ")),
-            hint: "keep each name in one of bots/ and workers/; no template was written",
-        });
     }
     let io = |path: &std::path::Path, e: std::io::Error| Fail { code: "templates", msg: format!("{}: {e}", path.display()), hint: "check its permissions" };
     std::fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
@@ -1125,6 +1128,30 @@ fn read_only(path: &std::path::Path) -> Result<String, Fail> {
     })
 }
 
+/// Whether `cwd`, bot `b`'s, is one it gave and no other bot or worker
+/// has (as given or resolved); when that cannot be known, it is not.
+fn own_cwd(home: &std::path::Path, b: &Bot, cwd: Option<&std::path::Path>) -> bool {
+    let Some(cwd) = cwd else {
+        eprintln!("{}: no cwd of its own; it starts afresh", b.name);
+        return false;
+    };
+    let user_home = std::env::var_os("HOME");
+    let mut others = Vec::new();
+    for kind in Kind::ALL {
+        let Ok(all) = bot::list_in(home, kind) else {
+            eprintln!("{}: whose its cwd is too is not known; it starts afresh", b.name);
+            return false;
+        };
+        let theirs = all.iter().filter(|o| (o.kind, &o.name) != (b.kind, &b.name)).filter_map(|o| exec::cwd(o.def.as_ref()?, user_home.as_ref()).ok()?);
+        others.extend(theirs);
+    }
+    let alone = exec::alone_in(cwd, &others);
+    if !alone {
+        eprintln!("{}: its cwd {} is another's too; it starts afresh", b.name, cwd.display());
+    }
+    alone
+}
+
 /// Why `name` does not start: the worker `worker` started it.
 fn recursion(name: &str, worker: &str) -> Fail {
     Fail { code: "recursion", msg: format!("{name} would be started by the worker {worker}"), hint: "a worker starts no workers nor bots: it says in its report what should be started" }
@@ -1187,34 +1214,40 @@ fn start(home: &std::path::Path, kind: Kind, name: &str) -> Result<(), Fail> {
         Err(e) => return Err(Fail { code: "recursion_unknown", msg: format!("whether a worker started {name} is not known ({e})"), hint: "it starts once hc says who started it; try again" }),
     }
     let run = home.join("run");
+    let home_fail = |path: &std::path::Path, e: std::io::Error| Fail { code: "home", msg: format!("{}: {e}", path.display()), hint: "check the permissions of Yonder's home" };
     let mut labels = vec![exec::label_of(kind, name), format!("{}=", kind.other().label_key())];
     labels.extend(b.labels.iter().cloned());
-    {
-        // A bot runs in one terminal: its messages and answers go to that
-        // one. Looked for and labelled under its lock.
-        let _lock = match kind {
-            Kind::Worker => None,
-            Kind::Bot => {
-                let lock = exec::StartLock::take(&run, name, START_PATIENCE).map_err(|e| Fail { code: "home", msg: format!("{}: {e}", run.display()), hint: "check the permissions of Yonder's home" })?;
-                let held = || Fail { code: "running_unknown", msg: format!("another start of {name} held its lock for {} s", START_PATIENCE.as_secs()), hint: "try again; whether it runs is not known" };
-                Some(lock.ok_or_else(held)?)
-            }
-        };
-        if kind == Kind::Bot {
-            match hc.running(&exec::label_of(kind, name), Some(&terminal)) {
-                Ok(other) if !other.is_empty() => {
-                    return Err(Fail { code: "running", msg: format!("{name} already runs in {}", other.join(", ")), hint: "talk to it there (hc attach), or end it first (hc kill)" });
-                }
-                Ok(_) => {}
-                Err(e) => return Err(Fail { code: "running_unknown", msg: format!("whether {name} already runs is not known ({e})"), hint: "it starts once hc says; try again" }),
-            }
+    // A bot runs in one terminal: its messages and answers go to that one.
+    // Its lock is held from looking for another until it becomes its
+    // harness (let go at exec); its harness not yet up there, its start
+    // is written down for the next one to see (`exec::occupied`).
+    let _lock = match kind {
+        Kind::Worker => None,
+        Kind::Bot => {
+            let path = exec::start_lock(&run, name);
+            let held = || Fail { code: "running_unknown", msg: format!("another start of {name} held its lock for {} s", START_PATIENCE.as_secs()), hint: "try again; whether it runs is not known" };
+            Some(exec::Lock::take(&path, START_PATIENCE).map_err(|e| home_fail(&path, e))?.ok_or_else(held)?)
         }
-        hc.label(&terminal, &labels).map_err(|e| Fail {
-            code: "label_failed",
-            msg: format!("{name}: its terminal is not labelled ({e})"),
-            hint: "it starts only labelled, for reminders, the app and its next start to find it; try again",
+    };
+    if kind == Kind::Bot {
+        let now = yonder_core::when::now();
+        let starting = exec::starting_path(&run, name);
+        let holders = hc.holders(&exec::label_of(kind, name), Some(&terminal)).map_err(|e| Fail {
+            code: "running_unknown",
+            msg: format!("whether {name} already runs is not known ({e})"),
+            hint: "it starts once hc says; try again",
         })?;
+        let other = exec::occupied(&holders, std::fs::read_to_string(&starting).ok().as_deref(), now);
+        if !other.is_empty() {
+            return Err(Fail { code: "running", msg: format!("{name} already runs in {}", other.join(", ")), hint: "talk to it there (hc attach), or end it first (hc kill)" });
+        }
+        std::fs::write(&starting, format!("{terminal} {now}\n")).map_err(|e| home_fail(&starting, e))?;
     }
+    hc.label(&terminal, &labels).map_err(|e| Fail {
+        code: "label_failed",
+        msg: format!("{name}: its terminal is not labelled ({e})"),
+        hint: "it starts only labelled, for reminders, the app and its next start to find it; try again",
+    })?;
     let (soul, user, memory) = match read {
         Some(read) => read,
         None => (own_file(&soul_path, "")?, own_file(&user_path, "")?, own_file(&memory_path, &bot::new_memory(name))?),
@@ -1243,9 +1276,10 @@ fn start(home: &std::path::Path, kind: Kind, name: &str) -> Result<(), Fail> {
     for w in warnings {
         eprintln!("warning: {name}: {w}");
     }
-    // A bot goes on with its conversation (agy only, for now); a worker
-    // always starts afresh.
-    if kind == Kind::Bot && exec::program(&def.harness) == "agy" {
+    // A bot the owner talks to goes on with its conversation (agy only, for
+    // now), when its cwd is its own: agy's history knows a conversation
+    // only by its folder. A worker always starts afresh.
+    if kind == Kind::Bot && (def.keep || !linked.is_empty()) && exec::program(&def.harness) == "agy" && own_cwd(home, &b, cwd.as_deref()) {
         let history = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(exec::AGY_HISTORY));
         let last = history.and_then(|h| std::fs::read_to_string(h).ok()).and_then(|h| exec::agy_conversation(&h, &trusted));
         let marker = run.join(format!("{name}.resume"));

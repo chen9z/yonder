@@ -841,16 +841,18 @@ fn workers_get_templates_beside_the_bots() {
     bot(&l, "trainer", "name = \"trainer\"\ndescription = \"looks\"\nharness = \"pi\"\n");
     let toml = l.0.join("bots/nova/bot.toml");
     std::fs::write(&toml, std::fs::read_to_string(&toml).unwrap().replace("the lead", "the first")).unwrap();
-    for args in [&["bot", "templates"][..], &["bot", "templates", "trainer"]] {
+    for args in [&["bot", "templates"][..], &["bot", "templates", "trainer"], &["bot", "templates", "nova"]] {
         let (code, out, err) = with_env(&l, args, &h);
         assert!(code == Some(1) && out.is_empty() && err.starts_with("name_taken: trainer each a bot and a worker"), "{args:?}: {out}{err}");
         assert!(read("nova").contains("description: the lead\n") && read("trainer").contains("worker exec trainer"), "{args:?}");
     }
-    // Another name asked for alone is written.
+    // trainer one again: a name asked for alone is written, and nothing else.
+    std::fs::remove_dir_all(l.0.join("bots/trainer")).unwrap();
+    std::fs::write(dir.join("trainer.md"), "---\nname: trainer\ngenerated-by: yonder\ncommand: x\n---\n").unwrap();
     let (code, out, _) = with_env(&l, &["bot", "templates", "nova"], &h);
     assert_eq!((code, out), (Some(0), format!("nova: updated, {}\n", dir.join("nova.md").display())));
+    assert!(read("nova").contains("description: the first\n") && read("trainer").contains("command: x\n"));
     // A folder not read whole: nothing is written or removed.
-    std::fs::remove_dir_all(l.0.join("bots/trainer")).unwrap();
     std::fs::rename(l.0.join("workers"), l.0.join("workers-real")).unwrap();
     std::os::unix::fs::symlink(l.0.join("workers-real"), l.0.join("workers")).unwrap();
     let (code, out, err) = with_env(&l, &["bot", "templates"], &h);
@@ -1127,6 +1129,12 @@ fn nothing_starts_from_a_worker() {
     assert!(code == Some(1) && err.starts_with("recursion: ops would be started by the worker trainer"), "{err}");
     let (code, err) = run("worker", "ops", "t23", &[("FAKE_HC_GET_ERROR", "timeout")]);
     assert!(code == Some(1) && err.starts_with("recursion_unknown: whether a worker started ops is not known (hc get: exit:3: timeout"), "{err}");
+    // What hc says, read strictly: another terminal, no parent, labels
+    // not an object of strings, and it is not known.
+    for said in [r#"{"address":"t9","parent":null,"labels":{}}"#, r#"{"address":"t23"}"#, r#"{"address":"t23","labels":{}}"#, r#"{"address":"t23","parent":null,"labels":[]}"#, r#"{"address":"t23","parent":null}"#, r#"{"address":"t23","parent":7,"labels":{}}"#, r#"{"address":"t23","parent":null,"labels":{"yonder.worker":1}}"#, "garbled"] {
+        let (code, err) = run("worker", "ops", "t23", &[("FAKE_HC_GET_OUT", said)]);
+        assert!(code == Some(1) && err.starts_with("recursion_unknown: whether a worker started ops is not known (hc get t23: "), "{said}: {err}");
+    }
     assert!(!["t20", "t21", "t23"].iter().any(|t| l.0.join(format!("started.{t}")).exists()));
     assert!(!l.sent().contains(">>> label"), "{}", l.sent());
     // From a bot's terminal, or from none (no parent): it starts.
@@ -1160,6 +1168,17 @@ fn a_bot_started_at_once_in_many_terminals_starts_in_one() {
     // When hc cannot say where it runs, it does not start.
     let out = l.cmd(&["bot", "exec", "ops"]).env("ENV", &profile).env("HC_TERMINAL_ID", "t37").env("YONDER_HC", l.0.join("no-such-hc")).output().unwrap();
     assert!(stderr(&out).starts_with("recursion_unknown: "), "{}", stderr(&out));
+    // Labelled, still at its shell (its harness not up yet): that start
+    // holds the name a while; after, a shell left there does not.
+    let at_shell = |t: &str| l.cmd(&["bot", "exec", "ops"]).env("ENV", &profile).env("HC_TERMINAL_ID", t).env("FAKE_HC_LS_AGENT", "zsh").output().unwrap();
+    let out = at_shell("t38");
+    assert_eq!(stderr(&out).lines().next(), Some(format!("running: ops already runs in {}; talk to it there (hc attach), or end it first (hc kill)", ran[0]).as_str()));
+    let starting = l.0.join("run/ops.starting");
+    assert!(std::fs::read_to_string(&starting).unwrap().starts_with(&format!("{} ", ran[0])));
+    std::fs::write(&starting, format!("{} 1000\n", ran[0])).unwrap();
+    let out = at_shell("t38");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(l.0.join("started.t38").exists());
 }
 
 /// A worker says nothing to the owner in chat, whichever way it asks, and
@@ -1184,9 +1203,10 @@ fn a_worker_neither_sends_nor_gets_reminders() {
     assert!(code == Some(1) && err.starts_with("not_a_bot: trainer is a worker"), "{err}");
 }
 
-/// A bot's agy goes on with the conversation it last had in its folder;
-/// started again in it within minutes (it failed there), afresh. A worker
-/// always starts afresh.
+/// A kept (or linked) bot's agy goes on with the conversation it last had
+/// in its folder, when that folder is its own; started again in it within
+/// minutes (it failed there), afresh. Any other bot, and a worker, always
+/// starts afresh.
 #[test]
 fn a_kept_agy_goes_on_with_its_conversation() {
     use std::os::unix::fs::PermissionsExt;
@@ -1219,12 +1239,32 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     // Another conversation since: that one.
     std::fs::write(&history, line(&work, "c-1") + &line(&work, "c-3")).unwrap();
     assert_eq!(start("trainer").as_deref(), Some("c-3"));
-    // A bot neither kept nor linked: the same, as it runs in one terminal too.
-    bot(&l, "nova", &format!("name = \"nova\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
-    std::fs::write(&history, line(&work, "c-4")).unwrap();
-    assert_eq!(start("nova").as_deref(), Some("c-4"));
+    // A bot neither kept nor linked, in a folder of its own: afresh.
+    let own = l.0.join("own");
+    std::fs::create_dir(&own).unwrap();
+    bot(&l, "nova", &format!("name = \"nova\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\n", own.display()));
+    std::fs::write(&history, line(&own, "c-4")).unwrap();
+    assert_eq!(start("nova"), None);
+    // Kept, without a cwd of its own: afresh (whose the last one in ~ is,
+    // agy does not say).
+    bot(&l, "nova", "name = \"nova\"\ndescription = \"lead\"\nharness = \"agy\"\nkeep = true\n");
+    std::fs::write(&history, line(&home, "c-5")).unwrap();
+    assert_eq!(start("nova"), None);
+    // Kept, its cwd trainer's too (here through a link): neither goes on
+    // with the last conversation there, the other's maybe.
+    std::os::unix::fs::symlink(&work, l.0.join("work-link")).unwrap();
+    bot(&l, "nova", &format!("name = \"nova\"\ndescription = \"lead\"\ncwd = \"{}\"\nharness = \"agy\"\nkeep = true\n", l.0.join("work-link").display()));
+    std::fs::write(&history, line(&work, "c-6") + &line(&l.0.join("work-link"), "c-7")).unwrap();
+    assert_eq!(start("nova"), None);
+    assert_eq!(start("trainer"), None);
+    // A worker's cwd counts too; it always starts afresh itself.
+    std::fs::remove_dir_all(l.0.join("bots/nova")).unwrap();
+    std::fs::write(&history, line(&work, "c-8")).unwrap();
     worker(&l, "ops", &format!("name = \"ops\"\ndescription = \"worker\"\ncwd = \"{}\"\nharness = \"agy\"\n", work.display()));
     assert_eq!(start("ops"), None);
+    assert_eq!(start("trainer"), None);
+    std::fs::remove_dir_all(l.0.join("workers/ops")).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-8"));
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv

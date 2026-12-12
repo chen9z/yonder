@@ -81,8 +81,13 @@ pub trait Deliver {
     fn interrupt(&mut self, to: &str) -> Result<String, String>;
     /// Presses Esc in terminal `to`.
     fn escape(&mut self, to: &str) -> Result<(), String>;
-    /// The bots with `keep = true`.
+    /// The bots with `keep = true`, to be kept up.
     fn kept(&self) -> Vec<String>;
+    /// The bots with `keep = true` not to be kept up now, and why (a name
+    /// a worker's too). Still `known`: what waits for one stays.
+    fn held(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// Starts `bot` from its hc template, in a terminal of its own; the
     /// terminal's address.
     fn start(&mut self, bot: &str) -> Result<String, String>;
@@ -158,6 +163,27 @@ fn outcome(verb: &str, bin: &Path, run: Result<(ExitStatus, Vec<u8>), CheckError
     }
 }
 
+impl Hc {
+    /// The bots with `keep = true`: those to keep up, and those whose name
+    /// is a worker's too (or whether it is is not known), with why.
+    fn keep_list(&self) -> (Vec<String>, Vec<(String, String)>) {
+        use crate::bot::Kind;
+        let (mut up, mut held) = (Vec::new(), Vec::new());
+        let home = self.bots.parent().unwrap_or(&self.bots);
+        for b in crate::bot::list(Kind::Bot, &self.bots).unwrap_or_default() {
+            if !b.def.as_ref().is_some_and(|d| d.keep) {
+                continue;
+            }
+            match crate::bot::elsewhere(home, Kind::Bot, &b.name) {
+                Ok(None) => up.push(b.name),
+                Ok(Some(there)) => held.push((b.name, format!("it is a worker too, at {}: bots and workers share one set of names", there.display()))),
+                Err(e) => held.push((b.name, format!("whether it is a worker too is not known: {e}"))),
+            }
+        }
+        (up, held)
+    }
+}
+
 impl Deliver for Hc {
     fn known(&self, bot: &str) -> bool {
         crate::bot::valid_name(bot) && self.bots.join(bot).join("bot.toml").is_file()
@@ -189,8 +215,11 @@ impl Deliver for Hc {
     }
 
     fn kept(&self) -> Vec<String> {
-        let bots = crate::bot::list(crate::bot::Kind::Bot, &self.bots).unwrap_or_default();
-        bots.into_iter().filter(|b| b.def.as_ref().is_some_and(|d| d.keep)).map(|b| b.name).collect()
+        self.keep_list().0
+    }
+
+    fn held(&self) -> Vec<(String, String)> {
+        self.keep_list().1
     }
 
     // Not `--keep`: a terminal hc brings back after a restart of its core
@@ -266,6 +295,33 @@ pub struct HcBots {
     pub stop: &'static AtomicBool,
 }
 
+/// What `hc get --json <address>` printed, read strictly.
+fn terminal(address: &str, out: &[u8]) -> Result<Terminal, String> {
+    let text = String::from_utf8_lossy(out);
+    let t = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v.get("address").is_some()).ok_or_else(|| format!("no terminal in {:?}", first_line(out)))?;
+    if t["address"].as_str() != Some(address) {
+        return Err(format!("it said terminal {}", t["address"]));
+    }
+    let parent = match t.get("parent") {
+        Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(p)) if !p.is_empty() => Some(p.clone()),
+        Some(p) => return Err(format!("its parent is {p}")),
+        None => return Err("it says no parent, not even null".into()),
+    };
+    let labels = t.get("labels").and_then(|l| l.as_object()).ok_or_else(|| format!("its labels are {}", t.get("labels").map_or("missing".into(), |l| l.to_string())))?;
+    let labels = labels.iter().map(|(k, v)| v.as_str().map(|v| (k.clone(), v.to_owned())).ok_or_else(|| format!("its label {k} is {v}"))).collect::<Result<_, _>>()?;
+    Ok(Terminal { parent, labels })
+}
+
+/// A live terminal labelled as a bot, other than the one starting it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    pub address: String,
+    /// What runs there is a shell: its harness gone back to it, or not yet
+    /// started from it.
+    pub shell: bool,
+}
+
 /// A terminal, as much of it as Yonder asks about.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Terminal {
@@ -299,23 +355,21 @@ impl HcBots {
     }
 
     /// The live terminals other than `own` labelled `label` (`key=value`:
-    /// `exec::label_of`) where its bot runs.
-    pub fn running(&self, label: &str, own: Option<&str>) -> Result<Vec<String>, String> {
+    /// `exec::label_of`), those back at (or not yet past) a shell too: a
+    /// bot's start is one until its harness says what it is.
+    pub fn holders(&self, label: &str, own: Option<&str>) -> Result<Vec<Holder>, String> {
         let out = self.call(&["ls", "--json", "--label", label], None, LOOK_TIMEOUT).map_err(|e| e.to_string())?;
-        Ok(all_running(&out)?.into_iter().map(|r| r.address).filter(|a| Some(a.as_str()) != own).collect())
+        let live = listed(&out).map_err(|e| format!("hc ls: {e}"))?.into_iter().filter(|t| t.state.as_deref().is_none_or(|s| s == "live"));
+        Ok(live.filter(|t| Some(t.address.as_str()) != own).map(|t| Holder { shell: t.agent.as_deref().is_some_and(is_shell), address: t.address }).collect())
     }
 
     /// Terminal `address` as `hc get --json` has it (hc 0.1.23, as tried
     /// on a core of its own: `"parent": "t1"` or null, `"labels": {...}`).
+    /// Anything else (another address, no `parent`, `labels` not an object
+    /// of strings) is an error: who started a terminal is never guessed.
     pub fn get(&self, address: &str) -> Result<Terminal, HcFail> {
         let out = self.call(&["get", "--json", address], None, LOOK_TIMEOUT)?;
-        let text = String::from_utf8_lossy(&out);
-        let found = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v["address"].is_string());
-        let Some(t) = found else {
-            return Err(HcFail::Other(format!("hc get: no terminal in {:?}", first_line(&out))));
-        };
-        let labels = t["labels"].as_object().map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect()).unwrap_or_default();
-        Ok(Terminal { parent: t["parent"].as_str().filter(|p| !p.is_empty()).map(String::from), labels })
+        terminal(address, &out).map_err(|e| HcFail::Other(format!("hc get {address}: {e}")))
     }
 
     /// The worker that started terminal `own`, if one did: its parent,
@@ -357,14 +411,35 @@ impl HcBots {
 /// whatever went to stderr. Back at its shell (the harness exited in a
 /// terminal it was typed into), an envelope would be typed as a command.
 fn all_running(out: &[u8]) -> Result<Vec<Running>, String> {
+    Ok(listed(out)?
+        .into_iter()
+        .filter(|t| t.state.as_deref().is_none_or(|s| s == "live") && !t.agent.as_deref().is_some_and(is_shell))
+        .map(|t| Running { address: t.address, agent: t.agent, status: t.status, turn: t.turn })
+        .collect())
+}
+
+/// A terminal as `hc ls --json` lists it.
+struct Listed {
+    address: String,
+    state: Option<String>,
+    agent: Option<String>,
+    status: Option<String>,
+    turn: Option<u64>,
+}
+
+/// Every terminal in `hc ls --json` output, read strictly: no list, or a
+/// terminal in it without an address, is an error, never one dropped.
+fn listed(out: &[u8]) -> Result<Vec<Listed>, String> {
     let list = json_line(out, "terminals").ok_or_else(|| format!("no terminal list in {:?}", first_line(out)))?;
     let terminals = list.as_array().ok_or("no terminals list")?;
     let text = |t: &serde_json::Value, k: &str| t[k].as_str().map(String::from);
-    Ok(terminals
+    terminals
         .iter()
-        .filter(|t| t["state"].as_str().is_none_or(|s| s == "live") && !t["agent"].as_str().is_some_and(is_shell))
-        .filter_map(|t| Some(Running { address: text(t, "address")?, agent: text(t, "agent"), status: text(t, "status"), turn: t["turn"].as_u64() }))
-        .collect())
+        .map(|t| {
+            let address = t["address"].as_str().filter(|a| !a.is_empty()).ok_or_else(|| format!("a terminal without an address: {t}"))?;
+            Ok(Listed { address: address.to_owned(), state: text(t, "state"), agent: text(t, "agent"), status: text(t, "status"), turn: t["turn"].as_u64() })
+        })
+        .collect()
 }
 
 /// The first of [`all_running`]: a bot runs in one terminal (`yonder bot
@@ -418,6 +493,69 @@ mod tests {
 
     fn address(out: &[u8]) -> Result<Option<String>, String> {
         first_running(out).map(|r| r.map(|r| r.address))
+    }
+
+    /// A kept bot whose name is a worker's too is held, not kept up, and
+    /// still known (what waits for it stays).
+    #[test]
+    fn a_kept_bot_named_as_a_worker_is_held() {
+        use crate::bot::{create, Kind};
+        let home = crate::test_dir("hc-keep-held");
+        for (kind, name) in [(Kind::Bot, "nova"), (Kind::Bot, "ops"), (Kind::Bot, "trainer"), (Kind::Worker, "ops")] {
+            if kind == Kind::Worker {
+                std::fs::create_dir_all(home.join("workers").join(name)).unwrap();
+                continue;
+            }
+            create(&home, kind, name, Some("pi")).unwrap();
+        }
+        for name in ["nova", "ops"] {
+            let toml = home.join("bots").join(name).join("bot.toml");
+            std::fs::write(&toml, std::fs::read_to_string(&toml).unwrap() + "keep = true\n").unwrap();
+        }
+        let hc = Hc { bin: home.join("no-hc"), bots: home.join("bots"), stop: &NEVER };
+        assert_eq!(hc.kept(), ["nova"]);
+        let held = hc.held();
+        assert_eq!(held.len(), 1);
+        assert!(held[0].0 == "ops" && held[0].1.starts_with("it is a worker too, at "), "{held:?}");
+        assert!(hc.known("ops"));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// `hc ls`, read strictly: a terminal without an address, or no list,
+    /// is an error. Those at a shell are kept as holders, not as running.
+    #[test]
+    fn a_list_not_as_hc_lists_is_an_error() {
+        for bad in [&br#"{"terminals":[{"state":"live","agent":"pi"}]}"#[..], br#"{"terminals":[{"address":"","state":"live"}]}"#, br#"{"terminals":[{"address":7}]}"#, br#"{"terminals":{"address":"t1"}}"#, br#"{"terminals":null}"#] {
+            assert!(all_running(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+            assert!(listed(bad).is_err());
+        }
+        let ls = br#"{"terminals":[{"address":"t1","state":"live","agent":"zsh"},{"address":"t2","state":"live","agent":"pi"},{"address":"t3","state":"finished","agent":"pi"}]}"#;
+        assert_eq!(all_running(ls).unwrap().iter().map(|r| r.address.as_str()).collect::<Vec<_>>(), ["t2"]);
+        assert_eq!(listed(ls).unwrap().iter().map(|t| (t.address.as_str(), t.agent.as_deref().is_some_and(is_shell))).collect::<Vec<_>>(), [("t1", true), ("t2", false), ("t3", false)]);
+    }
+
+    /// `hc get`, read strictly: its address, `parent` there (null or an
+    /// address), `labels` an object of strings; anything else an error.
+    #[test]
+    fn a_terminal_is_read_strictly() {
+        let t = terminal("t2", br#"{"address":"t2","parent":"t1","labels":{"yonder.worker":"ops","x":""},"state":"live"}"#).unwrap();
+        assert_eq!((t.parent.as_deref(), t.labels.get("yonder.worker").map(String::as_str)), (Some("t1"), Some("ops")));
+        let t = terminal("t2", b"warning: something\n{\"address\":\"t2\",\"parent\":null,\"labels\":{}}\n").unwrap();
+        assert_eq!((t.parent, t.labels.len()), (None, 0));
+        for bad in [
+            &br#"{"address":"t9","parent":null,"labels":{}}"#[..],
+            br#"{"address":"t2"}"#,
+            br#"{"address":"t2","labels":{}}"#,
+            br#"{"address":"t2","parent":null}"#,
+            br#"{"address":"t2","parent":null,"labels":[]}"#,
+            br#"{"address":"t2","parent":"","labels":{}}"#,
+            br#"{"address":"t2","parent":1,"labels":{}}"#,
+            br#"{"address":"t2","parent":null,"labels":{"yonder.worker":true}}"#,
+            br#"{"address":null,"parent":null,"labels":{}}"#,
+            b"nothing",
+        ] {
+            assert!(terminal("t2", bad).is_err(), "{}", String::from_utf8_lossy(bad));
+        }
     }
 
     #[test]
@@ -529,7 +667,7 @@ esac
         assert_eq!(hc.started_by_worker("t4").unwrap(), None);
         assert_eq!(hc.started_by_worker("t1").unwrap(), None);
         assert_eq!(hc.started_by_worker("t5").unwrap_err().kind(), Some("not_found"));
-        assert!(matches!(hc.started_by_worker("t6"), Err(HcFail::Other(e)) if e.starts_with("hc get: no terminal in")));
+        assert!(matches!(hc.started_by_worker("t6"), Err(HcFail::Other(e)) if e.starts_with("hc get t6: no terminal in")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

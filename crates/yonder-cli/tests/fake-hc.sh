@@ -5,7 +5,8 @@
 #                           (`agent`) is $FAKE_HC_AGENT, else pi
 #   ls --json --label yonder.bot=X      the terminals labelled so, kept in
 #                           $FAKE_HC_ROOT/terms/ (one file each: its address,
-#                           then its labels), running pi, idle
+#                           then its labels), running $FAKE_HC_LS_AGENT
+#                           (else pi), idle
 #   read <t> --json         an empty screen
 #   interrupt <t> --json    logs ">>> interrupt <t>"; "stopped"
 #   keys <t> <key>...       logs ">>> keys <t> <key>..."
@@ -17,7 +18,7 @@
 #                           and its parent from parents/<t> (a file holding
 #                           its address), else none; with
 #                           FAKE_HC_GET_ERROR=<kind>, fails with that kind,
-#                           exit 3
+#                           exit 3; with FAKE_HC_GET_OUT, prints that instead
 #   send [--json] <address> <text>   appends the address and the text to $FAKE_HC_LOG
 # With FAKE_HC_SEND_ERROR=<kind>, send then fails as hc does (exit 5, the
 # error on stderr): having typed the text first, unless the kind is
@@ -49,7 +50,7 @@ ls)
         [ -f "$f" ] || continue
         grep -qxF "$label" "$f" || continue
         a=$(head -1 "$f")
-        list="$list${list:+,}{\"address\":\"$a\",\"agent\":\"pi\",\"status\":\"idle\",\"state\":\"live\",\"turn\":1}"
+        list="$list${list:+,}{\"address\":\"$a\",\"agent\":\"${FAKE_HC_LS_AGENT:-pi}\",\"status\":\"idle\",\"state\":\"live\",\"turn\":1}"
     done
     printf '{"hidden_finished":0,"terminals":[%s]}\n' "$list"
     ;;
@@ -78,6 +79,10 @@ get)
     if [ -n "$FAKE_HC_GET_ERROR" ]; then
         printf '{"error":{"kind":"%s","message":"the fake hc fails"}}\n' "$FAKE_HC_GET_ERROR" >&2
         exit 3
+    fi
+    if [ -n "$FAKE_HC_GET_OUT" ]; then
+        printf '%s\n' "$FAKE_HC_GET_OUT"
+        exit 0
     fi
     f=$(term "$t")
     labels=

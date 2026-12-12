@@ -115,6 +115,8 @@ pub struct Daemon<D: Deliver, N: Notifier> {
     kept: Vec<String>,
     /// Each of them with no live terminal: what yonderd did about it.
     keeping: HashMap<String, Keeping>,
+    /// The bots with `keep = true` not kept up, and why, as logged once.
+    held: HashMap<String, String>,
 }
 
 /// A bot with `keep = true` and no live terminal. Yonderd starts it
@@ -161,7 +163,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let answer = crate::listen::answer;
         let sessions = Sessions::under(Path::new(&std::env::var_os("HOME").unwrap_or_default()));
         let (unanswered, awaiting) = (HashMap::new(), true);
-        Ok(Daemon { store, to, notifier, log, stop, running: HashSet::new(), done_tx, done_rx, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, awaiting, kept: Vec::new(), keeping: HashMap::new() })
+        Ok(Daemon { store, to, notifier, log, stop, running: HashSet::new(), done_tx, done_rx, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, awaiting, kept: Vec::new(), keeping: HashMap::new(), held: HashMap::new() })
     }
 
     /// Whether an owner's message waits for its answer (as of the last
@@ -199,6 +201,15 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     fn keep_up(&mut self, now: i64) {
         self.kept = self.to.kept();
         self.keeping.retain(|b, _| self.kept.contains(b));
+        // Not started while held (nor taken for gone: what waits for it
+        // stays), and said once each time why changes.
+        let held: HashMap<String, String> = self.to.held().into_iter().collect();
+        for (bot, why) in &held {
+            if self.held.get(bot) != Some(why) {
+                (self.log)(&format!("{bot} has keep = true but is not kept up: {why}"));
+            }
+        }
+        self.held = held;
         for bot in self.kept.clone() {
             if self.stopping() {
                 return;
@@ -781,6 +792,8 @@ mod tests {
         turn: Rc<RefCell<u64>>,
         /// Bots with keep = true.
         kept: Rc<RefCell<Vec<String>>>,
+        /// Bots with keep = true not to be kept up, and why.
+        held: Rc<RefCell<Vec<(String, String)>>>,
         /// Bots started, in order.
         started: Rc<RefCell<Vec<String>>>,
         /// Live terminals among those started.
@@ -818,6 +831,9 @@ mod tests {
         }
         fn kept(&self) -> Vec<String> {
             self.kept.borrow().clone()
+        }
+        fn held(&self) -> Vec<(String, String)> {
+            self.held.borrow().clone()
         }
         fn start(&mut self, bot: &str) -> Result<String, String> {
             self.started.borrow_mut().push(bot.into());
@@ -1083,6 +1099,36 @@ mod tests {
         d.tick(T0 + 5315, true).unwrap();
         assert_eq!((slow(), hc.started.borrow().len()), (1, 5));
         assert_eq!((keep_wait(1), keep_wait(2), keep_wait(6), keep_wait(40)), (60, 120, 1800, 1800));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A bot with keep = true whose name is a worker's too is not started,
+    /// logged once; what waits for it stays, for once the name is one's.
+    #[test]
+    fn a_kept_bot_named_as_a_worker_is_held() {
+        use crate::wechat::Inbound;
+        let dir = crate::test_dir("a_kept_bot_named_as_a_worker_is_held");
+        let (hc, logs) = (FakeHc::default(), Rc::new(RefCell::new(Vec::<String>::new())));
+        let to_log = logs.clone();
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| to_log.borrow_mut().push(l.into()))).unwrap();
+        d.sessions = Sessions::under(&dir);
+        d.answer = answered;
+        hc.held.borrow_mut().push(("nova".into(), "it is a worker too".into()));
+        let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", None, T0).unwrap();
+        let got = vec![Inbound { id: "1".into(), from: "o1".into(), text: "hi".into(), media: vec![], context: None, at_ms: None, group: None }];
+        d.store.heard(&link, "", &got, T0).unwrap();
+        for at in [T0, T0 + 60, T0 + 4000] {
+            d.tick(at, true).unwrap();
+        }
+        assert!(hc.started.borrow().is_empty());
+        assert_eq!(d.store.pending().unwrap(), 1);
+        let said = || logs.borrow().iter().filter(|l| l.starts_with("nova has keep = true but is not kept up: it is a worker too")).count();
+        assert_eq!(said(), 1);
+        // Its name its own again: kept up.
+        hc.held.borrow_mut().clear();
+        hc.kept.borrow_mut().push("nova".into());
+        d.tick(T0 + 5000, true).unwrap();
+        assert_eq!(*hc.started.borrow(), ["nova"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

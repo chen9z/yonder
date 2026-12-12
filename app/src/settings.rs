@@ -35,6 +35,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
     }));
     let copied = about.clone();
     let lead_live = live.clone();
+    let lead_now = crate::bots::chosen(&lead_live);
     ui::page(t!("Settings")).child(
         scroll().flex_1().bg(theme::CANVAS).child(
             view()
@@ -149,8 +150,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                     // `yonder.bot` label.
                     leads(
                         setting("lead", || t!("Talk to first").into(), {
-                            let id = lead_live.computer.id();
-                            move || prefs.lead(&id).map_or_else(|| t!("None").into(), |l| l.bot)
+                            move || lead_now.get().unwrap_or_else(|| t!("None").into())
                         }),
                         {
                             let live = lead_live.clone();

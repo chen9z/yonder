@@ -110,7 +110,7 @@ fn fetch(ilink: &Ilink, home: &Path, bot: &str, m: &mut Inbound) {
 /// (in the chat it was in), else said in that chat (`said_in`). How the
 /// daemon answers. A WeChat token no longer taken revokes the link.
 pub fn answer(store: &mut Store, bot: &str, about: &str, text: &str) -> Result<(), String> {
-    let (via, id) = about.split_once('/').unwrap_or((about, ""));
+    let (via, _) = about.split_once('/').unwrap_or((about, ""));
     let name = app(via);
     let link = store.link_of(bot, via).map_err(|e| e.to_string())?.filter(|l| l.state == "linked").ok_or_else(|| format!("{bot} is not linked to {name}"))?;
     let account = if via == "feishu" { feishu_account(bot) } else { wechat_account(bot) };
@@ -118,13 +118,7 @@ pub fn answer(store: &mut Store, bot: &str, about: &str, text: &str) -> Result<(
     if via == "feishu" {
         let feishu = Feishu::from_env().map_err(|e| e.to_string())?;
         let token = feishu.token(&link.account, &secret).map_err(|e| e.to_string())?;
-        let replied = if id.is_empty() { Err(feishu::Error::Refused("no message to reply to".into())) } else { feishu.reply(&token, id, text) };
-        return match replied {
-            // Not taken (the message gone, say): said in its chat instead.
-            Err(feishu::Error::Refused(_)) => feishu.send(&token, &said_in(store, bot, about, &link.owner), text),
-            done => done,
-        }
-        .map_err(|e| e.to_string());
+        return answer_feishu(store, &feishu, &token, bot, about, &link.owner, text).map_err(|e| e.to_string());
     }
     let ilink = Ilink::from_env().map_err(|e| e.to_string())?;
     for part in wechat::parts(text) {
@@ -137,6 +131,17 @@ pub fn answer(store: &mut Store, bot: &str, about: &str, text: &str) -> Result<(
         }
     }
     Ok(())
+}
+
+/// `answer` on Feishu, with `token`: in reply to `about`; not taken (the
+/// message gone, say), said in its chat instead (`said_in`).
+fn answer_feishu(store: &Store, feishu: &Feishu, token: &str, bot: &str, about: &str, owner: &str, text: &str) -> Result<(), feishu::Error> {
+    let id = about.split_once('/').map_or("", |(_, id)| id);
+    let replied = if id.is_empty() { Err(feishu::Error::Refused("no message to reply to".into())) } else { feishu.reply(token, id, text) };
+    match replied {
+        Err(feishu::Error::Refused(_)) => feishu.send(token, &said_in(store, bot, about, owner), text),
+        done => done,
+    }
 }
 
 /// The Feishu chat the owner's message `about` was said in: its group (its
@@ -352,7 +357,7 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
 mod tests {
     use super::*;
     use crate::feishu::tests::event;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     /// An answer that cannot be a reply goes to the chat its message was
     /// said in: its group, else the private chat; never the chat the owner
@@ -369,6 +374,68 @@ mod tests {
         assert_eq!(said_in(&s, "nova", "feishu/om_1", "ou_owner"), "ou_owner");
         assert_eq!(said_in(&s, "nova", "feishu/om_2", "ou_owner"), "oc_g");
         assert_eq!(said_in(&s, "nova", "feishu/", "ou_owner"), "ou_owner");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A loopback Feishu refusing every reply (code 230011, the message
+    /// withdrawn) and taking every other message; each request's path and
+    /// body, as it came.
+    fn refusing_replies() -> (String, std::sync::mpsc::Receiver<(String, Value)>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut first, mut line, mut length) = (String::new(), String::new(), 0);
+                reader.read_line(&mut first).unwrap();
+                while reader.read_line(&mut line).unwrap_or(0) > 2 {
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+                let answer = if path.ends_with("/reply") { json!({ "code": 230011, "msg": "the message was withdrawn" }) } else { json!({ "code": 0, "data": {} }) }.to_string();
+                let _ = tx.send((path, serde_json::from_slice(&body).unwrap_or(Value::Null)));
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+            }
+        });
+        (url, rx)
+    }
+
+    /// Feishu refusing the reply: the answer to a group message goes to
+    /// that group, to a private one to the owner, though they wrote in
+    /// another group since.
+    #[test]
+    fn an_answer_feishu_does_not_take_as_a_reply_goes_to_its_chat() {
+        let dir = crate::test_dir("an_answer_feishu_does_not_take_as_a_reply_goes_to_its_chat");
+        let mut s = Store::open(&dir).unwrap();
+        let link = s.link("nova", "feishu", "cli_1", "ou_owner", "https://open.feishu.cn", Some("ou_nova\nnova"), 0).unwrap();
+        let nova = json!([{ "key": "@_user_1", "id": { "open_id": "ou_nova" }, "name": "nova" }]);
+        hear_feishu(&mut s, &link, &event("om_1", "ou_owner", "oc_p", false, "in private", json!([]))).unwrap();
+        hear_feishu(&mut s, &link, &event("om_2", "ou_owner", "oc_g", true, "@_user_1 in a group", nova.clone())).unwrap();
+        hear_feishu(&mut s, &link, &event("om_3", "ou_owner", "oc_h", true, "@_user_1 in another", nova)).unwrap();
+        assert_eq!(s.link_of("nova", "feishu").unwrap().unwrap().context.as_deref(), Some("oc_h"));
+        let (url, got) = refusing_replies();
+        let feishu = crate::feishu::tests::at(&url);
+        let asked = |about: &str, text: &str| {
+            answer_feishu(&s, &feishu, "t-1", "nova", about, "ou_owner", text).unwrap();
+            let wait = std::time::Duration::from_secs(5);
+            let id = about.split_once('/').unwrap().1;
+            let (reply, sent) = (got.recv_timeout(wait).unwrap(), got.recv_timeout(wait).unwrap());
+            assert_eq!(reply.0, format!("/open-apis/im/v1/messages/{id}/reply"));
+            (sent.0, sent.1["receive_id"].as_str().unwrap_or_default().to_owned(), sent.1["content"].as_str().unwrap_or_default().to_owned())
+        };
+        let to_group = asked("feishu/om_2", "for the group");
+        assert_eq!(to_group, ("/open-apis/im/v1/messages?receive_id_type=chat_id".into(), "oc_g".into(), json!({ "text": "for the group" }).to_string()));
+        let to_owner = asked("feishu/om_1", "for you");
+        assert_eq!(to_owner, ("/open-apis/im/v1/messages?receive_id_type=open_id".into(), "ou_owner".into(), json!({ "text": "for you" }).to_string()));
+        assert!(got.try_recv().is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -141,6 +141,7 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
     // The connection's own root, detached: its tasks outlive the page that
     // opened it (often gone by now: what is made under a disposed owner is
     // disposed at once).
+    let leads = use_context::<crate::prefs::Prefs>().map(|p| (p, id.clone()));
     let (owner, live) = Owner::detached().run(|| nsh_core::element::create_root(move || {
         let live = Live {
             computer,
@@ -154,6 +155,9 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
             noted: stored(0),
         };
         let published = live.view;
+        if let Some((prefs, id)) = leads.clone() {
+            crate::bots::let_go_of_workers(live.view, prefs, id);
+        }
         let mut world = engine.watch();
         let (selects, mut at) = (live.clone(), at);
         // Selected again, the space it showed last; what was seen is drawn
@@ -221,7 +225,8 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
     let mut routes = if reopened { vec![crate::nav::Route::Workspace] } else { Vec::new() };
     if replacing.is_none() {
         let prefs = use_context::<crate::prefs::Prefs>();
-        let lead = prefs.and_then(|p| untracked(|| p.lead(&id))).map(|l| l.bot);
+        // Not one moved to workers/, as far as the templates drawn say.
+        let lead = live.view.with_untracked(|v| crate::bots::lead(v, prefs.and_then(|p| untracked(|| p.lead(&id))).map(|l| l.bot)));
         let bots = lead.is_some() || prefs.is_some_and(|p| !untracked(|| p.bots(&id)).is_empty());
         crate::home::shown().set(if bots { crate::home::Home::Bots } else { crate::home::Home::Agents });
         if let Some(lead) = lead.filter(|_| !reopened) {

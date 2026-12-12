@@ -1,8 +1,8 @@
 # worker 和 bot 分开：workers/ 里的 worker 用完就走、只读记忆，bot 一个只跑一份
 
-Yonder 的定义分两种，磁盘、命令、标签、环境变量全对齐：长期同事 bot 在 `~/.yonder/bots/<名字>/bot.toml`，`yonder bot ...`，终端标签 `yonder.bot=<名字>`，`YONDER_BOT`；临时干活的 worker 在 `~/.yonder/workers/<名字>/worker.toml`，`yonder worker new|ls|show|check|env|exec`，标签 `yonder.worker=<名字>`，`YONDER_WORKER`。两种目录长得一样（`SOUL.md`、`memory/`、`scripts/`），读法是同一个加载器按种类参数化（`bot::Kind`）；名字只有一套：hc 的模板是一个平铺的文件夹，`new`、`check`、`exec`、`templates` 都查另一边有没有同名的，有就报错、两边都算无效。
+Yonder 的定义分两种，磁盘、命令、标签、环境变量全对齐：长期同事 bot 在 `~/.yonder/bots/<名字>/bot.toml`，`yonder bot ...`，终端标签 `yonder.bot=<名字>`，`YONDER_BOT`；临时干活的 worker 在 `~/.yonder/workers/<名字>/worker.toml`，`yonder worker new|ls|show|check|env|exec`，标签 `yonder.worker=<名字>`，`YONDER_WORKER`。两种目录长得一样（`SOUL.md`、`memory/`、`scripts/`），读法是同一个加载器按种类参数化（`bot::Kind`）；名字只有一套：hc 的模板是一个平铺的文件夹，`new`、`check`、`exec`、`templates` 都查另一边有没有同名的，有就报错、两边都算无效；另一边的目录看不了（权限之类）也报错，不当成没有。`bot new` 和 `worker new` 在 `run/.new.lock` 的文件锁里查另一边、建目录，同名的同时建只成一个。`templates` 只要两边有任何同名的就什么都不写，指定的名字不同名也一样（hc 起哪个说不准）；daemon 不拉起同名的 keep bot，日志说一次原因，等着它的消息不动、不当成删了。
 
-bot 不管是不是 keep、绑没绑聊天，都只在一个终端里跑：`bot exec` 在 `run/<名字>.lock` 的文件锁里先查别的终端（`hc ls --label`）再给自己打标，两个同时起的只有一个起得来（锁随 `exec` 或进程退出放开，等别人的锁最多 60 秒，等不到就不起）；不在 hc 终端里、hc 查不出来、标签打不上，都不起（fail-closed）。worker 要几个起几个，只打 `yonder.worker`，打标时把 `yonder.bot` 去掉（`hc label <t> yonder.bot=`，hc 0.1.23 实测去掉不存在的键也是 0），bot 打标时反过来；两边都只设自己的环境变量、显式去掉对方的。`bot exec`、`worker exec` 起 harness 前用 `hc get` 看自己终端的 `parent`，parent 带 `yonder.worker` 就拒绝（`recursion`），查不出来也拒绝（`recursion_unknown`）；`YONDER_WORKER` 已经在环境里（worker 自己在 shell 里直接跑 `exec`）同样拒绝。这道闸只管 Yonder 起的入口：worker 绕开模板自己 `hc run` 一个程序，Yonder 拦不住。`hc get --json` 的 `parent`（地址或 null）和 `labels`（对象）是 2026-12-12 在隔离的 hc 0.1.23 core 上实测的；跨机器 `hc run --on` 起的子终端 parent 长什么样没实测。
+bot 不管是不是 keep、绑没绑聊天，都只在一个终端里跑：`bot exec` 拿着 `run/<名字>.lock` 的文件锁查别的终端（`hc ls --label`）、记下这次启动（`run/<名字>.starting`：终端和时间）、给自己打标、生成上下文，一直拿到 `exec` 成 harness 那一刻（文件在 exec 时关掉，锁就放了；进程退出也放），两个同时起的只有一个起得来；等别人的锁最多 60 秒，等不到就不起。harness 接手之后、hc 认出它之前，终端在 hc 眼里还是 shell：查重时打了这个 bot 标签的终端，跑的不是 shell 就算占着；是 shell 的，只有 `.starting` 记的正是它、而且不到 5 分钟才算（之后算 harness 退回 shell 留下的，不挡）。投递只认不是 shell 的（往 shell 里打字会被当成命令）。hc 的列表里有终端没地址、列表不是数组，`hc get` 回的地址不对、没有 `parent` 键（null 也得写出来）、`labels` 不是字符串对象，都算查不出来。不在 hc 终端里、hc 查不出来、标签打不上，都不起（fail-closed）。worker 要几个起几个，只打 `yonder.worker`，打标时把 `yonder.bot` 去掉（`hc label <t> yonder.bot=`，hc 0.1.23 实测去掉不存在的键也是 0），bot 打标时反过来；两边都只设自己的环境变量、显式去掉对方的。`bot exec`、`worker exec` 起 harness 前用 `hc get` 看自己终端的 `parent`，parent 带 `yonder.worker` 就拒绝（`recursion`），查不出来也拒绝（`recursion_unknown`）；`YONDER_WORKER` 已经在环境里（worker 自己在 shell 里直接跑 `exec`）同样拒绝。这道闸只管 Yonder 起的入口：worker 绕开模板自己 `hc run` 一个程序，Yonder 拦不住。`hc get --json` 的 `parent`（地址或 null）和 `labels`（对象）是 2026-12-12 在隔离的 hc 0.1.23 core 上实测的；跨机器 `hc run --on` 起的子终端 parent 长什么样没实测。
 
 worker 只读记忆：系统提示词的开头换成只读的一版、手册换成 `manual-worker.md`（不教怎么记、不教派 worker、不教 `yonder send`），学到的写在回报末尾「Worth keeping」下，由起它的 bot 沉淀；`SOUL.md`、`USER.md`、`memory/MEMORY.md` 缺了不替它建，直接报错（`missing_file`）。worker 不接提醒和聊天：`yonder send`、`yonder wechat send`、`yonder feishu send` 在 `YONDER_WORKER` 非空时一律拒绝（带 `--to` 也一样），`remind set` 不带 `--to` 报错；worker 不能 `keep = true`，agy 也不接着旧对话。`yonder bot templates` 一次扫完 `bots/` 和 `workers/`，有一边读不全（目录是链接、读不了）就什么都不写、不删；写的命令是 `bot exec` 或 `worker exec`；只删两边都没有这个目录的 Yonder 模板，定义坏了的模板留着。每日提交也带上 `workers/` 的 `worker.toml`、`SOUL.md`、`memory/`、`scripts/`。
 
@@ -14,6 +14,8 @@ worker 只读记忆：系统提示词的开头换成只读的一版、手册换�
 - 在 `bot.toml` 里加回 `kind = "worker"`：一个字段决定标签、环境变量、记忆读写、能不能发消息，改一个字就换了身份；分目录后种类在路径上，`ls`、每日提交、`.gitignore` 都能直接按目录分开。
 - 只限 keep 和绑了聊天的 bot 一份（ADR 0023 以前的版本）：没绑的长期 bot 照样能起两份。
 - 查重不加锁：两个同时起的都看不到对方，都起来了。
+- 锁只管查重和打标：放锁之后到 harness 认出来之前，终端还是 shell，下一个启动只看 harness 的话就漏掉它。
+- 带 shell 的终端一律算占着：harness 退出回到 shell 的终端还带着标签，这个 bot 就再也起不来，只能 owner 手动去标签。
 - hc 查不出来时照样起、只给警告（以前的做法）：单实例和禁递归都会在 hc 出问题时悄悄失效。
 - worker 启动时补建缺的共享文件（bot 的做法）：worker 不该写它们，几个同时起还会互相抢着建。
 - worker 起 worker 只在手册里说不许：提示词挡不住，闸放在 `exec` 入口。

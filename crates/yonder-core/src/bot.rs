@@ -384,47 +384,60 @@ pub fn find(kind: Kind, bots: &Path, name: &str) -> Result<Bot, BotError> {
 }
 
 /// Where `name` is defined as the other kind than `kind` in `home`, if it
-/// is (a directory, or a link, as `list` lists them).
-pub fn elsewhere(home: &Path, kind: Kind, name: &str) -> Option<PathBuf> {
+/// is (a directory, or a link, as `list` lists them). Only its not being
+/// there is none: one that cannot be looked at is an error.
+pub fn elsewhere(home: &Path, kind: Kind, name: &str) -> Result<Option<PathBuf>, BotError> {
     let there = kind.other().root(home).join(name);
-    std::fs::symlink_metadata(&there).is_ok_and(|m| m.is_dir() || m.file_type().is_symlink()).then_some(there)
+    match std::fs::symlink_metadata(&there) {
+        Ok(m) if m.is_dir() || m.file_type().is_symlink() => Ok(Some(there)),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(BotError::Io(there, e)),
+    }
 }
 
 /// `bot`, invalid if its name is the other kind's too.
-fn alone(home: &Path, mut bot: Bot) -> Bot {
-    if let Some(there) = elsewhere(home, bot.kind, &bot.name) {
+fn alone(home: &Path, mut bot: Bot) -> Result<Bot, BotError> {
+    if let Some(there) = elsewhere(home, bot.kind, &bot.name)? {
         let other = bot.kind.other().word();
         bot.problems.push(error(format!("{} is a {other} too, at {}: bots and workers share one set of names; keep one", bot.name, there.display())));
         (bot.def, bot.labels) = (None, Vec::new());
     }
-    bot
+    Ok(bot)
 }
 
 /// Every bot (or worker) in `home`, as `list`; one whose name is the
 /// other kind's too is invalid.
 pub fn list_in(home: &Path, kind: Kind) -> Result<Vec<Bot>, BotError> {
-    Ok(list(kind, &kind.root(home))?.into_iter().map(|b| alone(home, b)).collect())
+    list(kind, &kind.root(home))?.into_iter().map(|b| alone(home, b)).collect()
 }
 
 /// The bot (or worker) `name` in `home`, as `find`; invalid if its name
 /// is the other kind's too.
 pub fn find_in(home: &Path, kind: Kind, name: &str) -> Result<Bot, BotError> {
-    find(kind, &kind.root(home), name).map(|b| alone(home, b))
+    alone(home, find(kind, &kind.root(home), name)?)
 }
+
+/// How long making a bot or worker waits for another being made.
+const NEW_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// A new bot (or worker, `kind`) `name` in `home`: its directory in
 /// `bots/` (`workers/`), a commented `bot.toml` (`worker.toml`), an empty
 /// `SOUL.md`, and `memory/MEMORY.md` with only its title and index
 /// heading. A new home is made as `home::ensure` makes it. Never over one
 /// that exists, nor through a symbolic link, nor with a name the other
-/// kind has.
+/// kind has: looked at and made under `run/.new.lock`, so a bot and a
+/// worker made at once by one name are not both made.
 pub fn create(home: &Path, kind: Kind, name: &str, harness: Option<&str>) -> Result<PathBuf, BotError> {
     if !valid_name(name) {
         return Err(BotError::BadName(name.into()));
     }
     let io = |p: &Path, e| BotError::Io(p.into(), e);
     crate::home::ensure(home).map_err(|e| io(home, e))?;
-    if let Some(there) = elsewhere(home, kind, name) {
+    let lock = home.join("run/.new.lock");
+    let held = || std::io::Error::other(format!("another bot or worker is being made, holding the lock for over {} s", NEW_PATIENCE.as_secs()));
+    let _made = crate::exec::Lock::take(&lock, NEW_PATIENCE).map_err(|e| io(&lock, e))?.ok_or_else(|| io(&lock, held()))?;
+    if let Some(there) = elsewhere(home, kind, name)? {
         return Err(BotError::Taken(kind.other(), name.into(), there));
     }
     let bots = kind.root(home);
@@ -977,6 +990,45 @@ mod tests {
         assert_eq!(names, [("broken".to_owned(), false), ("ops".into(), false), ("trainer".into(), true)]);
         assert!(matches!(find(Kind::Bot, &bots, "nova"), Err(BotError::NotFound(..))));
         assert!(list(Kind::Bot, &home.join("nothing")).unwrap().is_empty());
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    /// A bot and a worker made at once by one name: one of them is made.
+    #[test]
+    fn one_name_made_at_once_as_both_is_made_once() {
+        for round in 0..5 {
+            let home = crate::test_dir(&format!("bot-new-at-once-{round}"));
+            let made: Vec<bool> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..8).map(|i| {
+                    let home = &home;
+                    s.spawn(move || create(home, if i % 2 == 0 { Kind::Bot } else { Kind::Worker }, "ops", Some("pi")).is_ok())
+                }).collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            assert_eq!(made.iter().filter(|m| **m).count(), 1, "{made:?}");
+            assert_eq!(Kind::ALL.iter().filter(|k| k.root(&home).join("ops").exists()).count(), 1);
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+
+    /// A folder that cannot be looked at is not taken for one without the
+    /// name: nothing is made, nor said to be fine.
+    #[test]
+    fn a_folder_not_looked_at_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = crate::test_dir("bot-elsewhere-unreadable");
+        create(&home, Kind::Bot, "nova", Some("pi")).unwrap();
+        std::fs::create_dir_all(home.join("workers")).unwrap();
+        std::fs::set_permissions(home.join("workers"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let shut = std::fs::symlink_metadata(home.join("workers/ops")).is_err_and(|e| e.kind() != std::io::ErrorKind::NotFound);
+        if shut {
+            assert!(matches!(elsewhere(&home, Kind::Bot, "ops"), Err(BotError::Io(..))));
+            assert!(matches!(create(&home, Kind::Bot, "ops", None), Err(BotError::Io(..))));
+            assert!(!home.join("bots/ops").exists());
+            assert!(matches!(find_in(&home, Kind::Bot, "nova"), Err(BotError::Io(..))));
+        }
+        std::fs::set_permissions(home.join("workers"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(find_in(&home, Kind::Bot, "nova").is_ok_and(|b| !b.invalid()));
         std::fs::remove_dir_all(home).unwrap();
     }
 
