@@ -1339,7 +1339,7 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
             eprintln!("warning: {name}: {w}");
         }
         if exec::program(&def.harness) == "agy" {
-            let (resumed, change) = agy_resume(home, &b, def, !linked.is_empty(), cwd.as_deref(), &here, &trusted, (&hc, &terminal))?;
+            let (resumed, change) = agy_resume(home, &b, def, !linked.is_empty(), cwd.as_deref(), &here, (&hc, &terminal))?;
             owned = Some(change);
             if let Some(id) = resumed {
                 eprintln!("{name}: going on with conversation {id}");
@@ -1350,8 +1350,11 @@ fn start(home: &std::path::Path, kind: Kind, name: &str, in_shell: bool) -> Resu
         let argv: Vec<std::ffi::OsString> = argv.into_iter().map(Into::into).collect();
         let mut command = std::process::Command::new(&argv[0]);
         command.args(&argv[1..]).envs(values).env(kind.env(), name).env_remove(kind.other().env()).env("YONDER_HOME", home);
+        // Its PWD the folder's own path, as a shell starting there has it,
+        // not one handed down from where yonder ran.
         if let Some(cwd) = cwd {
-            command.current_dir(cwd);
+            let pwd = cwd.canonicalize().unwrap_or_else(|_| cwd.clone());
+            command.current_dir(&cwd).env("PWD", pwd);
         }
         Ok(command.exec())
     })();
@@ -1412,7 +1415,6 @@ fn agy_resume(
     linked: bool,
     cwd: Option<&std::path::Path>,
     here: &std::path::Path,
-    trusted: &[std::path::PathBuf],
     (hc, terminal): (&HcBots, &str),
 ) -> Result<(Option<String>, exec::OwnerChange), Fail> {
     let run = home.join("run");
@@ -1428,14 +1430,7 @@ fn agy_resume(
     let owning = exec::Owning::take(&path, OWNER_PATIENCE).map_err(|e| home_fail(&path, e))?.ok_or_else(held)?;
     let now = yonder_core::when::now();
     let (running, unsure) = exec::still_running(owning.running(), &seen, &asked, terminal);
-    // Its own only as known by the same paths: one of them may have been
-    // another folder when agy wrote a conversation under it.
-    let paths = exec::path_strings(trusted);
-    let known_by = owning.paths();
-    let mine = owning.who() == Some(me.as_str()) && paths.iter().all(|p| known_by.contains(p));
-    if owning.who() == Some(me.as_str()) && !mine {
-        eprintln!("{}: {} was not known by {} when it was taken; it starts afresh", b.name, here.display(), paths.join(" and "));
-    }
+    let mine = owning.who() == Some(me.as_str());
     let kept = owning.skips();
     let mut to_skip = kept.clone();
     let mut resumed = None;
@@ -1447,12 +1442,19 @@ fn agy_resume(
         // agy's history, if read (not there: not known, as it may be gone
         // a while), and its last conversation in this folder.
         let history = std::env::var_os("HOME").and_then(|h| std::fs::read_to_string(std::path::PathBuf::from(h).join(exec::AGY_HISTORY)).ok());
-        let last = history.as_deref().and_then(|h| exec::agy_conversation(h, trusted));
+        // Its folder is known by one path, as it is: agy's history says a
+        // folder by a path, and what a link leads to changes.
+        let real = here.canonicalize().ok().filter(|real| real == here);
+        let last = history.as_deref().zip(real.as_ref()).and_then(|(h, real)| exec::agy_conversation(h, std::slice::from_ref(real)));
         let known = history.is_some();
         let skip_path = exec::skip_path(&run, &b.name);
         let skips = exec::skips(&skip_path).inspect_err(|e| eprintln!("warning: {}: {}: {e}; it starts afresh", b.name, skip_path.display())).ok();
         let others: Vec<String> = running.iter().filter(|r| r.who != me).map(|r| format!("{} in {}", r.who, r.terminal)).collect();
-        let alone = own_cwd(home, b, cwd)
+        if real.is_none() {
+            eprintln!("{}: its cwd {} goes through a link; it starts afresh", b.name, here.display());
+        }
+        let alone = real.is_some()
+            && own_cwd(home, b, cwd)
             && match (&unsure, others.is_empty()) {
                 (Some(e), _) => {
                     eprintln!("{}: whether agy still runs in {} is not known ({e}); it starts afresh", b.name, here.display());
@@ -1503,7 +1505,7 @@ fn agy_resume(
     // Each bot's skip list is its own: what the folder says to skip stays.
     let skips: Vec<String> = kept.into_iter().chain(to_skip).collect();
     let me = exec::Run { terminal: terminal.to_owned(), who: me, at: now, id: exec::Run::new_id() };
-    let change = owning.set(&who, &skips, &paths, &running, &me).map_err(|e| home_fail(&path, e))?;
+    let change = owning.set(&who, &skips, &running, &me).map_err(|e| home_fail(&path, e))?;
     Ok((resumed, change))
 }
 

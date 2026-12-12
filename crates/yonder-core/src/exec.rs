@@ -398,9 +398,7 @@ pub fn agy_owner_path(run: &Path, here: &Path) -> PathBuf {
 /// last conversation there is is not known), and how many times it was
 /// written, each one more; then a line `skip <id>` for each conversation
 /// any bot taking the folder skips first (one a skip list did not take:
-/// kept, as each bot's list is its own), and a line `path <path>` for each
-/// path the last start knew the folder by (as given, and resolved): agy's
-/// history knows a folder by any of them. Beside it, `<hash>.live`: a
+/// kept, as each bot's list is its own). Beside it, `<hash>.live`: a
 /// [`Run`] a line for each start of agy there that may still run.
 pub struct Owning {
     path: PathBuf,
@@ -471,29 +469,14 @@ pub fn owner_skips(text: &str) -> Vec<String> {
     text.lines().skip(1).filter_map(|l| l.trim().strip_prefix("skip ")).map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned).collect()
 }
 
-/// The paths an owner file says the folder was known by.
-pub fn owner_paths(text: &str) -> Vec<String> {
-    text.lines().skip(1).filter_map(|l| l.strip_prefix("path ")).filter(|p| !p.is_empty()).map(str::to_owned).collect()
-}
-
-/// An owner file's text: `who`, `time`, then the ids to skip and the
-/// paths, once each (a path with a line break in it is not written: it is
-/// never found again).
-fn owner_text(who: &str, time: u64, skips: &[String], paths: &[String]) -> String {
+/// An owner file's text: `who`, `time`, then the ids to skip, once each.
+fn owner_text(who: &str, time: u64, skips: &[String]) -> String {
     let mut text = format!("{who} {time}\n");
     let mut seen = std::collections::BTreeSet::new();
-    for id in skips.iter().filter(|id| seen.insert(format!("skip {id}"))) {
+    for id in skips.iter().filter(|id| seen.insert(id.as_str())) {
         text.push_str(&format!("skip {id}\n"));
     }
-    for p in paths.iter().filter(|p| !p.contains(['\n', '\r']) && seen.insert(format!("path {p}"))) {
-        text.push_str(&format!("path {p}\n"));
-    }
     text
-}
-
-/// `paths` as an owner file has them.
-pub fn path_strings(paths: &[PathBuf]) -> Vec<String> {
-    paths.iter().map(|p| p.to_string_lossy().into_owned()).collect()
 }
 
 /// The label of whoever ran agy (`bot:<name>`, `worker:<name>`), as its
@@ -590,23 +573,18 @@ impl Owning {
         self.before.as_deref().map(owner_skips).unwrap_or_default()
     }
 
-    /// The paths it says the folder was known by.
-    pub fn paths(&self) -> Vec<String> {
-        self.before.as_deref().map(owner_paths).unwrap_or_default()
-    }
-
     /// The starts of agy in the folder that may still run: terminal, who.
     pub fn running(&self) -> Vec<Run> {
         self.live_before.as_deref().map(parse_live).unwrap_or_default()
     }
 
-    /// `who` written, one time more than before, with `skips` and `paths`; `.live`
+    /// `who` written, one time more than before, with `skips`; `.live`
     /// written as `running` and this start, `me`. The lock let go. `.live`
     /// is as it was if the owner is not written; if it cannot be put back,
     /// the error says so too.
-    pub fn set(self, who: &str, skips: &[String], paths: &[String], running: &[Run], me: &Run) -> std::io::Result<OwnerChange> {
+    pub fn set(self, who: &str, skips: &[String], running: &[Run], me: &Run) -> std::io::Result<OwnerChange> {
         let time = self.before.as_deref().map_or(0, |b| parse_owner(b).1) + 1;
-        let wrote = owner_text(who, time, skips, paths);
+        let wrote = owner_text(who, time, skips);
         let mut lines: Vec<String> = running.iter().filter(|r| r.terminal != me.terminal).map(Run::line).collect();
         lines.push(me.line());
         write_lines(&self.live, &lines)?;
@@ -645,8 +623,7 @@ pub fn unown(change: &OwnerChange, patience: std::time::Duration) -> std::io::Re
         (None, true) => std::fs::remove_file(&change.path)?,
         (before, false) => {
             let (who, time) = before.as_deref().map_or(("unknown", 0), parse_owner);
-            let paths = before.as_deref().map(owner_paths).unwrap_or_default();
-            write_whole(&change.path, &owner_text(who, time, &[had, more].concat(), &paths))?
+            write_whole(&change.path, &owner_text(who, time, &[had, more].concat()))?
         }
     }
     Ok(true)
@@ -1186,17 +1163,17 @@ mod tests {
         // None before: its first time; undone, none again.
         let first = Owning::take(&path, wait).unwrap().unwrap();
         assert_eq!(first.who(), None);
-        let made = first.set("bot:trainer", &[], &[], &[], &run("t1", "bot:trainer", 1000)).unwrap();
+        let made = first.set("bot:trainer", &[], &[], &run("t1", "bot:trainer", 1000)).unwrap();
         assert_eq!(made.wrote, "bot:trainer 1\n");
         assert!(unown(&made, wait).unwrap());
         assert!(!path.exists());
-        let made = Owning::take(&path, wait).unwrap().unwrap().set("bot:trainer", &[], &[], &[], &run("t1", "bot:trainer", 1000)).unwrap();
+        let made = Owning::take(&path, wait).unwrap().unwrap().set("bot:trainer", &[], &[], &run("t1", "bot:trainer", 1000)).unwrap();
         // Two starts of ops, one after the other: the first failing late
         // leaves the second's alone.
         let a = Owning::take(&path, wait).unwrap().unwrap();
         assert_eq!(a.who(), Some("bot:trainer"));
-        let a = a.set("worker:ops", &[], &[], &[], &run("t2", "worker:ops", 1000)).unwrap();
-        let b = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], &[], &run("t3", "worker:ops", 1000)).unwrap();
+        let a = a.set("worker:ops", &[], &[], &run("t2", "worker:ops", 1000)).unwrap();
+        let b = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], &run("t3", "worker:ops", 1000)).unwrap();
         assert_eq!((a.wrote.as_str(), b.wrote.as_str()), ("worker:ops 2\n", "worker:ops 3\n"));
         assert!(!unown(&a, wait).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "worker:ops 3\n");
@@ -1210,7 +1187,7 @@ mod tests {
         assert!(unown(&b, std::time::Duration::from_millis(50)).is_err());
         drop(held);
         // Not read (here: not text): an error, never taken for another's.
-        let c = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], &[], &run("t4", "worker:ops", 1000)).unwrap();
+        let c = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], &run("t4", "worker:ops", 1000)).unwrap();
         std::fs::write(&path, [0xff, 0xfe]).unwrap();
         assert!(unown(&c, wait).is_err());
         std::fs::remove_dir_all(dir).unwrap();
@@ -1226,12 +1203,12 @@ mod tests {
         let live = dir.join("agy-0.live");
         let wait = std::time::Duration::from_secs(1);
         let skip = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let ops = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], &[], &run("t6", "worker:ops", 1000)).unwrap();
+        let ops = Owning::take(&path, wait).unwrap().unwrap().set("worker:ops", &[], &[], &run("t6", "worker:ops", 1000)).unwrap();
         assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops 1000 t6-1000\n");
         let owning = Owning::take(&path, wait).unwrap().unwrap();
         assert_eq!(owning.running(), [run("t6", "worker:ops", 1000)]);
         let running = owning.running();
-        let trainer = owning.set("unknown", &skip(&["c-10", "c-10"]), &[], &running, &run("t5", "bot:trainer", 1100)).unwrap();
+        let trainer = owning.set("unknown", &skip(&["c-10", "c-10"]), &running, &run("t5", "bot:trainer", 1100)).unwrap();
         assert_eq!(trainer.wrote, "unknown 2\nskip c-10\n");
         assert_eq!(std::fs::read_to_string(&live).unwrap(), "t6 worker:ops 1000 t6-1000\nt5 bot:trainer 1100 t5-1100\n");
         let owning = Owning::take(&path, wait).unwrap().unwrap();
@@ -1246,22 +1223,12 @@ mod tests {
         assert!(!live.exists());
         // Nobody's before, an id added: unknown, the id kept.
         std::fs::remove_file(&path).unwrap();
-        let one = Owning::take(&path, wait).unwrap().unwrap().set("unknown", &skip(&["c-11"]), &[], &[], &run("t5", "bot:trainer", 1100)).unwrap();
+        let one = Owning::take(&path, wait).unwrap().unwrap().set("unknown", &skip(&["c-11"]), &[], &run("t5", "bot:trainer", 1100)).unwrap();
         assert!(unown(&one, wait).unwrap());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "unknown 0\nskip c-11\n");
         // A line without a time (or a who) is read as far as it goes.
         let old = |t: &str, w: &str, at: i64| Run { id: String::new(), ..run(t, w, at) };
         assert_eq!(parse_live("t6 worker:ops\n\nbad\nt5 bot:trainer 7\nt5 bot:trainer 7 x-1\n"), [old("t6", "worker:ops", 0), old("bad", "", 0), old("t5", "bot:trainer", 7), Run { id: "x-1".into(), ..run("t5", "bot:trainer", 7) }]);
-        // The paths it was known by, kept as it is given back.
-        let paths = skip(&["/tmp/example/a", "/tmp/example/b"]);
-        let both = Owning::take(&path, wait).unwrap().unwrap().set("bot:trainer", &[], &paths, &[], &run("t5", "bot:trainer", 1200)).unwrap();
-        assert_eq!(owner_paths(&both.wrote), paths);
-        let owning = Owning::take(&path, wait).unwrap().unwrap();
-        assert_eq!(owning.paths(), paths);
-        let undone = owning.set("unknown", &skip(&["c-12"]), &[], &[], &run("t6", "worker:ops", 1300)).unwrap();
-        assert!(unown(&undone, wait).unwrap());
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!((owner_paths(&text), owner_skips(&text)), (paths, skip(&["c-12"])));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
