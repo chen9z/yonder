@@ -17,10 +17,7 @@ use yonder_model::BotDef;
 pub use crate::kind::Kind;
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
-/// What `memory_id`, from before, is said to be.
-const MEMORY_ID_GONE: &str = "memory_id is no longer read: Yonder knows no memory service; a variable the harness needs goes in env (yonder bot env set)";
-
-const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "memory_id", "env", "labels", "keep"];
+const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "env", "labels", "keep"];
 
 /// The most `labels` a bot may have, and the longest value of one.
 pub const MAX_LABELS: usize = 16;
@@ -519,9 +516,6 @@ pub fn read(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Stri
     if table.contains_key("kind") {
         problems.push(warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into()));
     }
-    if table.contains_key("memory_id") {
-        problems.push(warning(MEMORY_ID_GONE.into()));
-    }
     for (i, var) in env.iter().enumerate() {
         if let Some(p) = env_problem(var) {
             problems.push(error(p));
@@ -625,10 +619,10 @@ mod tests {
         let (def, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nkind = \"persistent\"\nharness = \"pi\"\n");
         assert!(def.is_some_and(|d| d.cwd.is_none()));
         assert_eq!(problems, [warning("kind is no longer read: a bot works in its cwd, else where its terminal starts".into())]);
-        // memory_id, from before: said to be left alone too.
+        // memory_id, from before: a key it doesn't know, left alone.
         let (def, problems) = parse("ops", "name = \"ops\"\ndescription = \"x\"\nmemory_id = \"ops\"\nharness = \"pi\"\n");
         assert!(def.is_some());
-        assert_eq!(problems, [warning(MEMORY_ID_GONE.into())]);
+        assert_eq!(problems, [warning("unknown field memory_id, left alone".into())]);
         for cwd in ["work/x", "~", "~nova/x", "./x"] {
             let (def, problems) = parse("trainer", &TRAINER.replace("~/bots/trainer", cwd));
             assert!(def.is_none(), "{cwd}");
