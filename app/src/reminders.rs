@@ -145,7 +145,7 @@ fn chip(r: ReadSignal<Reminder>, shown: Signal<Option<Reminder>>) -> impl IntoEl
         .on_press(move || shown.set(Some(r.get_untracked())))
         .child(ui::glyph("clock", 14.0, theme::MUTED))
         .child(text(move || r.with(when_said)).text_size(theme::CALLOUT).text_color(theme::FOREGROUND).number_of_lines(1))
-        .child(text(move || r.with(|r| r.content.clone())).max_w(px(160.0)).text_size(theme::CALLOUT).text_color(theme::MUTED).number_of_lines(1))
+        .child(ui::at_most(160.0, text(move || r.with(|r| r.content.clone())).text_size(theme::CALLOUT).text_color(theme::MUTED).number_of_lines(1)))
 }
 
 /// The whole of one: what it says, when, and the command it watches.

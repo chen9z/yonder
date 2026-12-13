@@ -411,7 +411,7 @@ fn member(live: Live, s: ReadSignal<agents::Sub>) -> impl IntoElement {
             }
         })
         .child(ui::program_icon(move || s.with(|s| s.program.clone()), 14.0))
-        .child(text(move || s.with(|s| s.name.clone())).max_w(px(140.0)).text_size(theme::CALLOUT).text_color(theme::FOREGROUND).number_of_lines(1))
+        .child(ui::at_most(140.0, text(move || s.with(|s| s.name.clone())).text_size(theme::CALLOUT).text_color(theme::FOREGROUND).number_of_lines(1)))
         .child(ui::status_mark(move || s.with(|s| s.status), || true))
 }
 

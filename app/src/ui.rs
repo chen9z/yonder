@@ -296,6 +296,13 @@ pub fn grabber() -> View {
     view().w(px(36.0)).h(px(4.0)).rounded(px(2.0)).bg(theme::BORDER).self_center()
 }
 
+/// `inside` at most `wide` across, cut short. In a row as wide as what it
+/// holds (a strip that scrolls) a text's own `max_w` cuts the text, but
+/// the row still takes the text's whole width (nsh 0.4): a box doesn't.
+pub fn at_most(wide: f32, inside: impl IntoElement) -> View {
+    view().max_w(px(wide)).child(inside)
+}
+
 /// A count on a corner of what it counts (agents waiting), in `color`;
 /// placed by the caller, touches go through it.
 pub fn badge(count: impl Fn() -> usize + 'static, color: impl Fn() -> Hsla + 'static) -> View {

@@ -17,6 +17,22 @@ fn hc_terminals(session: &Session) -> Vec<serde_json::Value> {
     v.as_array().or(v["terminals"].as_array()).cloned().unwrap_or_default()
 }
 
+/// Where the app puts each view, inside its parent: the latest.
+type Frames = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<nsh_core::NodeId, nsh_core::Bounds<nsh_core::Points>>>>;
+
+fn frames(app: &mut Headless) -> Frames {
+    let frames = Frames::default();
+    let kept = frames.clone();
+    app.observe(move |_, batch| {
+        for item in &batch.items {
+            if let nsh_core::MountItem::Frame { id, frame } = item {
+                kept.lock().unwrap().insert(*id, *frame);
+            }
+        }
+    });
+    frames
+}
+
 /// Waits for the tab strip to show tab `n` (the bar under it says only
 /// where the space is, then).
 fn shows_tab(app: &mut Headless, n: usize) {
@@ -1246,7 +1262,7 @@ fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     // A stand-in for `yonder`: `bot exec` labels its terminal, and waits;
     // `remind ls --json` lists a reminder of trainer's and one of ops'.
     let yonder = session.home().join("yonder");
-    let listed = r#"[{"id":"R-0001","content":"check the gpu","bot":"trainer","every":"daily@09:00","next_fire_at":"2099-01-05T09:00:00Z"},{"id":"R-0002","content":"not mine","bot":"ops","next_fire_at":"2099-01-05T09:00:00Z"}]"#;
+    let listed = r#"[{"id":"R-0001","content":"check the gpu and every job still running on it before the night ends","bot":"trainer","every":"daily@09:00","next_fire_at":"2099-01-05T09:00:00Z"},{"id":"R-0002","content":"not mine","bot":"ops","next_fire_at":"2099-01-05T09:00:00Z"}]"#;
     std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = remind ] && {{ echo '{listed}'; exit 0; }}\n'{}' label \"$HC_TERMINAL_ID\" \"yonder.bot=$3\"\nexec sleep 100000\n", herdc_testkit::core_binary().display())).unwrap();
     std::fs::set_permissions(&yonder, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let templates = session.root.join("config/herdr-core/templates");
@@ -1255,17 +1271,22 @@ fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let mut app = connected(&served);
+    let placed = frames(&mut app);
     app.wait_until("three tabs", Duration::from_secs(45), |s| s.count("role:tab") == Ok(3)).unwrap();
     app.press("text:Bots").unwrap();
     app.wait_for_within("id:bot:trainer", SLOW).unwrap();
     app.press("id:bot:trainer").unwrap();
     app.wait_for_within("text:trainer isn't running", SLOW).unwrap();
     assert_eq!(app.screen().count("id:bot-forget"), Ok(0));
-    // Its reminders, read from Yonder: its own only, the whole of one a tap away.
+    // Its reminders, read from Yonder: its own only, cut short (no wider
+    // than the screen, 390 pt), the whole of one a tap away.
     app.wait_for_within("id:reminder:R-0001", SLOW).unwrap();
     assert_eq!(app.screen().count("id:reminder:R-0002"), Ok(0));
+    let chip = app.screen().press_target("id:reminder:R-0001").unwrap().unwrap();
+    let wide = placed.lock().unwrap()[&chip].size.width.0;
+    assert!(wide < 390.0, "a reminder {wide} pt wide");
     app.press("id:reminder:R-0001").unwrap();
-    app.wait_for_within("text:check the gpu", SLOW).unwrap();
+    app.wait_for_within("text:check the gpu and every job still running on it before the night ends", SLOW).unwrap();
     app.wait_for_within("id:reminder", SLOW).unwrap();
     app.back().unwrap();
     app.press("id:bot-start").unwrap();
