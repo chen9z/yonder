@@ -28,7 +28,8 @@ follows Agent Memory Repo (github.com/AgentMemoryRepo/agentmemoryrepo):
   The source is the file of the session you learned it in (pi gives it
   as $PI_SESSION_FILE, agy its conversation's id as
   $ANTIGRAVITY_CONVERSATION_ID); if you do not know it, leave source
-  out. Headings can group entries; there are no paragraphs, tables or
+  out. An entry you rewrite can say `changed: YYYY-MM-DD` instead of
+  `added:`. Headings can group entries; there are no paragraphs, tables or
   code blocks: a script goes in a file of its own, in scripts/ beside the
   memory folder.
 - Link files as [[path]], from the memory folder: `[[machines/gpu-box]]`

@@ -50,7 +50,7 @@ fn notes(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 
 /// Where a note in memory folder `folder` is off the form the manual
 /// gives (Agent Memory Repo): each line after a heading one entry,
-/// `- ... [added: YYYY-MM-DD]` (the index's without), no paragraphs,
+/// `- ... [added: YYYY-MM-DD]` (or `changed:`; the index's without), no paragraphs,
 /// tables or code blocks, and each `[[link]]` to a file there. Line
 /// numbers from 1.
 fn off_form(folder: &Path, text: &str) -> Vec<(usize, String)> {
@@ -90,12 +90,13 @@ fn off_form(folder: &Path, text: &str) -> Vec<(usize, String)> {
     off
 }
 
-/// Whether an entry ends `added: YYYY-MM-DD]`.
+/// Whether an entry ends `added: YYYY-MM-DD]`, or `changed: YYYY-MM-DD]`
+/// once rewritten.
 fn dated(line: &str) -> bool {
     let Some(rest) = line.trim_end().strip_suffix(']') else { return false };
     let date = rest.get(rest.len().saturating_sub(10)..).unwrap_or("");
     let shape = date.len() == 10 && date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
-    shape && rest[..rest.len() - 10].ends_with("added: ")
+    shape && ["added: ", "changed: "].iter().any(|tag| rest[..rest.len() - 10].ends_with(tag))
 }
 
 /// The `[[links]]` in `line` outside `code`.
@@ -123,9 +124,9 @@ mod tests {
     fn a_note_off_the_form_is_said_line_by_line() {
         let dir = crate::test_dir("memory-form");
         std::fs::write(dir.join("there.md"), "").unwrap();
-        let bad = "# gpu-box\n\nA paragraph.\n| a | b |\n- no date\n- [[gone]] [added: 2026-01-05]\n## Index\n- [[there]] `[[code]]`\n";
+        let bad = "# gpu-box\n\nA paragraph.\n| a | b |\n- no date\n- [[gone]] [added: 2026-01-05]\n- rewritten [changed: 2026-01-06]\n- rewritten [source: s; changed: 2026-01-06]\n- seen [seen: 2026-01-06]\n## Index\n- [[there]] `[[code]]`\n";
         let off: Vec<String> = off_form(&dir, bad).into_iter().map(|(n, w)| format!("{n} {w}")).collect();
-        assert_eq!(off, ["3 not one entry a line", "4 a table", "5 an entry without [added: YYYY-MM-DD] at its end", "6 [[gone]] is not a file in the memory folder"]);
+        assert_eq!(off, ["3 not one entry a line", "4 a table", "5 an entry without [added: YYYY-MM-DD] at its end", "6 [[gone]] is not a file in the memory folder", "9 an entry without [added: YYYY-MM-DD] at its end"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
