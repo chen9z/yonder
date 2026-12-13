@@ -259,28 +259,59 @@ fn close(tree: Tree, path: &str) {
     tree.folders.update(|f| f.retain(|p, _| !under(p)));
 }
 
-/// One file's text; Markdown is shown as it reads (its source a press away).
-/// At `line`, its source opens there, the line marked.
 /// The page of the file at `path`: from `/`, in its own folder, else in
-/// `place`'s.
+/// `place`'s; ending in `/`, the folder's.
 pub fn route(place: Place, path: String, line: Option<u32>) -> Route {
-    match path.strip_prefix('/').and(path.rsplit_once('/')) {
-        Some((folder, name)) => Route::File { place: Place { folder: if folder.is_empty() { "/" } else { folder }.to_owned(), ..place }, path: name.to_owned(), line },
-        None => Route::File { place, path, line },
+    let Some((folder, name)) = path.strip_prefix('/').and(path.rsplit_once('/')) else {
+        return Route::File { place, path, line };
+    };
+    let place = Place { folder: if folder.is_empty() { "/" } else { folder }.to_owned(), ..place };
+    if name.is_empty() {
+        Route::Files(place)
+    } else {
+        Route::File { place, path: name.to_owned(), line }
     }
 }
 
 /// A link to a file's path and line (`#L12`, `#L12-L20`: 12): `file://`,
-/// or a path from `/` as codex writes them; None for another link.
-pub fn linked(url: &str) -> Option<(String, Option<u32>)> {
-    let rest = match url.strip_prefix("file://") {
-        Some(rest) => rest.strip_prefix("localhost").unwrap_or(rest),
-        None if !url.starts_with("//") => url,
-        None => return None,
+/// a path from `/` as codex writes them, or one from `base` (the folder
+/// of the file the link is in); None for another link.
+pub fn linked(url: &str, base: Option<&str>) -> Option<(String, Option<u32>)> {
+    let (rest, base) = match url.strip_prefix("file://") {
+        Some(rest) => (rest.strip_prefix("localhost").unwrap_or(rest), None),
+        None if url.starts_with("//") || url.starts_with('#') || has_scheme(url) => return None,
+        None => (url, base),
     };
     let (path, at) = rest.split_once('#').unwrap_or((rest, ""));
     let line = at.strip_prefix('L').and_then(|l| l.split('-').next()?.parse().ok()).filter(|n| *n > 0);
-    Some((unescaped(path)?, line)).filter(|(p, _)| p.starts_with('/'))
+    let path = unescaped(path)?;
+    let path = match base {
+        Some(base) if !path.starts_with('/') => format!("{base}/{path}"),
+        _ => path,
+    };
+    path.starts_with('/').then(|| (tidied(&path), line))
+}
+
+/// `https:`, `mailto:`: a URL's scheme first.
+fn has_scheme(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(s, _)| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)))
+}
+
+/// `path` (from `/`) without `.`, `..` and empty steps; a folder's `/` at
+/// the end kept.
+fn tidied(path: &str) -> String {
+    let mut steps = Vec::new();
+    for step in path.split('/') {
+        match step {
+            "" | "." => {}
+            ".." => {
+                steps.pop();
+            }
+            step => steps.push(step),
+        }
+    }
+    let end = if path.ends_with('/') && !steps.is_empty() { "/" } else { "" };
+    format!("/{}{end}", steps.join("/"))
 }
 
 /// `%XX` as the byte it stands for; None when that isn't UTF-8.
@@ -293,21 +324,24 @@ fn unescaped(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// A press on a link in what computer `on` wrote: a file of its
-/// (`file://`) opens on its page here; another link outside the app.
-pub fn press_link(on: Option<String>) -> impl Fn(&TextViewLinkPressEvent) + Clone + 'static {
-    move |e| match linked(&e.url) {
+/// A press on a link in what computer `on` wrote (in folder `base`, for a
+/// file's): a file of its opens on its page here, a folder on Files;
+/// another link outside the app.
+pub fn press_link(on: Option<String>, base: Option<String>) -> impl Fn(&TextViewLinkPressEvent) + Clone + 'static {
+    move |e| match linked(&e.url, base.as_deref()) {
         Some((path, line)) => nav::push(route(Place { on: on.clone(), folder: "/".into() }, path, line)),
         None if !e.url.starts_with('#') => drop(open_url(e.url.to_string())),
         None => {}
     }
 }
 
+/// One file's text; Markdown is shown as it reads (its source a press away).
+/// At `line`, its source opens there, the line marked.
 pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> Screen {
     let shown = signal(None::<Preview>);
-    let on = place.on.clone();
+    let full = format!("{}/{path}", place.folder);
+    let (on, base) = (place.on.clone(), full.rsplit_once('/').map(|(folder, _)| folder.to_owned()));
     {
-        let full = format!("{}/{path}", place.folder);
         spawn(async move {
             let preview = match live.there(place.on.clone()) {
                 Ok(there) => off(async move { files::preview(&there, &full).await }).await,
@@ -352,7 +386,7 @@ pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> S
                     text_view()
                         .markdown(code)
                         .selectable(true)
-                        .on_link_press(press_link(on.clone()))
+                        .on_link_press(press_link(on.clone(), base.clone()))
                         .gap_3()
                         .p(px(16.0))
                         .text_size(theme::ROW)
@@ -415,6 +449,7 @@ mod tests {
 
     #[test]
     fn a_file_link_is_its_path_and_line() {
+        let linked = |url| linked(url, None);
         assert_eq!(linked("file:///work/nova/my%20notes.md"), Some(("/work/nova/my notes.md".to_owned(), None)));
         assert_eq!(linked("file://localhost/work/a.rs#L832-L836"), Some(("/work/a.rs".to_owned(), Some(832))));
         assert_eq!(linked("file:///work/a.rs#top"), Some(("/work/a.rs".to_owned(), None)));
@@ -428,10 +463,25 @@ mod tests {
     }
 
     #[test]
+    fn a_link_in_a_file_is_from_its_folder() {
+        let linked = |url| linked(url, Some("/work/nova/docs"));
+        assert_eq!(linked("adr/0001.md#L2"), Some(("/work/nova/docs/adr/0001.md".to_owned(), Some(2))));
+        assert_eq!(linked("../README.md"), Some(("/work/nova/README.md".to_owned(), None)));
+        assert_eq!(linked("./adr/"), Some(("/work/nova/docs/adr/".to_owned(), None)));
+        assert_eq!(linked("../../../../x"), Some(("/x".to_owned(), None)));
+        assert_eq!(linked("/etc/hosts"), Some(("/etc/hosts".to_owned(), None)));
+        assert_eq!(linked("file://gpu-box/a.md"), None);
+        assert_eq!(linked("mailto:ops@example.com"), None);
+        assert_eq!(linked("#usage"), None);
+        assert_eq!(super::linked("adr/0001.md", None), None, "nothing to be from");
+    }
+
+    #[test]
     fn a_path_from_the_root_opens_in_its_own_folder() {
         let place = Place { on: Some("gpu-box".into()), folder: "/work".into() };
         assert_eq!(route(place.clone(), "/tmp/example/a.md".into(), Some(3)), Route::File { place: Place { on: Some("gpu-box".into()), folder: "/tmp/example".into() }, path: "a.md".into(), line: Some(3) });
         assert_eq!(route(place.clone(), "/a.md".into(), None), Route::File { place: Place { on: Some("gpu-box".into()), folder: "/".into() }, path: "a.md".into(), line: None });
+        assert_eq!(route(place.clone(), "/tmp/example/".into(), None), Route::Files(Place { on: Some("gpu-box".into()), folder: "/tmp/example".into() }));
         assert_eq!(route(place.clone(), "src/a.rs".into(), None), Route::File { place, path: "src/a.rs".into(), line: None });
     }
 }

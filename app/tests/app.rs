@@ -262,7 +262,7 @@ fn adds_a_computer_then_works_there() {
     // Files shows the folder the shell is in (written first: the page
     // looks again only every 10 s).
     std::fs::write(session.path("hello.rs"), "fn main() {\n    println!(\"hello from the phone\");\n}\n").unwrap();
-    std::fs::write(session.path("notes.md"), "# Read me\n\nSome *words*.\n").unwrap();
+    std::fs::write(session.path("notes.md"), "# Read me\n\nSome *words*, and [the code](./hello.rs#L2).\n").unwrap();
     app.press("label:More").unwrap();
     app.press("label:Files").unwrap();
     app.wait_for_within("text:typed-on-the-phone", SLOW).unwrap();
@@ -276,6 +276,11 @@ fn adds_a_computer_then_works_there() {
     app.press("text:notes.md").unwrap();
     app.wait_until("the heading", SLOW, |s| s.texts().iter().any(|t| t.trim() == "Read me")).unwrap();
     assert!(!app.screen().texts().concat().contains("# Read me"), "{:?}", app.screen().texts());
+    // A link from its folder opens that file.
+    app.press("text:the code").unwrap();
+    app.wait_until("the linked file", SLOW, |s| s.texts().concat().contains("hello from the phone")).unwrap();
+    app.back().unwrap();
+    app.wait_until("the heading again", SLOW, |s| s.texts().iter().any(|t| t.trim() == "Read me")).unwrap();
     app.press("label:Show the source").unwrap();
     app.wait_until("the source", SLOW, |s| s.texts().concat().contains("# Read me")).unwrap();
     app.back().unwrap();

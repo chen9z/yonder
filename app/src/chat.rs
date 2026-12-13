@@ -1221,7 +1221,7 @@ fn told(from: String, on: Option<String>, words: impl Fn() -> String + Clone + '
             .child(
                 text_view()
                     .markdown(move || Some(SharedString::from(shown())))
-                    .on_link_press(crate::files::press_link(on.clone()))
+                    .on_link_press(crate::files::press_link(on.clone(), None))
                     .text_size(theme::ROW)
                     .line_height(px(22.0))
                     .text_color(theme::FOREGROUND),
@@ -1299,7 +1299,7 @@ fn said(l: Memo<Line>, edit: Edit, on: Option<String>) -> impl IntoElement {
             Said::Reply(_) => text_view()
                 .markdown(move || l.with(|l| match &l.said { Said::Reply(words) => Some(SharedString::from(words.clone())), _ => None }))
                 .selectable(true)
-                .on_link_press(crate::files::press_link(on.clone()))
+                .on_link_press(crate::files::press_link(on.clone(), None))
                 .text_size(theme::ROW)
                 .line_height(px(23.0))
                 .text_color(theme::FOREGROUND)
