@@ -10,3 +10,8 @@ recovery/
 *.keystore
 .env
 .env.*
+
+# Promo films and stills are made by promo/*.cjs (npm run render / design).
+promo/node_modules/
+promo/*.mp4
+promo/*.jpg
