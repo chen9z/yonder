@@ -7,7 +7,7 @@ use crate::nav::{self, Route};
 use crate::{theme, ui};
 use herdc_engine::tools::files::{self, Listing, Preview, PER_FOLDER, TOTAL};
 use herdc_engine::tools::Place;
-use nsh_base::{editor, text_view, EditorScrollBeyond, TextViewLinks};
+use nsh_base::{editor, text_view, EditorScrollBeyond, TextViewLinkPressEvent};
 use nsh_core::element::Screen;
 use nsh_core::prelude::*;
 use std::collections::{BTreeSet, HashMap};
@@ -261,8 +261,51 @@ fn close(tree: Tree, path: &str) {
 
 /// One file's text; Markdown is shown as it reads (its source a press away).
 /// At `line`, its source opens there, the line marked.
+/// The page of the file at `path`: from `/`, in its own folder, else in
+/// `place`'s.
+pub fn route(place: Place, path: String, line: Option<u32>) -> Route {
+    match path.strip_prefix('/').and(path.rsplit_once('/')) {
+        Some((folder, name)) => Route::File { place: Place { folder: if folder.is_empty() { "/" } else { folder }.to_owned(), ..place }, path: name.to_owned(), line },
+        None => Route::File { place, path, line },
+    }
+}
+
+/// A link to a file's path and line (`#L12`, `#L12-L20`: 12): `file://`,
+/// or a path from `/` as codex writes them; None for another link.
+pub fn linked(url: &str) -> Option<(String, Option<u32>)> {
+    let rest = match url.strip_prefix("file://") {
+        Some(rest) => rest.strip_prefix("localhost").unwrap_or(rest),
+        None if !url.starts_with("//") => url,
+        None => return None,
+    };
+    let (path, at) = rest.split_once('#').unwrap_or((rest, ""));
+    let line = at.strip_prefix('L').and_then(|l| l.split('-').next()?.parse().ok()).filter(|n| *n > 0);
+    Some((unescaped(path)?, line)).filter(|(p, _)| p.starts_with('/'))
+}
+
+/// `%XX` as the byte it stands for; None when that isn't UTF-8.
+fn unescaped(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        out.push(if b == b'%' { u8::from_str_radix(std::str::from_utf8(&[bytes.next()?, bytes.next()?]).ok()?, 16).ok()? } else { b });
+    }
+    String::from_utf8(out).ok()
+}
+
+/// A press on a link in what computer `on` wrote: a file of its
+/// (`file://`) opens on its page here; another link outside the app.
+pub fn press_link(on: Option<String>) -> impl Fn(&TextViewLinkPressEvent) + Clone + 'static {
+    move |e| match linked(&e.url) {
+        Some((path, line)) => nav::push(route(Place { on: on.clone(), folder: "/".into() }, path, line)),
+        None if !e.url.starts_with('#') => drop(open_url(e.url.to_string())),
+        None => {}
+    }
+}
+
 pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> Screen {
     let shown = signal(None::<Preview>);
+    let on = place.on.clone();
     {
         let full = format!("{}/{path}", place.folder);
         spawn(async move {
@@ -309,7 +352,7 @@ pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> S
                     text_view()
                         .markdown(code)
                         .selectable(true)
-                        .links(TextViewLinks::Open)
+                        .on_link_press(press_link(on.clone()))
                         .gap_3()
                         .p(px(16.0))
                         .text_size(theme::ROW)
@@ -364,4 +407,31 @@ pub fn code_line(
                 .text_color(theme::DIM),
         )
         .child(text(line).flex_1().font_family(theme::MONO).text_size(px(font)).line_height(px((font * 1.5).round())).text_color(move || theme::now(color())).selectable(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_link_is_its_path_and_line() {
+        assert_eq!(linked("file:///work/nova/my%20notes.md"), Some(("/work/nova/my notes.md".to_owned(), None)));
+        assert_eq!(linked("file://localhost/work/a.rs#L832-L836"), Some(("/work/a.rs".to_owned(), Some(832))));
+        assert_eq!(linked("file:///work/a.rs#top"), Some(("/work/a.rs".to_owned(), None)));
+        assert_eq!(linked("/work/nova/a.md#L3"), Some(("/work/nova/a.md".to_owned(), Some(3))), "codex's");
+        assert_eq!(linked("https://example.com/a.md"), None);
+        assert_eq!(linked("//example.com/a.md"), None, "a host's, without a scheme");
+        assert_eq!(linked("docs/adr/"), None, "not from the root");
+        assert_eq!(linked("file://gpu-box/work/a.rs"), None, "another host's");
+        assert_eq!(linked("file:///work/%ff"), None, "not UTF-8");
+        assert_eq!(linked("file:///work/%4"), None, "cut short");
+    }
+
+    #[test]
+    fn a_path_from_the_root_opens_in_its_own_folder() {
+        let place = Place { on: Some("gpu-box".into()), folder: "/work".into() };
+        assert_eq!(route(place.clone(), "/tmp/example/a.md".into(), Some(3)), Route::File { place: Place { on: Some("gpu-box".into()), folder: "/tmp/example".into() }, path: "a.md".into(), line: Some(3) });
+        assert_eq!(route(place.clone(), "/a.md".into(), None), Route::File { place: Place { on: Some("gpu-box".into()), folder: "/".into() }, path: "a.md".into(), line: None });
+        assert_eq!(route(place.clone(), "src/a.rs".into(), None), Route::File { place, path: "src/a.rs".into(), line: None });
+    }
 }

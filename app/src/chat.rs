@@ -14,7 +14,7 @@ use crate::{theme, ui};
 use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, Said, Transcript};
 use herdc_engine::{Note, Viewer};
 use herdc_term::{Key, Mods};
-use nsh_base::{text_view, TextViewLinks};
+use nsh_base::text_view;
 use nsh_core::element::Screen;
 use nsh_core::prelude::*;
 use std::collections::HashSet;
@@ -603,12 +603,12 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                     .gap(px(14.0))
                                     .child(when(move || cut.get(), move || before(loading, earlier)))
                                     .child({
-                                        let edit = edit.clone();
+                                        let (edit, on) = (edit.clone(), machine_of(&live, &address));
                                         let going = computed(move || matches!(status.get(), "working" | "blocked"));
                                         each(
                                             move || opened.with(|o| lines.with(|l| items(l, o, going.get()))),
                                             Item::key,
-                                            move |i, _| item(i, edit.clone(), opened),
+                                            move |i, _| item(i, edit.clone(), on.clone(), opened),
                                         )
                                     })
                                     .child(each(move || sent.get(), |m| m.n, move |m, _| waiting(m, working)))
@@ -1100,7 +1100,8 @@ fn missing(title: String, why: String) -> impl IntoElement {
 }
 
 /// A row: the time, or what was said.
-fn item(i: ReadSignal<Item>, edit: Edit, opened: Signal<HashSet<String>>) -> impl IntoElement {
+/// `on`: the computer it runs on (None: the core's).
+fn item(i: ReadSignal<Item>, edit: Edit, on: Option<String>, opened: Signal<HashSet<String>>) -> impl IntoElement {
     match i.get_untracked() {
         Item::Time(_, at) => text(time_of(at)).self_center().pt(px(4.0)).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::DIM).into_element(),
         Item::Worked { key, .. } => worked(i, key, opened).into_element(),
@@ -1110,7 +1111,7 @@ fn item(i: ReadSignal<Item>, edit: Edit, opened: Signal<HashSet<String>>) -> imp
                 Item::Time(id, at) => Line { id, said: Said::Stopped, at },
                 Item::Worked { key, .. } => Line { id: key, said: Said::Stopped, at: 0 },
             });
-            said(line, edit).into_element()
+            said(line, edit, on).into_element()
         }
     }
 }
@@ -1161,7 +1162,7 @@ fn worked(i: ReadSignal<Item>, key: String, opened: Signal<HashSet<String>>) -> 
 /// them (its name and program's icon, as the core lists it: by its
 /// address, or by its name once that terminal is gone), not the person's
 /// bubble. Long ones show their start, the rest a tap away.
-fn told(from: String, words: impl Fn() -> String + Clone + 'static) -> View {
+fn told(from: String, on: Option<String>, words: impl Fn() -> String + Clone + 'static) -> View {
     let (address, named) = from.split_once(char::is_whitespace).map_or((from.clone(), String::new()), |(a, n)| (a.to_owned(), n.trim().to_owned()));
     let record = crate::live::live().and_then(|l| {
         l.view.with_untracked(|v| v.terminal(&address).or_else(|| v.terminals.iter().find(|t| !named.is_empty() && t["name"] == named.as_str())).cloned())
@@ -1220,7 +1221,7 @@ fn told(from: String, words: impl Fn() -> String + Clone + 'static) -> View {
             .child(
                 text_view()
                     .markdown(move || Some(SharedString::from(shown())))
-                    .links(TextViewLinks::Open)
+                    .on_link_press(crate::files::press_link(on.clone()))
                     .text_size(theme::ROW)
                     .line_height(px(22.0))
                     .text_color(theme::FOREGROUND),
@@ -1285,7 +1286,7 @@ fn status_line(pi: Signal<PiScreen>) -> impl IntoElement {
 }
 
 /// One thing said.
-fn said(l: Memo<Line>, edit: Edit) -> impl IntoElement {
+fn said(l: Memo<Line>, edit: Edit, on: Option<String>) -> impl IntoElement {
     let kind = computed(move || l.with(|l| std::mem::discriminant(&l.said)));
     dynamic(move || {
         let _ = kind.get();
@@ -1298,13 +1299,13 @@ fn said(l: Memo<Line>, edit: Edit) -> impl IntoElement {
             Said::Reply(_) => text_view()
                 .markdown(move || l.with(|l| match &l.said { Said::Reply(words) => Some(SharedString::from(words.clone())), _ => None }))
                 .selectable(true)
-                .links(TextViewLinks::Open)
+                .on_link_press(crate::files::press_link(on.clone()))
                 .text_size(theme::ROW)
                 .line_height(px(23.0))
                 .text_color(theme::FOREGROUND)
                 .into_element(),
             Said::Tools(_) => tools(move || l.with(|l| match &l.said { Said::Tools(calls) => calls.clone(), _ => Vec::new() })).into_element(),
-            Said::Told { from: Some(from), .. } => told(from, move || l.with(|l| match &l.said { Said::Told { text, .. } => text.clone(), _ => String::new() })).into_element(),
+            Said::Told { from: Some(from), .. } => told(from, on.clone(), move || l.with(|l| match &l.said { Said::Told { text, .. } => text.clone(), _ => String::new() })).into_element(),
             // hc's own news (one it started ended): a quiet line.
             Said::Told { from: None, text: news } => text(news)
                 .self_center()

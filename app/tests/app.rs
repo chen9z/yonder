@@ -887,7 +887,8 @@ fn an_agent_s_row_pulled_left_shows_its_buttons_and_stopping_is_asked() {
 /// count, `[user]` on Ctrl+U, `› ` the one chosen, "Summarize branch?",
 /// the message back in its field between rules, out on Ctrl+C), going
 /// back to before the one chosen; `/name` names the session. `going`
-/// works till a file `.done` beside its session is there.
+/// works till a file `.done` beside its session is there; `link` writes
+/// a file and links to it.
 const FAKE_PI: &str = r#"f="$HOME/.pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl"
 u="$f.yours"
 mkdir -p "${f%/*}"
@@ -937,6 +938,7 @@ while IFS= read -r m; do
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
+    link) printf '# Linked here\n' > "$HOME/linked notes.md"; reply "See [the notes](file://$HOME/linked%20notes.md#L1).";;
     told) t='<hc from=\"t9 ivy\">all done</hc>'; printf 'e%s|%s|%s\n' "$((n+1))" "$p" "ivy" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$t\"}]}"; reply "Thanks ivy";;
     /name\ *) printf '{"type":"session_info","id":"i%s","parentId":"%s","name":"%s"}\n' "$n" "$p" "${m#/name }" >> "$f";;
     *) you "$m"; say working
@@ -1123,6 +1125,18 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.wait_for("id:told").unwrap();
     app.wait_for("text:From ivy").unwrap();
     assert_eq!(app.screen().count("text:<hc from=\"t9 ivy\">all done</hc>"), Ok(0), "not the person's bubble");
+
+    // A file on its computer it links to opens here, in Files.
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "link" })).await.unwrap();
+    });
+    app.wait_for_within("text:the notes", SLOW).unwrap();
+    app.press("text:the notes").unwrap();
+    // At the line linked: its source, not the preview.
+    app.wait_for_within("text:# Linked here", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
 
     // Asking while the person is elsewhere: a note at the top says so,
     // and a tap on it is its conversation again.

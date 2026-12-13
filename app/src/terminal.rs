@@ -833,11 +833,7 @@ fn file_route(address: &str, said: &str) -> Option<Route> {
         let folder = pane.and_then(|p| p.cwd.clone()).filter(|c| !c.is_empty()).unwrap_or_else(|| space.folder.clone());
         Some(herdc_engine::tools::Place { on: space.machine.clone(), folder })
     })?;
-    // From `/`, its own folder is the place.
-    Some(match path.strip_prefix('/').and(path.rsplit_once('/')) {
-        Some((folder, name)) => Route::File { place: herdc_engine::tools::Place { folder: folder.to_owned(), ..place }, path: name.to_owned(), line },
-        None => Route::File { place, path, line },
-    })
+    Some(crate::files::route(place, path, line))
 }
 
 /// A file as a menu says it: as said, or, too long for a row, its name
