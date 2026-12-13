@@ -143,7 +143,10 @@ async fn agents_ring_when_they_finish_unwatched_and_are_seen_when_shown() {
     // Another tab in front: the agent finishing is news.
     phone.run("tab.new", json!({})).await.unwrap();
     viewer.input(b"idle\r");
-    until(&phone, "done", |v| v.agents.iter().any(|a| a.address == agent && a.status == "done")).await;
+    let v = until(&phone, "done", |v| v.agents.iter().any(|a| a.address == agent && a.status == "done")).await;
+    // Its record says so too (the bots' page reads records).
+    let record = |v: &herdc_engine::View| v.terminals.iter().find(|t| t["address"] == agent.as_str()).unwrap()["status"].clone();
+    assert_eq!(record(&v), "done");
     let note = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let n = notes.recv().await.unwrap();
@@ -159,7 +162,8 @@ async fn agents_ring_when_they_finish_unwatched_and_are_seen_when_shown() {
 
     // Shown again: seen here, and shared with every screen.
     phone.run(&note.action.as_ref().unwrap().name, note.action.as_ref().unwrap().args.clone()).await.unwrap();
-    until(&phone, "seen", |v| v.agents.iter().any(|a| a.address == agent && a.status == "idle")).await;
+    let v = until(&phone, "seen", |v| v.agents.iter().any(|a| a.address == agent && a.status == "idle")).await;
+    assert_eq!(record(&v), "idle");
     // A screen that came later has when it changed on the computer, not
     // when it first saw it.
     let record = session.json(&["get", &agent]);

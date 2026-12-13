@@ -17,7 +17,8 @@ pub struct View {
     /// Agents in panes, in model order.
     pub agents: Vec<AgentView>,
     /// Every live terminal's record, as the core lists them (sub-agents,
-    /// terminals without a pane, other apps' too), with `status` its word,
+    /// terminals without a pane, other apps' too), with `status` as an
+    /// agent's in `agents` (done: finished and not seen yet),
     /// `program` how it shows and `report` the agent's own.
     pub terminals: Vec<Value>,
     pub focused: Option<Focused>,

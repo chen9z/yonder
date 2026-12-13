@@ -161,6 +161,17 @@ impl State {
             }
             mc
         }));
-        View { link: self.link.clone(), home: self.home.clone(), machines, spaces, agents, terminals: self.records.clone(), focused, templates: self.templates.clone() }
+        let terminals = self
+            .records
+            .iter()
+            .cloned()
+            .map(|mut r| {
+                if let Some(status) = r["address"].as_str().and_then(|a| m.status(a)) {
+                    r["status"] = status.into();
+                }
+                r
+            })
+            .collect();
+        View { link: self.link.clone(), home: self.home.clone(), machines, spaces, agents, terminals, focused, templates: self.templates.clone() }
     }
 }
