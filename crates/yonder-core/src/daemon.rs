@@ -199,11 +199,12 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     /// Starts each bot with `keep = true` that has no live terminal (see
     /// `Keeping`).
     fn keep_up(&mut self, now: i64) {
-        self.kept = self.to.kept();
+        let kept = self.to.kept();
+        self.kept = kept.up;
         self.keeping.retain(|b, _| self.kept.contains(b));
         // Not started while held (nor taken for gone: what waits for it
         // stays), and said once each time why changes.
-        let held: HashMap<String, String> = self.to.held().into_iter().collect();
+        let held: HashMap<String, String> = kept.held.into_iter().collect();
         for (bot, why) in &held {
             if self.held.get(bot) != Some(why) {
                 (self.log)(&format!("{bot} has keep = true but is not kept up: {why}"));
@@ -379,7 +380,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 let answered = if waits { 0 } else { self.answer_not_running(bot, now)? };
                 let waiting = waiting - answered;
                 if waiting > 0 {
-                    self.trouble(bot, format!("{bot} has no live terminal ({}); {waiting} waiting", crate::exec::label(bot)));
+                    self.trouble(bot, format!("{bot} has no live terminal ({}); {waiting} waiting", crate::bot::Kind::Bot.label(bot)));
                 }
                 return Ok(());
             }
@@ -831,11 +832,8 @@ mod tests {
             self.keys.borrow_mut().push(format!("esc {to}"));
             Ok(())
         }
-        fn kept(&self) -> Vec<String> {
-            self.kept.borrow().clone()
-        }
-        fn held(&self) -> Vec<(String, String)> {
-            self.held.borrow().clone()
+        fn kept(&self) -> crate::bot::Kept {
+            crate::bot::Kept { up: self.kept.borrow().clone(), held: self.held.borrow().clone() }
         }
         fn start(&mut self, bot: &str) -> Result<String, String> {
             self.started.borrow_mut().push(bot.into());

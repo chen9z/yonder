@@ -12,14 +12,15 @@
 //! before are among the ids too. Nothing else is kept: no list of what
 //! to skip, no second file to keep in step.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::bot::{self, Kind};
-use crate::exec::{self, Lock, START_GRACE};
+use crate::exec::{self, Lock};
 use crate::hc::Holder;
+use crate::seat::Start;
 
 /// agy's history, under the user's home: a line a prompt, with the folder
 /// (`workspace`, as it resolves) and the conversation it went to (agy
@@ -38,38 +39,81 @@ pub struct History {
     ids: BTreeSet<String>,
 }
 
+/// A line of agy's history, as much as is read of it.
+#[derive(Deserialize)]
+struct Entry {
+    workspace: Option<String>,
+    #[serde(rename = "conversationId")]
+    conversation: Option<String>,
+}
+
+/// Why agy's history is not read: no bot goes on, nor takes a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// Not there, or empty: agy not used yet, or it is gone a while.
+    Missing,
+    Unreadable(String),
+    /// Its last line not ended: agy is writing it.
+    Writing,
+    /// Line `n` (from 1) not as agy writes one.
+    BadLine(usize),
+}
+
+impl Unread {
+    /// Whether it stays so till the owner fixes the file (`yonder bot
+    /// check` says so).
+    pub fn stays(&self) -> bool {
+        matches!(self, Unread::Unreadable(_) | Unread::BadLine(_))
+    }
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unread::Missing => write!(f, "agy's history is not there, or empty"),
+            Unread::Unreadable(e) => write!(f, "agy's history cannot be read ({e})"),
+            Unread::Writing => write!(f, "agy's history is being written"),
+            Unread::BadLine(n) => write!(f, "agy's history line {n} is not as agy writes it"),
+        }
+    }
+}
+
 impl History {
-    /// None while agy may be writing it: empty, or its last line not
-    /// written whole. agy only appends to it (`agy conversations clean`
-    /// and `compact` leave it as it is: agy 1.5.29, 2026-12-13). A line
-    /// not read still gives its ids to `ids` (one written on a line a
-    /// crash cut short); conversation ids not of letters, digits and `-`
-    /// (it goes into an argv) are left out.
-    pub fn parse(text: &str) -> Option<History> {
+    /// agy's history, read whole or not at all. agy only appends to it
+    /// (`agy conversations clean` and `compact` leave it as it is: agy
+    /// 1.5.29, 2026-12-13), so a last line not ended is being written; any
+    /// other line not as agy writes one (JSON, its conversation id of
+    /// letters, digits and `-`: it goes into an argv) is not read past,
+    /// as an id may be in it.
+    pub fn parse(text: &str) -> Result<History, Unread> {
+        if text.is_empty() {
+            return Err(Unread::Missing);
+        }
         if !text.ends_with('\n') {
-            return None;
+            return Err(Unread::Writing);
         }
-        let fine = |id: &str| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
         let mut h = History::default();
-        for line in text.lines() {
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-                h.ids.extend(ids_in(line).filter(|id| fine(id)));
-                continue;
-            };
-            if let Some(id) = v["conversationId"].as_str().filter(|id| fine(id)) {
-                h.ids.insert(id.to_owned());
-                if let Some(w) = v["workspace"].as_str() {
-                    h.lines.push((w.to_owned(), id.to_owned()));
-                }
+        for (i, line) in text.lines().enumerate() {
+            let entry: Entry = serde_json::from_str(line).map_err(|_| Unread::BadLine(i + 1))?;
+            let Some(id) = entry.conversation else { continue };
+            if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err(Unread::BadLine(i + 1));
             }
+            if let Some(folder) = entry.workspace {
+                h.lines.push((folder, id.clone()));
+            }
+            h.ids.insert(id);
         }
-        Some(h)
+        Ok(h)
     }
 
-    /// The history in the user's home, if it is read (not there: not
-    /// known, as it may be gone a while).
-    pub fn read(user_home: &Path) -> Option<History> {
-        std::fs::read_to_string(user_home.join(HISTORY)).ok().and_then(|t| History::parse(&t))
+    /// The history in the user's home.
+    pub fn read(user_home: &Path) -> Result<History, Unread> {
+        match std::fs::read_to_string(user_home.join(HISTORY)) {
+            Ok(text) => History::parse(&text),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(Unread::Missing),
+            Err(e) => Err(Unread::Unreadable(e.to_string())),
+        }
     }
 
     /// Every conversation in it, whichever folder.
@@ -83,14 +127,6 @@ impl History {
     }
 }
 
-/// The values of `"conversationId"` in a line not read as JSON.
-fn ids_in(line: &str) -> impl Iterator<Item = String> + '_ {
-    line.split("\"conversationId\"").skip(1).filter_map(|rest| {
-        let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-        Some(rest[..rest.find('"')?].to_owned())
-    })
-}
-
 /// A bot or worker, as a folder's file has it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Agent {
@@ -101,7 +137,7 @@ pub struct Agent {
 impl Agent {
     /// The label its terminal has while it runs there.
     pub fn label(&self) -> String {
-        exec::label_of(self.kind, &self.name)
+        self.kind.label(&self.name)
     }
 }
 
@@ -111,14 +147,14 @@ impl std::fmt::Display for Agent {
     }
 }
 
-/// A start of agy in a folder: where, who, when (secs), and an id of its
-/// own (`Run::new_id`), no other start's though in the same terminal, as
-/// the same one, that second.
+/// A start of agy in a folder: where and when, who, and an id of its own
+/// (`Run::new_id`), no other start's though in the same terminal, as the
+/// same one, that second.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
-    pub terminal: String,
+    #[serde(flatten)]
+    pub start: Start,
     pub agent: Agent,
-    pub at: i64,
     pub id: String,
 }
 
@@ -130,11 +166,10 @@ impl Run {
     }
 
     /// Whether it may still run agy, as `holders` (the live terminals
-    /// labelled as it was: `hc::HcBots::holders`) said at `now`: its
-    /// terminal among them, its harness up there, or at a shell under
-    /// [`START_GRACE`] after it started (not up yet).
+    /// labelled as it was: `hc::HcBots::holders`) said at `now`
+    /// (`Start::runs_in`).
     pub fn may_run(&self, holders: &[Holder], now: i64) -> bool {
-        holders.iter().any(|h| h.address == self.terminal && (!h.shell || now - self.at < START_GRACE))
+        holders.iter().any(|h| self.start.runs_in(h, now))
     }
 }
 
@@ -159,12 +194,8 @@ pub struct Tried {
 }
 
 impl Owner {
-    fn is(&self, me: &Agent) -> bool {
-        match self {
-            Owner::Bot { name, .. } => me.kind == Kind::Bot && *name == me.name,
-            Owner::Worker { name } => me.kind == Kind::Worker && *name == me.name,
-            Owner::Unknown => false,
-        }
+    fn is_bot(&self, me: &str) -> bool {
+        matches!(self, Owner::Bot { name, .. } if name == me)
     }
 }
 
@@ -242,7 +273,7 @@ impl Folder {
     /// `owner` written, one time more, with `running` and this start `me`
     /// (what ran in its terminal before is gone). The lock let go.
     pub fn write(self, owner: Owner, running: Vec<Run>, me: Run) -> std::io::Result<Change> {
-        let mut runs: Vec<Run> = running.into_iter().filter(|r| r.terminal != me.terminal).collect();
+        let mut runs: Vec<Run> = running.into_iter().filter(|r| r.start.terminal != me.start.terminal).collect();
         let run = me.id.clone();
         runs.push(me);
         let time = self.state.time + 1;
@@ -268,9 +299,16 @@ pub fn undo(change: &Change, patience: std::time::Duration) -> std::io::Result<b
     Ok(undone)
 }
 
-/// What hc said of each label: its live terminals or why that is not
-/// known, and when (secs) it was asked.
-pub type Asked = std::collections::BTreeMap<String, (Result<Vec<Holder>, String>, i64)>;
+/// What hc said of a label, and when (secs) it was asked: its live
+/// terminals, or why that is not known.
+#[derive(Clone, Debug)]
+pub struct Said {
+    pub at: i64,
+    pub holders: Result<Vec<Holder>, String>,
+}
+
+/// What hc said of each label.
+pub type Asked = BTreeMap<String, Said>;
 
 /// Of the starts a folder's file lists (`runs`, under its lock), those
 /// that may still run, and why that is not known of some, if so. None in
@@ -279,14 +317,14 @@ pub type Asked = std::collections::BTreeMap<String, (Result<Vec<Holder>, String>
 /// it said it; a start written since runs.
 pub fn still_running(runs: &[Run], seen: &[Run], asked: &Asked, terminal: &str) -> (Vec<Run>, Option<String>) {
     let (mut running, mut unsure) = (Vec::new(), None);
-    for r in runs.iter().filter(|r| r.terminal != terminal) {
+    for r in runs.iter().filter(|r| r.start.terminal != terminal) {
         match asked.get(&r.agent.label()).filter(|_| seen.contains(r)) {
-            Some((Ok(holders), at)) if !r.may_run(holders, *at) => {}
-            Some((Ok(_), _)) | None => running.push(r.clone()),
-            Some((Err(e), _)) => {
+            Some(Said { at, holders: Ok(holders) }) if !r.may_run(holders, *at) => {}
+            Some(Said { holders: Err(e), .. }) => {
                 unsure.get_or_insert(e.clone());
                 running.push(r.clone());
             }
+            _ => running.push(r.clone()),
         }
     }
     (running, unsure)
@@ -313,33 +351,37 @@ pub fn alone(home: &Path, user_home: Option<&std::ffi::OsString>, me: &Agent, cw
             }
         }
     }
-    if !exec::alone_in(cwd, &others) {
+    if !alone_in(cwd, &others) {
         return Err(format!("its cwd {} is another's too", cwd.display()));
     }
     if let Some(e) = unsure {
         return Err(format!("whether agy still runs there is not known ({e})"));
     }
-    let others: Vec<String> = running.iter().filter(|r| r.agent != *me).map(|r| format!("{} in {}", r.agent, r.terminal)).collect();
+    let others: Vec<String> = running.iter().filter(|r| r.agent != *me).map(|r| format!("{} in {}", r.agent, r.start.terminal)).collect();
     match others.is_empty() {
         true => Ok(()),
         false => Err(format!("agy still runs there as {}", others.join(", "))),
     }
 }
 
-/// What a start of agy is, in a folder (as it resolves).
-pub struct Facts {
-    pub me: Agent,
-    pub folder: PathBuf,
-    /// For a bot the owner talks to (kept, or linked), which goes on with
-    /// its conversation: whether the folder is its alone (`alone`), and
-    /// agy's history, if read. None for any other.
-    pub goes_on: Option<GoingOn>,
-    pub now: i64,
+/// Whether `cwd` is none of `others`, as given or as resolved.
+fn alone_in(cwd: &Path, others: &[PathBuf]) -> bool {
+    let real = cwd.canonicalize().ok();
+    !others.iter().any(|o| o == cwd || (real.is_some() && o.canonicalize().ok() == real))
 }
 
+/// Who starts agy in a folder.
+pub enum Starter {
+    Worker(String),
+    /// A bot; `goes_on` for one the owner talks to (kept, or linked).
+    Bot { name: String, goes_on: Option<GoingOn> },
+}
+
+/// What a bot going on with its conversation goes by: whether the folder
+/// is its alone (`alone`), and agy's history.
 pub struct GoingOn {
     pub alone: Result<(), String>,
-    pub history: Option<History>,
+    pub history: Result<History, Unread>,
 }
 
 /// Who the folder is written to be, the conversation agy goes on with,
@@ -351,7 +393,8 @@ pub struct Decision {
     pub afresh: Option<String>,
 }
 
-/// What a start does with a folder `owner` took last:
+/// What a start in `folder` (as it resolves), at `now`, does with it,
+/// `owner` having taken it last:
 ///
 /// - a worker takes it;
 /// - a bot that does not go on keeps it if it is its own, else leaves it
@@ -364,50 +407,47 @@ pub struct Decision {
 ///   when it was, or agy's history is not read, `tried` stays as it was;
 /// - another's, or nobody's: it takes it, with every id agy's history has
 ///   now; that not read, nobody's.
-pub fn decide(owner: &Owner, f: &Facts) -> Decision {
-    let me = &f.me;
-    let afresh = |owner: Owner, why: &str| Decision { owner, resume: None, afresh: Some(why.to_owned()) };
-    let Some(going) = f.goes_on.as_ref().filter(|_| me.kind == Kind::Bot) else {
-        let owner = match me.kind {
-            Kind::Worker => Owner::Worker { name: me.name.clone() },
-            Kind::Bot if owner.is(me) => owner.clone(),
-            Kind::Bot => Owner::Unknown,
-        };
-        return Decision { owner, resume: None, afresh: None };
+pub fn decide(owner: &Owner, starter: &Starter, folder: &Path, now: i64) -> Decision {
+    let quiet = |owner: Owner| Decision { owner, resume: None, afresh: None };
+    let afresh = |owner: Owner, why: String| Decision { owner, resume: None, afresh: Some(why) };
+    let (me, going) = match starter {
+        Starter::Worker(name) => return quiet(Owner::Worker { name: name.clone() }),
+        Starter::Bot { name, goes_on: None } if owner.is_bot(name) => return quiet(owner.clone()),
+        Starter::Bot { goes_on: None, .. } => return quiet(Owner::Unknown),
+        Starter::Bot { name, goes_on: Some(going) } => (name, going),
     };
     if let Err(why) = &going.alone {
-        return afresh(Owner::Unknown, why);
+        return afresh(Owner::Unknown, why.clone());
     }
     match (owner, &going.history) {
-        (Owner::Bot { name, before, tried }, history) if owner.is(me) => {
-            let Some(history) = history else { return afresh(owner.clone(), "agy's history is not read") };
-            let Some(last) = history.last_in(&f.folder).filter(|id| !before.contains(*id)) else {
-                return Decision { owner: owner.clone(), resume: None, afresh: None };
-            };
-            if tried.as_ref().is_some_and(|t| t.id == last && f.now - t.at < RESUME_PATIENCE) {
-                return afresh(owner.clone(), &format!("{last} was started in under {RESUME_PATIENCE} s ago"));
+        (Owner::Bot { name, before, tried }, Ok(history)) if name == me => {
+            let Some(last) = history.last_in(folder).filter(|id| !before.contains(*id)) else { return quiet(owner.clone()) };
+            if tried.as_ref().is_some_and(|t| t.id == last && now - t.at < RESUME_PATIENCE) {
+                return afresh(owner.clone(), format!("{last} was started in under {RESUME_PATIENCE} s ago"));
             }
-            let tried = Some(Tried { id: last.to_owned(), at: f.now });
+            let tried = Some(Tried { id: last.to_owned(), at: now });
             Decision { owner: Owner::Bot { name: name.clone(), before: before.clone(), tried }, resume: Some(last.to_owned()), afresh: None }
         }
-        (_, Some(history)) => {
-            let owner = Owner::Bot { name: me.name.clone(), before: history.ids(), tried: None };
-            afresh(owner, "the folder was not its own: it takes it, with what agy had there till now")
+        (_, Err(why)) if owner.is_bot(me) => afresh(owner.clone(), why.to_string()),
+        (_, Ok(history)) => {
+            let owner = Owner::Bot { name: me.clone(), before: history.ids(), tried: None };
+            afresh(owner, "the folder was not its own: it takes it, with what agy had there till now".into())
         }
-        (_, None) => afresh(Owner::Unknown, "the folder is not its own, and agy's history is not read"),
+        (_, Err(why)) => afresh(Owner::Unknown, format!("the folder is not its own, and {why}")),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::seat::START_GRACE;
 
     fn bot(name: &str) -> Agent {
         Agent { kind: Kind::Bot, name: name.into() }
     }
 
     fn run(terminal: &str, agent: Agent, at: i64) -> Run {
-        Run { terminal: terminal.into(), agent, at, id: format!("{terminal}-{at}") }
+        Run { start: Start { terminal: terminal.into(), at }, agent, id: format!("{terminal}-{at}") }
     }
 
     fn history(lines: &[(&str, &str)]) -> History {
@@ -417,46 +457,53 @@ mod tests {
 
     const WORK: &str = "/tmp/example/work";
 
-    /// The last conversation in a folder, and every id in it, even in a
-    /// line not read; none while agy may be writing it.
+    /// The last conversation in a folder, and every id in it; nothing
+    /// while agy writes it, or with a line not as agy writes one.
     #[test]
-    fn agy_s_history_is_read_for_a_folder_and_whole() {
-        let text = [
+    fn agy_s_history_is_read_whole_or_not_at_all() {
+        let lines = [
             r#"{"display":"a","workspace":"/tmp/example/work","conversationId":"c-0"}"#,
             r#"{"display":"a","workspace":"/tmp/example/work","conversationId":"c-1"}"#,
             r#"{"display":"b","workspace":"/tmp/example/other","conversationId":"c-2"}"#,
-            "not json",
-            r#"{"display":"c","workspace":"/tmp/exa{"display":"d","workspace":"/tmp/example/work","conversationId" : "c-3"}"#,
             r#"{"display":"e","conversationId":"c-4"}"#,
             r#"{"display":"/quit","workspace":"/tmp/example/work","type":"slash_command"}"#,
-            r#"{"workspace":"/tmp/example/work","conversationId":"x; rm -rf"}"#,
-            "",
-        ]
-        .join("\n");
+        ];
+        let text = lines.map(|l| format!("{l}\n")).concat();
         let h = History::parse(&text).unwrap();
         assert_eq!(h.last_in(Path::new(WORK)), Some("c-1"));
         assert_eq!(h.last_in(Path::new("/tmp/example/ops")), None);
-        assert_eq!(h.ids(), ["c-0", "c-1", "c-2", "c-3", "c-4"].map(String::from).into());
-        // Empty, or its last line being written: not read.
-        assert_eq!(History::parse(""), None);
-        assert_eq!(History::parse(&text[..text.len() - 1]), None);
-        assert_eq!(History::parse("{\"workspace\":\"/tmp/example/work\",\"conversationId\":\"c-1"), None);
+        assert_eq!(h.ids(), ["c-0", "c-1", "c-2", "c-4"].map(String::from).into());
+        assert_eq!(History::parse(""), Err(Unread::Missing));
+        assert_eq!(History::parse(&text[..text.len() - 1]), Err(Unread::Writing));
+        let cut = r#"{"workspace":"/tmp/exa{"display":"d","workspace":"/tmp/example/work","conversationId":"c-3"}"#;
+        for bad in ["not json", cut, r#"{"conversationId":"x; rm -rf"}"#, r#"{"conversationId":""}"#, r#"{"conversationId":7}"#, r#"{"workspace":7,"conversationId":"c-5"}"#, "7", ""] {
+            assert_eq!(History::parse(&format!("{text}{bad}\n{}\n", lines[0])), Err(Unread::BadLine(6)), "{bad}");
+        }
+        // Read from the user's home; only what stays so till it is fixed is
+        // for the owner to hear of.
         let dir = crate::test_dir("agy-history");
-        assert_eq!(History::read(&dir), None);
+        assert_eq!(History::read(&dir), Err(Unread::Missing));
         std::fs::create_dir_all(dir.join(HISTORY).parent().unwrap()).unwrap();
         std::fs::write(dir.join(HISTORY), "").unwrap();
-        assert_eq!(History::read(&dir), None);
+        assert_eq!(History::read(&dir), Err(Unread::Missing));
+        std::fs::remove_file(dir.join(HISTORY)).unwrap();
+        std::fs::create_dir(dir.join(HISTORY)).unwrap();
+        assert!(History::read(&dir).is_err_and(|e| matches!(e, Unread::Unreadable(_)) && e.stays()));
+        std::fs::remove_dir(dir.join(HISTORY)).unwrap();
         std::fs::write(dir.join(HISTORY), &text).unwrap();
-        assert_eq!(History::read(&dir), Some(h));
+        assert_eq!(History::read(&dir), Ok(h));
+        std::fs::write(dir.join(HISTORY), format!("{text}not json\n")).unwrap();
+        let unread = History::read(&dir).unwrap_err();
+        assert!(unread.stays() && !Unread::Writing.stays() && !Unread::Missing.stays());
+        assert_eq!(unread.to_string(), "agy's history line 6 is not as agy writes it");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Each way a start can find a folder, and what it does.
     #[test]
     fn a_start_decides_by_who_took_the_folder() {
-        let trainer = bot("trainer");
-        let facts = |me: Agent, goes_on: Option<GoingOn>| Facts { me, folder: WORK.into(), goes_on, now: 1000 };
-        let on = |alone: Result<(), String>, h: Option<History>| Some(GoingOn { alone, history: h });
+        let at = |owner: &Owner, starter: Starter| decide(owner, &starter, Path::new(WORK), 1000);
+        let on = |alone: Result<(), String>, history: Result<History, Unread>| Starter::Bot { name: "trainer".into(), goes_on: Some(GoingOn { alone, history }) };
         let had = history(&[(WORK, "c-1"), ("/tmp/example/other", "c-2")]);
         let mine = |before: &[&str], tried: Option<Tried>| Owner::Bot { name: "trainer".into(), before: before.iter().map(|s| s.to_string()).collect(), tried };
         let ops = Owner::Worker { name: "ops".into() };
@@ -464,47 +511,46 @@ mod tests {
         // Nobody's, or another's: taken, with every id there is; its own
         // from then on.
         for owner in [Owner::Unknown, ops.clone(), Owner::Bot { name: "nova".into(), before: BTreeSet::new(), tried: None }] {
-            let d = decide(&owner, &facts(trainer.clone(), on(Ok(()), Some(had.clone()))));
+            let d = at(&owner, on(Ok(()), Ok(had.clone())));
             assert_eq!((d.owner, d.resume), (mine(&["c-1", "c-2"], None), None), "{owner:?}");
         }
         // Its own: what came since, not what was there before.
         let since = history(&[(WORK, "c-1"), (WORK, "c-3"), (WORK, "c-1")]);
-        let d = decide(&mine(&["c-1", "c-2"], None), &facts(trainer.clone(), on(Ok(()), Some(since))));
-        assert_eq!(d.resume, None);
+        assert_eq!(at(&mine(&["c-1", "c-2"], None), on(Ok(()), Ok(since))).resume, None);
         let since = history(&[(WORK, "c-1"), (WORK, "c-3")]);
-        let d = decide(&mine(&["c-1"], None), &facts(trainer.clone(), on(Ok(()), Some(since.clone()))));
+        let d = at(&mine(&["c-1"], None), on(Ok(()), Ok(since.clone())));
         assert_eq!((d.owner, d.resume.as_deref(), d.afresh), (mine(&["c-1"], Some(Tried { id: "c-3".into(), at: 1000 })), Some("c-3"), None));
         // Started in it under five minutes ago: afresh, as tried then (so
         // till five minutes from then); five minutes ago, or another one
         // since, again.
         let tried = |at| Some(Tried { id: "c-3".into(), at });
-        let d = decide(&mine(&["c-1"], tried(940)), &facts(trainer.clone(), on(Ok(()), Some(since.clone()))));
+        let d = at(&mine(&["c-1"], tried(940)), on(Ok(()), Ok(since.clone())));
         assert_eq!((d.resume, d.owner, d.afresh.is_some()), (None, mine(&["c-1"], tried(940)), true));
-        let d = decide(&mine(&["c-1"], tried(1000 - RESUME_PATIENCE)), &facts(trainer.clone(), on(Ok(()), Some(since.clone()))));
+        let d = at(&mine(&["c-1"], tried(1000 - RESUME_PATIENCE)), on(Ok(()), Ok(since.clone())));
         assert_eq!((d.resume.as_deref(), d.owner), (Some("c-3"), mine(&["c-1"], tried(1000))));
         let newer = history(&[(WORK, "c-3"), (WORK, "c-5")]);
-        let d = decide(&mine(&["c-1"], tried(990)), &facts(trainer.clone(), on(Ok(()), Some(newer))));
-        assert_eq!(d.resume.as_deref(), Some("c-5"));
+        assert_eq!(at(&mine(&["c-1"], tried(990)), on(Ok(()), Ok(newer))).resume.as_deref(), Some("c-5"));
         // Nothing since it took it: afresh, quietly, as it was.
-        let d = decide(&mine(&["c-1"], tried(990)), &facts(trainer.clone(), on(Ok(()), Some(history(&[(WORK, "c-1")])))));
+        let d = at(&mine(&["c-1"], tried(990)), on(Ok(()), Ok(history(&[(WORK, "c-1")]))));
         assert_eq!(d, Decision { owner: mine(&["c-1"], tried(990)), resume: None, afresh: None });
-        // History not read: its own still, as it was, afresh; not its own:
-        // nobody's.
-        let d = decide(&mine(&["c-1"], tried(990)), &facts(trainer.clone(), on(Ok(()), None)));
-        assert_eq!((d.owner, d.resume, d.afresh.is_some()), (mine(&["c-1"], tried(990)), None, true));
-        assert_eq!(decide(&ops, &facts(trainer.clone(), on(Ok(()), None))).owner, Owner::Unknown);
+        // History not read: its own still, as it was, afresh, saying why;
+        // not its own: nobody's.
+        let d = at(&mine(&["c-1"], tried(990)), on(Ok(()), Err(Unread::BadLine(3))));
+        assert_eq!((d.owner, d.resume, d.afresh.as_deref()), (mine(&["c-1"], tried(990)), None, Some("agy's history line 3 is not as agy writes it")));
+        let d = at(&ops, on(Ok(()), Err(Unread::Missing)));
+        assert_eq!((d.owner, d.afresh.as_deref()), (Owner::Unknown, Some("the folder is not its own, and agy's history is not there, or empty")));
         // Not its alone: nobody's, whoever it was.
-        let d = decide(&mine(&["c-1"], None), &facts(trainer.clone(), on(Err("shared".into()), Some(since))));
+        let d = at(&mine(&["c-1"], None), on(Err("shared".into()), Ok(since)));
         assert_eq!((d.owner, d.resume, d.afresh.as_deref()), (Owner::Unknown, None, Some("shared")));
         // A bot that does not go on keeps its own, else leaves it nobody's.
-        assert_eq!(decide(&mine(&["c-1"], None), &facts(trainer.clone(), None)).owner, mine(&["c-1"], None));
-        assert_eq!(decide(&ops, &facts(trainer.clone(), None)).owner, Owner::Unknown);
-        // A worker takes it, and never goes on.
-        let worker = Agent { kind: Kind::Worker, name: "ops".into() };
-        let d = decide(&mine(&["c-1"], None), &facts(worker, on(Ok(()), Some(had))));
+        let quiet = || Starter::Bot { name: "trainer".into(), goes_on: None };
+        assert_eq!(at(&mine(&["c-1"], None), quiet()).owner, mine(&["c-1"], None));
+        assert_eq!(at(&ops, quiet()).owner, Owner::Unknown);
+        // A worker takes it, and never goes on; one named as the bot is not
+        // it.
+        let d = at(&mine(&["c-1"], None), Starter::Worker("ops".into()));
         assert_eq!((d.owner, d.resume), (ops, None));
-        // A worker named as the bot is not it.
-        assert!(!Owner::Worker { name: "trainer".into() }.is(&trainer));
+        assert_eq!(at(&Owner::Worker { name: "trainer".into() }, quiet()).owner, Owner::Unknown);
     }
 
     /// A folder is a bot's alone only as far as is known: it has a cwd,
@@ -549,6 +595,8 @@ mod tests {
         assert!(alone(&[run("t6", ops, 1)], None).unwrap_err().contains("worker ops in t6"));
         assert_eq!(alone(&[run("t4", trainer.clone(), 1)], None), Ok(()));
         assert!(alone(&[], Some("hc ls: no")).unwrap_err().contains("hc ls: no"));
+        // A cwd not there is none of another's.
+        assert!(alone_in(&home.join("gone"), &[other]));
         std::fs::remove_dir_all(home).unwrap();
     }
 
@@ -562,11 +610,11 @@ mod tests {
         let (gone, late, slow) = (run("t6", ops.clone(), 1000), run("t8", ops.clone(), 2000), run("t9", ops.clone(), 1000));
         let again = Run { id: "again".into(), ..gone.clone() };
         let mut asked = Asked::new();
-        asked.insert(ops.label(), (Ok(vec![Holder { address: "t9".into(), shell: true }]), 1295));
+        asked.insert(ops.label(), Said { at: 1295, holders: Ok(vec![Holder { address: "t9".into(), shell: true }]) });
         let runs = [gone.clone(), late.clone(), slow.clone(), again.clone(), run("t5", bot("trainer"), 1)];
         let (running, unsure) = still_running(&runs, &[gone.clone(), slow.clone()], &asked, "t5");
         assert_eq!((running, unsure), (vec![late, slow, again], None));
-        asked.insert(ops.label(), (Err("hc ls: no".into()), 1295));
+        asked.insert(ops.label(), Said { at: 1295, holders: Err("hc ls: no".into()) });
         let (running, unsure) = still_running(std::slice::from_ref(&gone), std::slice::from_ref(&gone), &asked, "t5");
         assert_eq!((running, unsure.as_deref()), (vec![gone.clone()], Some("hc ls: no")));
         // Its terminal live: its harness up; at a shell, only in its grace.
@@ -601,7 +649,7 @@ mod tests {
         let b = take().write(worker.clone(), running, run("t3", ops.clone(), 3)).unwrap();
         assert!(!undo(&a, wait).unwrap());
         let now = read_state(&path).unwrap();
-        assert_eq!((now.time, now.owner, now.runs.iter().map(|r| r.terminal.as_str()).collect::<Vec<_>>()), (3, worker.clone(), vec!["t1", "t3"]));
+        assert_eq!((now.time, now.owner, now.runs.iter().map(|r| r.start.terminal.as_str()).collect::<Vec<_>>()), (3, worker.clone(), vec!["t1", "t3"]));
         // The second, alone: as it was before it, without the first's run.
         assert!(undo(&b, wait).unwrap());
         let now = read_state(&path).unwrap();

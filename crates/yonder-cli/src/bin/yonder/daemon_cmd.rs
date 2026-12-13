@@ -73,7 +73,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     }
 
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let hc = Hc { bin: Hc::bin(&config.hc.bin, &home), bots: yonder_core::home::bots_dir(&dir), stop: &STOP };
+    let hc = Hc { bin: Hc::bin(&config.hc.bin, &home), home: dir.clone(), stop: &STOP };
     let notifier = LocalNotifier { enabled: config.notify.local, stop: &STOP };
     let to_log = log.clone();
     let mut daemon = Daemon::new(store, hc, notifier, &STOP, Box::new(move |line| to_log.borrow_mut().line(line)))

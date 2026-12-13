@@ -942,17 +942,25 @@ fn bot_exec_gives_the_harness_its_context() {
     bot(&l, "trainer", &format!("name = \"trainer\"\ndescription = \"gpu\"\ncwd = \"{}\"\nharness = \"pi\"\nkeep = true\n", work.display()));
     let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &env);
     assert_eq!(code, Some(0), "{err}");
+    std::fs::remove_dir_all(l.0.join("bots/trainer/memory")).unwrap();
     let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &[env[0], ("HC_TERMINAL_ID", "t6")]);
     assert!(code == Some(1) && err.starts_with("running: trainer already runs in t5"), "{err}");
+    // Refused, it made none of its files.
+    assert!(!l.0.join("bots/trainer/memory").exists());
     std::fs::remove_file(l.0.join("hc/terms/t5")).unwrap();
     // Outside a terminal, or with a label hc refuses, it does not start:
     // where else it runs is not known, and nothing would find it.
     std::fs::remove_file(&got).unwrap();
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env[..1]);
     assert!(code == Some(1) && err.starts_with("no_terminal: ops is not in an hc terminal"), "{err}");
+    let unlabelled = || l.sent().matches(">>> label t5 yonder.bot=\n").count();
+    let before = unlabelled();
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &[env[0], env[1], ("FAKE_HC_LABEL_ERROR", "not_found")]);
     assert!(code == Some(1) && err.starts_with("label_failed: ops: its terminal is not labelled"), "{err}");
     assert!(!got.exists());
+    // Its start no longer written down; no label to take away.
+    assert!(!l.0.join("run/ops.starting").exists());
+    assert_eq!(unlabelled(), before);
     bot(&l, "trainer", "name = \"trainer\"\ndescription = \"gpu\"\nmachine = \"gpu-box\"\ncwd = \"~/t\"\nharness = \"codex\"\n");
     let (code, _, err) = with_env(&l, &["bot", "exec", "trainer"], &env);
     assert!(code == Some(1) && err.starts_with("bot_invalid: trainer: machine \"gpu-box\": bots run on this computer"), "{err}");
@@ -1408,6 +1416,19 @@ fn a_kept_agy_goes_on_with_its_conversation() {
     assert_eq!(std::fs::read_to_string(l.0.join("got.pwd")).unwrap(), own.display().to_string());
     std::fs::write(&history, [line(&own, "c-15"), line(&own, "c-16")].concat()).unwrap();
     assert_eq!(start("trainer").as_deref(), Some("c-16"));
+    // A line in agy's history not as agy writes it: no bot goes on till it
+    // is fixed, and bot check says which line; one being written, not.
+    let check = || with_env(&l, &["bot", "check"], &[("HOME", home.to_str().unwrap())]);
+    assert!(!check().1.contains("agy's history"), "{}", check().1);
+    std::fs::write(&history, [line(&own, "c-15"), "{\"workspace\":\"/tm\n".into(), line(&own, "c-17")].concat()).unwrap();
+    assert_eq!(start("trainer"), None);
+    let (code, out, _) = check();
+    assert_eq!(code, Some(0));
+    assert!(out.contains(&format!("warning: agy's history line 2 is not as agy writes it: agy bots start afresh, taking no folder, till it is fixed ({})\n", history.display())), "{out}");
+    std::fs::write(&history, [line(&own, "c-15"), line(&own, "c-17")].concat().trim_end()).unwrap();
+    assert!(!check().1.contains("agy's history"));
+    std::fs::write(&history, [line(&own, "c-15"), line(&own, "c-17")].concat()).unwrap();
+    assert_eq!(start("trainer").as_deref(), Some("c-17"));
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv

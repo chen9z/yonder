@@ -1,6 +1,6 @@
 //! hc, as Yonder calls it. The daemon delivers a reminder to the first
 //! live terminal of the bot it belongs to, found by its label
-//! (`hc ls --json --label yonder.bot=<name>`, `exec::label`), with
+//! (`hc ls --json --label yonder.bot=<name>`, `Kind::label`), with
 //! `hc send`; for the owner's commands (`commands`) it also reads the
 //! terminal's screen (`hc read`), stops its turn (`hc interrupt`) and
 //! closes a menu (`hc keys <t> esc`). Every call is bounded in time and
@@ -81,13 +81,8 @@ pub trait Deliver {
     fn interrupt(&mut self, to: &str) -> Result<String, String>;
     /// Presses Esc in terminal `to`.
     fn escape(&mut self, to: &str) -> Result<(), String>;
-    /// The bots with `keep = true`, to be kept up.
-    fn kept(&self) -> Vec<String>;
-    /// The bots with `keep = true` not to be kept up now, and why (a name
-    /// a worker's too). Still `known`: what waits for one stays.
-    fn held(&self) -> Vec<(String, String)> {
-        Vec::new()
-    }
+    /// The bots with `keep = true` (`bot::kept`).
+    fn kept(&self) -> crate::bot::Kept;
     /// Starts `bot` from its hc template, in a terminal of its own; the
     /// terminal's address.
     fn start(&mut self, bot: &str) -> Result<String, String>;
@@ -108,8 +103,8 @@ pub enum SendError {
 
 pub struct Hc {
     pub bin: PathBuf,
-    /// Yonder's `bots/`, looked at each time a bot is.
-    pub bots: PathBuf,
+    /// Yonder's home, its `bots/` looked at each time a bot is.
+    pub home: PathBuf,
     pub stop: &'static AtomicBool,
 }
 
@@ -163,34 +158,14 @@ fn outcome(verb: &str, bin: &Path, run: Result<(ExitStatus, Vec<u8>), CheckError
     }
 }
 
-impl Hc {
-    /// The bots with `keep = true`: those to keep up, and those whose name
-    /// is a worker's too (or whether it is is not known), with why.
-    fn keep_list(&self) -> (Vec<String>, Vec<(String, String)>) {
-        use crate::bot::Kind;
-        let (mut up, mut held) = (Vec::new(), Vec::new());
-        let home = self.bots.parent().unwrap_or(&self.bots);
-        for b in crate::bot::list(Kind::Bot, &self.bots).unwrap_or_default() {
-            if !b.def.as_ref().is_some_and(|d| d.keep) {
-                continue;
-            }
-            match crate::bot::elsewhere(home, Kind::Bot, &b.name) {
-                Ok(None) => up.push(b.name),
-                Ok(Some(there)) => held.push((b.name, format!("it is a worker too, at {}: bots and workers share one set of names", there.display()))),
-                Err(e) => held.push((b.name, format!("whether it is a worker too is not known: {e}"))),
-            }
-        }
-        (up, held)
-    }
-}
-
 impl Deliver for Hc {
     fn known(&self, bot: &str) -> bool {
-        crate::bot::valid_name(bot) && self.bots.join(bot).join("bot.toml").is_file()
+        let kind = crate::bot::Kind::Bot;
+        crate::bot::valid_name(bot) && kind.root(&self.home).join(bot).join(kind.file()).is_file()
     }
 
     fn find(&mut self, bot: &str) -> Result<Option<Running>, String> {
-        let label = crate::exec::label(bot);
+        let label = crate::bot::Kind::Bot.label(bot);
         let out = self.call(&["ls", "--json", "--label", &label], LS_TIMEOUT).map_err(|e| e.to_string())?;
         first_running(&out).map_err(|e| format!("hc ls: {e}"))
     }
@@ -214,12 +189,8 @@ impl Deliver for Hc {
         self.call(&["keys", to, "esc"], LOOK_TIMEOUT).map(drop).map_err(|e| e.to_string())
     }
 
-    fn kept(&self) -> Vec<String> {
-        self.keep_list().0
-    }
-
-    fn held(&self) -> Vec<(String, String)> {
-        self.keep_list().1
+    fn kept(&self) -> crate::bot::Kept {
+        crate::bot::kept(&self.home)
     }
 
     // Not `--keep`: a terminal hc brings back after a restart of its core
@@ -355,7 +326,7 @@ impl HcBots {
     }
 
     /// The live terminals other than `own` labelled `label` (`key=value`:
-    /// `exec::label_of`), those back at (or not yet past) a shell too: a
+    /// `Kind::label`), those back at (or not yet past) a shell too: a
     /// bot's start is one until its harness says what it is.
     pub fn holders(&self, label: &str, own: Option<&str>) -> Result<Vec<Holder>, String> {
         self.holders_within(label, own, LOOK_TIMEOUT)
@@ -518,9 +489,9 @@ mod tests {
             let toml = home.join("bots").join(name).join("bot.toml");
             std::fs::write(&toml, std::fs::read_to_string(&toml).unwrap() + "keep = true\n").unwrap();
         }
-        let hc = Hc { bin: home.join("no-hc"), bots: home.join("bots"), stop: &NEVER };
-        assert_eq!(hc.kept(), ["nova"]);
-        let held = hc.held();
+        let hc = Hc { bin: home.join("no-hc"), home: home.clone(), stop: &NEVER };
+        let crate::bot::Kept { up, held } = hc.kept();
+        assert_eq!(up, ["nova"]);
         assert_eq!(held.len(), 1);
         assert!(held[0].0 == "ops" && held[0].1.starts_with("it is a worker too, at "), "{held:?}");
         assert!(hc.known("ops"));
@@ -629,7 +600,7 @@ mod tests {
         std::fs::write(&bin, script).unwrap();
         std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let bots = dir.join("bots");
-        let mut hc = Hc { bin: bin.clone(), bots: bots.clone(), stop: &NEVER };
+        let mut hc = Hc { bin: bin.clone(), home: dir.clone(), stop: &NEVER };
         assert!(!hc.known("nova") && !hc.known("../nova"));
         std::fs::create_dir_all(bots.join("nova")).unwrap();
         std::fs::write(bots.join("nova/bot.toml"), "name = \"nova\"\n").unwrap();

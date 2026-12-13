@@ -1,11 +1,14 @@
 //! What the `yonder` programs share: Yonder's home directory (`home`), bot
-//! and worker definitions (`bot`), what a bot's terminal runs and the hc template that
-//! starts it (`exec`) with values from the keychain (`keychain`), the
-//! ledger (`store`, and `firing` for what yonderd does to it), times and
-//! repeat rules (`when`), running reminder checks (`check_exec`), hc
-//! (`hc`), yonderd's rounds (`daemon`) and its launchd plist (`service`),
-//! masking secrets (`redact`), the config file (`config`) and personal
-//! WeChat (`wechat`, and `links` for what the ledger keeps of it).
+//! and worker definitions (`bot`) and the form of their memory
+//! (`memory`), what a bot's terminal runs and the hc
+//! template that starts it (`exec`), the one terminal a bot runs in
+//! (`seat`) and a kept agy bot's conversation (`agy`), with values from the
+//! keychain (`keychain`), the ledger (`store`, and `firing` for what
+//! yonderd does to it), times and repeat rules (`when`), running reminder
+//! checks (`check_exec`), hc (`hc`), yonderd's rounds (`daemon`) and its
+//! launchd plist (`service`), masking secrets (`redact`), the config file
+//! (`config`) and personal WeChat (`wechat`, and `links` for what the
+//! ledger keeps of it).
 
 pub mod agy;
 pub mod bot;
@@ -21,10 +24,13 @@ pub mod history;
 pub mod home;
 pub mod inbox;
 pub mod keychain;
+mod kind;
 pub mod links;
 pub mod listen;
+pub mod memory;
 pub mod redact;
 pub mod replies;
+pub mod seat;
 pub mod service;
 pub mod store;
 pub mod wechat;

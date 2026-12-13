@@ -57,11 +57,11 @@ ls)
 label)
     shift
     t=$1; shift
+    log ">>> label $t $*"
     if [ -n "$FAKE_HC_LABEL_ERROR" ]; then
         printf '{"error":{"kind":"%s","message":"the fake hc fails"}}\n' "$FAKE_HC_LABEL_ERROR" >&2
         exit 3
     fi
-    log ">>> label $t $*"
     mkdir -p "${FAKE_HC_ROOT:?set FAKE_HC_ROOT}/terms"
     f=$(term "$t")
     [ -f "$f" ] || printf '%s\n' "$t" > "$f"

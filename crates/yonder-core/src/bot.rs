@@ -14,72 +14,7 @@ use std::path::{Path, PathBuf};
 
 use yonder_model::BotDef;
 
-/// What a definition is: a bot (kept up, talked to, in one terminal at a
-/// time, its memory its own) or a worker (started for one job, as many at
-/// once as asked, its memory only read). The two are alike on disk, in
-/// their own folders, and on their terminals, each by its own label.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Bot,
-    Worker,
-}
-
-impl Kind {
-    pub const ALL: [Kind; 2] = [Kind::Bot, Kind::Worker];
-
-    /// `bot`, `worker`: as the commands say it.
-    pub fn word(self) -> &'static str {
-        match self {
-            Kind::Bot => "bot",
-            Kind::Worker => "worker",
-        }
-    }
-
-    /// Its definition file: `bot.toml`, `worker.toml`.
-    pub fn file(self) -> &'static str {
-        match self {
-            Kind::Bot => "bot.toml",
-            Kind::Worker => "worker.toml",
-        }
-    }
-
-    /// The key of the label on its terminals: `yonder.bot`, `yonder.worker`.
-    pub fn label_key(self) -> &'static str {
-        match self {
-            Kind::Bot => "yonder.bot",
-            Kind::Worker => "yonder.worker",
-        }
-    }
-
-    /// The variable its harness gets its name in: `YONDER_BOT`, `YONDER_WORKER`.
-    pub fn env(self) -> &'static str {
-        match self {
-            Kind::Bot => "YONDER_BOT",
-            Kind::Worker => "YONDER_WORKER",
-        }
-    }
-
-    pub fn other(self) -> Kind {
-        match self {
-            Kind::Bot => Kind::Worker,
-            Kind::Worker => Kind::Bot,
-        }
-    }
-
-    /// Where they are defined in `home`: `bots/`, `workers/`.
-    pub fn root(self, home: &Path) -> PathBuf {
-        match self {
-            Kind::Bot => crate::home::bots_dir(home),
-            Kind::Worker => crate::home::workers_dir(home),
-        }
-    }
-
-    /// The files its directory may hold, in the order they are shown.
-    pub fn files(self) -> [&'static str; 3] {
-        [self.file(), "SOUL.md", "memory/MEMORY.md"]
-    }
-}
+pub use crate::kind::Kind;
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
 /// What `memory_id`, from before, is said to be.
@@ -220,7 +155,7 @@ pub fn load(kind: Kind, dir: &Path) -> Bot {
         Ok(m) if m.file_type().is_symlink() => bot.problems.push(error(format!("{toml} is a symbolic link; it is not read"))),
         Ok(m) if !m.file_type().is_file() => bot.problems.push(error(format!("{toml} is not a regular file; it is not read"))),
         Ok(_) => match std::fs::read_to_string(&path) {
-            Ok(text) => (bot.def, bot.labels, bot.problems) = read_as(kind, &bot.name, &text),
+            Ok(text) => (bot.def, bot.labels, bot.problems) = read(kind, &bot.name, &text),
             Err(e) => bot.problems.push(error(format!("reading {toml}: {e}"))),
         },
     }
@@ -239,112 +174,9 @@ pub fn load(kind: Kind, dir: &Path) -> Bot {
         bot.problems.push(warning(format!("MEMORY.md beside {toml} is not read; the {word}'s memory is memory/MEMORY.md")));
     }
     if bot.def.is_some() {
-        let folder = dir.join(crate::exec::MEMORY_DIR);
-        let mut files = Vec::new();
-        notes(&folder, 4, &mut files);
-        files.sort();
-        let mut kept = files.clone();
-        notes(&dir.join("scripts"), 4, &mut kept);
-        for file in &kept {
-            let name = file.strip_prefix(dir).unwrap_or(file).display();
-            if std::fs::metadata(file).is_ok_and(|m| m.len() > crate::history::FILE_LIMIT) {
-                let limit = crate::history::FILE_LIMIT / 1024;
-                bot.problems.push(warning(format!("{name} is over {limit} KiB; it is not committed with the day's history")));
-            }
-        }
-        for file in files.iter().filter(|f| f.extension().is_some_and(|x| x == "md")) {
-            let Ok(text) = std::fs::read_to_string(file) else { continue };
-            let off = off_form(&folder, &text);
-            if let Some((line, what)) = off.first() {
-                let name = file.strip_prefix(dir).unwrap_or(file).display();
-                let more = if off.len() > 1 { format!(" ({} more lines off the form)", off.len() - 1) } else { String::new() };
-                bot.problems.push(warning(format!("{name}:{line}: {what}{more}; the manual says how notes are kept")));
-            }
-        }
+        bot.problems.extend(crate::memory::problems(dir).into_iter().map(warning));
     }
     bot
-}
-
-/// The files in `dir` and the folders under it, `depth` deep, none
-/// through a link.
-fn notes(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        let Ok(kind) = e.file_type() else { continue };
-        let path = e.path();
-        if kind.is_dir() && depth > 1 {
-            notes(&path, depth - 1, out);
-        } else if kind.is_file() {
-            out.push(path);
-        }
-    }
-}
-
-/// Where a note in memory folder `folder` is off the form the manual
-/// gives (Agent Memory Repo): each line after a heading one entry,
-/// `- ... [added: YYYY-MM-DD]` (the index's without), no paragraphs,
-/// tables or code blocks, and each `[[link]]` to a file there. Line
-/// numbers from 1.
-pub fn off_form(folder: &Path, text: &str) -> Vec<(usize, String)> {
-    let mut off = Vec::new();
-    let mut index = false;
-    for (i, line) in text.lines().enumerate() {
-        let n = i + 1;
-        if line.starts_with('#') {
-            index = line.trim_end() == "## Index";
-            continue;
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        let what = if line.trim_start().starts_with("```") {
-            Some("a code block")
-        } else if line.starts_with('|') {
-            Some("a table")
-        } else if !line.starts_with("- ") {
-            Some("not one entry a line")
-        } else if !index && !dated(line) {
-            Some("an entry without [added: YYYY-MM-DD] at its end")
-        } else {
-            None
-        };
-        if let Some(what) = what {
-            off.push((n, what.to_string()));
-        }
-        for link in links(line) {
-            let file = if Path::new(link).extension().is_some() { link.to_string() } else { format!("{link}.md") };
-            if !folder.join(&file).is_file() {
-                off.push((n, format!("[[{link}]] is not a file in the memory folder")));
-            }
-        }
-    }
-    off.sort_by_key(|(n, _)| *n);
-    off
-}
-
-/// Whether an entry ends `added: YYYY-MM-DD]`.
-fn dated(line: &str) -> bool {
-    let Some(rest) = line.trim_end().strip_suffix(']') else { return false };
-    let date = rest.get(rest.len().saturating_sub(10)..).unwrap_or("");
-    let shape = date.len() == 10 && date.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() });
-    shape && rest[..rest.len() - 10].ends_with("added: ")
-}
-
-/// The `[[links]]` in `line` outside `code`.
-fn links(line: &str) -> Vec<&str> {
-    let mut out = Vec::new();
-    for (i, part) in line.split('`').enumerate() {
-        if i % 2 == 1 {
-            continue;
-        }
-        let mut rest = part;
-        while let Some(at) = rest.find("[[") {
-            let Some(end) = rest[at + 2..].find("]]") else { break };
-            out.push(&rest[at + 2..at + 2 + end]);
-            rest = &rest[at + 2 + end + 2..];
-        }
-    }
-    out
 }
 
 /// Every bot (or worker, `kind`) in `bots` (`Kind::root`), by name; none
@@ -420,6 +252,31 @@ pub fn list_in(home: &Path, kind: Kind) -> Result<Vec<Bot>, BotError> {
 /// is the other kind's too.
 pub fn find_in(home: &Path, kind: Kind, name: &str) -> Result<Bot, BotError> {
     alone(home, find(kind, &kind.root(home), name)?)
+}
+
+/// The bots with `keep = true` in a home: those to keep up, and those not
+/// to now (still known: what waits for one stays), with why.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub up: Vec<String>,
+    pub held: Vec<(String, String)>,
+}
+
+/// The bots with `keep = true` in `home`: held, a name a worker's too (or
+/// whether it is not known).
+pub fn kept(home: &Path) -> Kept {
+    let mut kept = Kept::default();
+    for b in list(Kind::Bot, &Kind::Bot.root(home)).unwrap_or_default() {
+        if !b.def.as_ref().is_some_and(|d| d.keep) {
+            continue;
+        }
+        match elsewhere(home, Kind::Bot, &b.name) {
+            Ok(None) => kept.up.push(b.name),
+            Ok(Some(there)) => kept.held.push((b.name, format!("it is a worker too, at {}: bots and workers share one set of names", there.display()))),
+            Err(e) => kept.held.push((b.name, format!("whether it is a worker too is not known: {e}"))),
+        }
+    }
+    kept
 }
 
 /// How long making a bot or worker waits for another being made.
@@ -573,21 +430,11 @@ pub fn label_problem(item: &str) -> Option<String> {
     }
 }
 
-/// The definition in `text`, the `bot.toml` of the directory `dir_name`,
-/// if no error keeps it from being one; and every problem with it.
-pub fn parse(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Problem>) {
-    let (def, _, problems) = read(dir_name, text);
-    (def, problems)
-}
-
-/// `parse`, and the bot's `labels` (none while any of them is wrong).
-pub fn read(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Problem>) {
-    read_as(Kind::Bot, dir_name, text)
-}
-
-/// `read`, of a bot's `bot.toml` or a worker's `worker.toml` (`kind`):
-/// a worker is never kept up.
-pub fn read_as(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Problem>) {
+/// The definition in `text`, a bot's `bot.toml` or a worker's
+/// `worker.toml` (`kind`) in the directory `dir_name`, if no error keeps
+/// it from being one (a worker is never kept up); its `labels` (none while
+/// any of them is wrong); and every problem with it.
+pub fn read(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<String>, Vec<Problem>) {
     let (word, file) = (kind.word(), kind.file());
     let mut problems = Vec::new();
     let table: toml::Table = match toml::from_str(text) {
@@ -721,6 +568,12 @@ pub fn read_as(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<S
 mod tests {
     use super::*;
 
+    /// A bot's definition in `text` and its problems.
+    fn parse(dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Problem>) {
+        let (def, _, problems) = read(Kind::Bot, dir_name, text);
+        (def, problems)
+    }
+
     fn errors(problems: &[Problem]) -> Vec<&str> {
         problems.iter().filter(|p| p.level == Level::Error).map(|p| p.message.as_str()).collect()
     }
@@ -790,16 +643,16 @@ mod tests {
     #[test]
     fn labels_are_kept_in_order() {
         let text = format!("{TRAINER}labels = [\"herdr.space=sp1\", \"where=homelab / ops\", \"a.b_c-9=x=y\"]\n");
-        let (def, labels, problems) = read("trainer", &text);
+        let (def, labels, problems) = read(Kind::Bot, "trainer", &text);
         assert_eq!((def.is_some(), problems), (true, vec![]));
         assert_eq!(labels, ["herdr.space=sp1", "where=homelab / ops", "a.b_c-9=x=y"]);
-        let (def, labels, problems) = read("trainer", TRAINER);
+        let (def, labels, problems) = read(Kind::Bot, "trainer", TRAINER);
         assert_eq!((def.is_some(), labels.len(), problems.len()), (true, 0, 0));
         // 16, a 64-character key and a 256-byte value are allowed.
         let most: Vec<String> = (0..MAX_LABELS).map(|i| format!("\"k{i}=v\"")).collect();
         let long = format!("\"{}={}\"", "k".repeat(64), "v".repeat(MAX_LABEL_VALUE));
         for list in [most.join(", "), long] {
-            let (def, labels, problems) = read("trainer", &format!("{TRAINER}labels = [{list}]\n"));
+            let (def, labels, problems) = read(Kind::Bot, "trainer", &format!("{TRAINER}labels = [{list}]\n"));
             assert!(def.is_some() && !labels.is_empty(), "{problems:?}");
         }
     }
@@ -823,16 +676,16 @@ mod tests {
             ("[\"a=1\", 2]", "labels must be a list of strings"),
         ];
         for (list, said) in cases {
-            let (def, labels, problems) = read("trainer", &format!("{TRAINER}labels = {list}\n"));
+            let (def, labels, problems) = read(Kind::Bot, "trainer", &format!("{TRAINER}labels = {list}\n"));
             assert!(def.is_none() && labels.is_empty(), "{list}");
             assert!(errors(&problems).iter().any(|e| e.contains(said)), "{list}: {said}: {problems:?}");
         }
         let long = format!("[\"k={}\"]", "v".repeat(MAX_LABEL_VALUE + 1));
-        let (def, _, problems) = read("trainer", &format!("{TRAINER}labels = {long}\n"));
+        let (def, _, problems) = read(Kind::Bot, "trainer", &format!("{TRAINER}labels = {long}\n"));
         assert!(def.is_none());
         assert!(errors(&problems)[0].ends_with("the value is 257 bytes, more than 256"), "{problems:?}");
         let key = format!("[\"{}=v\"]", "k".repeat(65));
-        assert!(read("trainer", &format!("{TRAINER}labels = {key}\n")).0.is_none());
+        assert!(read(Kind::Bot, "trainer", &format!("{TRAINER}labels = {key}\n")).0.is_none());
     }
 
     #[test]
@@ -928,8 +781,6 @@ mod tests {
         let bad = "# gpu-box\n\nA paragraph.\n| a | b |\n- no date\n- [[gone]] [added: 2026-01-05]\n";
         std::fs::write(memory.join("machines/gpu-box.md"), bad).unwrap();
         assert_eq!(warned(), ["memory/machines/gpu-box.md:3: not one entry a line (3 more lines off the form); the manual says how notes are kept"]);
-        let off: Vec<String> = off_form(&memory, bad).into_iter().map(|(n, w)| format!("{n} {w}")).collect();
-        assert_eq!(off, ["3 not one entry a line", "4 a table", "5 an entry without [added: YYYY-MM-DD] at its end", "6 [[gone]] is not a file in the memory folder"]);
         std::fs::write(memory.join("machines/gpu-box.md"), "# gpu-box\n- see [[../scripts/run.sh]] [added: 2026-01-05]\n").unwrap();
         std::fs::create_dir(bots.join("trainer/scripts")).unwrap();
         std::fs::write(bots.join("trainer/scripts/run.sh"), "echo\n").unwrap();
@@ -1071,11 +922,11 @@ mod tests {
         assert!(list_in(&home, Kind::Bot).unwrap().iter().find(|b| b.name == "nova").is_some_and(|b| !b.invalid()));
         // Never kept up; what it says of itself, in its own file's words.
         let text = "name = \"trainer\"\ndescription = \"x\"\nharness = \"pi\"\nkeep = true\n";
-        let (def, _, problems) = read_as(Kind::Worker, "trainer", text);
+        let (def, _, problems) = read(Kind::Worker, "trainer", text);
         assert!(def.is_none());
         assert_eq!(errors(&problems), ["keep = true: a worker is never kept up, it starts for a job; one kept up is a bot, in bots/"]);
-        assert!(read_as(Kind::Bot, "trainer", text).0.is_some_and(|d| d.keep));
-        let (_, _, problems) = read_as(Kind::Worker, "trainer", "name = \"trainer\"\nkind = \n");
+        assert!(read(Kind::Bot, "trainer", text).0.is_some_and(|d| d.keep));
+        let (_, _, problems) = read(Kind::Worker, "trainer", "name = \"trainer\"\nkind = \n");
         assert!(problems[0].message.starts_with("worker.toml line 2: "), "{problems:?}");
         std::fs::remove_file(home.join("workers/trainer/worker.toml")).unwrap();
         assert_eq!(errors(&load(Kind::Worker, &home.join("workers/trainer")).problems), ["no worker.toml"]);

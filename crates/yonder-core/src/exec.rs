@@ -41,23 +41,11 @@ use yonder_model::BotDef;
 use crate::bot::Kind;
 use crate::hc::{CheckFail, HcBots};
 
-/// The label on every bot's terminal: `yonder.bot=<name>`.
-pub fn label(bot: &str) -> String {
-    label_of(Kind::Bot, bot)
-}
-
-/// The label on a bot's or a worker's terminal: `yonder.bot=<name>`,
-/// `yonder.worker=<name>`.
-pub fn label_of(kind: Kind, name: &str) -> String {
-    format!("{}={name}", kind.label_key())
-}
-
 /// A lock on a file (`flock`), across processes: a bot's start holds
-/// `run/<name>.lock` (`start_lock`) from looking for another terminal of
-/// it until it becomes its harness, so of two starting at once the second
-/// finds the first; making a bot or a worker holds `run/.new.lock`. Let go
-/// when dropped, at `exec` (the file is closed there) and when its process
-/// ends.
+/// its seat's (`seat::Seat`), a folder agy runs in has one
+/// (`agy::Folder`), making a bot or a worker holds `run/.new.lock`. Let
+/// go when dropped, at `exec` (the file is closed there) and when its
+/// process ends.
 pub struct Lock(#[allow(dead_code)] std::fs::File);
 
 impl Lock {
@@ -78,38 +66,6 @@ impl Lock {
         }
         Ok(Some(Lock(file)))
     }
-}
-
-/// Where bot `name`'s start lock is, in `run`.
-pub fn start_lock(run: &Path, name: &str) -> PathBuf {
-    run.join(format!("{name}.lock"))
-}
-
-/// Where bot `name`'s last start is written down, in `run`: `<terminal>
-/// <secs>`, written under its lock before it labels its terminal.
-pub fn starting_path(run: &Path, name: &str) -> PathBuf {
-    run.join(format!("{name}.starting"))
-}
-
-/// A terminal labelled as a bot and at a shell counts as it this long
-/// after that bot's start there: its harness is not up yet. After, it is
-/// one the harness left (as the daemon waits, `daemon::SLOW_START`).
-pub const START_GRACE: i64 = 300;
-
-/// The terminals among `holders` where a bot runs, or is starting: any
-/// whose harness says what it is; one at a shell only if `starting`
-/// (`starting_path`'s text) says the bot started there under
-/// `START_GRACE` ago.
-pub fn occupied(holders: &[crate::hc::Holder], starting: Option<&str>, now: i64) -> Vec<String> {
-    let fresh = starting.and_then(|s| s.trim().split_once(' ')).filter(|(_, at)| at.parse::<i64>().is_ok_and(|at| now - at < START_GRACE)).map(|(t, _)| t);
-    holders.iter().filter(|h| !h.shell || fresh == Some(h.address.as_str())).map(|h| h.address.clone()).collect()
-}
-
-/// Whether `cwd` is no other's among `others` (the cwds of the other bots
-/// and workers), as given or as resolved.
-pub fn alone_in(cwd: &Path, others: &[PathBuf]) -> bool {
-    let real = cwd.canonicalize().ok();
-    !others.iter().any(|o| o == cwd || (real.is_some() && o.canonicalize().ok() == real))
 }
 
 /// The owner's file in a bot's directory in `bots/`.
@@ -734,50 +690,6 @@ mod tests {
         }
         let codex = context(Kind::Worker, &def("codex"), (Path::new(SOUL_AT), "I look.\n"), (Path::new(USER_AT), ""), (Path::new(MEMORY_AT), ""), "# Manual\n");
         assert!(codex.ends_with("## SOUL.md\n\nI look.\n\n## USER.md\n\n(empty)\n\n## MEMORY.md\n\n(empty)"), "{codex}");
-    }
-
-    /// Of two starts of a bot at once, the second waits for the first.
-    #[test]
-    fn a_bot_s_start_lock_is_one_at_a_time() {
-        let dir = crate::test_dir("exec-start-lock");
-        let run = dir.join("run");
-        let wait = std::time::Duration::from_millis(100);
-        let first = Lock::take(&start_lock(&run, "ops"), wait).unwrap().unwrap();
-        assert!(Lock::take(&start_lock(&run, "ops"), wait).unwrap().is_none());
-        assert!(Lock::take(&start_lock(&run, "nova"), wait).unwrap().is_some());
-        drop(first);
-        assert!(Lock::take(&start_lock(&run, "ops"), wait).unwrap().is_some());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// A terminal of the bot at a shell is it while it starts there, and
-    /// not long after; one whose harness says what it is always is.
-    #[test]
-    fn a_bot_starting_at_a_shell_holds_its_name() {
-        use crate::hc::Holder;
-        let holders = [Holder { address: "t1".into(), shell: true }, Holder { address: "t2".into(), shell: false }, Holder { address: "t3".into(), shell: true }];
-        assert_eq!(occupied(&holders, None, 1000), ["t2"]);
-        assert_eq!(occupied(&holders, Some("t1 900\n"), 1000), ["t1", "t2"]);
-        assert_eq!(occupied(&holders, Some("t1 600\n"), 1000), ["t2"]);
-        assert_eq!(occupied(&holders, Some("t9 990"), 1000), ["t2"]);
-        assert_eq!(occupied(&holders, Some("garbled"), 1000), ["t2"]);
-        assert!(occupied(&[], Some("t1 999"), 1000).is_empty());
-    }
-
-    /// A cwd another bot or worker has too, as given or through a link, is
-    /// not alone.
-    #[test]
-    fn a_cwd_shared_is_not_alone() {
-        let dir = crate::test_dir("exec-alone-in");
-        let (a, b) = (dir.join("a"), dir.join("b"));
-        std::fs::create_dir_all(&a).unwrap();
-        std::fs::create_dir_all(&b).unwrap();
-        std::os::unix::fs::symlink(&a, dir.join("link")).unwrap();
-        assert!(alone_in(&a, std::slice::from_ref(&b)));
-        assert!(!alone_in(&a, &[b.clone(), a.clone()]));
-        assert!(!alone_in(&a, &[dir.join("link")]));
-        assert!(alone_in(&dir.join("gone"), &[b]));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Every bot, with a cwd or not, gets the manual, which tells it how
