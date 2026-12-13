@@ -38,7 +38,7 @@ const ASK_PATIENCE: Duration = Duration::from_secs(20);
 /// only if it is linked there, for a worker its own manual) to `run/` in
 /// Yonder's home (`exec::write_context`) and adds it (and for pi and agy
 /// its SOUL.md, USER.md and memory/MEMORY.md) to the harness's system
-/// prompt, with its env from the keychain, `YONDER_BOT` (`YONDER_WORKER`;
+/// prompt, with its vars, its env from the keychain, `YONDER_BOT` (`YONDER_WORKER`;
 /// never both) and `YONDER_HOME`, in its cwd as it resolves (its `PWD`
 /// that too). A bot's missing files are made; a worker's are not.
 ///
@@ -99,7 +99,7 @@ pub(super) fn start(home: &Path, kind: Kind, name: &str, in_shell: bool) -> Resu
     // it resolved (where agy's history and the folder's file say it runs),
     // its PWD that, as a shell starting there has it.
     let mut command = std::process::Command::new(&argv[0]);
-    command.args(&argv[1..]).envs(values).env(kind.env(), name).env_remove(kind.other().env()).env("YONDER_HOME", home);
+    command.args(&argv[1..]).envs(&def.vars).envs(values).env(kind.env(), name).env_remove(kind.other().env()).env("YONDER_HOME", home);
     let e = command.current_dir(&real).env("PWD", &real).exec();
     Err(Fail { code: "exec_failed", msg: format!("{}: {e}", def.harness), hint: "check the harness with yonder bot check --live" })
 }

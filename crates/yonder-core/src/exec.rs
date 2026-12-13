@@ -523,6 +523,7 @@ mod tests {
             model: None,
             args: vec!["--x".into()],
             env: vec![],
+            vars: Default::default(),
             keep: false,
         }
     }

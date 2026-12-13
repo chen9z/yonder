@@ -55,6 +55,9 @@ pub struct BotDef {
     pub args: Vec<String>,
     /// Names of the environment variables it gets; their values are never here.
     pub env: Vec<String>,
+    /// Environment variables it gets that are not secrets, with their values.
+    #[serde(default)]
+    pub vars: std::collections::BTreeMap<String, String>,
     /// Started again by yonderd whenever it has no live terminal.
     #[serde(default)]
     pub keep: bool,

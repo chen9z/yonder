@@ -1432,8 +1432,8 @@ fn a_kept_agy_goes_on_with_its_conversation() {
 }
 
 /// Env values go from the keychain to the bot's harness, never to an argv
-/// or a log. Uses the login keychain under a test service and a one-off
-/// bot name; deleted after.
+/// or a log; its vars go there from bot.toml. Uses the login keychain
+/// under a test service and a one-off bot name; deleted after.
 #[cfg(target_os = "macos")]
 #[test]
 fn env_values_go_from_the_keychain_to_the_bot_only() {
@@ -1448,7 +1448,7 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
     std::fs::create_dir(&work).unwrap();
     let got = l.0.join("got");
     let toml = format!(
-        "name = \"{name}\"\ndescription = \"x\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\nargs = [\"-c\", \"printf '%s|%s' \\\"$EXAMPLE_API_KEY\\\" \\\"$PWD\\\" > {}\"]\nenv = [\"EXAMPLE_API_KEY\"]\n",
+        "name = \"{name}\"\ndescription = \"x\"\ncwd = \"{}\"\nharness = \"/bin/sh\"\nargs = [\"-c\", \"printf '%s|%s|%s' \\\"$EXAMPLE_API_KEY\\\" \\\"$EXAMPLE_ID\\\" \\\"$PWD\\\" > {}\"]\nenv = [\"EXAMPLE_API_KEY\"]\nvars = {{ EXAMPLE_ID = \"nova\" }}\n",
         work.display(),
         got.display()
     );
@@ -1473,9 +1473,9 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
     assert_eq!(set("EXAMPLE_API_KEY", "synthetic \"v1\"\n").0, Some(0));
     let (code, _, err) = with_env(&l, &["bot", "exec", &name], &[service[0], ("HC_TERMINAL_ID", "t5")]);
     assert_eq!(code, Some(0), "{err}");
-    // The value, the memory id, and its cwd (bot exec goes there).
+    // The value, its var, and its cwd (bot exec goes there).
     let said = std::fs::read_to_string(&got).unwrap();
-    assert!(said.starts_with("synthetic \"v1\"|/") && said.ends_with("/work"), "{said}");
+    assert!(said.starts_with("synthetic \"v1\"|nova|/") && said.ends_with("/work"), "{said}");
     assert!(!l.sent().contains("synthetic"), "{}", l.sent());
     assert!(!std::fs::read_to_string(l.0.join(format!("run/{name}.md"))).unwrap().contains("synthetic"));
     forget();

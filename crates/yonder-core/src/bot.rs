@@ -17,13 +17,13 @@ use yonder_model::BotDef;
 pub use crate::kind::Kind;
 
 /// The keys `bot.toml` knows; others are warned about and left alone.
-const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "env", "labels", "keep"];
+const KNOWN: &[&str] = &["name", "description", "kind", "machine", "cwd", "harness", "model", "args", "env", "vars", "labels", "keep"];
 
 /// The most `labels` a bot may have, and the longest value of one.
 pub const MAX_LABELS: usize = 16;
 pub const MAX_LABEL_VALUE: usize = 256;
 
-/// Variables a bot's `env` may not name: the system's, and Yonder's own.
+/// Variables a bot's `env` or `vars` may not name: the system's, and Yonder's own.
 const RESERVED_ENV: &[&str] = &["PATH", "HOME", "SHELL", "USER", "LOGNAME", "PWD", "TMPDIR", "TERM", "LANG", "TZ"];
 const RESERVED_ENV_PREFIXES: &[&str] = &["YONDER_", "LC_", "DYLD_", "LD_"];
 
@@ -116,13 +116,18 @@ pub fn valid_name(name: &str) -> bool {
 
 /// `^[A-Z_][A-Z0-9_]*$`, and none of the reserved names.
 pub fn env_problem(name: &str) -> Option<String> {
+    var_problem("env", name)
+}
+
+/// What is wrong with `name` as a variable of `field` (`env` or `vars`).
+fn var_problem(field: &str, name: &str) -> Option<String> {
     let mut chars = name.chars();
     let well_formed = chars.next().is_some_and(|c| c.is_ascii_uppercase() || c == '_')
         && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
     if !well_formed {
-        Some(format!("env {name:?} is not a variable name: use A-Z, 0-9 and _, not starting with a digit"))
+        Some(format!("{field} {name:?} is not a variable name: use A-Z, 0-9 and _, not starting with a digit"))
     } else if RESERVED_ENV.contains(&name) || RESERVED_ENV_PREFIXES.iter().any(|p| name.starts_with(p)) {
-        Some(format!("env {name} is the system's or Yonder's own; a bot cannot be given it"))
+        Some(format!("{field} {name} is the system's or Yonder's own; a bot cannot be given it"))
     } else {
         None
     }
@@ -353,6 +358,8 @@ fn template(name: &str, harness: Option<&str>) -> String {
          # args = []\n\
          # Names only; the values are kept in the keychain.\n\
          # env = [\"EXAMPLE_API_KEY\"]\n\
+         # Variables that are not secrets, with their values.\n\
+         # vars = {{ EXAMPLE_ID = \"...\" }}\n\
          # More labels on its terminal, key=value (yonder.bot=<name> is always there).\n\
          # labels = [\"herdr.space=...\"]\n"
     )
@@ -373,6 +380,8 @@ fn worker_template(name: &str, harness: Option<&str>) -> String {
          # args = []\n\
          # Names only; the values are kept in the keychain.\n\
          # env = [\"EXAMPLE_API_KEY\"]\n\
+         # Variables that are not secrets, with their values.\n\
+         # vars = {{ EXAMPLE_ID = \"...\" }}\n\
          # More labels on its terminals, key=value (yonder.worker=<name> is always there).\n\
          # labels = [\"herdr.space=...\"]\n"
     )
@@ -482,6 +491,28 @@ pub fn read(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Stri
     let args = strings("args");
     let env = strings("env");
     let mut labels = strings("labels");
+    let mut vars = std::collections::BTreeMap::new();
+    match table.get("vars") {
+        None => {}
+        Some(toml::Value::Table(items)) => {
+            for (var, value) in items {
+                let Some(value) = value.as_str() else {
+                    problems.push(error(format!("vars {var} must be a string")));
+                    continue;
+                };
+                if let Some(p) = var_problem("vars", var) {
+                    problems.push(error(p));
+                } else if env.contains(var) {
+                    problems.push(error(format!("{var} is in env and in vars: a secret goes in env alone, anything else in vars alone")));
+                } else if value.chars().any(char::is_control) {
+                    problems.push(error(format!("vars {var}: the value has a control character")));
+                } else {
+                    vars.insert(var.clone(), value.to_owned());
+                }
+            }
+        }
+        Some(_) => problems.push(error("vars must be a table of strings: vars = { NAME = \"value\" }".into())),
+    }
     let keep = match table.get("keep") {
         None => false,
         Some(toml::Value::Boolean(keep)) => *keep,
@@ -551,6 +582,7 @@ pub fn read(kind: Kind, dir_name: &str, text: &str) -> (Option<BotDef>, Vec<Stri
             model,
             args,
             env,
+            vars,
             keep,
         }),
         _ => None,
@@ -591,6 +623,27 @@ mod tests {
         for bad in ["example", "1X", "A-B", "", "PATH", "HOME", "SHELL", "YONDER_HOME", "LC_ALL", "DYLD_INSERT_LIBRARIES"] {
             assert!(env_problem(bad).is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn vars_are_plain_variables() {
+        let (def, problems) = parse("trainer", &format!("{TRAINER}vars = {{ EXAMPLE_ID = \"nova\", MAX_OUTPUT_TOKENS = \"32000\", EMPTY = \"\" }}\n"));
+        assert_eq!(problems, []);
+        let vars = def.unwrap().vars;
+        assert_eq!(vars.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>(), ["EMPTY=", "EXAMPLE_ID=nova", "MAX_OUTPUT_TOKENS=32000"]);
+        // A table written as [vars] is the same table.
+        assert!(parse("trainer", &format!("{TRAINER}[vars]\nEXAMPLE_ID = \"nova\"\n")).0.is_some_and(|d| d.vars.len() == 1));
+        let wrong = |vars: &str| {
+            let (def, problems) = parse("trainer", &format!("{TRAINER}env = [\"EXAMPLE_API_KEY\"]\n{vars}\n"));
+            assert!(def.is_none(), "{vars}");
+            errors(&problems).join("; ")
+        };
+        assert_eq!(wrong("vars = [\"X\"]"), "vars must be a table of strings: vars = { NAME = \"value\" }");
+        assert_eq!(wrong("vars = { X = 1 }"), "vars X must be a string");
+        assert_eq!(wrong("vars = { PATH = \"/x\" }"), "vars PATH is the system's or Yonder's own; a bot cannot be given it");
+        assert_eq!(wrong("vars = { x = \"1\" }"), "vars \"x\" is not a variable name: use A-Z, 0-9 and _, not starting with a digit");
+        assert_eq!(wrong("vars = { EXAMPLE_API_KEY = \"1\" }"), "EXAMPLE_API_KEY is in env and in vars: a secret goes in env alone, anything else in vars alone");
+        assert_eq!(wrong("vars = { X = \"a\\nb\" }"), "vars X: the value has a control character");
     }
 
     #[test]

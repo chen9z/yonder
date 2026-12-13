@@ -108,6 +108,7 @@ fn defs(home: &std::path::Path, kind: Kind, def: Def) -> Result<(), Fail> {
                     ("model", d.model.clone().unwrap_or_else(none)),
                     ("args", format!("{:?}", d.args)),
                     ("env", format!("{:?}", d.env)),
+                    ("vars", if d.vars.is_empty() { none() } else { d.vars.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ") }),
                     ("labels", if b.labels.is_empty() { none() } else { b.labels.join(", ") }),
                 ];
                 if kind == Kind::Bot {
