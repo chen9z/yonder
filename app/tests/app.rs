@@ -243,18 +243,19 @@ fn adds_a_computer_then_works_there() {
     app.drag("id:terminal", point(px(-200.0), px(0.0))).unwrap();
     shows_tab(&mut app, 2);
 
-    // Files shows the folder the shell is in.
+    // Files shows the folder the shell is in (written first: the page
+    // looks again only every 10 s).
+    std::fs::write(session.path("hello.rs"), "fn main() {\n    println!(\"hello from the phone\");\n}\n").unwrap();
+    std::fs::write(session.path("notes.md"), "# Read me\n\nSome *words*.\n").unwrap();
     app.press("label:More").unwrap();
     app.press("label:Files").unwrap();
     app.wait_for_within("text:typed-on-the-phone", SLOW).unwrap();
     // A file opens in its language.
-    std::fs::write(session.path("hello.rs"), "fn main() {\n    println!(\"hello from the phone\");\n}\n").unwrap();
     app.wait_for_within("text:hello.rs", SLOW).unwrap();
     app.press("text:hello.rs").unwrap();
     app.wait_until("the file's text", SLOW, |s| s.texts().concat().contains("hello from the phone")).unwrap();
     app.back().unwrap();
     // Markdown is shown as it reads, its source a press away.
-    std::fs::write(session.path("notes.md"), "# Read me\n\nSome *words*.\n").unwrap();
     app.wait_for_within("text:notes.md", SLOW).unwrap();
     app.press("text:notes.md").unwrap();
     app.wait_until("the heading", SLOW, |s| s.texts().iter().any(|t| t.trim() == "Read me")).unwrap();
@@ -869,7 +870,8 @@ fn an_agent_s_row_pulled_left_shows_its_buttons_and_stopping_is_asked() {
 /// told things, its status said; `/tree` drawn as Pi draws it (its
 /// count, `[user]` on Ctrl+U, `› ` the one chosen, "Summarize branch?",
 /// the message back in its field between rules, out on Ctrl+C), going
-/// back to before the one chosen; `/name` names the session.
+/// back to before the one chosen; `/name` names the session. `going`
+/// works till a file `.done` beside its session is there.
 const FAKE_PI: &str = r#"f="$HOME/.pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl"
 u="$f.yours"
 mkdir -p "${f%/*}"
@@ -915,7 +917,7 @@ field
 while IFS= read -r m; do
   case "$m" in
     ask) you ask; reply "Which one?"; say blocked; printf 'Pick one:\n> yes\n  no\n'; IFS= read -r a; reply Answered; say idle;;
-    going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; sleep 5; reply Planned; say idle;;
+    going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply Planned; say idle;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
@@ -1043,6 +1045,7 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.wait_for_within("text:Writing the plan", SLOW).unwrap();
     assert_eq!(app.screen().count("id:going"), Ok(1));
     assert_eq!(app.screen().count("text:Planned"), Ok(0), "not written down yet");
+    std::fs::write(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.done"), "").unwrap();
     app.wait_for_within("text:Planned", SLOW).unwrap();
     app.wait_until("no longer going", SLOW, |s| s.count("id:going") == Ok(0)).unwrap();
 
