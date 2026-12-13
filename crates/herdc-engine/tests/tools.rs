@@ -194,7 +194,11 @@ async fn claude_code_codex_and_agy_sessions_are_found_by_their_label_or_folder()
     std::fs::write(&mine, meta("/work/nova")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1100));
     std::fs::write(day.join("rollout-2026-11-28T10-00-01-01a1-d0.jsonl"), meta("/work/ops")).unwrap();
+    // Quiet for days (a kept bot's): still its.
+    let days = std::time::SystemTime::now() - std::time::Duration::from_secs(5 * 24 * 3600);
+    std::fs::File::options().write(true).open(&mine).unwrap().set_modified(days).unwrap();
     let path = mine.to_string_lossy().into_owned();
+    assert_eq!(transcript::find(&there, Harness::Codex, None, "/work/nova").await.unwrap().as_deref(), Some(path.as_str()));
     assert_eq!(transcript::find(&there, Harness::Codex, Some("codex:id:01a1-c9"), "/nowhere").await.unwrap().as_deref(), Some(path.as_str()));
     // A label of another harness's (it ran Pi before): as if none.
     assert_eq!(transcript::find(&there, Harness::Codex, Some("pi:id:01a1"), "/work/nova").await.unwrap().as_deref(), Some(path.as_str()));

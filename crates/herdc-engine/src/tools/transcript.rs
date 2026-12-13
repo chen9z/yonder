@@ -806,7 +806,7 @@ pub struct Read {
 /// The session file of `harness`'s agent running in `cwd`: the one
 /// its terminal's label names (`alma.session`: `pi:id:<id>`; named and
 /// not there yet: none, not another), else the newest there (codex's:
-/// the newest of the last two days begun in `cwd`; agy's: the one its
+/// the newest begun in `cwd`, however long it has been quiet; agy's: the one its
 /// prompts' history last names for `cwd`).
 pub async fn find(there: &There, harness: Harness, label: Option<&str>, cwd: &str) -> Result<Option<String>, String> {
     let id = label.and_then(|l| harness.id_in(l)).unwrap_or_default();
@@ -831,7 +831,7 @@ claude) d="$HOME/.claude/projects"
   ls -t "$d/$3"/*.jsonl 2>/dev/null | head -n 1 | tr -d '\n';;
 codex) d="$HOME/.codex/sessions"
   if [ -n "$2" ]; then find "$d" -name "rollout-*-$2.jsonl" 2>/dev/null | head -n 1 | tr -d '\n'; exit 0; fi
-  for f in $(find "$d" -name 'rollout-*.jsonl' -mtime -2 2>/dev/null | xargs ls -t 2>/dev/null); do
+  for f in $(find "$d" -name 'rollout-*.jsonl' 2>/dev/null | xargs ls -t 2>/dev/null); do
     head -n 1 "$f" | grep -qF "\"cwd\":\"$4\"" && { printf %s "$f"; exit 0; }
   done;;
 agy) d="$HOME/.gemini/antigravity-cli"; id=$2
