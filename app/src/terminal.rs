@@ -205,6 +205,8 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
     }
 
     let area = signal((0.0f32, 0.0f32));
+    // The last size reported: the grid is the one a frame ends with.
+    let measured = stored((0.0f32, 0.0f32));
     let cell = computed(move || Cell::at(prefs.font.get()));
     // Typing takes the terminal at the phone's grid (or as it is), and new
     // terminals start at that grid too.
@@ -342,7 +344,21 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                 .overflow_hidden()
                 .mx(px(INSET_X))
                 .my(px(INSET_Y))
-                .on_layout(move |b: &Bounds<Points>| area.set((b.size.width.0, b.size.height.0)))
+                .on_layout(move |b: &Bounds<Points>| {
+                    // A page turned to it reports a passing size first, in
+                    // the same frame as its own: typing at that grid resizes
+                    // the terminal on the computer, and the next grid, asked
+                    // before the first is answered, reads as another
+                    // screen's. Taken once a frame has passed on it.
+                    let size = (b.size.width.0, b.size.height.0);
+                    measured.replace(size);
+                    spawn(async move {
+                        next_frame().await;
+                        if measured.get() == size {
+                            area.set(size);
+                        }
+                    });
+                })
                 .claim_touches(TouchClaim::on_start())
                 .test_id("terminal")
                 .on_responder_grant(move |e: &ResponderEvent| {

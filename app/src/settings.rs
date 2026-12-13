@@ -36,11 +36,12 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
     let copied = about.clone();
     let lead_live = live.clone();
     let lead_now = crate::bots::chosen(&lead_live);
-    ui::page(t!("Settings")).child(
-        scroll().flex_1().bg(theme::CANVAS).child(
+    // Scrolled above the system's bar, not under its buttons.
+    ui::page(t!("Settings")).child(view().flex_1().bg(theme::CANVAS).pb(move || px(safe_area().bottom.0)).child(
+        scroll().flex_1().child(
             view()
                 .pt(px(4.0))
-                .pb(move || px(safe_area().bottom.0 + 24.0))
+                .pb(px(24.0))
                 .child(ui::card_heading(t!("COMPUTER")))
                 .child(ui::card(
                     [
@@ -202,7 +203,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                 .child(view().h(px(28.0)))
                 .child(ui::card(vec![action("log-out", t!("Leave this computer"), Act::Lose, live::close)])),
         ),
-    )
+    ))
 }
 
 /// A setting that leads to a page or a choice: pressed, with a chevron.

@@ -105,6 +105,9 @@ pub fn files_page(live: Live, place: Place) -> Screen {
         view()
             .flex_1()
             .bg(theme::CANVAS)
+            // The list stops above the system's bar (the note on the limit,
+            // if shown, reaches under it).
+            .pb(move || px(if tree.limited() { 0.0 } else { safe_area().bottom.0 }))
             .child(
                 virtual_list(move || rows.with(Vec::len), move |at| {
                     let (live, place) = (live.clone(), place.clone());
@@ -157,8 +160,6 @@ pub fn files_page(live: Live, place: Place) -> Screen {
                 .estimated_item_size(px(44.0))
                 .refreshing(move || refreshing.get())
                 .on_refresh(pulled)
-                // The last row clears the system's bar (the note on the limit does, if shown).
-                .footer(view().h(move || px(if tree.limited() { 0.0 } else { safe_area().bottom.0 })))
                 .empty(
                     view().p(px(32.0)).items_center().child(
                         text(move || match tree.error.get() {

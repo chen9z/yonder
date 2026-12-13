@@ -80,6 +80,9 @@ pub fn home_page(live: Live) -> impl IntoElement {
         });
     }
     let bar = live.clone();
+    // The three lists share one scroll view, kept where the last was
+    // scrolled: each is shown from its top.
+    let list = element_ref();
     view()
         .flex_1()
         .bg(theme::CHROME)
@@ -88,23 +91,23 @@ pub fn home_page(live: Live) -> impl IntoElement {
         .child(top_bar(bar.clone(), tab, reorder))
         .child(workspace::link_banner(live.clone()))
         .child(dynamic(move || match tab.get() {
-            Home::Bots => bots::bots_page(rows).into_element(),
-            Home::Spaces => scroll().flex_1().child(view().pb(px(8.0)).child(spaces(spaces_live.clone(), reorder))).into_element(),
+            Home::Bots => bots::bots_page(rows, &list).into_element(),
+            Home::Spaces => scroll().flex_1().element_ref(&list).child(view().pb(px(8.0)).child(spaces(spaces_live.clone(), reorder))).into_element(),
             // Scrolled, a row swiped open closes.
-            Home::Agents => scroll().flex_1().on_scroll(agents::on_scrolled()).child(view().pb(px(8.0)).child(agents::agents_section(live.clone(), false))).into_element(),
+            Home::Agents => scroll().flex_1().element_ref(&list).on_scroll(agents::on_scrolled()).child(view().pb(px(8.0)).child(agents::agents_section(live.clone(), false))).into_element(),
         }))
         .child(when(move || typing.get(), || view().h(ui::bottom_inset)).otherwise(move || {
             view().items_center().pt(px(4.0)).pb(move || ui::bottom_inset() + px(if wide.get() { 2.0 } else { 6.0 })).child(
                 view().flex_row().p(px(4.0)).rounded(px(32.0)).bg(theme::RAISED)
                     .border_1().border_color(theme::BORDER)
-                    .child(when(move || any_bots.get(), move || home_tab(|| t!("Bots").into(), "lead", tab, Home::Bots, Some(bots_waiting), wide)))
-                    .child(home_tab(|| t!("Agents").into(), "inbox", tab, Home::Agents, Some(waiting), wide))
-                    .child(home_tab(|| t!("Spaces").into(), "spaces", tab, Home::Spaces, None, wide)),
+                    .child(when(move || any_bots.get(), move || home_tab(|| t!("Bots").into(), "lead", tab, Home::Bots, Some(bots_waiting), wide, list)))
+                    .child(home_tab(|| t!("Agents").into(), "inbox", tab, Home::Agents, Some(waiting), wide, list))
+                    .child(home_tab(|| t!("Spaces").into(), "spaces", tab, Home::Spaces, None, wide, list)),
             )
         }))
 }
 
-fn home_tab(label: impl Fn() -> String + Clone + 'static, icon: &'static str, tab: Signal<Home>, mine: Home, badge: Option<Memo<(usize, &'static str)>>, wide: Memo<bool>) -> impl IntoElement {
+fn home_tab(label: impl Fn() -> String + Clone + 'static, icon: &'static str, tab: Signal<Home>, mine: Home, badge: Option<Memo<(usize, &'static str)>>, wide: Memo<bool>, list: ElementRef) -> impl IntoElement {
     let active = move || tab.get() == mine;
     let ink = move || if active() { theme::ACCENT } else { theme::MUTED };
     let count = move || badge.map_or(0, |b| b.get().0);
@@ -122,6 +125,7 @@ fn home_tab(label: impl Fn() -> String + Clone + 'static, icon: &'static str, ta
         .transition()
         .duration(ui::QUICK)
         .on_press(move || if tab.get_untracked() != mine {
+            list.scroll_to(point(px(0.0), px(0.0)), false);
             ui::smoothly();
             tab.set(mine);
         })

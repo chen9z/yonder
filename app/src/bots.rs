@@ -191,8 +191,8 @@ pub fn waiting(rows: Memo<Vec<Row>>) -> Memo<(usize, &'static str)> {
 }
 
 /// The Bots tab: a row for each, a tap from its page.
-pub fn bots_page(rows: Memo<Vec<Row>>) -> impl IntoElement {
-    scroll().flex_1().child(view().pt(px(6.0)).pb(px(8.0)).child(each(move || rows.get(), |r| r.name.clone(), |r, _| row(r))))
+pub fn bots_page(rows: Memo<Vec<Row>>, list: &ElementRef) -> impl IntoElement {
+    scroll().flex_1().element_ref(list).child(view().pt(px(6.0)).pb(px(8.0)).child(each(move || rows.get(), |r| r.name.clone(), |r, _| row(r))))
 }
 
 /// The words for a bot's status.
