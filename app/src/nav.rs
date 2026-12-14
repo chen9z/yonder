@@ -58,6 +58,40 @@ impl Route {
 #[derive(Clone, Default, PartialEq)]
 pub struct Routes(pub Vec<Route>);
 
+/// A page kept for when the app opens again (`crate::prefs::Place`):
+/// those that are where one is, not what one looked at on the way.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Page {
+    Workspace,
+    Bot(String),
+    Talk(String),
+}
+
+impl Page {
+    pub fn route(&self) -> Route {
+        match self {
+            Page::Workspace => Route::Workspace,
+            Page::Bot(bot) => Route::Bot(bot.clone()),
+            Page::Talk(address) => Route::Talk(address.clone()),
+        }
+    }
+}
+
+/// The pages of `routes` to open again: from the first, up to one that
+/// isn't a [`Page`] (a file, a step, the settings).
+pub fn pages(routes: &[Route]) -> Vec<Page> {
+    routes
+        .iter()
+        .map_while(|r| match r {
+            Route::Workspace => Some(Page::Workspace),
+            Route::Bot(bot) => Some(Page::Bot(bot.clone())),
+            Route::Talk(address) => Some(Page::Talk(address.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn routes() -> Signal<Routes> {
     global::<Routes>()
 }

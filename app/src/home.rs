@@ -25,7 +25,8 @@ struct Group {
 
 /// The home page's tabs: the bots (when there are any), the agents,
 /// the spaces.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Home {
     Bots,
     #[default]

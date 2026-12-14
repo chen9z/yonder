@@ -220,20 +220,61 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         live
     }));
     debug_assert_eq!(owner, live.owner);
-    // Opened afresh, the bots (else the agents), over them the one talked
-    // to first; reopened, its terminals.
+    // Opened again where it was left: its tab, its pages (a workspace
+    // with no space to show, not; an agent gone since, once the computer
+    // is known). Never left before: the bots (else the agents), over them
+    // the one talked to first; on a space before, its terminals.
+    let prefs = use_context::<crate::prefs::Prefs>();
     let mut routes = if reopened { vec![crate::nav::Route::Workspace] } else { Vec::new() };
+    let mut talked = Vec::new();
     if replacing.is_none() {
-        let prefs = use_context::<crate::prefs::Prefs>();
-        // Not one moved to workers/, as far as the templates drawn say.
-        let lead = live.view.with_untracked(|v| crate::bots::lead(v, prefs.and_then(|p| untracked(|| p.lead(&id))).map(|l| l.bot)));
-        let bots = lead.is_some() || prefs.is_some_and(|p| !untracked(|| p.bots(&id)).is_empty());
-        crate::home::shown().set(if bots { crate::home::Home::Bots } else { crate::home::Home::Agents });
-        if let Some(lead) = lead.filter(|_| !reopened) {
-            routes.push(crate::nav::Route::Bot(lead));
+        match prefs.and_then(|p| untracked(|| p.place(&id))) {
+            Some(place) => {
+                crate::home::shown().set(place.tab);
+                routes = place.pages.iter().map_while(|p| (reopened || *p != crate::nav::Page::Workspace).then(|| p.route())).collect();
+                talked = place.pages.iter().filter_map(|p| if let crate::nav::Page::Talk(a) = p { Some(a.clone()) } else { None }).collect();
+            }
+            None => {
+                // Not one moved to workers/, as far as the templates drawn say.
+                let lead = live.view.with_untracked(|v| crate::bots::lead(v, prefs.and_then(|p| untracked(|| p.lead(&id))).map(|l| l.bot)));
+                let bots = lead.is_some() || prefs.is_some_and(|p| !untracked(|| p.bots(&id)).is_empty());
+                crate::home::shown().set(if bots { crate::home::Home::Bots } else { crate::home::Home::Agents });
+                if let Some(lead) = lead.filter(|_| !reopened) {
+                    routes.push(crate::nav::Route::Bot(lead));
+                }
+            }
         }
     }
     crate::nav::routes().set(crate::nav::Routes(routes));
+    // An agent talked to when it was left, gone now: its page goes, and
+    // those over it, once the computer says what runs.
+    if !talked.is_empty() {
+        let (view, checked) = (live.view, stored(false));
+        owner.run(|| {
+            effect(move || {
+                if checked.get() {
+                    return;
+                }
+                let Some(gone) = view.with(|v| known(v).then(|| talked.iter().filter(|t| !v.agents.iter().any(|a| a.address == **t)).cloned().collect::<Vec<_>>())) else { return };
+                checked.replace(true);
+                crate::nav::routes().update(|r| {
+                    if let Some(at) = r.0.iter().position(|p| matches!(p, crate::nav::Route::Talk(a) if gone.contains(a))) {
+                        r.0.truncate(at);
+                    }
+                });
+            })
+        });
+    }
+    // Where it is, kept as it changes (gone with the connection).
+    if let Some(prefs) = prefs {
+        let id = id.clone();
+        owner.run(|| {
+            effect(move || {
+                let pages = crate::nav::routes().with(|r| crate::nav::pages(&r.0));
+                prefs.set_place(&id, crate::prefs::Place { tab: crate::home::shown().get(), pages });
+            })
+        });
+    }
     current().set(Current(Some(live)));
     Ok(())
 }

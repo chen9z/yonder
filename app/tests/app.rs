@@ -1384,6 +1384,72 @@ fn opens_on_the_bot_talked_to_first() {
     app.wait_for_within("text:First", SLOW).unwrap();
 }
 
+/// Opened again, the app is where it was left: the tab it was on (not
+/// the bot talked to first, once left for it), the conversation open.
+#[test]
+fn opens_again_where_it_was_left() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "nova" } })).await.unwrap();
+    });
+    let computer = serde_json::json!({
+        "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
+        "fingerprint": served.fingerprint, "password": "open sesame",
+    });
+    let id = format!("me@127.0.0.1:{}", served.port);
+    let storage = MemoryStorage::new(vec![
+        ("computers".to_owned(), serde_json::json!([computer]).to_string()),
+        ("open".to_owned(), id.clone()),
+        ("prefs".to_owned(), serde_json::json!({ "leads": { id.clone(): { "bot": "nova" } } }).to_string()),
+    ]);
+    let start = || {
+        let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+        config.storage = Some(storage.clone());
+        Headless::start(config).unwrap()
+    };
+    let place = || -> serde_json::Value {
+        let prefs = storage.entries().get("prefs").and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok());
+        prefs.map(|p| p["places"][&id].clone()).unwrap_or_default()
+    };
+    let row = format!("id:agent:{address}");
+
+    // Never left: on the bot talked to first. Left on the Agents tab.
+    let mut app = start();
+    app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("text:Agents", SLOW).unwrap();
+    app.press("text:Agents").unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
+    app.wait_until("the place kept", SLOW, |_| place() == serde_json::json!({"tab": "agents", "pages": []})).unwrap();
+    drop(app);
+
+    // Opened again: there, not on the bot. Left in the agent's conversation.
+    let mut app = start();
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    assert_eq!(app.screen().count("id:talk"), Ok(0));
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.wait_until("the place kept", SLOW, |_| place()["pages"] == serde_json::json!([{"talk": address}])).unwrap();
+    drop(app);
+
+    // Opened again: in it.
+    let mut app = start();
+    app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    drop(app);
+
+    // Its agent gone meanwhile: on the tab it was on.
+    runtime.block_on(async { session.connect().await.call("terminal.kill", serde_json::json!({ "terminal": address })).await.unwrap() });
+    let mut app = start();
+    app.wait_until("the agent's page gone", Duration::from_secs(45), |s| s.count("text:Spaces") == Ok(1) && s.count("id:talk") == Ok(0) && place()["pages"] == serde_json::json!([])).unwrap();
+    assert_eq!(place()["tab"], "agents");
+}
+
 /// codex as far as the conversation sees it: no session file until it is
 /// sent a message (codex 0.172), then a rollout begun in its cwd.
 const FAKE_CODEX: &str = r#"d="$HOME/.codex/sessions/$(date +%Y/%m/%d)"; f="$d/rollout-2026-12-06T00-00-00-0c0d-e1.jsonl"
