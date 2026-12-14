@@ -1,4 +1,4 @@
-//! The bot's answer to what its owner said on WeChat or Feishu (I1),
+//! The bot's answer to what its owner said on WeChat (I1),
 //! sent back to them there: the last thing it said in the turn the message started, as its
 //! harness wrote it in its session file. hc says when the turn is over
 //! (its `turn` went up and it is not working, `hc ls`); the file says
@@ -8,8 +8,8 @@
 //! The owner's message is found in the file by its envelope
 //! (`[yonder kind=message id=<id> ...]`, at the start of a line; a body's
 //! own is escaped, `envelope::escape`; one written before 2026-12-08 has
-//! `via=<app> from=owner` before its id); the apps' ids do not meet
-//! (WeChat's are numbers, Feishu's `om_...`). What
+//! `via=<app> from=owner` before its id; one from Feishu, before it went,
+//! `group=` after). What
 //! ends a turn: pi's assistant message with `stopReason` `stop` (`toolUse`
 //! is a step on the way; `error` and `aborted` end it too), codex's
 //! assistant message not in its `commentary` phase (`final_answer`), or
@@ -289,7 +289,7 @@ pub struct Waiting {
     /// Its delivery.
     pub id: i64,
     pub bot: String,
-    /// The app it came by: `wechat`, `feishu`.
+    /// The app it came by: `wechat`.
     pub via: String,
     /// The app's id for it (its envelope's).
     pub message: String,
@@ -299,9 +299,6 @@ pub struct Waiting {
     pub turn: Option<u64>,
     /// When it went in.
     pub sent_at: i64,
-    /// The group chat it was said in (its envelope's `group`); None: a
-    /// private chat.
-    pub group: Option<String>,
 }
 
 /// How long a message is waited on for its answer: past it, `expired`.
@@ -326,7 +323,7 @@ impl Store {
     pub fn waiting_answers(&self) -> Result<Vec<Waiting>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, bot, substr(message_id, 1, instr(message_id, '/') - 1), substr(message_id, instr(message_id, '/') + 1), sent_to, reply_turn,
-                 CAST(strftime('%s', sent_at) AS INTEGER), body
+                 CAST(strftime('%s', sent_at) AS INTEGER)
              FROM deliveries WHERE reply = 'waiting' ORDER BY id",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -338,7 +335,6 @@ impl Store {
                 to: r.get(4)?,
                 turn: r.get::<_, Option<i64>>(5)?.map(|t| t as u64),
                 sent_at: r.get::<_, Option<i64>>(6)?.unwrap_or(0),
-                group: yonder_model::envelope::open(&r.get::<_, String>(7)?).and_then(|e| e.get("group").map(str::to_owned)),
             })
         })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)

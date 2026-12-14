@@ -167,17 +167,13 @@ fn a_reminder_says_how_to_do_it_in_a_file_of_its_own() {
     assert!(stderr(&out).starts_with("not_found: no reminder R-0009"), "{}", stderr(&out));
 }
 
-/// yonder send needs a link; a file cannot go to Feishu.
+/// yonder send needs a link.
 #[test]
-fn send_goes_by_a_link_and_files_only_on_wechat() {
-    let l = Ledger::new("send_goes_by_a_link_and_files_only_on_wechat");
+fn send_goes_by_a_link() {
+    let l = Ledger::new("send_goes_by_a_link");
     l.nova();
     let out = l.run(&["send", "hi"]);
-    assert!(stderr(&out).starts_with("not_linked: nova is not linked to WeChat or Feishu"), "{}", stderr(&out));
-    let mut store = yonder_core::store::Store::open(&l.0).unwrap();
-    store.link("nova", "feishu", "cli_1", "ou_1", "https://open.feishu.cn", None, 0).unwrap();
-    let out = l.run(&["send", "the chart", "--file", "/tmp/example/chart.png"]);
-    assert!(stderr(&out).starts_with("bad_input: files go only on WeChat"), "{}", stderr(&out));
+    assert!(stderr(&out).starts_with("not_linked: nova is not linked to WeChat"), "{}", stderr(&out));
 }
 
 #[test]
@@ -724,10 +720,10 @@ fn the_manual_is_for_agents() {
     let l = Ledger::new("the_manual_is_for_agents");
     let manual = l.ok(&["manual"]);
     assert!((30..=200).contains(&manual.lines().count()), "{} lines", manual.lines().count());
-    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "group=<chat id>"] {
+    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send"] {
         assert!(manual.contains(said), "{said}");
     }
-    for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them"] {
+    for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu"] {
         assert!(!manual.contains(gone), "{gone}");
     }
     // How to keep its memory, in Agent Memory Repo form, and USER.md.
@@ -918,20 +914,14 @@ fn bot_exec_gives_the_harness_its_context() {
     assert!(code == Some(1) && err.starts_with("running: ops already runs in t5"), "{err}");
     assert!(!l.0.join("hc/terms/t6").exists());
     let mut store = yonder_core::store::Store::open(&l.0).unwrap();
-    store.link("ops", "wechat", "b1@im.bot", "o1@im.wechat", "https://ilinkai.weixin.qq.com", None, 0).unwrap();
+    store.link("ops", "wechat", "b1@im.bot", "o1@im.wechat", "https://ilinkai.weixin.qq.com", 0).unwrap();
     let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
     assert_eq!(code, Some(0), "{err}");
     let text = std::fs::read_to_string(&context).unwrap();
-    // Its pi answers with its last words; what holds on WeChat, not on Feishu.
+    // Its pi answers with its last words; what holds on WeChat.
     assert!(text.contains("## Your owner in chat") && text.contains("[yonder kind=message id=7 at="), "{text}");
     assert!(text.contains("go back to them as\n  the answer") && !text.contains("Nothing you say here reaches them"), "{text}");
-    assert!(text.contains("yonder send --file") && !text.contains("group=<chat id>"), "{text}");
-    // And on Feishu as well: both.
-    store.link("ops", "feishu", "cli_1", "ou_1", "https://open.feishu.cn", None, 0).unwrap();
-    let (code, _, err) = with_env(&l, &["bot", "exec", "ops"], &env);
-    assert_eq!(code, Some(0), "{err}");
-    let text = std::fs::read_to_string(&context).unwrap();
-    assert!(text.contains("yonder send --file") && text.contains("group=<chat id>"), "{text}");
+    assert!(text.contains("yonder send --file"), "{text}");
     assert_eq!(text.matches("## Your owner in chat").count(), 1, "{text}");
     assert_eq!(std::fs::read_to_string(&memory).unwrap(), "# Memory: ops\n\n## Index\n");
     assert_eq!(std::fs::read_to_string(&user).unwrap(), "");
@@ -1246,7 +1236,7 @@ fn a_worker_neither_sends_nor_gets_reminders() {
     l.nova();
     worker(&l, "trainer", "name = \"trainer\"\ndescription = \"looks\"\nharness = \"pi\"\n");
     let w = [("YONDER_WORKER", "trainer")];
-    for args in [&["send", "hi"][..], &["send", "hi", "--to", "nova"], &["wechat", "send", "hi", "--to", "nova"], &["feishu", "send", "hi", "--to", "nova"]] {
+    for args in [&["send", "hi"][..], &["send", "hi", "--to", "nova"], &["wechat", "send", "hi", "--to", "nova"]] {
         let (code, _, err) = with_env(&l, args, &w);
         assert!(code == Some(1) && err.starts_with("worker: trainer is a worker: what goes to the owner in chat is for bots"), "{args:?}: {err}");
     }

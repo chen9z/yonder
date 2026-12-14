@@ -15,10 +15,11 @@ use crate::when::{Rule, format_utc};
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
 /// (`schema.sql`); older ones are brought to it a version at a time
 /// (`schema12.sql`, `schema13.sql`).
-const VERSION: i64 = 13;
+const VERSION: i64 = 14;
 const SCHEMA: &str = include_str!("schema.sql");
 const FROM_11: &str = include_str!("schema12.sql");
 const FROM_12: &str = include_str!("schema13.sql");
+const FROM_13: &str = include_str!("schema14.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
@@ -357,8 +358,9 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        11 => tx.execute_batch(&format!("{FROM_11}\n{FROM_12}"))?,
-        12 => tx.execute_batch(FROM_12)?,
+        11 => tx.execute_batch(&format!("{FROM_11}\n{FROM_12}\n{FROM_13}"))?,
+        12 => tx.execute_batch(&format!("{FROM_12}\n{FROM_13}"))?,
+        13 => tx.execute_batch(FROM_13)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
     }
@@ -534,18 +536,45 @@ mod tests {
         )
         .unwrap();
         drop(conn);
-        let mut s = Store::open(&dir).unwrap();
+        let s = Store::open(&dir).unwrap();
         assert_eq!(s.version().unwrap(), VERSION);
         assert_eq!(s.reminder("R-0001").unwrap().bot.as_deref(), Some("ops"));
         let link = s.link_of("ops", "wechat").unwrap().unwrap();
-        assert_eq!((link.cursor.as_str(), link.context.as_deref(), link.me, link.heard_at.as_deref()), ("k9", Some("c1"), None, Some("h")));
+        assert_eq!((link.cursor.as_str(), link.context.as_deref(), link.heard_at.as_deref()), ("k9", Some("c1"), Some("h")));
         let reply: String = s.conn.query_row("SELECT reply FROM deliveries WHERE message_id = 'wechat/7'", [], |r| r.get(0)).unwrap();
         assert_eq!(reply, "waiting");
         assert_eq!(s.meta("last_tick_at").unwrap().as_deref(), Some("z"));
-        // The same bot on Feishu too.
-        s.link("ops", "feishu", "cli_1", "ou_1", "https://open.feishu.cn", None, 0).unwrap();
-        assert_eq!(s.links().unwrap().len(), 2);
+        assert_eq!(s.links().unwrap().len(), 1);
         let (new, new_dir) = store("a_version_11_ledger_is_brought_up_to_date_new");
+        assert_eq!(shape(&s.conn), shape(&new.conn));
+        drop((s, new));
+        std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(new_dir).unwrap();
+    }
+
+    /// A version 13 ledger forgets its links to Feishu and keeps the rest;
+    /// a message from Feishu still waiting stays, to fail as it is answered.
+    #[test]
+    fn a_version_13_ledger_forgets_feishu() {
+        let dir = crate::test_dir("a_version_13_ledger_forgets_feishu");
+        let conn = Connection::open(dir.join("ledger.db")).unwrap();
+        conn.execute_batch(&format!("{}\n{FROM_11}\n{FROM_12}", include_str!("ledger-v11.sql"))).unwrap();
+        conn.pragma_update(None, "user_version", 13).unwrap();
+        conn.execute_batch(
+            "INSERT INTO links (bot, platform, account, owner, base_url, cursor, context, me, state, linked_at, heard_at, updated_at) VALUES
+                 ('ops', 'wechat', 'b1', 'o1', 'https://ilinkai.weixin.qq.com/', 'k9', 'c1', NULL, 'linked', 'l', 'h', 'u'),
+                 ('ops', 'feishu', 'cli_1', 'ou_1', 'https://open.feishu.cn', '', 'oc_1', 'ou_bot', 'linked', 'l', 'h', 'u');
+             INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at, reply, reply_turn) VALUES ('ops', 'feishu/om_1', 'message', 'b', 'y', 'sent', 't', 'waiting', 3);",
+        )
+        .unwrap();
+        drop(conn);
+        let s = Store::open(&dir).unwrap();
+        assert_eq!(s.version().unwrap(), VERSION);
+        let links = s.links().unwrap();
+        assert_eq!(links.iter().map(|l| (l.platform.as_str(), l.cursor.as_str(), l.context.as_deref())).collect::<Vec<_>>(), [("wechat", "k9", Some("c1"))]);
+        let reply: String = s.conn.query_row("SELECT reply FROM deliveries WHERE message_id = 'feishu/om_1'", [], |r| r.get(0)).unwrap();
+        assert_eq!(reply, "waiting");
+        let (new, new_dir) = store("a_version_13_ledger_forgets_feishu_new");
         assert_eq!(shape(&s.conn), shape(&new.conn));
         drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();

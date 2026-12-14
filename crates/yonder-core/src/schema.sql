@@ -51,13 +51,12 @@ CREATE TABLE deliveries (
 
 CREATE TABLE links (
     bot             TEXT NOT NULL,
-    platform        TEXT NOT NULL CHECK (platform IN ('wechat', 'feishu')),
-    account         TEXT NOT NULL,             -- the bot's id there: iLink's, or its Feishu app's
+    platform        TEXT NOT NULL CHECK (platform IN ('wechat')),
+    account         TEXT NOT NULL,             -- the bot's id there (iLink's)
     owner           TEXT NOT NULL,             -- who linked it: the only one it hears and answers
     base_url        TEXT NOT NULL,             -- where its calls go
-    cursor          TEXT NOT NULL DEFAULT '',  -- where the next poll for messages starts (WeChat)
-    context         TEXT,                      -- what a reply to the owner's latest message carries; on Feishu, its chat
-    me              TEXT,                      -- how a mention of it in a group is known (Feishu): ids and name, a line each
+    cursor          TEXT NOT NULL DEFAULT '',  -- where the next poll for messages starts
+    context         TEXT,                      -- what a reply to the owner's latest message carries
     state           TEXT NOT NULL CHECK (state IN ('linked', 'revoked')),
     reason          TEXT,                      -- why revoked
     linked_at       TEXT NOT NULL,

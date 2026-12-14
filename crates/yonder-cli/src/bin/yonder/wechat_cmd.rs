@@ -80,7 +80,7 @@ pub fn link(name: &str) -> Result<(), Fail> {
             Scan::Bound => return Err(Fail { code: "already_linked", msg: "this WeChat account's bot is linked elsewhere".into(), hint: "unlink it there first" }),
             Scan::Confirmed(l) => {
                 keychain.set(&wechat_account(name), &l.token)?;
-                store.link(name, "wechat", &l.account, &l.owner, &l.base, None, yonder_core::when::now())?;
+                store.link(name, "wechat", &l.account, &l.owner, &l.base, yonder_core::when::now())?;
                 println!("{name} linked to WeChat: only the account that scanned reaches it, and it answers only that one");
                 println!("the daemon hears it within a round; write to it from WeChat");
                 println!("if {name} is running, restart it: how to talk with you on WeChat is read at its start");

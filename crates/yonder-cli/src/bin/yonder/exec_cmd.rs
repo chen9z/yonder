@@ -34,7 +34,7 @@ const ASK_PATIENCE: Duration = Duration::from_secs(20);
 /// or `$YONDER_WORKER` is set), or for a bot if it runs in another
 /// terminal already, and whenever hc cannot say; labels its terminal
 /// (taking the other kind's label away); writes its context
-/// (`exec::context`, for a bot the manual's parts on WeChat and Feishu
+/// (`exec::context`, for a bot the manual's part on WeChat
 /// only if it is linked there, for a worker its own manual) to `run/` in
 /// Yonder's home (`exec::write_context`) and adds it (and for pi and agy
 /// its SOUL.md, USER.md and memory/MEMORY.md) to the harness's system
@@ -215,7 +215,7 @@ fn linked(home: &Path, kind: Kind, name: &str) -> Vec<String> {
     match Store::open(home).and_then(|s| s.links()) {
         Ok(links) => links.into_iter().filter(|l| l.bot == name && l.state == "linked").map(|l| l.platform).collect(),
         Err(e) => {
-            eprintln!("warning: {name}: whether it is linked to WeChat or Feishu is not known ({e}); it starts without the manual's parts on them");
+            eprintln!("warning: {name}: whether it is linked to WeChat is not known ({e}); it starts without the manual's part on it");
             Vec::new()
         }
     }

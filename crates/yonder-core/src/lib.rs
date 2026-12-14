@@ -17,7 +17,6 @@ pub mod commands;
 pub mod config;
 pub mod daemon;
 pub mod exec;
-pub mod feishu;
 pub mod firing;
 pub mod hc;
 pub mod history;
