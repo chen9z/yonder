@@ -1,6 +1,6 @@
 #!/bin/sh
 # A stand-in for hc, for tests: no terminals are touched.
-#   ls --json --label yonder.bot=nova   lists the terminal $FAKE_HC_TERMINAL (the
+#   ls --json [--label yonder.bot=nova]   lists the terminal $FAKE_HC_TERMINAL (the
 #                           bot nova's), or none if empty; what it runs
 #                           (`agent`) is $FAKE_HC_AGENT, else pi
 #   ls --json --label yonder.bot=X      the terminals labelled so, kept in
@@ -40,7 +40,7 @@ case "$1" in
 ls)
     label=
     while [ $# -gt 0 ]; do [ "$1" = --label ] && label=$2; shift; done
-    if [ "$label" = yonder.bot=nova ]; then
+    if [ "$label" = yonder.bot=nova ] || { [ -z "$label" ] && [ -n "$FAKE_HC_TERMINAL" ]; }; then
         if [ -n "$FAKE_HC_TERMINAL" ]; then
             printf '{"hidden_finished":0,"terminals":[{"address":"%s","agent":"%s","state":"live","turn":1}]}\n' "$FAKE_HC_TERMINAL" "${FAKE_HC_AGENT:-pi}"
         else

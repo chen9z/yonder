@@ -116,6 +116,14 @@ enum Cmd {
     /// Personal WeChat: a bot its owner talks to there.
     #[command(subcommand)]
     Wechat(WechatCmd),
+    /// Serve the web page (the agents, a conversation with each) at
+    /// LISTEN, this computer's own address or the tailnet's
+    /// (100.x.y.z:4200); the daemon serves it too, at [web] listen in the
+    /// config. Whoever reaches it is taken for the owner: no token.
+    Serve {
+        #[arg(long)]
+        listen: String,
+    },
     /// An agent's session as its conversation, for a screen (the phone):
     /// JSON Lines, header to end; pass the log's cursor back next time
     /// and only what changed comes.
@@ -480,6 +488,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Bot(cmd) => return defs_cmd::bot_cmd(cmd),
         Cmd::Worker(cmd) => return defs_cmd::worker_cmd(cmd),
         Cmd::Log { lines } => return show_log(lines),
+        Cmd::Serve { listen } => return serve(&listen),
         Cmd::Feed { harness, label, cwd, turn, on, cursor, earlier, call } => return feed(&harness, label, cwd, turn, on, &cursor, earlier, call),
         Cmd::Send { text, files, to } => return send(text, files, to),
         Cmd::Wechat(WechatCmd::Link { name }) => return wechat_cmd::link(&name),
@@ -497,7 +506,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
     match cmd {
         Cmd::Remind(RemindCmd::Set(args)) => set_reminder(&mut store, args, now)?,
         Cmd::Ctl(CtlCmd::Status { json }) => status(&store, json)?,
-        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Worker(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Send { .. } | Cmd::Wechat(_) | Cmd::Feed { .. } => {
+        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Worker(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Send { .. } | Cmd::Wechat(_) | Cmd::Feed { .. } | Cmd::Serve { .. } => {
             unreachable!("handled before the ledger opens")
         }
         Cmd::Remind(RemindCmd::Ls { all, json }) => {
@@ -749,6 +758,16 @@ impl From<BotError> for Fail {
         };
         Fail { code: e.code(), msg: e.to_string(), hint }
     }
+}
+
+/// `yonder serve`: the web page, until it is stopped.
+fn serve(listen: &str) -> Result<(), Fail> {
+    let home = yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?;
+    let hc = hc_for(&home)?;
+    let server = yonder_core::web::listen(listen).map_err(|msg| Fail { code: "listen", msg, hint: "give this computer's own address (127.0.0.1) or its tailnet one (tailscale ip -4), with a port" })?;
+    eprintln!("the web page is at http://{listen}");
+    yonder_core::web::serve(server, yonder_core::web::Web { hc: hc.bin, home, stop: &NEVER });
+    Ok(())
 }
 
 /// `yonder feed`: the answer's lines, whatever it says (an `error` line

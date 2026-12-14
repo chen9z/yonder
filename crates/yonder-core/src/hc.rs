@@ -344,6 +344,20 @@ impl HcBots {
         Ok((v["text"].as_str().unwrap_or_default().to_owned(), v["lines"].as_u64().unwrap_or(0) as usize))
     }
 
+    /// The terminals `hc ls --json` lists, as it has them.
+    pub fn terminals(&self) -> Result<Vec<serde_json::Value>, HcFail> {
+        let out = self.call(&["ls", "--json"], None, LS_TIMEOUT)?;
+        let list = json_line(&out, "terminals").ok_or_else(|| HcFail::Other(format!("hc ls: no terminals in {:?}", first_line(&out))))?;
+        Ok(list.as_array().cloned().unwrap_or_default())
+    }
+
+    /// Terminal `address` as `hc get --json` has it, whole.
+    pub fn record(&self, address: &str) -> Result<serde_json::Value, HcFail> {
+        let out = self.call(&["get", "--json", address], None, LOOK_TIMEOUT)?;
+        let text = String::from_utf8_lossy(&out);
+        text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v.get("address").is_some()).ok_or_else(|| HcFail::Other(format!("hc get {address}: no terminal in {:?}", first_line(&out))))
+    }
+
     /// `hc exec --on <on> -- <argv>`: what it printed, when it exited 0.
     pub fn exec_on(&self, on: &str, argv: &[&str]) -> Result<String, HcFail> {
         let mut args = vec!["exec", "--on", on, "--"];

@@ -15,8 +15,9 @@ import subprocess
 import sys
 
 # Anywhere in the code, the app and the documents: home paths, real
-# machine, agent and project names, Tailscale hosts.
-EVERYWHERE = r'(/User[s]/che[n]|/home/che[n]|workmachin[e]|echoni[l]|tailscale\.[a-z0-9-]+|\bcind[y]\b|\ble[o]\b|\bott[o]\b|\bopen-je[v]\b|\bstrat[a]\b|\bninfe[r]\b)'
+# machine, agent and project names, Tailscale hosts and addresses (any in
+# 100.64.0.0/10 but the examples the tests use).
+EVERYWHERE = r'(/User[s]/che[n]|/home/che[n]|workmachin[e]|echoni[l]|tailscale\.[a-z0-9-]+|\bcind[y]\b|\ble[o]\b|\bott[o]\b|\bopen-je[v]\b|\bstrat[a]\b|\bninfe[r]\b|\b(?!100\.64\.0\.[01]\b|100\.101\.102\.103\b|100\.127\.255\.254\b)100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b)'
 EVERYWHERE_IN = ['crates/yonder-*', 'app/', 'docs/', 'AGENTS.md', 'README.md']
 # In the documents only: the owner's name, machines, account, any home.
 DOCS = r'(\bche[n]\b|mac ?min[i]|\bubunt[u]\b|chen9[z]/|/User[s]/|qwe[n])'

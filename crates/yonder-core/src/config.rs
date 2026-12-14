@@ -1,6 +1,6 @@
 //! `config.toml` in Yonder's home (`~/.yonder`): where hc is, how often
 //! the daemon goes round, its launchd label, whether it notifies on this
-//! computer. A missing file, or a missing section or key, means the
+//! computer, where the web page listens. A missing file, or a missing section or key, means the
 //! default; sections and keys it does not know (some left from before
 //! S1) are ignored.
 
@@ -15,6 +15,15 @@ pub struct Config {
     pub hc: Hc,
     pub daemon: Daemon,
     pub service: Service,
+    pub web: Web,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Web {
+    /// Where the daemon serves the web page (`100.x.y.z:4200`, on the
+    /// tailnet: `web::listen`); empty: nowhere.
+    pub listen: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]

@@ -33,6 +33,7 @@ pub mod replies;
 pub mod seat;
 pub mod service;
 pub mod store;
+pub mod web;
 pub mod wechat;
 pub mod when;
 

@@ -1956,3 +1956,72 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     // A harness it doesn't know: refused.
     assert!(!l.cmd(&["feed", "--harness", "vim"]).output().unwrap().status.success());
 }
+
+/// `yonder serve`: the page, the agents, a conversation, a message sent
+/// and a turn stopped, through the fake hc; only on this computer or the
+/// tailnet, only for the host it listens as, changes only from itself.
+#[test]
+fn the_web_page_talks_to_agents_only_for_itself() {
+    use std::io::{Read, Write};
+    let l = Ledger::new("serve");
+    l.nova();
+    let home = l.0.join("home");
+    let pi = home.join(".pi/agent/sessions/--work-nova--");
+    std::fs::create_dir_all(&pi).unwrap();
+    std::fs::write(pi.join("2026-11-05T17-59-33-091Z_01a1.jsonl"), "{\"type\":\"message\",\"id\":\"1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n").unwrap();
+    assert!(!l.cmd(&["serve", "--listen", "0.0.0.0:0"]).output().unwrap().status.success());
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let at = format!("127.0.0.1:{port}");
+    let mut served = l
+        .cmd(&["serve", "--listen", &at])
+        .env("HOME", &home)
+        .env("FAKE_HC_GET_OUT", r#"{"address":"t9","labels":{"alma.session":"pi:id:01a1"},"status":{"app":"pi","state":"idle"},"foreground":{"cwd":"/work/nova"},"turn":3}"#)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let ask = |raw: String| -> (u16, String) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut s = loop {
+            match std::net::TcpStream::connect(&at) {
+                Ok(s) => break s,
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                Err(e) => panic!("{e}"),
+            }
+        };
+        s.write_all(raw.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        let code = out.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+        (code, out.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default())
+    };
+    let get = |path: &str, host: &str| ask(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"));
+    let post = |path: &str, body: &str, extra: &str| ask(format!("POST {path} HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n{body}", body.len()));
+    let json = "Content-Type: application/json\r\n";
+
+    let (code, page) = get("/", &at);
+    assert_eq!(code, 200);
+    assert!(page.contains("<title>Yonder</title>"));
+    // Another host's name pointed here: refused.
+    assert_eq!(get("/", &format!("evil.example:{port}")).0, 403);
+    let (code, agents) = get("/api/agents", &at);
+    assert_eq!(code, 200, "{agents}");
+    let agents: serde_json::Value = serde_json::from_str(&agents).unwrap();
+    assert_eq!(agents["agents"][0]["address"], "t9");
+    assert_eq!(agents["agents"][0]["bot"], "nova");
+    let (code, feed) = get("/api/feed?t=t9", &at);
+    assert_eq!(code, 200, "{feed}");
+    assert!(feed.contains(r#""said":{"k":"you","v":{"text":"hi","images":0}}"#), "{feed}");
+
+    // Sent from another page, or not as JSON: nothing is sent.
+    assert_eq!(post("/api/send", r#"{"t":"t9","text":"hello"}"#, &format!("{json}Origin: http://evil.example\r\n")).0, 403);
+    assert_eq!(post("/api/send", r#"{"t":"t9","text":"hello"}"#, "Content-Type: text/plain\r\n").0, 403);
+    assert_eq!(post("/api/send", r#"{"t":"t9","text":"  "}"#, json).0, 400);
+    assert_eq!(post("/api/send", r#"{"t":"t9","text":"hello"}"#, &format!("{json}Origin: http://{at}\r\n")).0, 200);
+    assert_eq!(post("/api/stop", r#"{"t":"t9"}"#, json).0, 200);
+    served.kill().unwrap();
+    served.wait().unwrap();
+    let log = std::fs::read_to_string(l.0.join("hc.log")).unwrap();
+    assert_eq!(log.matches(">>> send to").count(), 1, "{log}");
+    assert!(log.contains(">>> send to t9\nhello\n"), "{log}");
+    assert!(log.contains(">>> interrupt t9"), "{log}");
+}

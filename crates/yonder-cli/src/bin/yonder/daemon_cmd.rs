@@ -74,6 +74,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
 
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let hc = Hc { bin: Hc::bin(&config.hc.bin, &home), home: dir.clone(), stop: &STOP };
+    let hc_bin = hc.bin.clone();
     let notifier = LocalNotifier { enabled: config.notify.local, stop: &STOP };
     let to_log = log.clone();
     let mut daemon = Daemon::new(store, hc, notifier, &STOP, Box::new(move |line| to_log.borrow_mut().line(line)))
@@ -89,6 +90,9 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     }
     let tick = Duration::from_secs(config.daemon.tick_secs);
     log.borrow_mut().line(&format!("started, pid {}, a round every {}s", std::process::id(), tick.as_secs()));
+    // The web page, once its address can be listened on (the tailnet's
+    // comes up after the daemon, at login): tried each round till then.
+    let mut web_wait = (!config.web.listen.is_empty()).then(String::new);
     let (news_tx, news) = std::sync::mpsc::channel();
     let mut listeners = Listeners::new(dir.clone(), &STOP, news_tx);
     let mut last = when::now();
@@ -99,6 +103,21 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
         match daemon.store.links() {
             Ok(links) => listeners.keep(&mut daemon.store, &links),
             Err(e) => log.borrow_mut().line(&format!("reading the links to WeChat: {e}")),
+        }
+        if let Some(was) = &mut web_wait {
+            match yonder_core::web::listen(&config.web.listen) {
+                Ok(server) => {
+                    log.borrow_mut().line(&format!("the web page is at http://{}", config.web.listen));
+                    let web = yonder_core::web::Web { hc: hc_bin.clone(), home: dir.clone(), stop: &STOP };
+                    std::thread::spawn(move || yonder_core::web::serve(server, web));
+                    web_wait = None;
+                }
+                Err(e) if *was != e => {
+                    log.borrow_mut().line(&format!("no web page yet: {e}"));
+                    *was = e;
+                }
+                Err(_) => {}
+            }
         }
         let started = Instant::now();
         let now = when::now();
