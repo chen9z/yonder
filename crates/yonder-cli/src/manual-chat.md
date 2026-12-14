@@ -17,7 +17,7 @@ What your owner writes you in chat comes into your terminal:
   with `yonder send`, in plain text, short.
 @@ send
 - To tell them something yourself when it matters (a long job done or
-  stuck, a decision only they can make): `yonder send "..."` (or text on
+  stuck, a decision only they can make): `yonder send '...'` (or text on
   stdin), once; nothing when there is nothing to say. When it fails
   with `uncertain`, it may have arrived: do not send it again.
 @@ wechat

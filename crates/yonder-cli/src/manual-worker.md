@@ -22,7 +22,7 @@ scripts beside it. Read what the job needs.
 
 When the job is done, or you are stuck, tell whoever started you: hc
 says who in your terminal's parent (`hc get $HC_TERMINAL_ID`); write to
-it with `hc send <address> "..."`, once, in four lines: what you found or
+it with `hc send <address> '...'`, once, in four lines: what you found or
 did, how you know (commands run, a commit, a file), what is still at
 risk, and what should come next.
 

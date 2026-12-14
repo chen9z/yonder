@@ -720,10 +720,10 @@ fn the_manual_is_for_agents() {
     let l = Ledger::new("the_manual_is_for_agents");
     let manual = l.ok(&["manual"]);
     assert!((30..=200).contains(&manual.lines().count()), "{} lines", manual.lines().count());
-    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send"] {
+    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
         assert!(manual.contains(said), "{said}");
     }
-    for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu"] {
+    for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu", "yonder worker run", "<worker> \"...\"", "<address>\n\"...\""] {
         assert!(!manual.contains(gone), "{gone}");
     }
     // How to keep its memory, in Agent Memory Repo form, and USER.md.
