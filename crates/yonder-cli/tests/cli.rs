@@ -1855,3 +1855,104 @@ fn wechat_commands_are_done_and_answered() {
     assert_eq!(l.status()["pending"], 0);
     forget();
 }
+
+/// `yonder feed`, run for a screen: the session file found by its
+/// terminal's label or folder (Pi's, Claude Code's, codex's, agy's, in
+/// a home made up here), told as rows, then only what changed; on
+/// another machine, found and read through hc.
+#[test]
+fn feed_finds_a_session_and_tells_it_then_what_changed() {
+    let l = Ledger::new("feed");
+    let home = l.0.join("home");
+    let feed = |args: &[&str]| -> Vec<serde_json::Value> {
+        let out = l.cmd(&[&["feed"], args].concat()).env("HOME", &home).output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        String::from_utf8_lossy(&out.stdout).lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    };
+    let path_of = |outs: &[serde_json::Value]| outs[1]["path"].as_str().map(str::to_owned);
+    let cursor_of = |outs: &[serde_json::Value]| outs[1]["cursor"].as_str().unwrap().to_owned();
+
+    // Pi's: by the label anywhere, else the newest in its folder.
+    let pi = home.join(".pi/agent/sessions/--work-nova--");
+    std::fs::create_dir_all(&pi).unwrap();
+    let user = |id: &str, parent: &str, text: &str| format!("{{\"type\":\"message\",\"id\":\"{id}\",\"parentId\":\"{parent}\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n");
+    let mut text = String::from("{\"type\":\"session\",\"id\":\"s\"}\n");
+    for i in 1..=805 {
+        text += &user(&format!("m{i}"), &format!("m{}", i - 1), &format!("n{i}"));
+    }
+    std::fs::write(pi.join("2026-01-01T00-00-00-000Z_old.jsonl"), "").unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    let file = pi.join("2026-11-05T17-59-33-091Z_01a1-b3.jsonl");
+    std::fs::write(&file, &text).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    assert_eq!(path_of(&feed(&["--harness", "pi", "--label", "pi:id:01a1-b3", "--cwd", "/nowhere"])).as_deref(), Some(path.as_str()));
+    // Named, and not there yet (a Pi just started): none, not the newest.
+    assert_eq!(path_of(&feed(&["--harness", "pi", "--label", "pi:id:new", "--cwd", "/work/nova"])), None);
+    let first = feed(&["--harness", "pi", "--cwd", "/work/nova"]);
+    assert_eq!(path_of(&first).as_deref(), Some(path.as_str()));
+    // The end of it, the rest a press away.
+    assert_eq!(first[1]["cut"], true);
+    assert_eq!(first[2], serde_json::json!({"type": "splice", "at": 0, "count": 800}));
+    assert_eq!(first.last().unwrap(), &serde_json::json!({"type": "end", "ok": true}));
+    let unchanged = feed(&["--harness", "pi", "--cwd", "/work/nova", "--cursor", &cursor_of(&first)]);
+    assert_eq!(unchanged[2], serde_json::json!({"type": "unchanged"}));
+    // A line added: it alone comes.
+    std::fs::write(&file, text.clone() + &user("x", "m805", "later")).unwrap();
+    let more = feed(&["--harness", "pi", "--cwd", "/work/nova", "--cursor", &cursor_of(&first)]);
+    assert_eq!(more[2], serde_json::json!({"type": "splice", "at": 800, "count": 801}));
+    assert_eq!(more[3]["said"], serde_json::json!({"k": "you", "v": {"text": "later", "images": 0}}));
+    let earlier = feed(&["--harness", "pi", "--cwd", "/work/nova", "--cursor", &cursor_of(&more), "--earlier"]);
+    assert_eq!((earlier[1]["cut"].clone(), earlier[2]["count"].clone()), (serde_json::json!(false), serde_json::json!(806)));
+
+    // Claude Code's: under the folder named for its cwd, as `<id>.jsonl`.
+    let claude = home.join(".claude/projects/-work-my-nova");
+    std::fs::create_dir_all(&claude).unwrap();
+    std::fs::write(claude.join("0b5e-c1.jsonl"), "{}\n").unwrap();
+    let path = claude.join("0b5e-c1.jsonl").to_string_lossy().into_owned();
+    assert_eq!(path_of(&feed(&["--harness", "claude", "--label", "claude:id:0b5e-c1", "--cwd", "/nowhere"])).as_deref(), Some(path.as_str()));
+    assert_eq!(path_of(&feed(&["--harness", "claude", "--cwd", "/work/my.nova"])).as_deref(), Some(path.as_str()));
+
+    // codex's: by the id in its name, else the newest begun in its cwd,
+    // however long quiet; a label of another harness's is as none.
+    let day = home.join(".codex/sessions/2026/11/28");
+    std::fs::create_dir_all(&day).unwrap();
+    let meta = |cwd: &str| format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"x\",\"cwd\":\"{cwd}\"}}}}\n");
+    let mine = day.join("rollout-2026-11-28T10-00-00-01a1-c9.jsonl");
+    std::fs::write(&mine, meta("/work/nova")).unwrap();
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(day.join("rollout-2026-11-28T10-00-01-01a1-d0.jsonl"), meta("/work/ops")).unwrap();
+    let days = std::time::SystemTime::now() - Duration::from_secs(5 * 24 * 3600);
+    std::fs::File::options().write(true).open(&mine).unwrap().set_modified(days).unwrap();
+    let path = mine.to_string_lossy().into_owned();
+    assert_eq!(path_of(&feed(&["--harness", "codex", "--cwd", "/work/nova"])).as_deref(), Some(path.as_str()));
+    assert_eq!(path_of(&feed(&["--harness", "codex", "--label", "codex:id:01a1-c9", "--cwd", "/nowhere"])).as_deref(), Some(path.as_str()));
+    assert_eq!(path_of(&feed(&["--harness", "codex", "--label", "pi:id:01a1", "--cwd", "/work/nova"])).as_deref(), Some(path.as_str()));
+    assert_eq!(path_of(&feed(&["--harness", "codex", "--cwd", "/work/elsewhere"])), None);
+
+    // agy's: by its conversation id, else the one its prompts' history
+    // last names for the cwd.
+    let agy = home.join(".gemini/antigravity-cli");
+    let transcript = |id: &str| agy.join(format!("brain/{id}/.system_generated/logs/transcript_full.jsonl"));
+    for id in ["0a1b-c2", "0a1b-c3"] {
+        std::fs::create_dir_all(transcript(id).parent().unwrap()).unwrap();
+        std::fs::write(transcript(id), "{}\n").unwrap();
+    }
+    let prompt = |cwd: &str, id: &str| format!("{{\"display\":\"hi\",\"timestamp\":1,\"workspace\":\"{cwd}\",\"conversationId\":\"{id}\"}}\n");
+    std::fs::write(agy.join("history.jsonl"), [prompt("/work/nova", "0a1b-c2"), prompt("/work/ops", "0a1b-c3"), prompt("/work/nova", "0a1b-c3")].concat()).unwrap();
+    let (c2, c3) = (transcript("0a1b-c2").to_string_lossy().into_owned(), transcript("0a1b-c3").to_string_lossy().into_owned());
+    assert_eq!(path_of(&feed(&["--harness", "agy", "--label", "antigravity:id:0a1b-c2", "--cwd", "/nowhere"])).as_deref(), Some(c2.as_str()));
+    assert_eq!(path_of(&feed(&["--harness", "agy", "--cwd", "/work/nova"])).as_deref(), Some(c3.as_str()));
+    assert_eq!(path_of(&feed(&["--harness", "agy", "--cwd", "/work/elsewhere"])), None);
+
+    // Another machine's: found and read through hc (the fake one runs
+    // them here).
+    let there = feed(&["--harness", "pi", "--label", "pi:id:01a1-b3", "--cwd", "/nowhere", "--on", "gpu-box"]);
+    assert_eq!(there[2]["count"], 800);
+    let unchanged = feed(&["--harness", "pi", "--label", "pi:id:01a1-b3", "--cwd", "/nowhere", "--on", "gpu-box", "--cursor", &cursor_of(&there)]);
+    assert_eq!(unchanged[2], serde_json::json!({"type": "unchanged"}));
+    let log = std::fs::read_to_string(l.0.join("hc.log")).unwrap();
+    assert!(log.contains(">>> exec --on gpu-box -- sh -c"), "{log}");
+    assert!(log.contains(&format!(">>> file read --on gpu-box {}", file.display())), "{log}");
+    // A harness it doesn't know: refused.
+    assert!(!l.cmd(&["feed", "--harness", "vim"]).output().unwrap().status.success());
+}

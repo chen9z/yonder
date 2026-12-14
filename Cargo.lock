@@ -852,6 +852,7 @@ dependencies = [
  "herdc-model",
  "herdc-term",
  "herdc-testkit",
+ "herdc-transcript",
  "herdc-wire",
  "serde",
  "serde_json",
@@ -897,6 +898,14 @@ dependencies = [
  "russh",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "herdc-transcript"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2567,6 +2576,7 @@ name = "yonder-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "herdc-transcript",
  "libc",
  "serde",
  "serde_json",
@@ -2579,6 +2589,7 @@ name = "yonder-core"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "herdc-transcript",
  "libc",
  "md-5",
  "rusqlite",

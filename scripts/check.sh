@@ -16,6 +16,8 @@ while [ $i -lt "$times" ]; do
   echo "tests, run $i of $times"
   # The two workspaces share nothing: the app's tests (the longest) run
   # beside the crates', their output after.
+  # The app's tests read conversations with the yonder built here.
+  cargo build -q -p yonder-cli
   app_log=$(mktemp)
   (cd app && cargo test -q) >"$app_log" 2>&1 &
   app=$!

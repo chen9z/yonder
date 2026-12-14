@@ -25,6 +25,9 @@
 # not_found, which hc raises before typing.
 #   exec [--on M] -- <argv...>       logs ">>> exec --on <M> -- <argv>"; runs
 #                                    argv here
+#   file read --json [--on M] --offset N [--limit L] -- <path>
+#                                    logs ">>> file read --on <M> <path>"; the
+#                                    lines of the file here, as hc gives them
 #   --version                        "hc 0.0.0-fake"
 
 log() { printf '%s\n' "$*" >> "${FAKE_HC_LOG:?set FAKE_HC_LOG}"; }
@@ -130,9 +133,32 @@ exec)
     log ">>> exec --on ${machine:-local} -- $*"
     "$@"
     ;;
+file)
+    shift 2
+    machine= offset=1 limit=
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do
+        case "$1" in
+        --on) machine=$2; shift 2 ;;
+        --offset) offset=$2; shift 2 ;;
+        --limit) limit=$2; shift 2 ;;
+        *) shift ;;
+        esac
+    done
+    log ">>> file read --on ${machine:-local} $2"
+    python3 -I -c '
+import json, sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines(keepends=True)
+offset, limit = int(sys.argv[2]), sys.argv[3]
+if offset > max(len(lines), 1):
+    sys.stderr.write(json.dumps({"error": {"kind": "invalid_params", "message": "offset %d: the file has %d lines" % (offset, len(lines))}}) + "\n")
+    sys.exit(6)
+got = lines[offset - 1:] if limit == "" else lines[offset - 1:offset - 1 + int(limit)]
+print(json.dumps({"first": offset, "last": offset - 1 + len(got), "lines": len(lines), "text": "".join(got)}))
+' "$2" "$offset" "$limit"
+    ;;
 *)
     # On stderr, as hc puts its errors.
-    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, get, send, read, interrupt, keys and exec"}}' >&2
+    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, get, send, read, interrupt, keys, exec and file read"}}' >&2
     exit 2
     ;;
 esac

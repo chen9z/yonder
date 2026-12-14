@@ -35,8 +35,9 @@ pub enum Route {
     AddMachine,
     /// A terminal's text, to select from.
     Text(Arc<String>),
-    /// One step an agent took (a tool it used), whole.
-    Step(Arc<herdc_engine::tools::transcript::Call>),
+    /// One step an agent took (a tool it used), whole: as the
+    /// conversation has it, and how to ask for it whole (`yonder feed`).
+    Step(Arc<herdc_engine::tools::transcript::Call>, Option<Arc<Vec<String>>>),
     /// The key bar's keys, to choose.
     KeyBar,
     /// Every terminal on every machine, found by typing.
@@ -48,7 +49,7 @@ impl Route {
         match self {
             Route::Diff { changes, file, .. } => format!("Diff {} {file}", changes.root),
             Route::Text(text) => format!("Text {:p}", Arc::as_ptr(text)),
-            Route::Step(call) => format!("Step {:p}", Arc::as_ptr(call)),
+            Route::Step(call, _) => format!("Step {:p}", Arc::as_ptr(call)),
             other => format!("{other:?}"),
         }
     }

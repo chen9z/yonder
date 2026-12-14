@@ -226,6 +226,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "It is waiting for an answer in its terminal." => "它在终端里等你回答，先去终端处理。",
         "Not sent" => "没发出去",
         "Can't show it as a conversation" => "没法显示成对话",
+        "Yonder isn't on the computer: the conversation is read there." => "电脑上没有 Yonder：对话要在电脑上读。",
         "Earlier context summed up" => "前面的内容已压缩",
         "Failed: {}" => "出错了：{}",
         "Stopped" => "已中断",

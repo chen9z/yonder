@@ -14,6 +14,7 @@ herdc-wire = { path = "crates/herdc-wire" }
 herdc-model = { path = "crates/herdc-model" }
 herdc-term = { path = "crates/herdc-term" }
 herdc-testkit = { path = "crates/herdc-testkit" }
+herdc-transcript = { path = "crates/herdc-transcript" }
 yonder-core = { path = "crates/yonder-core" }
 yonder-model = { path = "crates/yonder-model" }
 async-channel = "2"

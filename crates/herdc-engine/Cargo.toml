@@ -10,6 +10,7 @@ version.workspace = true
 base64.workspace = true
 herdc-model.workspace = true
 herdc-term.workspace = true
+herdc-transcript.workspace = true
 herdc-wire.workspace = true
 serde.workspace = true
 serde_json.workspace = true

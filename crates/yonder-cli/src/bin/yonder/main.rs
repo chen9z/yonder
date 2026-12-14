@@ -116,6 +116,35 @@ enum Cmd {
     /// Personal WeChat: a bot its owner talks to there.
     #[command(subcommand)]
     Wechat(WechatCmd),
+    /// An agent's session as its conversation, for a screen (the phone):
+    /// JSON Lines, header to end; pass the log's cursor back next time
+    /// and only what changed comes.
+    #[command(hide = true)]
+    Feed {
+        /// Whose session it is: pi, claude, codex or agy.
+        #[arg(long)]
+        harness: String,
+        /// The terminal's alma.session label, naming its session.
+        #[arg(long, default_value = "")]
+        label: String,
+        /// The folder its terminal runs in.
+        #[arg(long, default_value = "")]
+        cwd: String,
+        /// Its terminal's turn: unnamed, its newest session is looked for again each turn.
+        #[arg(long, default_value_t = 0)]
+        turn: u64,
+        /// The machine it runs on, if not this computer.
+        #[arg(long)]
+        on: Option<String>,
+        #[arg(long, default_value = "")]
+        cursor: String,
+        /// Lines further back too.
+        #[arg(long)]
+        earlier: bool,
+        /// One tool call, whole (what it was given and gave back), by its id.
+        #[arg(long)]
+        call: Option<String>,
+    },
     /// Send text (TEXT, or stdin without it) to the bot's owner, where it
     /// is linked (WeChat). --file sends a picture or a file after it. Not
     /// from a worker.
@@ -451,6 +480,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Bot(cmd) => return defs_cmd::bot_cmd(cmd),
         Cmd::Worker(cmd) => return defs_cmd::worker_cmd(cmd),
         Cmd::Log { lines } => return show_log(lines),
+        Cmd::Feed { harness, label, cwd, turn, on, cursor, earlier, call } => return feed(&harness, label, cwd, turn, on, &cursor, earlier, call),
         Cmd::Send { text, files, to } => return send(text, files, to),
         Cmd::Wechat(WechatCmd::Link { name }) => return wechat_cmd::link(&name),
         Cmd::Wechat(WechatCmd::Send { text, files, to }) => return wechat_cmd::send(text, files, to),
@@ -467,7 +497,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
     match cmd {
         Cmd::Remind(RemindCmd::Set(args)) => set_reminder(&mut store, args, now)?,
         Cmd::Ctl(CtlCmd::Status { json }) => status(&store, json)?,
-        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Worker(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Send { .. } | Cmd::Wechat(_) => {
+        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Worker(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Send { .. } | Cmd::Wechat(_) | Cmd::Feed { .. } => {
             unreachable!("handled before the ledger opens")
         }
         Cmd::Remind(RemindCmd::Ls { all, json }) => {
@@ -719,6 +749,30 @@ impl From<BotError> for Fail {
         };
         Fail { code: e.code(), msg: e.to_string(), hint }
     }
+}
+
+/// `yonder feed`: the answer's lines, whatever it says (an `error` line
+/// is its failure, the exit 0: herdc_transcript::feed).
+#[allow(clippy::too_many_arguments)]
+fn feed(harness: &str, label: String, cwd: String, turn: u64, on: Option<String>, cursor: &str, earlier: bool, call: Option<String>) -> Result<(), Fail> {
+    use herdc_transcript::feed::{Asked, Cursor, answer};
+    let harness = herdc_transcript::Harness::of(harness).ok_or_else(|| Fail { code: "usage", msg: format!("no harness {harness:?}"), hint: "pi, claude, codex or agy" })?;
+    let asked = Asked { harness, label, cwd, turn, cursor: Cursor::decode(cursor), earlier, call };
+    let outs = match on.filter(|m| !m.is_empty()) {
+        None => answer(&mut yonder_core::feed::Here { stop: &NEVER, read: None }, &asked),
+        Some(on) => {
+            let home = yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?;
+            let hc = hc_for(&home)?;
+            answer(&mut yonder_core::feed::There { hc: &hc, on }, &asked)
+        }
+    };
+    let mut out = String::new();
+    for o in outs {
+        out.push_str(&serde_json::to_string(&o).unwrap_or_default());
+        out.push('\n');
+    }
+    print!("{out}");
+    Ok(())
 }
 
 /// hc as Yonder's home `home` configures it (its config, not one a

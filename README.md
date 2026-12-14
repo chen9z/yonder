@@ -42,7 +42,7 @@ sh app/apk.sh --install           # 正式签名，并装到连着的手机上
 | `crates/yonder-cli` | 二进制 `yonder`，后台进程是它的 `yonder daemon` |
 | `crates/yonder-core` | 台账、提醒、投递、hc 调用、bot、微信 |
 | `crates/yonder-model` | 共享类型和投递信封 |
-| `crates/herdc-*` | app 用的 SSH、herdr-core 协议、终端仿真、引擎、测试工具；`herdc-model` 沿用 herdr-app 的代码（Apache-2.0，见 `app/NOTICE`） |
+| `crates/herdc-*` | app 用的 SSH、herdr-core 协议、终端仿真、引擎、测试工具，以及会话解析（`herdc-transcript`，电脑上的 `yonder feed` 用它）；`herdc-model` 沿用 herdr-app 的代码（Apache-2.0，见 `app/NOTICE`） |
 | `app/` | NSH app（独立 workspace） |
 | `scripts/` | `check.sh`（clippy 和测试）、`privacy.py`（提交前查个人信息） |
 | `e2e/` | 真机上用的 adb 小工具、终端滚动的性能采样 |

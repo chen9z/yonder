@@ -41,6 +41,18 @@ pub fn yonder(templates: &[Template], bot: &str) -> Option<String> {
     (!line.is_empty()).then(|| line.to_owned())
 }
 
+/// How Yonder is run, as a shell line, as any bot's or worker's template
+/// runs it (`exec <yonder> bot exec <name>`, `exec <yonder> worker exec
+/// <name>`); None: Yonder isn't on the computer.
+pub fn yonder_any(templates: &[Template]) -> Option<String> {
+    templates.iter().find_map(|t| {
+        let line = t.command.trim().strip_prefix("exec ")?;
+        let (line, name) = line.rsplit_once(" exec ")?;
+        let line = line.strip_suffix(" bot").or_else(|| line.strip_suffix(" worker"))?.trim();
+        (!line.is_empty() && name == t.name).then(|| line.to_owned())
+    })
+}
+
 /// `bot`'s active reminders, soonest first, as `yonder remind ls --json`
 /// says (it lists every bot's).
 pub fn of(listed: &[u8], bot: &str) -> Result<Vec<Reminder>, String> {
@@ -190,6 +202,9 @@ mod tests {
         ];
         assert_eq!(yonder(&templates, "ops").as_deref(), Some("'/tmp/example/bin/yonder'"));
         assert_eq!(yonder(&templates, "nova").as_deref(), Some("env YONDER_HOME='/tmp/it'\\''s' '/tmp/example/bin/yonder'"));
+        assert_eq!(yonder_any(&templates).as_deref(), Some("'/tmp/example/bin/yonder'"));
+        assert_eq!(yonder_any(&[t("scout", "exec '/tmp/example/bin/yonder' worker exec scout")]).as_deref(), Some("'/tmp/example/bin/yonder'"));
+        assert_eq!(yonder_any(&[t("pi", "pi")]), None);
         assert_eq!(yonder(&templates, "trainer"), None);
         assert_eq!(yonder(&templates, "gpu-box"), None);
     }

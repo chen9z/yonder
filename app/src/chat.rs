@@ -10,8 +10,10 @@
 
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
-use crate::{theme, ui};
-use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, Said, Transcript};
+use crate::{reminders, theme, ui};
+use herdc_engine::tools::There;
+use herdc_engine::tools::transcript::feed::{Out, Shown};
+use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, Said};
 use herdc_engine::{Note, Viewer};
 use herdc_term::{Key, Mods};
 use nsh_base::text_view;
@@ -36,6 +38,10 @@ const APART: u64 = 30 * 60 * 1000;
 /// A message the core took and the session never showed (Pi changed its
 /// words) stops waiting after this.
 const SENT_KEPT: Duration = Duration::from_secs(120);
+
+/// `yonder feed` on the computer, at most (an agy session's tail is
+/// read and told there).
+const FEED_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Whether an agent shows as a conversation (else its terminal).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,8 +347,8 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     // a task ended before it ran still gives it back.
     let who = (live.computer.id(), live.view, address.clone());
     let held = match HELD.with(|h| h.borrow_mut().take()).filter(|k| k.who == who) {
-        Some(Kept { read, path, footer, .. }) => Held { who, read, path, footer, ready: true },
-        None => Held { who, read: Transcript::default(), path: None, footer: None, ready: false },
+        Some(Kept { shown, harness, footer, .. }) => Held { who, shown, harness, footer, ready: true },
+        None => Held { who, shown: Shown::default(), harness: Harness::default(), footer: None, ready: false },
     };
     spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, shows }, held));
 
@@ -560,6 +566,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                 let asked = asked.clone();
                 view()
                     .flex_1()
+                    .test_id("conversation")
                     .child(
                         scroll()
                             .flex_1()
@@ -686,25 +693,20 @@ impl PiScreen {
 /// a reconnect or an edit, reads afresh), the agent's address.
 type Who = (String, Signal<Arc<herdc_engine::View>>, String);
 
-/// Which session file is read: the one its terminal's label names, else
-/// the newest in the folder it runs in, looked for again each turn (a
-/// `/new` shows only as a newer file) and in another folder.
-#[derive(Clone, Debug, PartialEq)]
-enum Sought {
-    Named(String),
-    Newest { turn: u64, folder: String },
-}
-
 /// A conversation as read, kept when its page goes: one, the last.
 struct Kept {
     who: Who,
-    read: Transcript,
-    path: Option<(Sought, String)>,
+    shown: Shown,
+    harness: Harness,
     footer: Option<transcript::Footer>,
 }
 
 thread_local! {
     static HELD: std::cell::RefCell<Option<Kept>> = const { std::cell::RefCell::new(None) };
+    /// How the conversation on screen was last asked for (`yonder feed`
+    /// on the computer, its cursor in it): a step's whole call is asked
+    /// for the same way.
+    static ASKED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// What `follow` reads into; gone with its page, it is kept ([`HELD`]),
@@ -712,8 +714,8 @@ thread_local! {
 /// when there was nothing to read.
 struct Held {
     who: Who,
-    read: Transcript,
-    path: Option<(Sought, String)>,
+    shown: Shown,
+    harness: Harness,
     footer: Option<transcript::Footer>,
     ready: bool,
 }
@@ -723,7 +725,7 @@ impl Drop for Held {
         if !self.ready {
             return;
         }
-        let kept = Kept { who: self.who.clone(), read: std::mem::take(&mut self.read), path: self.path.take(), footer: self.footer.take() };
+        let kept = Kept { who: self.who.clone(), shown: std::mem::take(&mut self.shown), harness: self.harness, footer: self.footer.take() };
         let _ = HELD.try_with(|h| {
             if let Ok(mut h) = h.try_borrow_mut() {
                 *h = Some(kept);
@@ -747,9 +749,29 @@ async fn reading<T: Send + 'static>(address: &str, what: &str, work: impl std::f
     got
 }
 
-/// Reads `address`'s conversation as it goes: its file found (again when
-/// the session changes), what was added since, earlier lines when asked,
-/// and the messages sent let go of once they show.
+/// `yonder feed` as the computer runs it: Yonder as its templates run it
+/// (`line`), then `args`.
+fn feed_argv(line: &str, args: &[String]) -> Vec<String> {
+    let mut argv = vec!["sh".to_owned(), "-c".to_owned(), format!("{line} feed \"$@\""), "sh".to_owned()];
+    argv.extend(args.iter().cloned());
+    argv
+}
+
+/// Runs `argv` on the computer: what it printed, if it exited 0.
+async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> {
+    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let ran = there.run(&args, None, FEED_TIMEOUT).await?;
+    if ran.ok() {
+        Ok(ran.out())
+    } else {
+        let why = String::from_utf8_lossy(&ran.stderr).lines().next().unwrap_or_default().to_owned();
+        Err(if why.is_empty() { format!("yonder feed: exit {:?}", ran.code) } else { why })
+    }
+}
+
+/// Reads `address`'s conversation as it goes, told on the computer
+/// (`yonder feed`, [`herdc_transcript::feed`]): what changed since, earlier
+/// lines when asked, and the messages sent let go of once they show.
 async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held: Held) {
     let Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, shows } = r;
     let world = live.view;
@@ -761,8 +783,8 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
     // renderer (a Galaxy Note10).
     if held.ready {
         off(async {}).await;
-        lines.set(held.read.lines());
-        cut.set(held.read.cut());
+        lines.set(held.shown.rows.clone());
+        cut.set(held.shown.cut);
         shows.set(PiScreen { footer: held.footer.clone(), going: Vec::new() });
         found.set(Found::Read);
     }
@@ -773,21 +795,22 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
     // once stopped showing what came, and nothing told why.
     let mut not_reading = String::new();
     loop {
-        let (label, cwd, turn, word, harness) = world.with_untracked(|v| {
-            v.terminal(&address)
+        let (label, cwd, turn, word, harness, yonder) = world.with_untracked(|v| {
+            let (label, cwd, turn, word, harness) = v
+                .terminal(&address)
                 .map(|t| (t["labels"]["alma.session"].as_str().unwrap_or_default().to_owned(), t["folder"].as_str().unwrap_or_default().to_owned(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned(), harness_of(t)))
-                .unwrap_or_default()
+                .unwrap_or_default();
+            (label, cwd, turn, word, harness, reminders::yonder_any(&v.templates))
         });
         // Another harness in its terminal now: its session read afresh
         // (not known for a moment: as it was).
         if let Some(h) = harness
-            && h != held.read.harness
+            && h != held.harness
         {
-            (held.read, held.path, fresh) = (Transcript::new(h), None, true);
+            (held.shown, held.harness, fresh) = (Shown::default(), h, true);
         }
-        let harness = held.read.harness;
+        let harness = held.harness;
         let on = machine_of(&live, &address);
-        let key = if label.is_empty() { Sought::Newest { turn, folder: cwd.clone() } } else { Sought::Named(label.clone()) };
         let now = (turn, word.clone(), again.get_untracked());
         let every = if word == "working" { WORKING } else { RESTING };
         let due = now != seen || last.elapsed() >= every;
@@ -797,14 +820,18 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         } else if nav::routes().with_untracked(|r| r.0.len() != depth) {
             Err("covered".to_owned())
         } else {
-            live.there(on.clone())
+            live.there(on.clone()).and_then(|t| Ok((t, live.there(None)?)))
         };
         let why = there.as_ref().err().cloned().unwrap_or_default();
         if why != not_reading {
             log::info!("conversation {address}: {}", if why.is_empty() { "reading" } else { &why });
             not_reading = why;
         }
-        if due && let Ok(there) = there {
+        let mut args = vec!["--harness".to_owned(), harness.name().to_owned(), "--label".to_owned(), label.clone(), "--cwd".to_owned(), cwd.clone(), "--turn".to_owned(), turn.to_string()];
+        if let Some(m) = &on {
+            args.extend(["--on".to_owned(), m.clone()]);
+        }
+        if due && let Ok((there, computer)) = there {
             seen = now;
             last = Instant::now();
             // What Pi's screen shows (the others' aren't read).
@@ -816,88 +843,80 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                 held.footer = now.footer.clone();
                 shows.set(now);
             }
-            // Another session (`/new`, a restart): read afresh.
-            if held.path.as_ref().is_none_or(|(k, _)| *k != key) {
-                let (t, l, c) = (there.clone(), label.clone(), cwd.clone());
-                match reading(&address, "finding its session", async move { transcript::find(&t, harness, Some(&l), &c).await }).await {
-                    Some(Ok(Some(file))) => {
-                        if held.path.as_ref().is_none_or(|(_, f)| *f != file) {
-                            (held.read, fresh) = (Transcript::new(harness), true);
-                        }
-                        held.path = Some((key.clone(), file));
-                    }
-                    // Named and not written yet (a Pi just started, a `/new`):
-                    // nothing said yet, the session before gone.
-                    Some(Ok(None)) if !label.is_empty() => {
-                        // Whatever was read before (its file may have failed
-                        // a read since, the path let go).
-                        held.path = None;
-                        if held.read.read > 0 {
-                            held.read = Transcript::new(harness);
-                            lines.set(Vec::new());
-                            cut.set(false);
-                        }
-                        found.set(Found::Read);
-                        held.ready = true;
-                    }
-                    Some(Ok(None)) if held.path.is_none() => {
-                        found.set(Found::Unwritten);
-                        held.ready = false;
-                    }
-                    Some(Err(e)) if held.path.is_none() => {
-                        found.set(Found::Not(e));
-                        held.ready = false;
-                    }
-                    _ => {}
-                }
+            let Some(yonder) = yonder.clone() else {
+                found.set(Found::Not(t!("Yonder isn't on the computer: the conversation is read there.").into()));
+                held.ready = false;
+                off(tokio::time::sleep(Duration::from_millis(300))).await;
+                continue;
+            };
+            let mut asked = args.clone();
+            if let Some(c) = &held.shown.cursor {
+                asked.extend(["--cursor".to_owned(), c.clone()]);
             }
-            if let Some((_, file)) = held.path.clone() {
-                let (t, from) = (there.clone(), held.read.read);
-                match reading(&address, "reading its session", async move { transcript::read(&t, &file, from).await }).await {
-                    Some(Ok(got)) => {
-                        // Shorter than read: made again, read it all again.
-                        if got.lines < held.read.read {
-                            (held.read, fresh) = (Transcript::new(harness), true);
-                            seen.0 = u64::MAX;
-                            continue;
+            let argv = feed_argv(&yonder, &asked);
+            ASKED.with(|a| *a.borrow_mut() = Some(argv.clone()));
+            let got = reading(&address, "reading its session", on_computer(computer, argv)).await;
+            let before = held.shown.path.clone();
+            match got.map(|g| g.and_then(|text| held.shown.take(&text))) {
+                Some(Ok(changed)) => {
+                    if held.shown.path != before {
+                        fresh = true;
+                    }
+                    let first = found.get_untracked() != Found::Read || std::mem::take(&mut fresh);
+                    match held.shown.path {
+                        // None found yet, and none named: nothing said yet.
+                        None if label.is_empty() => {
+                            found.set(Found::Unwritten);
+                            held.ready = false;
                         }
-                        let first = found.get_untracked() != Found::Read || std::mem::take(&mut fresh);
-                        if first || !got.text.is_empty() {
-                            held.read.take(&got);
-                            let now = held.read.lines();
+                        // Named and not written yet (a Pi just started, a
+                        // `/new`): nothing said yet, the session before gone.
+                        None => {
+                            if lines.with_untracked(|l| !l.is_empty()) {
+                                lines.set(Vec::new());
+                                cut.set(false);
+                            }
+                            found.set(Found::Read);
+                            held.ready = true;
+                        }
+                        Some(_) if first || changed => {
                             // Not when a page came over it meanwhile: that
                             // page's changes would move smoothly too.
                             if !first && nav::routes().with_untracked(|r| r.0.len() == depth) {
                                 ui::smoothly();
                             }
-                            lines.set(now);
-                            cut.set(held.read.cut());
+                            lines.set(held.shown.rows.clone());
+                            cut.set(held.shown.cut);
                             found.set(Found::Read);
                             held.ready = true;
                         }
+                        Some(_) => {}
                     }
-                    Some(Err(e)) => {
-                        if found.get_untracked() != Found::Read {
-                            found.set(Found::Not(e));
-                            held.ready = false;
-                        }
-                        held.path = None;
-                    }
-                    None => {}
                 }
+                Some(Err(e)) => {
+                    if found.get_untracked() != Found::Read {
+                        found.set(Found::Not(e));
+                        held.ready = false;
+                    }
+                    held.shown.cursor = None;
+                }
+                None => {}
             }
         }
         // Earlier lines, asked for: put in above, the place kept.
         let wanted = earlier.get_untracked();
         if wanted != earlier_seen {
             earlier_seen = wanted;
-            if let (Some((_, file)), Ok(there)) = (held.path.clone(), live.there(on)) {
-                let before = held.read.start;
-                if let Some(Ok(got)) = reading(&address, "reading earlier lines", async move { transcript::earlier(&there, &file, before).await }).await {
-                    held.read.take(&got);
+            if let (Some(cursor), Some(yonder), Ok(computer)) = (held.shown.cursor.clone(), yonder, live.there(None)) {
+                let mut asked = args;
+                asked.extend(["--cursor".to_owned(), cursor, "--earlier".to_owned()]);
+                let got = reading(&address, "reading earlier lines", on_computer(computer, feed_argv(&yonder, &asked))).await;
+                if let Some(Ok(text)) = got
+                    && held.shown.take(&text).is_ok()
+                {
                     keep.replace(Some((height.get(), offset.get())));
-                    lines.set(held.read.lines());
-                    cut.set(held.read.cut());
+                    lines.set(held.shown.rows.clone());
+                    cut.set(held.shown.cut);
                 }
             }
             loading.set(false);
@@ -1511,14 +1530,41 @@ fn call_row(c: ReadSignal<Call>) -> impl IntoElement {
         .child(text(move || c.with(|c| c.said.clone())).flex_1().text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).number_of_lines(1))
 }
 
+/// A step, whole: asked for as the conversation was (`yonder feed --call`).
 fn step(c: &Call) {
-    nav::push(Route::Step(Arc::new(c.clone())));
+    let whole = ASKED.with(|a| a.borrow().clone()).map(|mut argv| {
+        argv.extend(["--call".to_owned(), c.id.clone()]);
+        Arc::new(argv)
+    });
+    nav::push(Route::Step(Arc::new(c.clone()), whole));
 }
 
 /// One step the agent took, on a page of its own: what the tool was
-/// given (an edit as its lines out and in), and what it gave back.
-pub fn step_page(live: Live, call: Arc<Call>) -> Screen {
-    let copied = call.clone();
+/// given (an edit as its lines out and in), and what it gave back; the
+/// conversation has neither (they are most of a session), so they are
+/// asked for (`whole`).
+pub fn step_page(live: Live, call: Arc<Call>, whole: Option<Arc<Vec<String>>>) -> Screen {
+    let shown = signal((*call).clone());
+    if let Some(argv) = whole {
+        let live = live.clone();
+        spawn(async move {
+            let Ok(computer) = live.there(None) else { return };
+            match off(on_computer(computer, (*argv).clone())).await {
+                Some(Ok(text)) => match text.lines().find_map(|l| match serde_json::from_str::<Out>(l) {
+                    Ok(Out::Call(c)) => Some(Ok(c)),
+                    Ok(Out::Error { message, .. }) => Some(Err(message)),
+                    _ => None,
+                }) {
+                    Some(Ok(c)) => shown.set(c),
+                    Some(Err(e)) => log::warn!("a step, whole: {e}"),
+                    None => log::warn!("a step, whole: not in the answer"),
+                },
+                Some(Err(e)) => log::warn!("a step, whole: {e}"),
+                None => {}
+            }
+        });
+    }
+    let copied = shown;
     ui::page(call.name.clone())
         .header_right(
             view()
@@ -1528,6 +1574,7 @@ pub fn step_page(live: Live, call: Arc<Call>) -> Screen {
                 .role(AccessibilityRole::Button)
                 .label(t!("Copy"))
                 .on_press(move || {
+                    let copied = copied.get_untracked();
                     set_clipboard(format!("{}\n\n{}", copied.input, copied.result.clone().unwrap_or_default()));
                     live.say(Note::info(t!("Copied"), t!("What it was given and gave back is on the clipboard.")));
                 })
@@ -1540,10 +1587,10 @@ pub fn step_page(live: Live, call: Arc<Call>) -> Screen {
                     .pb(move || ui::bottom_inset() + px(16.0))
                     .gap(px(8.0))
                     .child(text(t!("GIVEN")).text_size(theme::CAPTION).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED))
-                    .child(if call.diff { diff(&call.input) } else { block(call.input.clone(), false) }.test_id("step-input"))
+                    .child(dynamic(move || shown.with(|c| if c.diff { diff(&c.input) } else { block(c.input.clone(), false) }.test_id("step-input").into_element())))
                     .child(view().h(px(10.0)))
                     .child(text(if call.error { t!("FAILED") } else { t!("GAVE BACK") }).text_size(theme::CAPTION).font_weight(FontWeight::SEMIBOLD).text_color(if call.error { theme::BLOCKED } else { theme::MUTED }))
-                    .child(block(call.result.clone().unwrap_or_else(|| t!("(no result yet)").into()), call.error).test_id("step-result")),
+                    .child(dynamic(move || shown.with(|c| block(c.result.clone().unwrap_or_else(|| t!("(no result yet)").into()), c.error).test_id("step-result").into_element()))),
             ),
         )
 }

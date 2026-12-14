@@ -34,6 +34,10 @@ const MAX_REPLY: usize = 1 << 20;
 const LOOK_TIMEOUT: Duration = Duration::from_secs(15);
 /// `hc exec` of a bot's startup check (a login shell can be slow).
 const EXEC_TIMEOUT: Duration = Duration::from_secs(60);
+/// `hc file read` of a session on another machine.
+const FILE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Its 8 MB of text, as JSON (escaped, it may grow).
+const MAX_FILE: usize = 32 << 20;
 
 /// Error kinds of `terminal.send` (`hc schema`) raised before anything is
 /// typed: no such terminal or machine (checked on an isolated core),
@@ -312,10 +316,39 @@ pub enum CheckFail {
 
 impl HcBots {
     fn call(&self, args: &[&str], input: Option<Vec<u8>>, timeout: Duration) -> Result<Vec<u8>, HcFail> {
+        self.call_max(args, input, timeout, MAX_REPLY)
+    }
+
+    fn call_max(&self, args: &[&str], input: Option<Vec<u8>>, timeout: Duration, max: usize) -> Result<Vec<u8>, HcFail> {
         let mut command = Command::new(&self.bin);
         command.args(args);
-        let run = capture_input(command, input, timeout, MAX_REPLY, self.stop, true);
-        said(args[0], &self.bin, run, MAX_REPLY)
+        let run = capture_input(command, input, timeout, max, self.stop, true);
+        said(args[0], &self.bin, run, max)
+    }
+
+    /// `hc file read --json --on <on> <path> --offset <offset> [--limit
+    /// <limit>]`: the text (at most hc's 8 MB) and how many lines the file
+    /// has. hc refuses an offset past its last line (hc 0.1.23, tried
+    /// 2026-12-15).
+    pub fn file_read(&self, on: &str, path: &str, offset: usize, limit: Option<usize>) -> Result<(String, usize), HcFail> {
+        let (offset, limit) = (offset.to_string(), limit.map(|l| l.to_string()));
+        let mut args = vec!["file", "read", "--json", "--on", on, "--offset", &offset];
+        if let Some(limit) = &limit {
+            args.extend(["--limit", limit]);
+        }
+        args.extend(["--", path]);
+        let out = self.call_max(&args, None, FILE_TIMEOUT, MAX_FILE)?;
+        let text = String::from_utf8_lossy(&out);
+        let v = text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v.get("lines").is_some());
+        let v = v.ok_or_else(|| HcFail::Other(format!("hc file read: no lines in {:?}", first_line(&out))))?;
+        Ok((v["text"].as_str().unwrap_or_default().to_owned(), v["lines"].as_u64().unwrap_or(0) as usize))
+    }
+
+    /// `hc exec --on <on> -- <argv>`: what it printed, when it exited 0.
+    pub fn exec_on(&self, on: &str, argv: &[&str]) -> Result<String, HcFail> {
+        let mut args = vec!["exec", "--on", on, "--"];
+        args.extend(argv);
+        self.call(&args, None, LOOK_TIMEOUT).map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
     /// Sets `labels` (`key=value` each) on terminal `address`.

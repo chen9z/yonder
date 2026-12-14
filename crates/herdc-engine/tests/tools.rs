@@ -109,115 +109,16 @@ async fn ssh_config_hosts_to_pick_from_includes_too() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pi_session_is_found_by_its_label_or_folder_and_read_as_it_grows() {
-    use herdc_engine::tools::transcript::{self, Said, Transcript};
+async fn a_picture_put_beside_a_terminal_lands_on_its_machine() {
+    use herdc_engine::tools::transcript;
     let session = Session::new();
     let there = There::new(session.connect().await, None);
-    let folder = session.home().join(".pi/agent/sessions/--work-nova--");
-    std::fs::create_dir_all(&folder).unwrap();
-    let file = folder.join("2026-11-05T17-59-33-091Z_01a1-b3.jsonl");
-    let user = |id: &str, parent: &str, text: &str| format!(r#"{{"type":"message","id":"{id}","parentId":"{parent}","message":{{"role":"user","content":[{{"type":"text","text":"{text}"}}]}}}}"#);
-    let mut lines: Vec<String> = vec![r#"{"type":"session","id":"s"}"#.into()];
-    for i in 1..=transcript::TAIL + 5 {
-        lines.push(user(&format!("m{i}"), &format!("m{}", i - 1), &format!("n{i}")));
-    }
-    // An older session there, then this one.
-    std::fs::write(folder.join("2026-01-01T00-00-00-000Z_old.jsonl"), "").unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    std::fs::write(&file, lines.join("\n") + "\n").unwrap();
-    let path = file.to_string_lossy().into_owned();
-
-    // By the label, else the newest in its folder; none elsewhere.
-    assert_eq!(transcript::find(&there, transcript::Harness::Pi, Some("pi:id:01a1-b3"), "/nowhere").await.unwrap().as_deref(), Some(path.as_str()));
-    assert_eq!(transcript::find(&there, transcript::Harness::Pi, None, "/work/nova").await.unwrap().as_deref(), Some(path.as_str()));
-    assert_eq!(transcript::find(&there, transcript::Harness::Pi, Some("pi:id:gone"), "/work/elsewhere").await.unwrap(), None);
-    // Named, and not there yet (a Pi just started): not the newest instead.
-    assert_eq!(transcript::find(&there, transcript::Harness::Pi, Some("pi:id:new"), "/work/nova").await.unwrap(), None);
-
-    // The end of it first; then what was added, a line half written held back.
-    let mut t = Transcript::default();
-    t.take(&transcript::read(&there, &path, 0).await.unwrap());
-    assert!(t.cut());
-    assert_eq!(t.read, transcript::TAIL + 6);
-    assert_eq!(t.lines().len(), transcript::TAIL);
-    // Nothing added: nothing, not an error (hc refuses an offset past the
-    // end of a file).
-    let none = transcript::read(&there, &path, t.read).await.unwrap();
-    assert_eq!((none.text.as_str(), none.first, none.lines), ("", t.read + 1, t.read));
-    let mut more = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
-    use std::io::Write;
-    write!(more, "{}\n{{\"type\":\"mess", user("x", &format!("m{}", transcript::TAIL + 5), "later")).unwrap();
-    drop(more);
-    let got = transcript::read(&there, &path, t.read).await.unwrap();
-    t.take(&got);
-    assert_eq!(t.read, transcript::TAIL + 7);
-    assert_eq!(t.lines().last().map(|l| &l.said), Some(&Said::You { text: "later".into(), images: 0 }));
-    // Made again shorter than was read: its length says so.
-    let shorter = transcript::read(&there, &path, 1000).await.unwrap();
-    assert_eq!((shorter.text.as_str(), shorter.lines), ("", transcript::TAIL + 8));
-    // What came before, asked for: all of it now.
-    t.take(&transcript::earlier(&there, &path, t.start).await.unwrap());
-    assert!(!t.cut());
-    assert_eq!(t.lines().len(), transcript::TAIL + 6);
-    assert_eq!(t.lines()[0].said, Said::You { text: "n1".into(), images: 0 });
-
-    // A picture put beside a terminal lands on its machine.
     let ran = there.core.call("terminal.run", serde_json::json!({"argv": ["cat"]})).await.unwrap();
     let address = ran["address"].as_str().unwrap().to_owned();
     let landed = transcript::put(&there, &address, "shot.png", b"\x89PNG").await.unwrap();
     assert!(landed.ends_with("shot.png"), "{landed}");
     assert_eq!(std::fs::read(&landed).unwrap(), b"\x89PNG");
     there.core.call("terminal.kill", serde_json::json!({"terminal": address})).await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn claude_code_codex_and_agy_sessions_are_found_by_their_label_or_folder() {
-    use herdc_engine::tools::transcript::{self, Harness};
-    let session = Session::new();
-    let there = There::new(session.connect().await, None);
-    let home = session.home();
-    // Claude Code's: under the folder named for its cwd, as `<id>.jsonl`.
-    let claude = home.join(".claude/projects/-work-my-nova");
-    std::fs::create_dir_all(&claude).unwrap();
-    let file = claude.join("0b5e-c1.jsonl");
-    std::fs::write(&file, "{}\n").unwrap();
-    let path = file.to_string_lossy().into_owned();
-    assert_eq!(transcript::find(&there, Harness::Claude, Some("claude:id:0b5e-c1"), "/nowhere").await.unwrap().as_deref(), Some(path.as_str()));
-    assert_eq!(transcript::find(&there, Harness::Claude, None, "/work/my.nova").await.unwrap().as_deref(), Some(path.as_str()));
-    assert_eq!(transcript::find(&there, Harness::Claude, Some("claude:id:gone"), "/work/my.nova").await.unwrap(), None);
-
-    // codex's: by the id in its name, else the newest begun in its cwd.
-    let day = home.join(".codex/sessions/2026/11/28");
-    std::fs::create_dir_all(&day).unwrap();
-    let meta = |cwd: &str| format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"x\",\"cwd\":\"{cwd}\"}}}}\n");
-    let mine = day.join("rollout-2026-11-28T10-00-00-01a1-c9.jsonl");
-    std::fs::write(&mine, meta("/work/nova")).unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    std::fs::write(day.join("rollout-2026-11-28T10-00-01-01a1-d0.jsonl"), meta("/work/ops")).unwrap();
-    // Quiet for days (a kept bot's): still its.
-    let days = std::time::SystemTime::now() - std::time::Duration::from_secs(5 * 24 * 3600);
-    std::fs::File::options().write(true).open(&mine).unwrap().set_modified(days).unwrap();
-    let path = mine.to_string_lossy().into_owned();
-    assert_eq!(transcript::find(&there, Harness::Codex, None, "/work/nova").await.unwrap().as_deref(), Some(path.as_str()));
-    assert_eq!(transcript::find(&there, Harness::Codex, Some("codex:id:01a1-c9"), "/nowhere").await.unwrap().as_deref(), Some(path.as_str()));
-    // A label of another harness's (it ran Pi before): as if none.
-    assert_eq!(transcript::find(&there, Harness::Codex, Some("pi:id:01a1"), "/work/nova").await.unwrap().as_deref(), Some(path.as_str()));
-    assert_eq!(transcript::find(&there, Harness::Codex, None, "/work/elsewhere").await.unwrap(), None);
-
-    // agy's: by its conversation id, else the one its prompts' history
-    // last names for the cwd (none before its first prompt).
-    let agy = home.join(".gemini/antigravity-cli");
-    let transcript = |id: &str| agy.join(format!("brain/{id}/.system_generated/logs/transcript_full.jsonl"));
-    for id in ["0a1b-c2", "0a1b-c3"] {
-        std::fs::create_dir_all(transcript(id).parent().unwrap()).unwrap();
-        std::fs::write(transcript(id), "{}\n").unwrap();
-    }
-    let prompt = |cwd: &str, id: &str| format!("{{\"display\":\"hi\",\"timestamp\":1,\"workspace\":\"{cwd}\",\"conversationId\":\"{id}\"}}\n");
-    std::fs::write(agy.join("history.jsonl"), [prompt("/work/nova", "0a1b-c2"), prompt("/work/ops", "0a1b-c3"), prompt("/work/nova", "0a1b-c3")].concat()).unwrap();
-    let (c2, c3) = (transcript("0a1b-c2").to_string_lossy().into_owned(), transcript("0a1b-c3").to_string_lossy().into_owned());
-    assert_eq!(transcript::find(&there, Harness::Agy, Some("antigravity:id:0a1b-c2"), "/nowhere").await.unwrap().as_deref(), Some(c2.as_str()));
-    assert_eq!(transcript::find(&there, Harness::Agy, None, "/work/nova").await.unwrap().as_deref(), Some(c3.as_str()));
-    assert_eq!(transcript::find(&there, Harness::Agy, None, "/work/elsewhere").await.unwrap(), None);
 }
 
 /// Going back in a real Pi's session by its keys, against the Pi it was

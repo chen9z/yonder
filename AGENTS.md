@@ -7,7 +7,7 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 - `crates/yonder-cli`：二进制 `yonder`，后台进程是 `yonder daemon`；给 bot 看的用法在 `src/manual.md`；集成测试 `tests/cli.rs`，假 hc `tests/fake-hc.sh`。
 - `crates/yonder-core`：台账、提醒、投递、bot、worker 和 `bot exec`、`worker exec`、微信；hc 只经 `hc.rs`，iLink 只经 `wechat.rs`。
 - `crates/yonder-model`：共享类型和投递信封。
-- `crates/herdc-*`：手机 app 的连接、协议、终端、引擎（`herdc-engine/src/tools/transcript.rs` 把各家 harness 的会话读成对话）和测试工具（`herdc-testkit` 起隔离的 hc core）。
+- `crates/herdc-*`：手机 app 的连接、协议、终端、引擎和测试工具（`herdc-testkit` 起隔离的 hc core）；`herdc-transcript` 把各家 harness 的会话读成对话，`yonder feed`（`yonder-core/src/feed.rs`）在电脑上用它，把行发给手机（`docs/adr/0039`）。
 - `app/`：Android app，独立 workspace，不依赖 `yonder-*`。
 - `docs/adr/`：架构决定，一篇一个，写为什么。
 

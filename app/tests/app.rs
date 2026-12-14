@@ -954,6 +954,17 @@ while IFS= read -r m; do
   field
 done"#;
 
+/// Yonder on the test computer, as a worker's template runs it (the
+/// conversation is read and told there, `yonder feed`): the one built
+/// beside the app (`cargo build -p yonder-cli`, as check.sh does first).
+fn yonder_on(session: &Session) {
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    assert!(bin.exists(), "{} isn't built: cargo build -p yonder-cli", bin.display());
+    let templates = session.root.join("config/herdr-core/templates");
+    std::fs::create_dir_all(&templates).unwrap();
+    std::fs::write(templates.join("scout.md"), format!("---\nname: scout\ndescription: looks\ncommand: exec '{}' worker exec scout\n---\n", bin.display())).unwrap();
+}
+
 /// An agent in a space of its own on the test core, started from
 /// another screen (as Herdr would) running `script`, its terminal
 /// labelled with its session (`alma.session`; empty: not labelled): its
@@ -1011,6 +1022,7 @@ fn tab_in(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<Session>, 
 fn a_pi_agent_is_talked_to_as_a_conversation() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
 
@@ -1021,6 +1033,7 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
 
     // Its session, read: empty yet. Said to, the words wait, then show
     // as it wrote them down, with the step it took and the time.
+    app.wait_for_within("id:conversation", SLOW).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
     app.wait_for_within("label:Send a picture", SLOW).unwrap();
     app.type_text("id:talk", "hello").unwrap();
@@ -1044,8 +1057,8 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.press("label:1 step").unwrap();
     app.press("label:bash echo hi").unwrap();
     app.wait_for_within("id:step-input", SLOW).unwrap();
-    app.wait_for("text:echo hi").unwrap();
-    app.wait_for("text:hi").unwrap();
+    app.wait_for_within("text:echo hi", SLOW).unwrap();
+    app.wait_for_within("text:hi", SLOW).unwrap();
     app.back().unwrap();
 
     // Asking in its terminal: the question shows here, and what is
@@ -1172,6 +1185,7 @@ d=$(pwd -P | sed 's#^/##; s#[/:]#-#g')
 "#;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let script = format!("{BEFORE}{}", FAKE_PI.replacen("--fake--", "--$d--", 1));
     let address = agent_in_a_space(&runtime, &session, &script, "");
@@ -1197,6 +1211,7 @@ d=$(pwd -P | sed 's#^/##; s#[/:]#-#g')
 fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
     runtime.block_on(async {
@@ -1343,6 +1358,7 @@ fn a_bot_not_read_as_a_conversation_is_its_terminal() {
 fn opens_on_the_bot_talked_to_first() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
     runtime.block_on(async {
@@ -1388,6 +1404,7 @@ done"#;
 fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_CODEX, "");
     let mut app = connected(&served);
@@ -1428,6 +1445,7 @@ done"#;
 fn a_claude_code_agent_is_talked_to_as_a_conversation() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_CLAUDE, "claude:id:fake-c1");
     let computer = serde_json::json!({
