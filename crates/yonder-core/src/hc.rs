@@ -365,6 +365,24 @@ impl HcBots {
         self.call(&args, None, LOOK_TIMEOUT).map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
+    /// What the programs in terminal `address` (`t7`, or `machine/t7`),
+    /// whose process is `pid`, told hc of how to resume them (OSC 7577):
+    /// each live one's command line, pi's `pi --session <id>` (pi tells
+    /// it once its session is written, and again, none, after a `/new`:
+    /// pi 1.8.0, hc 0.1.23, tried 2026-12-15). None when hc keeps none for
+    /// it. `hc get` doesn't say, so it is read from hc's own file, where
+    /// the core keeps it, through `hc exec` (the core's environment).
+    pub fn reported(&self, address: &str, pid: u32) -> Result<Option<Vec<Vec<String>>>, String> {
+        let (on, local) = address.split_once('/').map_or((None, address), |(m, t)| (Some(m), t));
+        let mut args = vec!["exec"];
+        if let Some(m) = on {
+            args.extend(["--on", m]);
+        }
+        args.extend(["--", "sh", "-c", TERMINALS]);
+        let out = self.call(&args, None, LOOK_TIMEOUT).map_err(|e| e.to_string())?;
+        resume_words(&String::from_utf8_lossy(&out), local, pid)
+    }
+
     /// Sets `labels` (`key=value` each) on terminal `address`.
     pub fn label(&self, address: &str, labels: &[String]) -> Result<(), HcFail> {
         let mut args = vec!["label", address];
@@ -479,6 +497,26 @@ fn json_line(out: &[u8], key: &str) -> Option<serde_json::Value> {
 }
 
 /// Shells, as Herdr's `programs.json` lists them.
+/// hc's terminals as the core keeps them (hc 0.1.23: its state folder,
+/// `${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/`).
+const TERMINALS: &str = r#"cat "${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/${HC_SESSION:-default}/terminals.json""#;
+
+/// [`HcBots::reported`] from hc's `terminals.json`: terminal `address`'s
+/// `resume.words`, each `record` not gone. Only the terminal whose
+/// process is `pid`: another core's `t7` is not it.
+fn resume_words(text: &str, address: &str, pid: u32) -> Result<Option<Vec<Vec<String>>>, String> {
+    let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("hc's terminals: {e}"))?;
+    let all: Vec<&serde_json::Value> = match &v["terminals"] {
+        serde_json::Value::Object(m) => m.values().collect(),
+        serde_json::Value::Array(a) => a.iter().collect(),
+        _ => return Err("hc's terminals: none listed".into()),
+    };
+    let t = all.into_iter().find(|t| t["address"] == address && t["pid"].as_u64() == Some(u64::from(pid))).ok_or_else(|| format!("hc keeps no terminal {address} of process {pid}"))?;
+    let Some(words) = t["resume"]["words"].as_object() else { return Ok(None) };
+    let live = words.values().map(|w| &w["record"]).filter(|r| r.is_object() && r["gone_since"].is_null());
+    Ok(Some(live.map(|r| r["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect()).collect()))
+}
+
 const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "nu", "pwsh", "powershell", "cmd", "elvish", "xonsh", "tcsh", "csh", "ksh", "ion"];
 
 /// Whether what `hc ls` says a terminal runs (its `agent`: the harness's
@@ -692,6 +730,38 @@ esac
         assert_eq!(hc.started_by_worker("t1").unwrap(), None);
         assert_eq!(hc.started_by_worker("t5").unwrap_err().kind(), Some("not_found"));
         assert!(matches!(hc.started_by_worker("t6"), Err(HcFail::Other(e)) if e.starts_with("hc get t6: no terminal in")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_a_program_told_hc_of_its_session_is_read_from_hc_s_file() {
+        let dir = crate::test_dir("hc-resume");
+        let state = dir.join(".local/state/herdr-core/default");
+        std::fs::create_dir_all(&state).unwrap();
+        // As hc 0.1.23 keeps them (a live pi, one past a `/new`, one that
+        // never told, a terminal of another core's process).
+        let word = |argv: serde_json::Value| serde_json::json!({"time": 1, "offset": 2, "record": {"owner": {"pid": 11, "start": 3}, "argv": argv, "gone_since": null}});
+        let terminals = serde_json::json!({"next_id": 9, "terminals": {
+            "1": {"address": "t1", "pid": 11, "resume": {"token": "x", "words": {"11": word(serde_json::json!(["pi", "--session", "01a2-7a69"]))}}},
+            "2": {"address": "t2", "pid": 12, "resume": {"token": "x", "words": {"12": {"time": 1, "offset": 2, "record": null}}}},
+            "3": {"address": "t3", "pid": 13, "resume": null},
+            "4": {"address": "t4", "pid": 14, "resume": {"words": {"14": {"record": {"argv": ["pi"], "gone_since": 5}}}}}
+        }});
+        std::fs::write(state.join("terminals.json"), terminals.to_string()).unwrap();
+        let bin = dir.join("hc");
+        let script = format!("#!/bin/sh\necho \"$@\" >> {}/asked\nwhile [ \"$1\" != -- ]; do shift; done; shift\nunset XDG_STATE_HOME HC_SESSION\nHOME={} exec \"$@\"\n", dir.display(), dir.display());
+        std::fs::write(&bin, script).unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let hc = HcBots { bin, stop: &NEVER };
+        assert_eq!(hc.reported("t1", 11).unwrap(), Some(vec![vec!["pi".to_owned(), "--session".into(), "01a2-7a69".into()]]));
+        assert_eq!(hc.reported("t2", 12).unwrap(), Some(vec![]));
+        assert_eq!(hc.reported("t3", 13).unwrap(), None);
+        assert_eq!(hc.reported("t4", 14).unwrap(), Some(vec![]));
+        assert!(hc.reported("t1", 99).unwrap_err().contains("no terminal t1 of process 99"));
+        hc.reported("gpu-box/t1", 11).unwrap();
+        let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+        assert!(asked.starts_with("exec -- sh -c "), "{asked}");
+        assert!(asked.lines().last().unwrap().starts_with("exec --on gpu-box -- sh -c "), "{asked}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

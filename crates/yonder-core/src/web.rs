@@ -211,7 +211,8 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
     let asked = Asked {
         harness,
         label: of("/labels/alma.session").unwrap_or_default().to_owned(),
-        cwd: of("/foreground/cwd").or_else(|| of("/cwd")).unwrap_or_default().to_owned(),
+        terminal: t.clone(),
+        pid: r["pid"].as_u64().and_then(|p| u32::try_from(p).ok()),
         turn: r["turn"].as_u64().unwrap_or(0),
         cursor: q.get("cursor").and_then(|c| Cursor::decode(c)),
         earlier: q.get("earlier").is_some_and(|e| e == "1"),
@@ -219,7 +220,7 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
     };
     let outs = match t.split_once('/') {
         Some((on, _)) => answer(&mut There { hc: &hc, on: on.to_owned() }, &asked),
-        None => answer(&mut Here { stop: web.stop, read: None }, &asked),
+        None => answer(&mut Here { hc: &hc, stop: web.stop, read: None }, &asked),
     };
     Ok(outs.iter().map(|o| serde_json::to_string(o).unwrap_or_default() + "\n").collect())
 }

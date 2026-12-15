@@ -899,6 +899,10 @@ u="$f.yours"
 mkdir -p "${f%/*}"
 printf '{"type":"session","id":"s"}\n' > "$f"
 : > "$u"
+tell() { [ -n "$OSC7577_TOKEN" ] || return 0; command -v shasum >/dev/null && sum='shasum -a 256' || sum=sha256sum
+  b="pid=$$:time=$(date +%s):argv=$(printf pi | base64),$(printf %s --session | base64),$(printf %s "$1" | base64)"
+  printf '\033]7577;%s:mac=%s\033\\' "$b" "$(printf '%s:%s' "$b" "$OSC7577_TOKEN" | $sum | cut -d' ' -f1)"; }
+id=${f##*_}; tell "${id%.jsonl}"
 trap '' INT
 n=0; p=""
 rule=────────────────
@@ -1171,17 +1175,18 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.wait_until("the note gone", SLOW, |s| s.count("label:Pi needs you, home / 1") == Ok(0)).unwrap();
 }
 
-/// An agent whose session isn't named on its terminal is read from the
-/// folder it runs in, not the one its terminal started in: a bot's
-/// `yonder bot exec` goes into the bot's own folder from a tab of its
-/// space's. The session of that space's folder, older, isn't shown.
+/// A pi whose session isn't named on its terminal is read from the
+/// session it told the terminal of (OSC 7577, kept by hc), not from the
+/// newest in its folder: another pi's there, written later, isn't shown.
 #[test]
-fn an_agent_is_read_from_the_folder_it_runs_in() {
-    const BEFORE: &str = r#"o="$HOME/.pi/agent/sessions/--$(printf %s "$HOME" | sed 's#^/##; s#[/:]#-#g')--"
-mkdir -p "$o" "$HOME/bot"
-printf '%s\n' '{"type":"session","id":"o"}' '{"type":"message","id":"o1","parentId":"","timestamp":"2026-11-01T00:00:00.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"From before"}]}}' > "$o/2026-11-01T00-00-00-000Z_old.jsonl"
+fn an_unnamed_pi_is_read_from_the_session_it_told_its_terminal_of() {
+    const BEFORE: &str = r#"mkdir -p "$HOME/bot"
 cd "$HOME/bot"
 d=$(pwd -P | sed 's#^/##; s#[/:]#-#g')
+o="$HOME/.pi/agent/sessions/--$d--"
+mkdir -p "$o"
+printf '%s\n' '{"type":"session","id":"o"}' '{"type":"message","id":"o1","parentId":"","timestamp":"2026-11-01T00:00:00.000Z","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"From before"}]}}' > "$o/2026-11-01T00-00-00-000Z_old.jsonl"
+touch -t 203001010000 "$o/2026-11-01T00-00-00-000Z_old.jsonl"
 "#;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
@@ -1199,7 +1204,7 @@ d=$(pwd -P | sed 's#^/##; s#[/:]#-#g')
     app.type_text("id:talk", "hello").unwrap();
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Done with hello", SLOW).unwrap();
-    assert_eq!(app.screen().count("text:From before"), Ok(0), "the older session of the folder it started in");
+    assert_eq!(app.screen().count("text:From before"), Ok(0), "another pi's session in its folder");
 }
 
 /// The bots: a bot, by its terminal's `yonder.bot` label, is listed on
@@ -1450,19 +1455,24 @@ fn opens_again_where_it_was_left() {
     assert_eq!(place()["tab"], "agents");
 }
 
-/// codex as far as the conversation sees it: no session file until it is
-/// sent a message (codex 0.172), then a rollout begun in its cwd.
-const FAKE_CODEX: &str = r#"d="$HOME/.codex/sessions/$(date +%Y/%m/%d)"; f="$d/rollout-2026-12-06T00-00-00-0c0d-e1.jsonl"
+/// codex as far as the conversation sees it: a process named codex, no
+/// session file until it is sent a message (codex 0.172), then a rollout
+/// begun in its cwd, held open as codex holds it.
+const FAKE_CODEX: &str = r#"b="$HOME/.fake-bin"; mkdir -p "$b"; ln -sf /bin/sh "$b/codex"
+cat > "$b/codex.sh" <<'END'
+d="$HOME/.codex/sessions/$(date +%Y/%m/%d)"; f="$d/rollout-2026-12-06T00-00-00-0c0d-e1.jsonl"
 say() { printf '\033]7501;state=%s:app=codex\033\\' "$1"; }
 item() { printf '{"timestamp":"2026-12-06T00:00:00.000Z","type":"response_item","payload":{"type":"message","role":"%s","content":[{"type":"%s","text":"%s"}]}}\n' "$1" "$2" "$3" >> "$f"; }
 say idle
 while IFS= read -r m; do
   say working
-  [ -f "$f" ] || { mkdir -p "$d"; printf '{"type":"session_meta","payload":{"id":"0c0d-e1","cwd":"%s"}}\n' "$(pwd -P)" > "$f"; }
+  [ -f "$f" ] || { mkdir -p "$d"; printf '{"type":"session_meta","payload":{"id":"0c0d-e1","cwd":"%s"}}\n' "$(pwd -P)" > "$f"; exec 3>>"$f"; }
   item user input_text "$m"
   item assistant output_text "Done with $m"
   say idle
-done"#;
+done
+END
+exec "$b/codex" "$b/codex.sh""#;
 
 /// A codex just started has written no session yet: nothing said, not a
 /// failure; sent a message, its conversation shows.

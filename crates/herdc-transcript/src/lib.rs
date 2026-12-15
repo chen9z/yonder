@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub mod feed;
+pub mod locate;
 
 /// Lines read first: the end of a long session, not all of it.
 pub const TAIL: usize = 800;
@@ -759,25 +760,16 @@ pub struct Read {
     pub lines: usize,
 }
 
-/// [`find`]'s script: `$1` the harness, `$2` the id, `$3` the folder,
-/// `$4` the cwd; prints the file's path.
-pub const FIND: &str = r#"case $1 in
-pi) d="$HOME/.pi/agent/sessions"
-  if [ -n "$2" ]; then for f in "$d"/*/*_"$2".jsonl; do [ -f "$f" ] && printf %s "$f"; done; exit 0; fi
-  ls -t "$d/$3"/*.jsonl 2>/dev/null | head -n 1 | tr -d '\n';;
-claude) d="$HOME/.claude/projects"
-  if [ -n "$2" ]; then for f in "$d"/*/"$2".jsonl; do [ -f "$f" ] && printf %s "$f"; done; exit 0; fi
-  ls -t "$d/$3"/*.jsonl 2>/dev/null | head -n 1 | tr -d '\n';;
-codex) d="$HOME/.codex/sessions"
-  if [ -n "$2" ]; then find "$d" -name "rollout-*-$2.jsonl" 2>/dev/null | head -n 1 | tr -d '\n'; exit 0; fi
-  for f in $(find "$d" -name 'rollout-*.jsonl' 2>/dev/null | xargs ls -t 2>/dev/null); do
-    head -n 1 "$f" | grep -qF "\"cwd\":\"$4\"" && { printf %s "$f"; exit 0; }
-  done;;
-agy) d="$HOME/.gemini/antigravity-cli"; id=$2
-  [ -n "$id" ] || id=$(grep -F "\"workspace\":\"$4\"" "$d/history.jsonl" 2>/dev/null | tail -n 1 | sed -n 's/.*"conversationId":"\([0-9a-f-]*\)".*/\1/p')
-  f="$d/brain/$id/.system_generated/logs/transcript_full.jsonl"
-  [ -n "$id" ] && [ -f "$f" ] && printf %s "$f";;
-esac"#;
+/// The file of a session known by its id: `$1` the harness, `$2` the id;
+/// prints its path (nothing: none yet).
+pub const FIND: &str = r#"d=$HOME; case $2 in ''|*[!0-9A-Za-z-]*) exit 0;; esac
+case $1 in
+pi) for f in "$d"/.pi/agent/sessions/*/*_"$2".jsonl; do [ -f "$f" ] && { printf %s "$f"; exit 0; }; done;;
+claude) for f in "$d"/.claude/projects/*/"$2".jsonl; do [ -f "$f" ] && { printf %s "$f"; exit 0; }; done;;
+codex) find "$d/.codex/sessions" -name "rollout-*-$2.jsonl" 2>/dev/null | head -n 1 | tr -d '\n';;
+agy) f="$d/.gemini/antigravity-cli/brain/$2/.system_generated/logs/transcript_full.jsonl"; [ -f "$f" ] && printf %s "$f";;
+esac
+exit 0"#;
 
 /// Pi's folder for the sessions started in `cwd`.
 pub fn folder(cwd: &str) -> String {

@@ -135,10 +135,16 @@ enum Cmd {
         /// The terminal's alma.session label, naming its session.
         #[arg(long, default_value = "")]
         label: String,
-        /// The folder its terminal runs in.
+        /// Its terminal (`t7`, or `machine/t7`): the session its agent is in is looked for.
         #[arg(long, default_value = "")]
+        terminal: String,
+        /// The terminal's process, if known (else hc is asked).
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Not used: a screen from before `--terminal` passes it.
+        #[arg(long, default_value = "", hide = true)]
         cwd: String,
-        /// Its terminal's turn: unnamed, its newest session is looked for again each turn.
+        /// Its terminal's turn: its session is looked for again each turn (a `/new`).
         #[arg(long, default_value_t = 0)]
         turn: u64,
         /// The machine it runs on, if not this computer.
@@ -489,7 +495,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Worker(cmd) => return defs_cmd::worker_cmd(cmd),
         Cmd::Log { lines } => return show_log(lines),
         Cmd::Serve { listen } => return serve(&listen),
-        Cmd::Feed { harness, label, cwd, turn, on, cursor, earlier, call } => return feed(&harness, label, cwd, turn, on, &cursor, earlier, call),
+        Cmd::Feed { harness, label, terminal, pid, cwd: _, turn, on, cursor, earlier, call } => return feed(&harness, label, (terminal, pid), turn, on, &cursor, earlier, call),
         Cmd::Send { text, files, to } => return send(text, files, to),
         Cmd::Wechat(WechatCmd::Link { name }) => return wechat_cmd::link(&name),
         Cmd::Wechat(WechatCmd::Send { text, files, to }) => return wechat_cmd::send(text, files, to),
@@ -773,17 +779,21 @@ fn serve(listen: &str) -> Result<(), Fail> {
 /// `yonder feed`: the answer's lines, whatever it says (an `error` line
 /// is its failure, the exit 0: herdc_transcript::feed).
 #[allow(clippy::too_many_arguments)]
-fn feed(harness: &str, label: String, cwd: String, turn: u64, on: Option<String>, cursor: &str, earlier: bool, call: Option<String>) -> Result<(), Fail> {
+fn feed(harness: &str, label: String, (terminal, pid): (String, Option<u32>), turn: u64, on: Option<String>, cursor: &str, earlier: bool, call: Option<String>) -> Result<(), Fail> {
     use herdc_transcript::feed::{Asked, Cursor, answer};
     let harness = herdc_transcript::Harness::of(harness).ok_or_else(|| Fail { code: "usage", msg: format!("no harness {harness:?}"), hint: "pi, claude, codex or agy" })?;
-    let asked = Asked { harness, label, cwd, turn, cursor: Cursor::decode(cursor), earlier, call };
-    let outs = match on.filter(|m| !m.is_empty()) {
-        None => answer(&mut yonder_core::feed::Here { stop: &NEVER, read: None }, &asked),
-        Some(on) => {
-            let home = yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?;
-            let hc = hc_for(&home)?;
-            answer(&mut yonder_core::feed::There { hc: &hc, on }, &asked)
-        }
+    let on = on.filter(|m| !m.is_empty());
+    // hc's address: on another machine, `machine/t7`.
+    let terminal = match &on {
+        Some(m) if !terminal.is_empty() && !terminal.contains('/') => format!("{m}/{terminal}"),
+        _ => terminal,
+    };
+    let asked = Asked { harness, label, terminal, pid, turn, cursor: Cursor::decode(cursor), earlier, call };
+    let home = yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?;
+    let hc = hc_for(&home)?;
+    let outs = match on {
+        None => answer(&mut yonder_core::feed::Here { hc: &hc, stop: &NEVER, read: None }, &asked),
+        Some(on) => answer(&mut yonder_core::feed::There { hc: &hc, on }, &asked),
     };
     let mut out = String::new();
     for o in outs {
