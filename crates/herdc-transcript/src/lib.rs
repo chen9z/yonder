@@ -760,14 +760,12 @@ pub struct Read {
     pub lines: usize,
 }
 
-/// The file of a session known by its id: `$1` the harness, `$2` the id;
-/// prints its path (nothing: none yet).
-pub const FIND: &str = r#"d=$HOME; case $2 in ''|*[!0-9A-Za-z-]*) exit 0;; esac
-case $1 in
-pi) for f in "$d"/.pi/agent/sessions/*/*_"$2".jsonl; do [ -f "$f" ] && { printf %s "$f"; exit 0; }; done;;
-claude) for f in "$d"/.claude/projects/*/"$2".jsonl; do [ -f "$f" ] && { printf %s "$f"; exit 0; }; done;;
-codex) find "$d/.codex/sessions" -name "rollout-*-$2.jsonl" 2>/dev/null | head -n 1 | tr -d '\n';;
-agy) f="$d/.gemini/antigravity-cli/brain/$2/.system_generated/logs/transcript_full.jsonl"; [ -f "$f" ] && printf %s "$f";;
+/// `$1` the harness, `$2` a session's id: its file's path, if written.
+pub const FIND: &str = r#"case $1 in
+pi) for f in "$HOME"/.pi/agent/sessions/*/*_"$2".jsonl; do [ -f "$f" ] && { printf %s "$f"; exit 0; }; done;;
+claude) for f in "$HOME"/.claude/projects/*/"$2".jsonl; do [ -f "$f" ] && { printf %s "$f"; exit 0; }; done;;
+codex) find "$HOME/.codex/sessions" -name "rollout-*-$2.jsonl" 2>/dev/null | head -n 1 | tr -d '\n';;
+agy) f="$HOME/.gemini/antigravity-cli/brain/$2/.system_generated/logs/transcript_full.jsonl"; [ -f "$f" ] && printf %s "$f";;
 esac
 exit 0"#;
 

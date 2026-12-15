@@ -1866,12 +1866,11 @@ fn wechat_commands_are_done_and_answered() {
 fn feed_finds_a_session_and_tells_it_then_what_changed() {
     let l = Ledger::new("feed");
     let home = l.0.join("home");
-    let run = |args: &[&str], record: &str| -> Vec<serde_json::Value> {
-        let out = l.cmd(&[&["feed"], args].concat()).env("HOME", &home).env("FAKE_HC_GET_OUT", record).output().unwrap();
+    let feed = |args: &[&str]| -> Vec<serde_json::Value> {
+        let out = l.cmd(&[&["feed"], args].concat()).env("HOME", &home).output().unwrap();
         assert!(out.status.success(), "{}", stderr(&out));
         String::from_utf8_lossy(&out.stdout).lines().map(|line| serde_json::from_str(line).unwrap()).collect()
     };
-    let feed = |args: &[&str]| run(args, "");
     let path_of = |outs: &[serde_json::Value]| outs[1]["path"].as_str().map(str::to_owned);
     let cursor_of = |outs: &[serde_json::Value]| outs[1]["cursor"].as_str().unwrap().to_owned();
     let not_known = |outs: &[serde_json::Value]| outs[1]["type"] == "error" && outs[1]["code"] == "locate";
@@ -1905,17 +1904,16 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
         "4": {"address": "t12", "pid": 4245, "resume": {"words": {"1": {"record": null}}}}
     }});
     std::fs::write(state.join("terminals.json"), terminals.to_string()).unwrap();
-    let record = |t: &str, pid: u32| format!("{{\"address\":\"{t}\",\"pid\":{pid}}}");
-    let nova = |more: &[&str]| run(&[&["--harness", "pi", "--terminal", "t9"], more].concat(), &record("t9", 4242));
+    let pi_in = |t: &str, pid: &str| feed(&["--harness", "pi", "--terminal", t, "--pid", pid]);
+    let nova = |more: &[&str]| feed(&[&["--harness", "pi", "--terminal", "t9", "--pid", "4242"], more].concat());
     let first = nova(&[]);
     assert_eq!(path_of(&first).as_deref(), Some(path.as_str()));
-    assert_eq!(path_of(&run(&["--harness", "pi", "--terminal", "t10"], &record("t10", 4243))).as_deref(), Some(other.to_string_lossy().as_ref()));
-    assert!(not_known(&run(&["--harness", "pi", "--terminal", "t11"], &record("t11", 4244))));
-    assert_eq!(path_of(&run(&["--harness", "pi", "--terminal", "t12", "--pid", "4245"], "")), None);
+    assert_eq!(path_of(&pi_in("t10", "4243")).as_deref(), Some(other.to_string_lossy().as_ref()));
+    assert!(not_known(&pi_in("t11", "4244")));
+    assert_eq!(path_of(&pi_in("t12", "4245")), None);
     // Its process another than hc's file has for it (another core's t9): not it.
-    assert!(run(&["--harness", "pi", "--terminal", "t9", "--pid", "4243"], "")[1]["type"] == "error");
-    // A screen from before `--terminal`: told so, never a guess.
-    assert!(feed(&["--harness", "pi", "--cwd", "/work/nova"])[1]["type"] == "error");
+    assert!(not_known(&pi_in("t9", "4243")));
+    assert!(not_known(&feed(&["--harness", "pi", "--terminal", "t9"])));
     // The end of it, the rest a press away.
     assert_eq!(first[1]["cut"], true);
     assert_eq!(first[2], serde_json::json!({"type": "splice", "at": 0, "count": 800}));
@@ -1961,7 +1959,6 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
         running.0.push(child);
         pid
     };
-    // What a feed of a terminal says once its processes are up.
     let settled = |harness: &str, pid: &str| -> Vec<serde_json::Value> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -2028,11 +2025,11 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
 
     // Another machine's: found and read through hc (the fake one runs
     // them here).
-    let there = feed(&["--harness", "pi", "--label", "pi:id:01a1-b3", "--on", "gpu-box"]);
+    let there = feed(&["--harness", "pi", "--label", "pi:id:01a1-b3", "--terminal", "gpu-box/t3"]);
     assert_eq!(there[2]["count"], 800);
-    let unchanged = feed(&["--harness", "pi", "--label", "pi:id:01a1-b3", "--on", "gpu-box", "--cursor", &cursor_of(&there)]);
+    let unchanged = feed(&["--harness", "pi", "--label", "pi:id:01a1-b3", "--terminal", "gpu-box/t3", "--cursor", &cursor_of(&there)]);
     assert_eq!(unchanged[2], serde_json::json!({"type": "unchanged"}));
-    let unnamed = run(&["--harness", "pi", "--terminal", "t9", "--on", "gpu-box"], &record("t9", 4242));
+    let unnamed = feed(&["--harness", "pi", "--terminal", "gpu-box/t9", "--pid", "4242"]);
     assert_eq!(path_of(&unnamed).as_deref(), Some(file.to_string_lossy().as_ref()));
     let log = std::fs::read_to_string(l.0.join("hc.log")).unwrap();
     assert!(log.contains(">>> exec --on gpu-box -- sh -c"), "{log}");

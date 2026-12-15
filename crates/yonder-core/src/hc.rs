@@ -358,29 +358,23 @@ impl HcBots {
         text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find(|v| v.get("address").is_some()).ok_or_else(|| HcFail::Other(format!("hc get {address}: no terminal in {:?}", first_line(&out))))
     }
 
-    /// `hc exec --on <on> -- <argv>`: what it printed, when it exited 0.
-    pub fn exec_on(&self, on: &str, argv: &[&str]) -> Result<String, HcFail> {
-        let mut args = vec!["exec", "--on", on, "--"];
+    /// `hc exec [--on <on>] -- <argv>`: what it printed, when it exited 0.
+    pub fn exec(&self, on: Option<&str>, argv: &[&str]) -> Result<String, HcFail> {
+        let mut args = vec!["exec"];
+        args.extend(on.map(|m| ["--on", m]).into_iter().flatten());
+        args.push("--");
         args.extend(argv);
         self.call(&args, None, LOOK_TIMEOUT).map(|out| String::from_utf8_lossy(&out).into_owned())
     }
 
-    /// What the programs in terminal `address` (`t7`, or `machine/t7`),
-    /// whose process is `pid`, told hc of how to resume them (OSC 7577):
-    /// each live one's command line, pi's `pi --session <id>` (pi tells
-    /// it once its session is written, and again, none, after a `/new`:
-    /// pi 1.8.0, hc 0.1.23, tried 2026-12-15). None when hc keeps none for
-    /// it. `hc get` doesn't say, so it is read from hc's own file, where
-    /// the core keeps it, through `hc exec` (the core's environment).
-    pub fn reported(&self, address: &str, pid: u32) -> Result<Option<Vec<Vec<String>>>, String> {
+    /// The command lines the live programs in terminal `address`, its
+    /// process `pid`, told hc to resume them with (OSC 7577); None: none
+    /// kept for it. `hc get` doesn't say them (hc 0.1.23): they are read
+    /// from the core's own file, in the core's environment (`hc exec`).
+    pub fn reported(&self, address: &str, pid: u32) -> Result<Option<Vec<Vec<String>>>, HcFail> {
         let (on, local) = address.split_once('/').map_or((None, address), |(m, t)| (Some(m), t));
-        let mut args = vec!["exec"];
-        if let Some(m) = on {
-            args.extend(["--on", m]);
-        }
-        args.extend(["--", "sh", "-c", TERMINALS]);
-        let out = self.call(&args, None, LOOK_TIMEOUT).map_err(|e| e.to_string())?;
-        resume_words(&String::from_utf8_lossy(&out), local, pid)
+        let file = self.exec(on, &["sh", "-c", r#"cat "${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/${HC_SESSION:-default}/terminals.json""#])?;
+        resume_words(&file, local, pid).map_err(HcFail::Other)
     }
 
     /// Sets `labels` (`key=value` each) on terminal `address`.
@@ -496,27 +490,17 @@ fn json_line(out: &[u8], key: &str) -> Option<serde_json::Value> {
     text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).find_map(|mut v| v.get_mut(key).map(serde_json::Value::take))
 }
 
-/// Shells, as Herdr's `programs.json` lists them.
-/// hc's terminals as the core keeps them (hc 0.1.23: its state folder,
-/// `${XDG_STATE_HOME:-~/.local/state}/herdr-core/<session>/`).
-const TERMINALS: &str = r#"cat "${XDG_STATE_HOME:-$HOME/.local/state}/herdr-core/${HC_SESSION:-default}/terminals.json""#;
-
-/// [`HcBots::reported`] from hc's `terminals.json`: terminal `address`'s
-/// `resume.words`, each `record` not gone. Only the terminal whose
-/// process is `pid`: another core's `t7` is not it.
+/// Only the terminal whose process is `pid`: another core's `t7` is not it.
 fn resume_words(text: &str, address: &str, pid: u32) -> Result<Option<Vec<Vec<String>>>, String> {
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("hc's terminals: {e}"))?;
-    let all: Vec<&serde_json::Value> = match &v["terminals"] {
-        serde_json::Value::Object(m) => m.values().collect(),
-        serde_json::Value::Array(a) => a.iter().collect(),
-        _ => return Err("hc's terminals: none listed".into()),
-    };
+    let all = v["terminals"].as_object().ok_or("hc's terminals: none listed")?.values();
     let t = all.into_iter().find(|t| t["address"] == address && t["pid"].as_u64() == Some(u64::from(pid))).ok_or_else(|| format!("hc keeps no terminal {address} of process {pid}"))?;
     let Some(words) = t["resume"]["words"].as_object() else { return Ok(None) };
     let live = words.values().map(|w| &w["record"]).filter(|r| r.is_object() && r["gone_since"].is_null());
     Ok(Some(live.map(|r| r["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect()).collect()))
 }
 
+/// Shells, as Herdr's `programs.json` lists them.
 const SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "dash", "nu", "pwsh", "powershell", "cmd", "elvish", "xonsh", "tcsh", "csh", "ksh", "ion"];
 
 /// Whether what `hc ls` says a terminal runs (its `agent`: the harness's
@@ -757,7 +741,7 @@ esac
         assert_eq!(hc.reported("t2", 12).unwrap(), Some(vec![]));
         assert_eq!(hc.reported("t3", 13).unwrap(), None);
         assert_eq!(hc.reported("t4", 14).unwrap(), Some(vec![]));
-        assert!(hc.reported("t1", 99).unwrap_err().contains("no terminal t1 of process 99"));
+        assert!(hc.reported("t1", 99).unwrap_err().to_string().contains("no terminal t1 of process 99"));
         hc.reported("gpu-box/t1", 11).unwrap();
         let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
         assert!(asked.starts_with("exec -- sh -c "), "{asked}");

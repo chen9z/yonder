@@ -460,7 +460,7 @@ async function read(earlier) {
     head();
   } catch (e) {
     if (t !== on) return;
-    // Shown where the conversation is: what was read stays.
+    // What was read stays.
     failed = String(e.message || e);
     cursor = null;
     drawRows(false);

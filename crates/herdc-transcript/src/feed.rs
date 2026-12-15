@@ -17,8 +17,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::locate::{Found, LOOK, is_id, pick};
-use crate::{Call, FIND, Harness, Line, Read, Said, TAIL, Transcript};
+use crate::{Call, Harness, Line, Read, Said, TAIL, Transcript, locate};
 
 /// What an answer says it speaks; a screen checks it.
 pub const PROTOCOL: u32 = 1;
@@ -81,14 +80,10 @@ impl Cursor {
 /// What the session file is read from: this computer's disk, or another
 /// machine's through hc.
 pub trait Source {
-    /// Runs `script` ([`FIND`], [`LOOK`]) with `args` (`sh -c <script> sh
-    /// <args>`) on the machine the session is on: what it printed.
+    /// What `sh -c <script> sh <args>` printed on the machine the session is on.
     fn sh(&mut self, script: &str, args: &[String]) -> Result<String, String>;
-    /// The process of terminal `terminal` (an address as hc has it).
-    fn pid(&mut self, terminal: &str) -> Result<u32, String>;
-    /// What the programs in `terminal` (its process `pid`) told it of how
-    /// to resume them (their command lines; pi's: `pi --session <id>`),
-    /// each still running; None when nothing of it is kept.
+    /// The command lines the programs in `terminal`, its process `pid`,
+    /// told it to resume them with; None: none kept for it.
     fn reported(&mut self, terminal: &str, pid: u32) -> Result<Option<Vec<Vec<String>>>, String>;
     /// How many lines `path` has.
     fn lines(&mut self, path: &str) -> Result<usize, String>;
@@ -97,9 +92,7 @@ pub trait Source {
     fn read(&mut self, path: &str, offset: usize) -> Result<(String, usize), String>;
 }
 
-/// Whose session a screen asks for: the terminal's harness, its label
-/// (`alma.session`, may be empty), the terminal (its address, its
-/// process if known) and its turn.
+/// Whose session a screen asks for: the terminal's (`t7`, `machine/t7`).
 #[derive(Clone, Debug, Default)]
 pub struct Asked {
     pub harness: Harness,
@@ -138,7 +131,7 @@ pub fn answer(src: &mut impl Source, asked: &Asked) -> Vec<Out> {
             out.extend(more);
             out.push(Out::End { ok: true });
         }
-        Err(Failed(code, message)) => {
+        Err((code, message)) => {
             out.push(Out::Error { code: code.into(), message });
             out.push(Out::End { ok: false });
         }
@@ -146,71 +139,21 @@ pub fn answer(src: &mut impl Source, asked: &Asked) -> Vec<Out> {
     out
 }
 
-/// Why an answer failed: `locate` (which session is not known) or
-/// `read`, and what happened.
-struct Failed(&'static str, String);
-
-impl From<String> for Failed {
-    fn from(message: String) -> Failed {
-        Failed("read", message)
-    }
-}
-
-/// The session file of the agent `asked` is about: the one its label
-/// names, else the one it is in (see [`crate::locate`]); None while
-/// there is none (nothing said yet).
-fn locate(src: &mut impl Source, asked: &Asked) -> Result<Option<String>, Failed> {
-    let h = asked.harness;
-    let found = if let Some(id) = h.id_in(&asked.label) {
-        Found::Id(id.to_owned())
-    } else {
-        let pid = match asked.pid {
-            Some(pid) => pid,
-            None => src.pid(&asked.terminal)?,
-        };
-        match h {
-            Harness::Pi => told_by(src.reported(&asked.terminal, pid)?),
-            _ => pick(h, pid, &src.sh(LOOK, &[h.name().into(), pid.to_string()])?),
-        }
-    };
-    match found {
-        Found::Id(id) => Ok(Some(src.sh(FIND, &[h.name().into(), id])?).filter(|p| p.ends_with(".jsonl"))),
-        Found::Path(path) => Ok(Some(path)),
-        Found::NotYet(_) => Ok(None),
-        Found::Unknown(why) => Err(Failed("locate", format!("which session is its is not known: {why}"))),
-    }
-}
-
-/// pi's session, from what the terminal's programs told it: `--session`.
-pub fn told_by(words: Option<Vec<Vec<String>>>) -> Found {
-    let Some(words) = words else { return Found::Unknown("pi never told the terminal its session (one started before it did)".into()) };
-    let sessions: std::collections::BTreeSet<&str> = words
-        .iter()
-        .filter(|w| w.first().is_some_and(|p| p.rsplit('/').next() == Some("pi")))
-        .filter_map(|w| w.iter().position(|a| a == "--session").and_then(|i| w.get(i + 1)))
-        .map(String::as_str)
-        .collect();
-    match sessions.into_iter().collect::<Vec<_>>()[..] {
-        [] => Found::NotYet("nothing said yet".into()),
-        [id] if is_id(id) => Found::Id(id.to_owned()),
-        [path] if path.starts_with('/') && path.ends_with(".jsonl") => Found::Path(path.to_owned()),
-        [other] => Found::Unknown(format!("pi's session is {other:?}")),
-        ref more => Found::Unknown(format!("pi told of {} sessions", more.len())),
-    }
-}
-
-fn told(src: &mut impl Source, asked: &Asked) -> Result<Vec<Out>, Failed> {
+/// Between `header` and `end`; failed: `locate` or `read`, and why.
+fn told(src: &mut impl Source, asked: &Asked) -> Result<Vec<Out>, (&'static str, String)> {
     let key = key(asked);
     let before = asked.cursor.clone().filter(|c| c.key == key);
     let path = match before.as_ref().filter(|c| !c.path.is_empty()) {
-        Some(c) => c.path.clone(),
-        None => locate(src, asked)?.unwrap_or_default(),
+        Some(c) => Some(c.path.clone()),
+        None => locate::session(src, asked).map_err(|why| ("locate", format!("can't tell which session it is: {why}")))?,
     };
-    if !path.ends_with(".jsonl") {
-        let cursor = Cursor { key, ..Cursor::default() };
-        return Ok(vec![Out::Log { path: None, cursor: cursor.encode(), cut: false }, Out::Splice { at: 0, count: 0 }]);
+    match path.filter(|p| p.ends_with(".jsonl")) {
+        Some(path) => rows(src, asked, key, before.filter(|c| c.path == path), path).map_err(|e| ("read", e)),
+        None => Ok(vec![Out::Log { path: None, cursor: Cursor { key, ..Cursor::default() }.encode(), cut: false }, Out::Splice { at: 0, count: 0 }]),
     }
-    let before = before.filter(|c| c.path == path);
+}
+
+fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor>, path: String) -> Result<Vec<Out>, String> {
     let total = src.lines(&path)?;
     if let Some(c) = &before
         && !asked.earlier
@@ -236,7 +179,7 @@ fn told(src: &mut impl Source, asked: &Asked) -> Result<Vec<Out>, Failed> {
     let rows = t.lines();
     if let Some(id) = &asked.call {
         let call = rows.iter().filter_map(|l| if let Said::Tools(calls) = &l.said { Some(calls) } else { None }).flatten().find(|c| c.id == *id);
-        return call.map(|c| vec![Out::Call(c.clone())]).ok_or_else(|| format!("no call {id} in the lines read").into());
+        return call.map(|c| vec![Out::Call(c.clone())]).ok_or_else(|| format!("no call {id} in the lines read"));
     }
     let rows: Vec<Line> = rows.into_iter().map(slim).collect();
     let hashes: Vec<u32> = rows.iter().map(row_hash).collect();
@@ -332,7 +275,6 @@ mod tests {
         found: String,
         finds: usize,
         reads: Vec<usize>,
-        /// What [`LOOK`] prints, and the ids [`FIND`] was asked for.
         look: String,
         ids: Vec<String>,
         words: Option<Vec<Vec<String>>>,
@@ -340,15 +282,12 @@ mod tests {
 
     impl Source for Files {
         fn sh(&mut self, script: &str, args: &[String]) -> Result<String, String> {
-            if script == LOOK {
+            if script == crate::locate::LOOK {
                 return Ok(self.look.clone());
             }
             self.finds += 1;
             self.ids.push(args[1].clone());
             Ok(self.found.clone())
-        }
-        fn pid(&mut self, _: &str) -> Result<u32, String> {
-            Ok(10)
         }
         fn reported(&mut self, _: &str, _: u32) -> Result<Option<Vec<Vec<String>>>, String> {
             Ok(self.words.clone())
@@ -373,7 +312,7 @@ mod tests {
     }
 
     fn asked(cursor: Option<&str>) -> Asked {
-        Asked { harness: Harness::Pi, label: "pi:id:a1".into(), terminal: "t7".into(), pid: None, turn: 3, cursor: cursor.and_then(Cursor::decode), earlier: false, call: None }
+        Asked { harness: Harness::Pi, label: "pi:id:a1".into(), terminal: "t7".into(), pid: Some(10), turn: 3, cursor: cursor.and_then(Cursor::decode), earlier: false, call: None }
     }
 
     fn through(shown: &mut Shown, outs: &[Out]) -> bool {
@@ -461,37 +400,25 @@ mod tests {
         src.files.insert(path.clone(), user("1", None, "hi"));
         let mut pi = asked(None);
         pi.label.clear();
-        // pi: the session it told the terminal of.
         src.words = Some(vec![vec!["pi".into(), "--session".into(), "01a2-7a69".into()]]);
         assert!(matches!(&answer(&mut src, &pi)[1], Out::Log { path: Some(p), .. } if *p == path));
         assert_eq!(src.ids, ["01a2-7a69"]);
-        // Told of none yet (a `/new`): nothing said yet.
+        // Past a `/new`.
         src.words = Some(vec![]);
         assert!(matches!(&answer(&mut src, &pi)[1], Out::Log { path: None, .. }));
-        // Never told (an older pi): not known, not the newest file.
+        // An older pi, which never told.
         src.words = None;
         let out = answer(&mut src, &pi);
         assert!(matches!(&out[1], Out::Error { code, .. } if code == "locate"), "{out:?}");
         assert_eq!(out.last(), Some(&Out::End { ok: false }));
-        // agy: the conversation whose lock it holds.
         src.look = "home\t/h\np\t10\t1\t1\nf\t10\t/h/.gemini/antigravity-cli/presence/2608de24-164f.lock\n".into();
         let agy = Asked { harness: Harness::Agy, ..pi.clone() };
         assert!(matches!(&answer(&mut src, &agy)[1], Out::Log { path: Some(p), .. } if *p == path));
         assert_eq!(src.ids.last().map(String::as_str), Some("2608de24-164f"));
-        // Holding two: not known.
         src.look += "f\t10\t/h/.gemini/antigravity-cli/presence/ab-2.lock\n";
         assert!(matches!(&answer(&mut src, &agy)[1], Out::Error { code, .. } if code == "locate"));
-    }
-
-    #[test]
-    fn pi_says_its_session_as_how_to_resume_it() {
-        let w = |argv: &[&str]| Some(vec![argv.iter().map(|a| (*a).to_owned()).collect()]);
-        assert_eq!(told_by(w(&["pi", "--session", "01a2-c0ca", "--append-system-prompt", "x"])), Found::Id("01a2-c0ca".into()));
-        assert_eq!(told_by(w(&["/usr/local/bin/pi", "--session", "/s/a.jsonl"])), Found::Path("/s/a.jsonl".into()));
-        assert!(matches!(told_by(w(&["pi", "--session", "../x"])), Found::Unknown(_)));
-        assert!(matches!(told_by(w(&["codex", "resume", "x"])), Found::NotYet(_)));
-        let two = Some(vec![vec!["pi".into(), "--session".into(), "a".into()], vec!["pi".into(), "--session".into(), "b".into()]]);
-        assert!(matches!(told_by(two), Found::Unknown(_)));
+        let gone = Asked { pid: None, ..agy };
+        assert!(matches!(&answer(&mut src, &gone)[1], Out::Error { code, .. } if code == "locate"));
     }
 
     #[test]

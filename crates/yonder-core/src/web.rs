@@ -19,12 +19,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use herdc_transcript::Harness;
-use herdc_transcript::feed::{Asked, Cursor, answer};
+use herdc_transcript::feed::{Asked, Cursor};
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::bot::{self, Kind};
-use crate::feed::{Here, There};
 use crate::hc::{Deliver, Hc, HcBots};
 
 const PAGE: &str = include_str!("web/index.html");
@@ -218,10 +217,7 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
         earlier: q.get("earlier").is_some_and(|e| e == "1"),
         call: q.get("call").filter(|c| !c.is_empty()).cloned(),
     };
-    let outs = match t.split_once('/') {
-        Some((on, _)) => answer(&mut There { hc: &hc, on: on.to_owned() }, &asked),
-        None => answer(&mut Here { hc: &hc, stop: web.stop, read: None }, &asked),
-    };
+    let outs = crate::feed::answer(&hc, web.stop, &asked);
     Ok(outs.iter().map(|o| serde_json::to_string(o).unwrap_or_default() + "\n").collect())
 }
 

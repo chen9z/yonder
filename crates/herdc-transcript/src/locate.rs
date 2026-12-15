@@ -1,22 +1,14 @@
-//! Which session an agent in a terminal is in, asked of what runs there
-//! and never guessed: a session shown as another agent's is worse than
-//! none. agy holds its conversation's `presence/<id>.lock` open, codex
-//! its rollout, and Claude Code writes `sessions/<pid>.json` naming its
-//! session; pi holds nothing open, but tells the terminal (and hc keeps
-//! it: `crate::feed::Source::reported`). [`LOOK`] lists, on the machine
-//! the terminal is on, the processes under the terminal's and what they
-//! hold; [`pick`] decides. Not one, or more than one: not known.
+//! Which session the agent in a terminal is in, asked of what runs
+//! there, never guessed: agy holds its conversation's presence lock,
+//! codex its rollout, Claude Code names it in `sessions/<pid>.json`, pi
+//! tells the terminal (OSC 7577) and hc keeps it.
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::Harness;
+use crate::feed::{Asked, Source};
+use crate::{FIND, Harness};
 
-/// `$1` the harness, `$2` the terminal's process: prints, a field a tab
-/// apart, `home` and `$HOME` (as `lsof` has paths: links followed); `p`, a process under it (and it) with its
-/// parent and whether it runs the harness; `f`, a file one holds open
-/// that can be a session's (agy's lock, codex's rollout); `x`, an open
-/// rollout and its `source` (a sub-agent's is not the terminal's); `c`,
-/// a process and the session its Claude Code file names.
+/// `$1` the harness, `$2` the terminal's process: what [`facts`] reads.
 pub const LOOK: &str = r#"h=$1 root=$2
 printf 'home\t%s\n' "$(cd "$HOME" 2>/dev/null && pwd -P || printf %s "$HOME")"
 case $root in ''|*[!0-9]*) exit 0;; esac
@@ -42,23 +34,59 @@ printf '%s\n' "$files" | awk -F'\t' '$3 ~ /\/rollout-[^\/]*\.jsonl$/ { print $3 
 done
 if [ "$h" = claude ]; then
   for p in $(printf %s "$pids" | tr , ' '); do
-    s=$(sed -n 's/.*"sessionId" *: *"\([^"]*\)".*/\1/p' "$HOME/.claude/sessions/$p.json" 2>/dev/null | head -n 1)
-    [ -n "$s" ] && printf 'c\t%s\t%s\n' "$p" "$s"
+    f="$HOME/.claude/sessions/$p.json"
+    [ -f "$f" ] && printf 'c\t%s\t%s\n' "$p" "$(tr -d '\n' < "$f")"
   done
 fi
 exit 0"#;
 
-/// What was found of an agent's session.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Found {
-    /// Its id: the file is looked for by it ([`crate::FIND`]).
+#[derive(Debug, PartialEq)]
+enum Found {
     Id(String),
-    /// The file itself.
     Path(String),
-    /// None yet (nothing said in it): why.
-    NotYet(String),
-    /// Not known which (none of it running, or more than one): why.
+    NotYet,
     Unknown(String),
+}
+
+/// The session file of the agent `asked` is about; None: nothing said yet.
+pub fn session(src: &mut impl Source, asked: &Asked) -> Result<Option<String>, String> {
+    let h = asked.harness;
+    let found = match h.id_in(&asked.label) {
+        Some(id) => Found::Id(id.to_owned()),
+        None => {
+            let pid = asked.pid.ok_or("its terminal's process isn't known")?;
+            match h {
+                Harness::Pi => told(src.reported(&asked.terminal, pid)?),
+                _ => held(h, pid, &src.sh(LOOK, &[h.name().into(), pid.to_string()])?),
+            }
+        }
+    };
+    match found {
+        Found::Id(id) if is_id(&id) => Ok(Some(src.sh(FIND, &[h.name().into(), id])?).filter(|p| p.ends_with(".jsonl"))),
+        Found::Id(id) => Err(format!("{id:?} is no session's id")),
+        Found::Path(path) => Ok(Some(path)),
+        Found::NotYet => Ok(None),
+        Found::Unknown(why) => Err(why),
+    }
+}
+
+fn is_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn told(words: Option<Vec<Vec<String>>>) -> Found {
+    let Some(words) = words else { return Found::Unknown("pi never told the terminal its session (one started before it did)".into()) };
+    let sessions: BTreeSet<&String> = words
+        .iter()
+        .filter(|w| w.first().is_some_and(|p| p.rsplit('/').next() == Some("pi")))
+        .filter_map(|w| w.iter().position(|a| a == "--session").and_then(|i| w.get(i + 1)))
+        .collect();
+    match sessions.into_iter().collect::<Vec<_>>()[..] {
+        [] => Found::NotYet,
+        [path] if path.starts_with('/') => Found::Path(path.clone()),
+        [id] => Found::Id(id.clone()),
+        ref more => Found::Unknown(format!("pi told of {} sessions", more.len())),
+    }
 }
 
 #[derive(Default)]
@@ -67,34 +95,40 @@ struct Facts {
     /// pid: (parent, whether it runs the harness).
     procs: HashMap<u32, (u32, bool)>,
     open: Vec<(u32, String)>,
-    /// Rollouts a sub-agent writes.
-    sub: BTreeSet<String>,
+    subagents: BTreeSet<String>,
     claude: Vec<(u32, String)>,
 }
 
 fn facts(text: &str) -> Facts {
     let mut f = Facts::default();
     for line in text.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        let pid = |i: usize| parts.get(i).and_then(|p| p.trim().parse::<u32>().ok());
-        match parts[0] {
-            "home" => f.home = parts.get(1).copied().unwrap_or_default().to_owned(),
+        let Some((kind, rest)) = line.split_once('\t') else { continue };
+        let pid_and = |rest: &str| rest.split_once('\t').and_then(|(p, more)| Some((p.parse::<u32>().ok()?, more.to_owned())));
+        match kind {
+            "home" => f.home = rest.to_owned(),
             "p" => {
-                if let (Some(p), Some(pp)) = (pid(1), pid(2)) {
-                    f.procs.insert(p, (pp, parts.get(3) == Some(&"1")));
+                if let Some((p, more)) = pid_and(rest)
+                    && let Some((pp, runs)) = more.split_once('\t')
+                    && let Ok(pp) = pp.parse()
+                {
+                    f.procs.insert(p, (pp, runs == "1"));
                 }
             }
-            "f" => {
-                if let (Some(p), Some(path)) = (pid(1), parts.get(2)) {
-                    f.open.push((p, (*path).to_owned()));
+            "f" => f.open.extend(pid_and(rest)),
+            "x" => {
+                if let Some((path, source)) = rest.rsplit_once('\t')
+                    && source.contains("subagent")
+                {
+                    f.subagents.insert(path.to_owned());
                 }
-            }
-            "x" if parts.get(2).is_some_and(|s| s.contains("subagent")) => {
-                f.sub.insert(parts[1].to_owned());
             }
             "c" => {
-                if let (Some(p), Some(id)) = (pid(1), parts.get(2).filter(|s| !s.is_empty())) {
-                    f.claude.push((p, (*id).to_owned()));
+                if let Some((p, json)) = pid_and(rest)
+                    && let Ok(v) = serde_json::from_str::<serde_json::Value>(&json)
+                    && v["pid"].as_u64() == Some(u64::from(p))
+                    && let Some(id) = v["sessionId"].as_str()
+                {
+                    f.claude.push((p, id.to_owned()));
                 }
             }
             _ => {}
@@ -103,28 +137,23 @@ fn facts(text: &str) -> Facts {
     f
 }
 
-/// The session of the `harness` in the terminal whose process is `root`,
-/// from [`LOOK`]'s lines (`facts`). pi's is not found here.
-pub fn pick(harness: Harness, root: u32, facts_text: &str) -> Found {
-    let f = facts(facts_text);
-    let name = harness.name();
+/// What the agent nearest the terminal's process holds, not what another
+/// of its kind under it holds.
+fn held(h: Harness, root: u32, look: &str) -> Found {
+    let f = facts(look);
+    let name = h.name();
     let depth = |mut p: u32| {
         let mut d = 0;
         while p != root {
-            match f.procs.get(&p) {
-                Some((pp, _)) if d < 64 => (p, d) = (*pp, d + 1),
-                _ => return None,
-            }
+            let (pp, _) = f.procs.get(&p).filter(|_| d < 64)?;
+            (p, d) = (*pp, d + 1);
         }
         Some(d)
     };
-    // The one nearest the terminal's process: one inside another (a
-    // sub-agent it started) is not it.
     let runs: Vec<(u32, usize)> = f.procs.iter().filter(|(_, (_, r))| *r).filter_map(|(p, _)| Some((*p, depth(*p)?))).collect();
     let Some(near) = runs.iter().map(|r| r.1).min() else { return Found::Unknown(format!("no {name} running in the terminal")) };
     let nearest: Vec<u32> = runs.iter().filter(|r| r.1 == near).map(|r| r.0).collect();
     let [agent] = nearest[..] else { return Found::Unknown(format!("{} {name} running in the terminal side by side", nearest.len())) };
-    // It and what it runs, but not another of its kind and what that runs.
     let mut tree = vec![agent];
     let mut i = 0;
     while i < tree.len() {
@@ -132,33 +161,20 @@ pub fn pick(harness: Harness, root: u32, facts_text: &str) -> Found {
         tree.extend(f.procs.iter().filter(|(q, (pp, runs))| *pp == p && !runs && !tree.contains(q)).map(|(q, _)| *q).collect::<Vec<_>>());
         i += 1;
     }
-    let held = |keep: &dyn Fn(&str) -> Option<String>| -> BTreeSet<String> { f.open.iter().filter(|(p, _)| tree.contains(p)).filter_map(|(_, path)| keep(path)).collect() };
-    let one = |found: BTreeSet<String>, what: &str, make: fn(String) -> Found| match found.len() {
-        0 => Found::NotYet(format!("{name} holds no {what}")),
-        1 => make(found.into_iter().next().unwrap_or_default()),
-        n => Found::Unknown(format!("{name} holds {n} {what}s")),
+    let open = f.open.iter().filter(|(p, _)| tree.contains(p)).map(|(_, path)| path);
+    let presence = format!("{}/.gemini/antigravity-cli/presence/", f.home);
+    let found: BTreeSet<String> = match h {
+        Harness::Agy => open.filter_map(|path| Some(path.strip_prefix(&presence)?.strip_suffix(".lock")?.to_lowercase())).collect(),
+        Harness::Codex => open.filter(|path| path.contains("/rollout-") && path.ends_with(".jsonl") && !f.subagents.contains(*path)).cloned().collect(),
+        _ => f.claude.iter().filter(|(p, _)| tree.contains(p)).map(|(_, id)| id.clone()).collect(),
     };
-    match harness {
-        Harness::Agy => {
-            let dir = format!("{}/.gemini/antigravity-cli/presence/", f.home);
-            let ids = held(&|path| path.strip_prefix(&dir)?.strip_suffix(".lock").filter(|id| is_id(id)).map(str::to_lowercase));
-            one(ids, "conversation", Found::Id)
-        }
-        Harness::Codex => {
-            let rollouts = held(&|path| Some(path.to_owned()).filter(|p| p.contains("/rollout-") && p.ends_with(".jsonl") && !f.sub.contains(p)));
-            one(rollouts, "rollout", Found::Path)
-        }
-        Harness::Claude => {
-            let ids: BTreeSet<String> = f.claude.iter().filter(|(p, _)| tree.contains(p)).map(|(_, id)| id.clone()).filter(|id| is_id(id)).collect();
-            one(ids, "session", Found::Id)
-        }
-        Harness::Pi => Found::Unknown("pi's session is what it told the terminal".into()),
+    let mut found = found.into_iter();
+    match (found.next(), found.len()) {
+        (None, _) => Found::NotYet,
+        (Some(path), 0) if h == Harness::Codex => Found::Path(path),
+        (Some(id), 0) => Found::Id(id),
+        (_, more) => Found::Unknown(format!("{name} holds {} sessions", more + 1)),
     }
-}
-
-/// An id that can be in a path: letters, digits and dashes.
-pub fn is_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 #[cfg(test)]
@@ -166,35 +182,30 @@ mod tests {
     use super::*;
 
     const AGY: &str = "home\t/h\np\t10\t1\t0\np\t11\t10\t1\np\t12\t11\t0\n";
+    const LOCKS: &str = "/h/.gemini/antigravity-cli/presence";
 
     #[test]
     fn agy_is_in_the_conversation_whose_lock_it_holds() {
-        let held = format!("{AGY}f\t11\t/h/.gemini/antigravity-cli/presence/2608DE24-164f-4e1e.lock\n");
-        assert_eq!(pick(Harness::Agy, 10, &held), Found::Id("2608de24-164f-4e1e".into()));
+        let held_ = format!("{AGY}f\t11\t{LOCKS}/2608DE24-164f-4e1e.lock\n");
+        assert_eq!(held(Harness::Agy, 10, &held_), Found::Id("2608de24-164f-4e1e".into()));
         // Held by its child: still its own.
-        let by_child = format!("{AGY}f\t12\t/h/.gemini/antigravity-cli/presence/ab-1.lock\n");
-        assert_eq!(pick(Harness::Agy, 10, &by_child), Found::Id("ab-1".into()));
-        assert!(matches!(pick(Harness::Agy, 10, AGY), Found::NotYet(_)));
-        let two = format!("{held}f\t11\t/h/.gemini/antigravity-cli/presence/ab-2.lock\n");
-        assert!(matches!(pick(Harness::Agy, 10, &two), Found::Unknown(_)));
-        // Another's folder, or a name that is not an id: not one.
-        let odd = format!("{AGY}f\t11\t/elsewhere/presence/ab-1.lock\nf\t11\t/h/.gemini/antigravity-cli/presence/../x.lock\n");
-        assert!(matches!(pick(Harness::Agy, 10, &odd), Found::NotYet(_)));
+        assert_eq!(held(Harness::Agy, 10, &format!("{AGY}f\t12\t{LOCKS}/ab-1.lock\n")), Found::Id("ab-1".into()));
+        assert_eq!(held(Harness::Agy, 10, AGY), Found::NotYet);
+        assert!(matches!(held(Harness::Agy, 10, &format!("{held_}f\t11\t{LOCKS}/ab-2.lock\n")), Found::Unknown(_)));
+        assert_eq!(held(Harness::Agy, 10, &format!("{AGY}f\t11\t/elsewhere/presence/ab-1.lock\n")), Found::NotYet);
     }
 
     #[test]
     fn the_agent_is_the_one_nearest_the_terminal_and_never_one_of_two() {
         // A shell (10) running agy (11), which runs another agy (13).
-        let nested = "home\t/h\np\t10\t1\t0\np\t11\t10\t1\np\t13\t11\t1\nf\t13\t/h/.gemini/antigravity-cli/presence/sub-1.lock\nf\t11\t/h/.gemini/antigravity-cli/presence/top-1.lock\n";
-        assert_eq!(pick(Harness::Agy, 10, nested), Found::Id("top-1".into()));
-        // Two side by side under the shell: which is not known.
-        let two = "home\t/h\np\t10\t1\t0\np\t11\t10\t1\np\t12\t10\t1\nf\t11\t/h/.gemini/antigravity-cli/presence/a-1.lock\n";
-        assert!(matches!(pick(Harness::Agy, 10, two), Found::Unknown(_)));
-        // None running (the terminal back at its shell), or nothing listed.
-        assert!(matches!(pick(Harness::Agy, 10, "home\t/h\np\t10\t1\t0\n"), Found::Unknown(_)));
-        assert!(matches!(pick(Harness::Agy, 10, "home\t/h\n"), Found::Unknown(_)));
-        // A process not under the terminal's (its parent unknown): not it.
-        assert!(matches!(pick(Harness::Agy, 10, "home\t/h\np\t10\t1\t0\np\t11\t99\t1\n"), Found::Unknown(_)));
+        let nested = format!("home\t/h\np\t10\t1\t0\np\t11\t10\t1\np\t13\t11\t1\nf\t13\t{LOCKS}/sub-1.lock\nf\t11\t{LOCKS}/top-1.lock\n");
+        assert_eq!(held(Harness::Agy, 10, &nested), Found::Id("top-1".into()));
+        let two = format!("home\t/h\np\t10\t1\t0\np\t11\t10\t1\np\t12\t10\t1\nf\t11\t{LOCKS}/a-1.lock\n");
+        assert!(matches!(held(Harness::Agy, 10, &two), Found::Unknown(_)));
+        assert!(matches!(held(Harness::Agy, 10, "home\t/h\np\t10\t1\t0\n"), Found::Unknown(_)));
+        assert!(matches!(held(Harness::Agy, 10, "home\t/h\n"), Found::Unknown(_)));
+        // Not under the terminal's process.
+        assert!(matches!(held(Harness::Agy, 10, "home\t/h\np\t10\t1\t0\np\t11\t99\t1\n"), Found::Unknown(_)));
     }
 
     #[test]
@@ -202,18 +213,29 @@ mod tests {
         let r = "/h/.codex/sessions/2026/12/05/rollout-2026-12-05T00-33-25-01a2.jsonl";
         let s = "/h/.codex/sessions/2026/12/05/rollout-2026-12-05T00-40-00-01b3.jsonl";
         let base = format!("home\t/h\np\t20\t1\t1\nf\t20\t{r}\nx\t{r}\t\"source\":\"cli\"\n");
-        assert_eq!(pick(Harness::Codex, 20, &base), Found::Path(r.into()));
+        assert_eq!(held(Harness::Codex, 20, &base), Found::Path(r.into()));
         let with_sub = format!("{base}f\t20\t{s}\nx\t{s}\t\"source\":{{\"subagent\":{{\"thread_spawn\":{{}}}}}}\n");
-        assert_eq!(pick(Harness::Codex, 20, &with_sub), Found::Path(r.into()));
-        let two = format!("{base}f\t20\t{s}\nx\t{s}\t\"source\":\"exec\"\n");
-        assert!(matches!(pick(Harness::Codex, 20, &two), Found::Unknown(_)));
-        assert!(matches!(pick(Harness::Codex, 20, "home\t/h\np\t20\t1\t1\n"), Found::NotYet(_)));
+        assert_eq!(held(Harness::Codex, 20, &with_sub), Found::Path(r.into()));
+        assert!(matches!(held(Harness::Codex, 20, &format!("{base}f\t20\t{s}\nx\t{s}\t\"source\":\"exec\"\n")), Found::Unknown(_)));
+        assert_eq!(held(Harness::Codex, 20, "home\t/h\np\t20\t1\t1\n"), Found::NotYet);
     }
 
     #[test]
-    fn claude_is_in_the_session_its_file_names() {
-        let one = "home\t/h\np\t30\t1\t0\np\t31\t30\t1\nc\t31\t0b5e-c1\n";
-        assert_eq!(pick(Harness::Claude, 30, one), Found::Id("0b5e-c1".into()));
-        assert!(matches!(pick(Harness::Claude, 30, "home\t/h\np\t30\t1\t0\np\t31\t30\t1\nc\t31\t../x\n"), Found::NotYet(_)));
+    fn claude_is_in_the_session_its_own_file_names() {
+        let file = |pid: u32| format!("home\t/h\np\t30\t1\t0\np\t31\t30\t1\nc\t31\t{{\"pid\": {pid},\t\"sessionId\": \"0b5e-c1\", \"procStart\": \"x\"}}\n");
+        assert_eq!(held(Harness::Claude, 30, &file(31)), Found::Id("0b5e-c1".into()));
+        assert_eq!(held(Harness::Claude, 30, &file(77)), Found::NotYet);
+    }
+
+    #[test]
+    fn pi_is_in_the_session_it_told_the_terminal_to_resume() {
+        let w = |argv: &[&str]| Some(vec![argv.iter().map(|a| (*a).to_owned()).collect()]);
+        assert_eq!(told(w(&["pi", "--session", "01a2-c0ca", "--append-system-prompt", "x"])), Found::Id("01a2-c0ca".into()));
+        assert_eq!(told(w(&["/usr/local/bin/pi", "--session", "/s/a.jsonl"])), Found::Path("/s/a.jsonl".into()));
+        assert_eq!(told(w(&["codex", "resume", "x"])), Found::NotYet);
+        assert_eq!(told(Some(vec![])), Found::NotYet);
+        assert!(matches!(told(None), Found::Unknown(_)));
+        let two = Some(vec![vec!["pi".into(), "--session".into(), "a".into()], vec!["pi".into(), "--session".into(), "b".into()]]);
+        assert!(matches!(told(two), Found::Unknown(_)));
     }
 }

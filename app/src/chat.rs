@@ -832,9 +832,6 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         if let Some(pid) = pid {
             args.extend(["--pid".to_owned(), pid.to_string()]);
         }
-        if let Some(m) = &on {
-            args.extend(["--on".to_owned(), m.clone()]);
-        }
         if due && let Ok((there, computer)) = there {
             seen = now;
             last = Instant::now();
