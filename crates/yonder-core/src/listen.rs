@@ -46,7 +46,9 @@ pub enum News {
 /// How a poll went.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Polled {
-    Heard(Heard),
+    /// What came, and lines for the log about what was held for the
+    /// owner and went now.
+    Heard(Heard, Vec<String>),
     /// The link changed meanwhile: this listener is done.
     Changed,
     /// WeChat no longer takes the token: the link is revoked.
@@ -76,7 +78,41 @@ pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str, home
     {
         let _ = ilink.typing(&link.base_url, token, &link.owner, last.context.as_deref(), true);
     }
-    Ok(Polled::Heard(heard))
+    let went = match heard.taken {
+        0 => Vec::new(),
+        _ => release(store, ilink, link, token),
+    };
+    Ok(Polled::Heard(heard, went))
+}
+
+/// Sends what was held for `link`'s owner, now they wrote again, with
+/// the context of their latest message; lines for the log.
+fn release(store: &mut Store, ilink: &Ilink, link: &Link, token: &str) -> Vec<String> {
+    let bot = &link.bot;
+    let context = match store.link_of(bot, &link.platform) {
+        Ok(Some(now)) => now.context,
+        Ok(None) => return Vec::new(),
+        Err(e) => return vec![format!("{bot}'s held WeChat messages: {e}")],
+    };
+    let now = when::now();
+    let held = match store.take_held(bot, &link.platform, now) {
+        Ok(held) => held,
+        Err(e) => return vec![format!("{bot}'s held WeChat messages: {e}")],
+    };
+    let mut lines = Vec::new();
+    for h in held {
+        let said = wechat::parts(&h.text).iter().try_for_each(|part| ilink.send(&link.base_url, token, &link.owner, part, context.as_deref()));
+        let (to, error, line) = match said {
+            Ok(()) => ("sent", None, format!("sent {bot}'s owner what was held for them on WeChat since {}", when::format_utc(h.held_at))),
+            Err(wechat::Error::Stale) => ("held", None, format!("WeChat still takes nothing for {bot}'s owner; held again")),
+            Err(e) => ("failed", Some(e.to_string()), format!("{bot}'s held WeChat message did not go: {e}; not sent again")),
+        };
+        if let Err(e) = store.move_held(h.id, "sending", to, error.as_deref(), when::now()) {
+            lines.push(format!("{bot}'s held WeChat message: {e}"));
+        }
+        lines.push(line);
+    }
+    lines
 }
 
 /// Fetches the pictures and files of `m`, the owner's message to `bot`,
@@ -202,6 +238,11 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
     };
     let _ = store.set_busy_timeout(LEDGER_WAIT);
     say(format!("listening to {bot}'s WeChat"));
+    match store.held_cut_off(&bot, when::now()) {
+        Ok(0) => {}
+        Ok(n) => say(format!("{n} of {bot}'s held WeChat messages were being sent when its listener stopped; they may have arrived, and are not sent again")),
+        Err(e) => say(format!("{bot}'s held WeChat messages: {e}")),
+    }
     // None: not yet (an Instant a day back is before the clock's start on a
     // computer up less than a day, and panics).
     let mut tidied: Option<std::time::Instant> = None;
@@ -222,7 +263,8 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
         }
         let began = std::time::Instant::now();
         match poll(&mut store, &ilink, &mut link, &token, &home) {
-            Ok(Polled::Heard(heard)) => {
+            Ok(Polled::Heard(heard, went)) => {
+                went.into_iter().for_each(say);
                 if !trouble.is_empty() {
                     say(format!("{bot}'s WeChat answers again"));
                 }

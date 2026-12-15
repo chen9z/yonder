@@ -204,9 +204,13 @@ fn hear_once(store: &mut Store, home: &std::path::Path, log: &mut dyn FnMut(&str
                 continue;
             }
         };
+        if let Ok(n @ 1..) = store.held_cut_off(&bot, yonder_core::when::now()) {
+            log(&format!("{n} of {bot}'s held WeChat messages were being sent when it stopped; they may have arrived, and are not sent again"));
+        }
         let polled = Ilink::from_env().map_err(|e| e.to_string()).and_then(|ilink| listen::poll(store, &ilink, &mut link, &token, home));
         match polled {
-            Ok(Polled::Heard(heard)) => {
+            Ok(Polled::Heard(heard, went)) => {
+                went.iter().for_each(|l| log(l));
                 if let Some(line) = listen::told(&bot, &heard) {
                     log(&line);
                 }

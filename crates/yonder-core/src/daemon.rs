@@ -193,6 +193,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         self.keep_up(now);
         self.deliver(now)?;
         self.answer_turns(now)?;
+        for bot in self.store.expire_held(now)? {
+            (self.log)(&format!("a message held for {bot}'s owner on WeChat expired: they did not write in a day"));
+        }
         self.store.set_meta("last_tick_at", &format_utc(now))
     }
 

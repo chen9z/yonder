@@ -46,6 +46,9 @@ pub const QR_LIFETIME: Duration = Duration::from_secs(8 * 60);
 pub const MAX_LOCAL_TOKENS: usize = 10;
 /// iLink's answer for a token no longer good.
 const REVOKED: &str = "-14";
+/// What a send gets once the owner's latest message is too old (a day,
+/// as seen) or there is none: it takes nothing until they write again.
+const STALE: &str = "-2";
 /// Tencent's CDN, where pictures and files go; a test's loopback
 /// server's `c2c/` instead.
 const CDN: &str = "https://novac2c.cdn.weixin.qq.com/c2c/";
@@ -69,6 +72,9 @@ pub enum Error {
     /// iLink said no, with this code.
     #[error("WeChat refused ({0})")]
     Refused(String),
+    /// Nothing goes until the owner writes again.
+    #[error("WeChat takes nothing until the owner writes again")]
+    Stale,
     /// The token is no longer good: link again.
     #[error("WeChat no longer takes this bot's token")]
     Revoked,
@@ -225,6 +231,7 @@ impl Ilink {
         let value: Value = serde_json::from_str(&text).map_err(|_| Error::Bad("WeChat's answer is not JSON".into()))?;
         match refused(&value) {
             Some(code) if code == REVOKED => Err(Error::Revoked),
+            Some(code) if code == STALE && endpoint.ends_with("sendmessage") => Err(Error::Stale),
             Some(code) => Err(Error::Refused(code)),
             None => Ok(value),
         }

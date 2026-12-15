@@ -14,12 +14,13 @@ use crate::when::{Rule, format_utc};
 
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
 /// (`schema.sql`); older ones are brought to it a version at a time
-/// (`schema12.sql`, `schema13.sql`).
-const VERSION: i64 = 14;
+/// (`schema12.sql` to `schema15.sql`).
+const VERSION: i64 = 15;
 const SCHEMA: &str = include_str!("schema.sql");
 const FROM_11: &str = include_str!("schema12.sql");
 const FROM_12: &str = include_str!("schema13.sql");
 const FROM_13: &str = include_str!("schema14.sql");
+const FROM_14: &str = include_str!("schema15.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
@@ -358,9 +359,10 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        11 => tx.execute_batch(&format!("{FROM_11}\n{FROM_12}\n{FROM_13}"))?,
-        12 => tx.execute_batch(&format!("{FROM_12}\n{FROM_13}"))?,
-        13 => tx.execute_batch(FROM_13)?,
+        11 => tx.execute_batch(&format!("{FROM_11}\n{FROM_12}\n{FROM_13}\n{FROM_14}"))?,
+        12 => tx.execute_batch(&format!("{FROM_12}\n{FROM_13}\n{FROM_14}"))?,
+        13 => tx.execute_batch(&format!("{FROM_13}\n{FROM_14}"))?,
+        14 => tx.execute_batch(FROM_14)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
     }

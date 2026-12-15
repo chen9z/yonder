@@ -1736,6 +1736,28 @@ fn a_bot_linked_to_wechat_hears_its_owner_and_answers() {
     assert_ne!(asks[0]["aeskey"], asks[1]["aeskey"], "a key of its own");
     assert_eq!(said[2]["msg"]["item_list"][0]["file_item"]["file_name"].as_str(), Some("notes.md"));
 
+    // The owner silent too long, WeChat takes nothing (-2): held, and sent
+    // with their next message's context; a file is not held.
+    ilink.answer("ilink/bot/sendmessage", &[r#"{"ret":-2,"errmsg":"prepare failed"}"#, r#"{"ret":-2,"errmsg":"prepare failed"}"#, r#"{"ret":0}"#]);
+    let (code, out, err) = run(&["wechat", "send", "今日速览"]);
+    assert_eq!((code, out.trim()), (Some(0), format!("held for {name}'s owner: WeChat takes nothing until they write again; it goes then, if within a day").as_str()), "{err}");
+    let (code, _, err) = run(&["wechat", "send", "附件", "--file", out_dir.join("notes.md").to_str().unwrap()]);
+    assert!(code == Some(1) && err.starts_with("stale: ") && err.contains("the files are not held"), "{err}");
+    let before = ilink.asked("ilink/bot/sendmessage").len();
+    ilink.answer("ilink/bot/getupdates", &[
+        r#"{"ret":0,"get_updates_buf":"k3","msgs":[{"message_id":14,"from_user_id":"o1@im.wechat","message_type":1,"context_token":"c-14","item_list":[{"type":1,"text_item":{"text":"早"}}]}]}"#,
+        r#"{"ret":0,"get_updates_buf":"k3","msgs":[]}"#,
+    ]);
+    for _ in 0..2 {
+        let (code, _, err) = run(&["daemon", "--once"]);
+        assert_eq!(code, Some(0), "{err}");
+    }
+    let said: Vec<serde_json::Value> = ilink.asked("ilink/bot/sendmessage")[before..].iter().map(|(_, b)| serde_json::from_str(b).unwrap()).collect();
+    let texts: Vec<(Option<&str>, Option<&str>)> = said.iter().map(|s| (s["msg"]["item_list"][0]["text_item"]["text"].as_str(), s["msg"]["context_token"].as_str())).collect();
+    assert_eq!(texts, [(Some("今日速览"), Some("c-14")), (Some("附件"), Some("c-14"))]);
+    let log = std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap();
+    assert_eq!(log.matches(&format!("sent {name}'s owner what was held for them on WeChat since ")).count(), 2, "{log}");
+
     // A token WeChat no longer takes: revoked, and said so.
     ilink.answer("ilink/bot/sendmessage", &[r#"{"ret":-14}"#]);
     let (code, _, err) = run(&["wechat", "send", "x"]);

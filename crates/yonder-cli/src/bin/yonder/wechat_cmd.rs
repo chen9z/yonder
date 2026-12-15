@@ -20,12 +20,14 @@ fn failed(e: wechat::Error) -> Fail {
         wechat::Error::Network(_) => "check the network and try again; a send cut off midway may have arrived",
         wechat::Error::Refused(_) => "try again later; yonder log may say more",
         wechat::Error::Revoked => "link it again: yonder wechat link <bot>",
+        wechat::Error::Stale => "send it once the owner has written",
         wechat::Error::Bad(_) => "try again later",
     };
     let code = match e {
         wechat::Error::Timeout => "uncertain",
         wechat::Error::Network(_) => "wechat_unreachable",
         wechat::Error::Revoked => "revoked",
+        wechat::Error::Stale => "stale",
         wechat::Error::Refused(_) | wechat::Error::Bad(_) => "wechat_refused",
     };
     Fail { code, msg: e.to_string(), hint }
@@ -150,11 +152,20 @@ pub fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<Str
         }
         Err(fail)
     };
-    for part in &parts {
-        if let Err(e) = ilink.send(&link.base_url, &token, &link.owner, part, link.context.as_deref()) {
-            return fail(e, &mut store, went, false);
+    for (n, part) in parts.iter().enumerate() {
+        match ilink.send(&link.base_url, &token, &link.owner, part, link.context.as_deref()) {
+            Ok(()) => went += 1,
+            Err(wechat::Error::Stale) => {
+                store.hold(&bot, "wechat", &parts[n..].join("\n"), yonder_core::when::now())?;
+                let held = format!("held for {bot}'s owner: WeChat takes nothing until they write again; it goes then, if within a day");
+                if files.is_empty() {
+                    println!("{held}");
+                    return Ok(());
+                }
+                return Err(Fail { code: "stale", msg: format!("{held}; the files are not held"), hint: "send the files once the owner has written" });
+            }
+            Err(e) => return fail(e, &mut store, went, false),
         }
-        went += 1;
     }
     for (name, bytes) in &files {
         let item = match ilink.upload(&link.base_url, &token, &link.owner, bytes, name, wechat::is_picture(name)) {
