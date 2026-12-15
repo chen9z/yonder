@@ -192,7 +192,8 @@ fn agents(web: &Web) -> Result<Value, String> {
         .filter_map(|t| {
             let harness = t["agent"].as_str().and_then(Harness::of)?;
             let address = t["address"].as_str()?.to_owned();
-            Some(json!({"address": address, "harness": harness.name(), "status": t["status"], "where": t["where"], "turn": t["turn"], "bot": bots.get(&address)}))
+            let bot = bots.get(&address);
+            Some(json!({"address": address, "harness": harness.name(), "status": t["status"], "where": t["where"], "turn": t["turn"], "bot": bot, "name": t["name"], "template": t["template"], "parent": t["parent"], "cwd": t["cwd"]}))
         })
         .collect();
     agents.sort_by_key(|a| (a["bot"].is_null(), a["bot"].as_str().unwrap_or_default().to_owned(), a["where"].as_str().unwrap_or_default().to_owned()));
