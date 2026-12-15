@@ -970,10 +970,8 @@ fn yonder_on(session: &Session) {
 }
 
 /// An agent in a space of its own on the test core, started from
-/// another screen (as Herdr would) running `script`, its terminal
-/// labelled with its session (`alma.session`; empty: not labelled): its
-/// address.
-fn agent_in_a_space(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<Session>, script: &str, label: &str) -> String {
+/// another screen (as Herdr would) running `script`: its address.
+fn agent_in_a_space(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<Session>, script: &str) -> String {
     use herdc_engine::{Engine, Options as Screen};
     runtime.block_on(async {
         let made = session.clone();
@@ -989,9 +987,6 @@ fn agent_in_a_space(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<
         }).await.unwrap();
         let made = screen.run("space.new", serde_json::json!({"argv": ["sh", "-c", script]})).await.unwrap();
         let address = made["terminal"].as_str().unwrap().to_owned();
-        if !label.is_empty() {
-            screen.client().unwrap().call("terminal.label", serde_json::json!({"terminal": address, "labels": {"alma.session": label}})).await.unwrap();
-        }
         screen.close();
         address
     })
@@ -1028,7 +1023,7 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
 
     let mut app = connected(&served);
     let row = format!("id:agent:{address}");
@@ -1193,7 +1188,7 @@ touch -t 203001010000 "$o/2026-11-01T00-00-00-000Z_old.jsonl"
     yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let script = format!("{BEFORE}{}", FAKE_PI.replacen("--fake--", "--$d--", 1));
-    let address = agent_in_a_space(&runtime, &session, &script, "");
+    let address = agent_in_a_space(&runtime, &session, &script);
 
     let mut app = connected(&served);
     let row = format!("id:agent:{address}");
@@ -1218,7 +1213,7 @@ fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     runtime.block_on(async {
         let core = session.connect().await;
         core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "nova" } })).await.unwrap();
@@ -1342,7 +1337,7 @@ fn a_bot_not_read_as_a_conversation_is_its_terminal() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    let address = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=idle:app=example-agent\033\\'; exec sleep 100000", "");
+    let address = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=idle:app=example-agent\033\\'; exec sleep 100000");
     runtime.block_on(async {
         let core = session.connect().await;
         core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "ops" } })).await.unwrap();
@@ -1365,7 +1360,7 @@ fn opens_on_the_bot_talked_to_first() {
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     runtime.block_on(async {
         let core = session.connect().await;
         core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "nova" } })).await.unwrap();
@@ -1397,7 +1392,7 @@ fn opens_again_where_it_was_left() {
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    let address = agent_in_a_space(&runtime, &session, FAKE_PI, "pi:id:fake");
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     runtime.block_on(async {
         let core = session.connect().await;
         core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "nova" } })).await.unwrap();
@@ -1482,7 +1477,7 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    let address = agent_in_a_space(&runtime, &session, FAKE_CODEX, "");
+    let address = agent_in_a_space(&runtime, &session, FAKE_CODEX);
     let mut app = connected(&served);
     let row = format!("id:agent:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
@@ -1496,8 +1491,12 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
 /// Claude Code as far as the conversation sees it (C1): its session
 /// written as Claude Code 2.1 writes it (an entry a line chained by
 /// `uuid`, each block of an answer its own, its requests to the API
-/// between), its status said as `claude-code`.
-const FAKE_CLAUDE: &str = r#"f="$HOME/.claude/projects/-fake/fake-c1.jsonl"
+/// between), its status said as `claude-code`; a process named claude
+/// naming its session in `sessions/<pid>.json`.
+const FAKE_CLAUDE: &str = r#"b="$HOME/.fake-bin"; mkdir -p "$b"; ln -sf /bin/sh "$b/claude"
+cat > "$b/claude.sh" <<'END'
+mkdir -p "$HOME/.claude/sessions"; printf '{"pid":%s,"sessionId":"fake-c1"}' $$ > "$HOME/.claude/sessions/$$.json"
+f="$HOME/.claude/projects/-fake/fake-c1.jsonl"
 mkdir -p "${f%/*}"
 : > "$f"
 n=0; p=null
@@ -1513,17 +1512,19 @@ while IFS= read -r m; do
   add user '{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"hi","is_error":false}]}'
   add assistant "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Done with $m\"}]}"
   say idle
-done"#;
+done
+END
+exec "$b/claude" "$b/claude.sh""#;
 
 /// A Claude Code agent is talked to as a conversation (C1): its session
-/// found by its label, read with its tool steps folded.
+/// found by the file its process names, read with its tool steps folded.
 #[test]
 fn a_claude_code_agent_is_talked_to_as_a_conversation() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    let address = agent_in_a_space(&runtime, &session, FAKE_CLAUDE, "claude:id:fake-c1");
+    let address = agent_in_a_space(&runtime, &session, FAKE_CLAUDE);
     let computer = serde_json::json!({
         "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
         "fingerprint": served.fingerprint, "password": "open sesame",

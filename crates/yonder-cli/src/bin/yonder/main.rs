@@ -349,9 +349,6 @@ struct FeedArgs {
     /// Whose session it is: pi, claude, codex or agy.
     #[arg(long)]
     harness: String,
-    /// The terminal's alma.session label, naming its session.
-    #[arg(long, default_value = "")]
-    label: String,
     /// Its terminal: `t7`, or `machine/t7` on another machine.
     #[arg(long, default_value = "")]
     terminal: String,
@@ -778,7 +775,7 @@ fn serve(listen: &str) -> Result<(), Fail> {
 fn feed(args: FeedArgs) -> Result<(), Fail> {
     use herdc_transcript::feed::{Asked, Cursor};
     let harness = herdc_transcript::Harness::of(&args.harness).ok_or_else(|| Fail { code: "usage", msg: format!("no harness {:?}", args.harness), hint: "pi, claude, codex or agy" })?;
-    let asked = Asked { harness, label: args.label, terminal: args.terminal, pid: args.pid, turn: args.turn, cursor: Cursor::decode(&args.cursor), earlier: args.earlier, call: args.call };
+    let asked = Asked { harness, terminal: args.terminal, pid: args.pid, turn: args.turn, cursor: Cursor::decode(&args.cursor), earlier: args.earlier, call: args.call };
     let home = yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?;
     let outs = yonder_core::feed::answer(&hc_for(&home)?, &NEVER, &asked);
     let mut out = String::new();

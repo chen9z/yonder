@@ -796,12 +796,12 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
     // once stopped showing what came, and nothing told why.
     let mut not_reading = String::new();
     loop {
-        let (label, pid, turn, word, harness, yonder) = world.with_untracked(|v| {
-            let (label, pid, turn, word, harness) = v
+        let (pid, turn, word, harness, yonder) = world.with_untracked(|v| {
+            let (pid, turn, word, harness) = v
                 .terminal(&address)
-                .map(|t| (t["labels"]["alma.session"].as_str().unwrap_or_default().to_owned(), t["pid"].as_u64(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned(), harness_of(t)))
+                .map(|t| (t["pid"].as_u64(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned(), harness_of(t)))
                 .unwrap_or_default();
-            (label, pid, turn, word, harness, reminders::yonder_any(&v.templates))
+            (pid, turn, word, harness, reminders::yonder_any(&v.templates))
         });
         // Another harness in its terminal now: its session read afresh
         // (not known for a moment: as it was).
@@ -828,7 +828,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
             log::info!("conversation {address}: {}", if why.is_empty() { "reading" } else { &why });
             not_reading = why;
         }
-        let mut args = vec!["--harness".to_owned(), harness.name().to_owned(), "--label".to_owned(), label.clone(), "--terminal".to_owned(), address.clone(), "--turn".to_owned(), turn.to_string()];
+        let mut args = vec!["--harness".to_owned(), harness.name().to_owned(), "--terminal".to_owned(), address.clone(), "--turn".to_owned(), turn.to_string()];
         if let Some(pid) = pid {
             args.extend(["--pid".to_owned(), pid.to_string()]);
         }
@@ -865,20 +865,15 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                     }
                     let first = found.get_untracked() != Found::Read || std::mem::take(&mut fresh);
                     match held.shown.path {
-                        // None found yet, and none named: nothing said yet.
-                        None if label.is_empty() => {
-                            found.set(Found::Unwritten);
-                            held.ready = false;
-                        }
-                        // Named and not written yet (a Pi just started, a
-                        // `/new`): nothing said yet, the session before gone.
+                        // Not written yet (just started, a `/new`): the
+                        // session before gone.
                         None => {
                             if lines.with_untracked(|l| !l.is_empty()) {
                                 lines.set(Vec::new());
                                 cut.set(false);
                             }
-                            found.set(Found::Read);
-                            held.ready = true;
+                            found.set(Found::Unwritten);
+                            held.ready = false;
                         }
                         Some(_) if first || changed => {
                             // Not when a page came over it meanwhile: that

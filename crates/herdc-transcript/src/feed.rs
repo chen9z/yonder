@@ -96,7 +96,6 @@ pub trait Source {
 #[derive(Clone, Debug, Default)]
 pub struct Asked {
     pub harness: Harness,
-    pub label: String,
     pub terminal: String,
     pub pid: Option<u32>,
     pub turn: u64,
@@ -106,11 +105,10 @@ pub struct Asked {
     pub call: Option<String>,
 }
 
-/// Which session is meant: the one the label names, else the one the
-/// terminal's agent is in, looked for again each turn (a `/new`).
+/// Which session is meant: the one the terminal's agent is in, looked
+/// for again each turn (a `/new`).
 pub fn key(asked: &Asked) -> String {
-    let named = asked.harness.id_in(&asked.label).is_some();
-    let what = if named { format!("{:?}\n{}", asked.harness, asked.label) } else { format!("{:?}\n{}\n{}", asked.harness, asked.turn, asked.terminal) };
+    let what = format!("{:?}\n{}\n{}", asked.harness, asked.turn, asked.terminal);
     format!("{:08x}", hash(what.as_bytes()))
 }
 
@@ -312,7 +310,12 @@ mod tests {
     }
 
     fn asked(cursor: Option<&str>) -> Asked {
-        Asked { harness: Harness::Pi, label: "pi:id:a1".into(), terminal: "t7".into(), pid: Some(10), turn: 3, cursor: cursor.and_then(Cursor::decode), earlier: false, call: None }
+        Asked { harness: Harness::Pi, terminal: "t7".into(), pid: Some(10), turn: 3, cursor: cursor.and_then(Cursor::decode), earlier: false, call: None }
+    }
+
+    /// A pi that told the terminal of session a1, whose file is `path`.
+    fn told(path: &str) -> Files {
+        Files { found: path.into(), words: Some(vec![vec!["pi".into(), "--session".into(), "a1".into()]]), ..Files::default() }
     }
 
     fn through(shown: &mut Shown, outs: &[Out]) -> bool {
@@ -323,7 +326,7 @@ mod tests {
     #[test]
     fn a_screen_gets_the_rows_then_only_those_from_the_first_that_changed() {
         let path = "/s/a1.jsonl".to_owned();
-        let mut src = Files { found: path.clone(), ..Files::default() };
+        let mut src = told(&path);
         src.files.insert(path.clone(), user("1", None, "hi") + &said("2", "1", "hello"));
         let mut shown = Shown::default();
         assert!(through(&mut shown, &answer(&mut src, &asked(None))));
@@ -354,7 +357,7 @@ mod tests {
     #[test]
     fn a_long_session_is_its_tail_and_earlier_lines_are_asked_for() {
         let path = "/s/a1.jsonl".to_owned();
-        let mut src = Files { found: path.clone(), ..Files::default() };
+        let mut src = told(&path);
         let mut text = user("0", None, "m0");
         for i in 1..TAIL + 10 {
             text += &user(&i.to_string(), Some(&(i - 1).to_string()), &format!("m{i}"));
@@ -377,7 +380,7 @@ mod tests {
 
     #[test]
     fn another_session_or_none_is_looked_for_again() {
-        let mut src = Files::default();
+        let mut src = told("");
         let none = answer(&mut src, &asked(None));
         assert_eq!(none[1], Out::Log { path: None, cursor: match &none[1] { Out::Log { cursor, .. } => cursor.clone(), _ => unreachable!() }, cut: false });
         assert_eq!(none[2], Out::Splice { at: 0, count: 0 });
@@ -386,9 +389,9 @@ mod tests {
         let cursor = match &none[1] { Out::Log { cursor, .. } => cursor.clone(), _ => unreachable!() };
         let got = answer(&mut src, &asked(Some(&cursor)));
         assert_eq!(got[2], Out::Splice { at: 0, count: 1 });
-        // Labelled with another session: looked for again.
+        // Another turn: looked for again.
         let mut other = asked(Some(&cursor));
-        other.label = "pi:id:b2".into();
+        other.turn += 1;
         answer(&mut src, &other);
         assert_eq!(src.finds, 3);
     }
@@ -396,10 +399,9 @@ mod tests {
     #[test]
     fn an_unnamed_session_is_the_one_its_agent_says_or_holds_and_never_a_guess() {
         let path = "/s/x.jsonl".to_owned();
-        let mut src = Files { found: path.clone(), ..Files::default() };
+        let mut src = told(&path);
         src.files.insert(path.clone(), user("1", None, "hi"));
-        let mut pi = asked(None);
-        pi.label.clear();
+        let pi = asked(None);
         src.words = Some(vec![vec!["pi".into(), "--session".into(), "01a2-7a69".into()]]);
         assert!(matches!(&answer(&mut src, &pi)[1], Out::Log { path: Some(p), .. } if *p == path));
         assert_eq!(src.ids, ["01a2-7a69"]);
@@ -424,7 +426,7 @@ mod tests {
     #[test]
     fn a_call_comes_without_what_it_was_given_and_gave_back_until_asked_for() {
         let path = "/s/a1.jsonl".to_owned();
-        let mut src = Files { found: path.clone(), ..Files::default() };
+        let mut src = told(&path);
         let ran = json!({"type": "message", "id": "2", "parentId": "1", "message": {"role": "assistant", "stopReason": "toolUse", "content": [
             {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "df -h"}}]}}).to_string() + "\n";
         let back = json!({"type": "message", "id": "3", "parentId": "2", "message": {"role": "toolResult", "toolCallId": "c1", "content": [{"type": "text", "text": "90% used"}]}}).to_string() + "\n";

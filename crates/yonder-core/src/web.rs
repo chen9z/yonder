@@ -209,7 +209,6 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
     let harness = of("/status/app").and_then(Harness::of).or_else(|| of("/foreground/name").and_then(Harness::of)).ok_or("no conversation: not an agent's terminal")?;
     let asked = Asked {
         harness,
-        label: of("/labels/alma.session").unwrap_or_default().to_owned(),
         terminal: t.clone(),
         pid: r["pid"].as_u64().and_then(|p| u32::try_from(p).ok()),
         turn: r["turn"].as_u64().unwrap_or(0),

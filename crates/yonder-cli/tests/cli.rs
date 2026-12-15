@@ -1856,10 +1856,10 @@ fn wechat_commands_are_done_and_answered() {
     forget();
 }
 
-/// `yonder feed`, run for a screen: the session its terminal's label
-/// names, else the one its agent is in (pi's: the one it told hc of;
-/// codex's and agy's: the one its processes hold open, real processes
-/// here), in a home made up here, never the newest in a folder; told as
+/// `yonder feed`, run for a screen: the session the terminal's agent is
+/// in (pi's: the one it told hc of; codex's, agy's and Claude Code's: the
+/// one its processes hold or name, real processes here), in a home made
+/// up here, never the newest in a folder; told as
 /// rows, then only what changed; on another machine, found and read
 /// through hc.
 #[test]
@@ -1875,7 +1875,7 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     let cursor_of = |outs: &[serde_json::Value]| outs[1]["cursor"].as_str().unwrap().to_owned();
     let not_known = |outs: &[serde_json::Value]| outs[1]["type"] == "error" && outs[1]["code"] == "locate";
 
-    // Pi's: by the label anywhere; unnamed, the one it told hc of.
+    // Pi's: the one it told hc of.
     let pi = home.join(".pi/agent/sessions/--work-nova--");
     std::fs::create_dir_all(&pi).unwrap();
     let user = |id: &str, parent: &str, text: &str| format!("{{\"type\":\"message\",\"id\":\"{id}\",\"parentId\":\"{parent}\",\"message\":{{\"role\":\"user\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n");
@@ -1889,9 +1889,6 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     let other = pi.join("2026-11-06T08-00-00-000Z_01a1-b4.jsonl");
     std::fs::write(&other, user("o1", "", "theirs")).unwrap();
     let path = file.to_string_lossy().into_owned();
-    assert_eq!(path_of(&feed(&["--harness", "pi", "--label", "pi:id:01a1-b3"])).as_deref(), Some(path.as_str()));
-    // Named, and not there yet (a Pi just started): none, not the newest.
-    assert_eq!(path_of(&feed(&["--harness", "pi", "--label", "pi:id:new"])), None);
     // What hc keeps: two pi in the folder, one that never told it (a pi
     // from before), one past a `/new`.
     let state = home.join(".local/state/herdr-core/default");
@@ -1928,18 +1925,11 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     let earlier = nova(&["--cursor", &cursor_of(&more), "--earlier"]);
     assert_eq!((earlier[1]["cut"].clone(), earlier[2]["count"].clone()), (serde_json::json!(false), serde_json::json!(806)));
 
-    // Claude Code's: by its id, under the folder named for its cwd.
-    let claude = home.join(".claude/projects/-work-my-nova");
-    std::fs::create_dir_all(&claude).unwrap();
-    std::fs::write(claude.join("0b5e-c1.jsonl"), "{}\n").unwrap();
-    let path = claude.join("0b5e-c1.jsonl").to_string_lossy().into_owned();
-    assert_eq!(path_of(&feed(&["--harness", "claude", "--label", "claude:id:0b5e-c1"])).as_deref(), Some(path.as_str()));
-
     // Real processes: `sleep` by the names of the harnesses, holding what
     // they would, each under a shell as in a terminal.
     let bin = l.0.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    for name in ["codex", "agy"] {
+    for name in ["codex", "agy", "claude"] {
         std::os::unix::fs::symlink("/bin/sleep", bin.join(name)).unwrap();
     }
     struct Running(Vec<std::process::Child>);
@@ -1971,8 +1961,7 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
         }
     };
 
-    // codex's: by the id in its name; else the rollout it holds, not a
-    // sub-agent's.
+    // codex's: the rollout it holds, not a sub-agent's.
     let day = home.join(".codex/sessions/2026/11/28");
     std::fs::create_dir_all(&day).unwrap();
     let meta = |source: &str| format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"x\",\"cwd\":\"/work/nova\",\"source\":{source}}}}}\n");
@@ -1983,11 +1972,8 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     let theirs = day.join("rollout-2026-11-28T10-00-02-01a1-d1.jsonl");
     std::fs::write(&theirs, meta("\"cli\"")).unwrap();
     let real = |p: &PathBuf| std::fs::canonicalize(p).unwrap().to_string_lossy().into_owned();
-    assert_eq!(path_of(&feed(&["--harness", "codex", "--label", "codex:id:01a1-c9"])).as_deref(), Some(mine.to_string_lossy().as_ref()));
     let codex = start(format!("./codex 60 < '{}' 3< '{}'", mine.display(), sub.display()));
     assert_eq!(path_of(&settled("codex", &codex)), Some(real(&mine)));
-    // A label of another harness's is as none.
-    assert_eq!(path_of(&feed(&["--harness", "codex", "--label", "pi:id:01a1", "--terminal", "t20", "--pid", &codex])), Some(real(&mine)));
     // Two side by side in one terminal: which is not known.
     let two = start(format!("./codex 60 < '{}' & ./codex 60 < '{}'", mine.display(), theirs.display()));
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1999,7 +1985,7 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     let idle = start("sleep 60".into());
     assert!(not_known(&feed(&["--harness", "codex", "--terminal", "t20", "--pid", &idle])));
 
-    // agy's: by its conversation id, else the one whose lock it holds.
+    // agy's: the one whose lock it holds.
     let agy = home.join(".gemini/antigravity-cli");
     let transcript = |id: &str| agy.join(format!("brain/{id}/.system_generated/logs/transcript_full.jsonl"));
     for id in ["0a1b-c2", "0a1b-c3"] {
@@ -2011,7 +1997,6 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
         std::fs::write(agy.join(format!("presence/{id}.lock")), "").unwrap();
     }
     let (c2, c3) = (transcript("0a1b-c2").to_string_lossy().into_owned(), transcript("0a1b-c3").to_string_lossy().into_owned());
-    assert_eq!(path_of(&feed(&["--harness", "agy", "--label", "antigravity:id:0a1b-c2"])).as_deref(), Some(c2.as_str()));
     let one = start(format!("./agy 60 < '{}'", agy.join("presence/0a1b-c3.lock").display()));
     let other = start(format!("./agy 60 < '{}'", agy.join("presence/0a1b-c2.lock").display()));
     assert_eq!(path_of(&settled("agy", &one)).as_deref(), Some(c3.as_str()));
@@ -2021,16 +2006,35 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     std::thread::sleep(Duration::from_millis(300));
     let fresh = feed(&["--harness", "agy", "--terminal", "t20", "--pid", &new]);
     assert_eq!((fresh[1]["type"].as_str(), path_of(&fresh)), (Some("log"), None));
+
+    // Claude Code's: the session its sessions/<pid>.json names, under the
+    // folder named for its cwd.
+    let projects = home.join(".claude/projects/-work-my-nova");
+    std::fs::create_dir_all(&projects).unwrap();
+    std::fs::write(projects.join("0b5e-c1.jsonl"), "{}\n").unwrap();
+    let shell = start("./claude 60".into());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let claude = loop {
+        let kids = Command::new("pgrep").args(["-P", &shell]).output().unwrap();
+        if let Some(pid) = String::from_utf8_lossy(&kids.stdout).split_whitespace().next() {
+            break pid.to_owned();
+        }
+        assert!(Instant::now() < deadline, "claude never started");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    std::fs::create_dir_all(home.join(".claude/sessions")).unwrap();
+    std::fs::write(home.join(format!(".claude/sessions/{claude}.json")), format!("{{\"pid\":{claude},\"sessionId\":\"0b5e-c1\"}}")).unwrap();
+    assert_eq!(path_of(&settled("claude", &shell)), Some(projects.join("0b5e-c1.jsonl").to_string_lossy().into_owned()));
     drop(running);
 
     // Another machine's: found and read through hc (the fake one runs
     // them here).
-    let there = feed(&["--harness", "pi", "--label", "pi:id:01a1-b3", "--terminal", "gpu-box/t3"]);
+    let gpu_box = ["--harness", "pi", "--terminal", "gpu-box/t9", "--pid", "4242"];
+    let there = feed(&gpu_box);
+    assert_eq!(path_of(&there).as_deref(), Some(file.to_string_lossy().as_ref()));
     assert_eq!(there[2]["count"], 800);
-    let unchanged = feed(&["--harness", "pi", "--label", "pi:id:01a1-b3", "--terminal", "gpu-box/t3", "--cursor", &cursor_of(&there)]);
+    let unchanged = feed(&[&gpu_box[..], &["--cursor", &cursor_of(&there)]].concat());
     assert_eq!(unchanged[2], serde_json::json!({"type": "unchanged"}));
-    let unnamed = feed(&["--harness", "pi", "--terminal", "gpu-box/t9", "--pid", "4242"]);
-    assert_eq!(path_of(&unnamed).as_deref(), Some(file.to_string_lossy().as_ref()));
     let log = std::fs::read_to_string(l.0.join("hc.log")).unwrap();
     assert!(log.contains(">>> exec --on gpu-box -- sh -c"), "{log}");
     assert!(log.contains(">>> exec --on gpu-box -- sh -c cat \"${XDG_STATE_HOME"), "{log}");
@@ -2051,13 +2055,16 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     let pi = home.join(".pi/agent/sessions/--work-nova--");
     std::fs::create_dir_all(&pi).unwrap();
     std::fs::write(pi.join("2026-11-05T17-59-33-091Z_01a1.jsonl"), "{\"type\":\"message\",\"id\":\"1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n").unwrap();
+    let state = home.join(".local/state/herdr-core/default");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("terminals.json"), r#"{"terminals":{"1":{"address":"t9","pid":4242,"resume":{"words":{"1":{"record":{"argv":["pi","--session","01a1"],"gone_since":null}}}}}}}"#).unwrap();
     assert!(!l.cmd(&["serve", "--listen", "0.0.0.0:0"]).output().unwrap().status.success());
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let at = format!("127.0.0.1:{port}");
     let mut served = l
         .cmd(&["serve", "--listen", &at])
         .env("HOME", &home)
-        .env("FAKE_HC_GET_OUT", r#"{"address":"t9","labels":{"alma.session":"pi:id:01a1"},"status":{"app":"pi","state":"idle"},"foreground":{"cwd":"/work/nova"},"turn":3}"#)
+        .env("FAKE_HC_GET_OUT", r#"{"address":"t9","pid":4242,"labels":{},"status":{"app":"pi","state":"idle"},"foreground":{"cwd":"/work/nova"},"turn":3}"#)
         .stderr(Stdio::null())
         .spawn()
         .unwrap();

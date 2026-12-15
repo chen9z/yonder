@@ -67,29 +67,6 @@ impl Harness {
             Harness::Agy => "agy",
         }
     }
-
-    /// The prefix of its session's label (`alma.session`: `pi:id:<id>`).
-    fn label(self) -> &'static str {
-        match self {
-            Harness::Pi => "pi:id:",
-            Harness::Claude => "claude:id:",
-            Harness::Codex => "codex:id:",
-            Harness::Agy => "antigravity:id:",
-        }
-    }
-
-    /// The label naming session `id` of this harness's, as a terminal's
-    /// would (a bot's session as its ledger keeps it, when its terminal
-    /// isn't labelled so).
-    pub fn labelled(self, id: &str) -> String {
-        format!("{}{id}", self.label())
-    }
-
-    /// The session id a terminal's label names, when it is this
-    /// harness's (a terminal that ran another before keeps its label).
-    pub fn id_in(self, label: &str) -> Option<&str> {
-        label.strip_prefix(self.label()).filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
-    }
 }
 
 /// One thing said, as the conversation shows it.
@@ -764,7 +741,6 @@ pub struct Read {
 pub const FIND: &str = r#"case $1 in
 pi) for f in "$HOME"/.pi/agent/sessions/*/*_"$2".jsonl; do [ -f "$f" ] && { printf %s "$f"; exit 0; }; done;;
 claude) for f in "$HOME"/.claude/projects/*/"$2".jsonl; do [ -f "$f" ] && { printf %s "$f"; exit 0; }; done;;
-codex) find "$HOME/.codex/sessions" -name "rollout-*-$2.jsonl" 2>/dev/null | head -n 1 | tr -d '\n';;
 agy) f="$HOME/.gemini/antigravity-cli/brain/$2/.system_generated/logs/transcript_full.jsonl"; [ -f "$f" ] && printf %s "$f";;
 esac
 exit 0"#;
@@ -998,15 +974,10 @@ mod tests {
     }
 
     #[test]
-    fn a_harness_is_known_by_its_program_and_its_label_names_its_session() {
+    fn a_harness_is_known_by_its_program() {
         assert_eq!(Harness::of("claude-code"), Some(Harness::Claude));
         assert_eq!(Harness::of("codex"), Some(Harness::Codex));
         assert_eq!(Harness::of("shell"), None);
-        assert_eq!(Harness::Codex.id_in("codex:id:01a1-c9"), Some("01a1-c9"));
-        assert_eq!(Harness::Codex.id_in("pi:id:01a1"), None);
-        assert_eq!(Harness::Claude.id_in("claude:id:../x"), None);
-        // A bot's session from its ledger, as its label would name it.
-        assert_eq!(Harness::Codex.id_in(&Harness::Codex.labelled("01a1-c9")), Some("01a1-c9"));
         assert_eq!(claude_folder("/work/my.nova_1"), "-work-my-nova-1");
     }
 

@@ -51,15 +51,10 @@ enum Found {
 /// The session file of the agent `asked` is about; None: nothing said yet.
 pub fn session(src: &mut impl Source, asked: &Asked) -> Result<Option<String>, String> {
     let h = asked.harness;
-    let found = match h.id_in(&asked.label) {
-        Some(id) => Found::Id(id.to_owned()),
-        None => {
-            let pid = asked.pid.ok_or("its terminal's process isn't known")?;
-            match h {
-                Harness::Pi => told(src.reported(&asked.terminal, pid)?),
-                _ => held(h, pid, &src.sh(LOOK, &[h.name().into(), pid.to_string()])?),
-            }
-        }
+    let pid = asked.pid.ok_or("its terminal's process isn't known")?;
+    let found = match h {
+        Harness::Pi => told(src.reported(&asked.terminal, pid)?),
+        _ => held(h, pid, &src.sh(LOOK, &[h.name().into(), pid.to_string()])?),
     };
     match found {
         Found::Id(id) if is_id(&id) => Ok(Some(src.sh(FIND, &[h.name().into(), id])?).filter(|p| p.ends_with(".jsonl"))),
@@ -75,7 +70,7 @@ fn is_id(id: &str) -> bool {
 }
 
 fn told(words: Option<Vec<Vec<String>>>) -> Found {
-    let Some(words) = words else { return Found::Unknown("pi never told the terminal its session (one started before it did)".into()) };
+    let Some(words) = words else { return Found::Unknown("pi never told this terminal its session: its terminal gives it no OSC7577_TOKEN (one an older hc made), or it started before pi could".into()) };
     let sessions: BTreeSet<&String> = words
         .iter()
         .filter(|w| w.first().is_some_and(|p| p.rsplit('/').next() == Some("pi")))
