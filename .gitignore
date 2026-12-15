@@ -1,12 +1,28 @@
+# Builds
 target/
 app/target/
 app/.nsh/
 *.apk
+*.profraw
 
-# Recovery evidence stays local, outside source history.
-recovery/
+# Python's caches (scripts/)
+__pycache__/
+*.pyc
+
+# Editors, the system, patches
 .DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+*.orig
+*.rej
+
+# Secrets
 *.jks
 *.keystore
 .env
 .env.*
+
+# Recovery evidence stays local, outside source history.
+recovery/
