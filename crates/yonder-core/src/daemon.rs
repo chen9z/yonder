@@ -589,16 +589,29 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 }
             }
         }
-        let Some(on) = on.filter(|on| !on.busy()) else { return Ok(()) };
-        let ended: Vec<Waiting> = waiting.into_iter().filter(|w| !matches!((w.turn, on.turn), (Some(t), Some(n)) if n <= t)).collect();
-        let Some(first) = ended.iter().map(|w| w.sent_at).min() else { return Ok(()) };
+        let Some(on) = on else { return Ok(()) };
         let h = Harness::of(on.agent.as_deref());
+        // hc says a turn is over; while it says agy works, agy may say so
+        // of its conversation.
+        let hc_over = !on.busy();
+        if !hc_over && h != Harness::Agy {
+            return Ok(());
+        }
+        let ended: Vec<Waiting> = waiting.into_iter().filter(|w| !hc_over || !matches!((w.turn, on.turn), (Some(t), Some(n)) if n <= t)).collect();
+        let Some(first) = ended.iter().map(|w| w.sent_at).min() else { return Ok(()) };
         let since = UNIX_EPOCH + Duration::from_secs((first.max(0) as u64).saturating_sub(FILE_SLACK));
         let ids: Vec<&str> = ended.iter().map(|w| w.message.as_str()).collect();
-        let found = replies::look(h, &self.sessions.files(h, since.min(SystemTime::now())), &ids);
+        let mut files = self.sessions.files(h, since.min(SystemTime::now()));
+        if !hc_over {
+            files.retain(|f| self.sessions.agy_idle(f));
+        }
+        let found = replies::look(h, &files, &ids);
         let of = |id: &String| ended.iter().find(|w| &w.message == id);
         for a in &found.answered {
             self.give(bot, &a.ids.iter().filter_map(of).collect::<Vec<_>>(), &a.said, now)?;
+        }
+        if !hc_over {
+            return Ok(());
         }
         // Its end not written yet, or the message not taken in yet: looked
         // for again; after a while, it ended without a word, or not found.
@@ -1288,6 +1301,58 @@ mod tests {
         d.tick(T0 + 15, true).unwrap();
         assert_eq!(answers(), ["nova: /stop: nova is not working"]);
         assert_eq!(about(), ["wechat/23"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An agy that answered and left a command running in the background
+    /// is working to hc: its answer goes once agy says it is done with its
+    /// conversation, and only one it wrote.
+    #[test]
+    fn agy_s_answer_goes_when_agy_is_done() {
+        use crate::wechat::Inbound;
+        let (mut d, hc, _, dir) = daemon("agy_s_answer_goes_when_agy_is_done");
+        d.answer = answered;
+        let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let say = |d: &mut Daemon<FakeHc, FakeNotifier>, id: &str| {
+            let got = [Inbound { id: id.into(), from: "o1".into(), text: "run it".into(), media: vec![], context: None, at_ms: None }];
+            d.store.heard(&link, "", &got, T0).unwrap();
+        };
+        let reply = |d: &Daemon<FakeHc, FakeNotifier>, id: &str| -> Option<String> {
+            d.store.conn.query_row("SELECT reply FROM deliveries WHERE message_id = ?1", [format!("wechat/{id}")], |r| r.get(0)).unwrap()
+        };
+        let home = dir.join(".gemini/antigravity-cli");
+        let logs = home.join("brain/c1/.system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let summaries = rusqlite::Connection::open(home.join("conversation_summaries.db")).unwrap();
+        summaries.execute_batch("CREATE TABLE conversation_summaries (conversation_id text, status text, PRIMARY KEY (conversation_id))").unwrap();
+        let agy_says = |status: &str| {
+            summaries.execute("INSERT OR REPLACE INTO conversation_summaries VALUES ('c1', ?1)", [status]).unwrap();
+        };
+        let input = |text: &str| serde_json::json!({"type": "USER_INPUT", "status": "DONE", "content": text}).to_string();
+        let response = |text: &str| serde_json::json!({"type": "PLANNER_RESPONSE", "status": "DONE", "content": text}).to_string();
+        let write = |lines: &[String]| std::fs::write(logs.join("transcript_full.jsonl"), lines.join("\n") + "\n").unwrap();
+        hc.at("t9");
+        hc.agent.borrow_mut().insert("nova".into(), ("agy".into(), "working".into()));
+        *hc.turn.borrow_mut() = 3;
+        say(&mut d, "31");
+        d.tick(T0, true).unwrap();
+        let first = hc.sent.borrow()[0].1.clone();
+        write(&[input(&first), response("started")]);
+        agy_says("CASCADE_RUN_STATUS_RUNNING");
+        d.answer_turns(T0 + 1).unwrap();
+        assert_eq!(reply(&d, "31").as_deref(), Some("waiting"));
+        agy_says("CASCADE_RUN_STATUS_IDLE");
+        d.answer_turns(T0 + 2).unwrap();
+        assert_eq!(answers(), ["nova: started"]);
+        assert_eq!(reply(&d, "31").as_deref(), Some("answered"));
+        // Taken in, nothing said yet: waited for, however long.
+        say(&mut d, "32");
+        d.tick(T0 + 15, true).unwrap();
+        let second = hc.sent.borrow()[1].1.clone();
+        write(&[input(&first), response("started"), input(&second)]);
+        d.answer_turns(T0 + 16).unwrap();
+        assert!(d.unanswered.is_empty());
+        assert_eq!(reply(&d, "32").as_deref(), Some("waiting"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

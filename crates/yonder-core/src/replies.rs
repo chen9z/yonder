@@ -1,8 +1,8 @@
 //! The bot's answer to what its owner said on WeChat (I1),
 //! sent back to them there: the last thing it said in the turn the message started, as its
 //! harness wrote it in its session file. hc says when the turn is over
-//! (its `turn` went up and it is not working, `hc ls`); the file says
-//! what was said: no hook in the harness, nothing typed or read off the
+//! (its `turn` went up and it is not working, `hc ls`), or for agy, agy
+//! itself (`Sessions::agy_idle`); the file says what was said: no hook in the harness, nothing typed or read off the
 //! screen.
 //!
 //! The owner's message is found in the file by its envelope
@@ -217,6 +217,19 @@ impl Sessions {
         }
         files.sort_by_key(|f| std::cmp::Reverse(f.1));
         files.into_iter().map(|(p, _)| p).collect()
+    }
+
+    /// Whether agy says it is done with the conversation of `file` (one of
+    /// its transcripts): its row in `conversation_summaries.db` is idle.
+    /// It is while a command it put in the background runs, which hc
+    /// counts as working (agy 1.5.31). Not known: no.
+    pub fn agy_idle(&self, file: &Path) -> bool {
+        let Some(id) = file.strip_prefix(&self.agy).ok().and_then(|p| p.components().next()).and_then(|c| c.as_os_str().to_str()) else { return false };
+        let Some(db) = self.agy.parent().map(|d| d.join("conversation_summaries.db")) else { return false };
+        let Ok(conn) = rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX) else { return false };
+        let _ = conn.busy_timeout(Duration::from_millis(500));
+        conn.query_row("SELECT status FROM conversation_summaries WHERE conversation_id = ?1", [id], |r| r.get::<_, String>(0))
+            .is_ok_and(|s| s == "CASCADE_RUN_STATUS_IDLE")
     }
 }
 
