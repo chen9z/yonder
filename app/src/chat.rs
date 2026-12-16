@@ -310,6 +310,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     let shows = signal(PiScreen::default());
     let opened = signal(HashSet::<String>::new());
     let cut = signal(false);
+    let guessed = signal(false);
     let found = signal(Found::Looking);
     let sent = signal(Vec::<Sent>::new());
     // When this turn began: the last thing said to it (0, not known while
@@ -351,7 +352,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         Some(Kept { shown, harness, footer, .. }) => Held { who, shown, harness, footer, ready: true },
         None => Held { who, shown: Shown::default(), harness: Harness::default(), footer: None, ready: false },
     };
-    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, shows }, held));
+    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows }, held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -568,6 +569,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                 view()
                     .flex_1()
                     .test_id("conversation")
+                    .child(when(move || guessed.get(), guess_note))
                     .child(
                         scroll()
                             .flex_1()
@@ -653,6 +655,8 @@ const COMMANDS_SHOWN: (usize, usize) = (5, 8);
 struct Reading {
     lines: Signal<Vec<Line>>,
     cut: Signal<bool>,
+    /// The session read is only a guess (`yonder feed` says).
+    guessed: Signal<bool>,
     found: Signal<Found>,
     sent: Signal<Vec<Sent>>,
     again: Signal<u32>,
@@ -774,7 +778,7 @@ async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> 
 /// (`yonder feed`, [`herdc_transcript::feed`]): what changed since, earlier
 /// lines when asked, and the messages sent let go of once they show.
 async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held: Held) {
-    let Reading { lines, cut, found, sent, again, earlier, loading, keep, height, offset, shows } = r;
+    let Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
     let mut fresh = false;
@@ -786,6 +790,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         off(async {}).await;
         lines.set(held.shown.rows.clone());
         cut.set(held.shown.cut);
+        guessed.set(held.shown.guessed);
         shows.set(PiScreen { footer: held.footer.clone(), going: Vec::new() });
         found.set(Found::Read);
     }
@@ -871,6 +876,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                             if lines.with_untracked(|l| !l.is_empty()) {
                                 lines.set(Vec::new());
                                 cut.set(false);
+                                guessed.set(false);
                             }
                             found.set(Found::Unwritten);
                             held.ready = false;
@@ -883,6 +889,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                             }
                             lines.set(held.shown.rows.clone());
                             cut.set(held.shown.cut);
+                            guessed.set(held.shown.guessed);
                             found.set(Found::Read);
                             held.ready = true;
                         }
@@ -1071,6 +1078,18 @@ fn before(loading: Signal<bool>, earlier: Signal<u32>) -> impl IntoElement {
         })
         .child(when(move || loading.get(), || ui::glyph("spinner", 13.0, theme::DIM).animate_spin()))
         .child(text(t!("Show earlier messages")).text_size(theme::FOOTNOTE).text_color(theme::ACCENT))
+}
+
+/// Over a conversation that is only a guess: says so.
+fn guess_note() -> impl IntoElement {
+    view()
+        .mx(px(16.0))
+        .mt(px(6.0))
+        .px(px(12.0))
+        .py(px(6.0))
+        .rounded(px(10.0))
+        .bg(theme::HOVER)
+        .child(text(t!("Guessed: this pi never said which session it's in; this is the one its folder wrote last")).text_size(theme::FOOTNOTE).text_color(theme::MUTED).text_center())
 }
 
 /// Down to the newest, over the list scrolled up; a dot while more came.

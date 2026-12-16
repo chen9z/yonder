@@ -1911,8 +1911,8 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     let other = pi.join("2026-11-06T08-00-00-000Z_01a1-b4.jsonl");
     std::fs::write(&other, user("o1", "", "theirs")).unwrap();
     let path = file.to_string_lossy().into_owned();
-    // What hc keeps: two pi in the folder, one that never told it (a pi
-    // from before), one past a `/new`.
+    // What hc keeps: two pi in the folder, one that never told it (no pi
+    // runs there: nothing to guess from), one past a `/new`.
     let state = home.join(".local/state/herdr-core/default");
     std::fs::create_dir_all(&state).unwrap();
     let told = |id: &str| serde_json::json!({"words": {"1": {"record": {"argv": ["pi", "--session", id], "gone_since": null}}}});
@@ -2028,6 +2028,42 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     std::thread::sleep(Duration::from_millis(300));
     let fresh = feed(&["--harness", "agy", "--terminal", "t20", "--pid", &new]);
     assert_eq!((fresh[1]["type"].as_str(), path_of(&fresh)), (Some("log"), None));
+
+    // A pi that never told hc: guessed at, alone in its folder, from what
+    // was written there since it started; said to be. Another pi there:
+    // not known.
+    std::os::unix::fs::symlink("/bin/sleep", bin.join("pi")).unwrap();
+    let ran_in = real(&bin);
+    let sessions = home.join(".pi/agent/sessions").join(format!("--{}--", ran_in.trim_start_matches('/').replace('/', "-")));
+    std::fs::create_dir_all(&sessions).unwrap();
+    let before = sessions.join("2026-11-07T08-00-00-000Z_01a1-b5.jsonl");
+    std::fs::write(&before, user("b1", "", "before it")).unwrap();
+    std::fs::File::options().write(true).open(&before).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    let alone = start("./pi 60".into());
+    let mut kept = terminals.clone();
+    kept["terminals"]["5"] = serde_json::json!({"address": "t21", "pid": alone.parse::<u32>().unwrap(), "resume": {"token": "x", "words": {}}});
+    std::fs::write(state.join("terminals.json"), kept.to_string()).unwrap();
+    let guessed = || feed(&["--harness", "pi", "--terminal", "t21", "--pid", &alone]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let quiet = loop {
+        let outs = guessed();
+        if outs[1]["type"] == "log" || Instant::now() > deadline {
+            break outs;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert_eq!((quiet[1]["type"].as_str(), path_of(&quiet)), (Some("log"), None), "{quiet:?}");
+    let since = sessions.join("2026-11-07T09-00-00-000Z_01a1-b6.jsonl");
+    std::fs::write(&since, user("s1", "", "since")).unwrap();
+    let got = guessed();
+    assert_eq!((path_of(&got), got[1]["guessed"].as_bool()), (Some(real(&since)), Some(true)), "{got:?}");
+    assert_eq!(first[1].get("guessed"), None, "a session told of is no guess");
+    start("./pi 60".into());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !guessed()[1]["message"].as_str().is_some_and(|m| m.contains("1 other pi run in")) {
+        assert!(Instant::now() < deadline, "guessed with another pi in its folder");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 
     // Claude Code's: the session its sessions/<pid>.json names, under the
     // folder named for its cwd.

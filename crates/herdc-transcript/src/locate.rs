@@ -1,7 +1,8 @@
 //! Which session the agent in a terminal is in, asked of what runs
-//! there, never guessed: agy holds its conversation's presence lock,
-//! codex its rollout, Claude Code names it in `sessions/<pid>.json`, pi
-//! tells the terminal (OSC 7577) and hc keeps it.
+//! there: agy holds its conversation's presence lock, codex its rollout,
+//! Claude Code names it in `sessions/<pid>.json`, pi tells the terminal
+//! (OSC 7577) and hc keeps it. A pi that never told is guessed at
+//! ([`GUESS`]), and said to be.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -40,6 +41,46 @@ if [ "$h" = claude ]; then
 fi
 exit 0"#;
 
+/// `$1` the terminal's process: every process under it and every pi, with
+/// how long each has run, and where each pi runs. What [`guessed`] reads.
+pub const GUESS: &str = r#"root=$1
+printf 'now\t%s\n' "$(date +%s)"
+printf 'home\t%s\n' "$(cd "$HOME" 2>/dev/null && pwd -P || printf %s "$HOME")"
+case $root in ''|*[!0-9]*) exit 0;; esac
+procs=$(ps -A -ww -o pid= -o ppid= -o etime= -o args= 2>/dev/null | awk -v root="$root" '
+function base(w) { sub(/.*\//, "", w); return w }
+function secs(e,  p, n, d, s, i) { d = 0; if (split(e, p, "-") == 2) { d = p[1]; e = p[2] } n = split(e, p, ":"); s = 0; for (i = 1; i <= n; i++) s = s * 60 + p[i]; return d * 86400 + s }
+{ n++; pid[n] = $1; pp[n] = $2; age[n] = secs($3); a = base($4); b = base($5); pi[n] = (a == "pi" || ((a == "node" || a == "bun") && (b == "pi" || b == "pi.js"))) }
+END {
+  under[root] = 1; more = 1
+  while (more) { more = 0; for (i = 1; i <= n; i++) if (!(pid[i] in under) && (pp[i] in under)) { under[pid[i]] = 1; more = 1 } }
+  for (i = 1; i <= n; i++) if ((pid[i] in under) || pi[i]) printf "p\t%s\t%s\t%d\t%d\n", pid[i], pp[i], pi[i], age[i]
+}')
+[ -n "$procs" ] || exit 0
+printf '%s\n' "$procs"
+pis=$(printf '%s\n' "$procs" | awk -F'\t' '$4 == 1 { printf "%s%s", s, $2; s = "," }')
+[ -n "$pis" ] || exit 0
+if command -v lsof >/dev/null 2>&1; then
+  lsof -nP -w -a -d cwd -p "$pis" -Fpn 2>/dev/null | awk '/^p/ { p = substr($0, 2) } /^n/ { printf "d\t%s\t%s\n", p, substr($0, 2) }'
+else
+  for p in $(printf %s "$pis" | tr , ' '); do d=$(readlink "/proc/$p/cwd" 2>/dev/null) && printf 'd\t%s\t%s\n' "$p" "$d"; done
+fi
+exit 0"#;
+
+/// `$1` a folder: now, and its session file written last, and when.
+pub const NEWEST: &str = r#"f=$(ls -t "$1" 2>/dev/null | grep '\.jsonl$' | head -n 1)
+[ -n "$f" ] || exit 0
+t=$(stat -c %Y "$1/$f" 2>/dev/null || stat -f %m "$1/$f" 2>/dev/null)
+printf '%s\t%s\t%s/%s\n' "$(date +%s)" "$t" "$1" "$f"
+exit 0"#;
+
+/// A session file, and whether it is only a guess.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub path: String,
+    pub guessed: bool,
+}
+
 #[derive(Debug, PartialEq)]
 enum Found {
     Id(String),
@@ -49,28 +90,55 @@ enum Found {
 }
 
 /// The session file of the agent `asked` is about; None: nothing said yet.
-pub fn session(src: &mut impl Source, asked: &Asked) -> Result<Option<String>, String> {
+pub fn session(src: &mut impl Source, asked: &Asked) -> Result<Option<Session>, String> {
     let h = asked.harness;
     let pid = asked.pid.ok_or("its terminal's process isn't known")?;
     let found = match h {
-        Harness::Pi => told(src.reported(&asked.terminal, pid)?),
+        Harness::Pi => match src.reported(&asked.terminal, pid)? {
+            Some(words) => told(words),
+            None => return guess(src, pid),
+        },
         _ => held(h, pid, &src.sh(LOOK, &[h.name().into(), pid.to_string()])?),
     };
-    match found {
-        Found::Id(id) if is_id(&id) => Ok(Some(src.sh(FIND, &[h.name().into(), id])?).filter(|p| p.ends_with(".jsonl"))),
-        Found::Id(id) => Err(format!("{id:?} is no session's id")),
-        Found::Path(path) => Ok(Some(path)),
-        Found::NotYet => Ok(None),
-        Found::Unknown(why) => Err(why),
+    let path = match found {
+        Found::Id(id) if is_id(&id) => Some(src.sh(FIND, &[h.name().into(), id])?).filter(|p| p.ends_with(".jsonl")),
+        Found::Id(id) => return Err(format!("{id:?} is no session's id")),
+        Found::Path(path) => Some(path),
+        Found::NotYet => None,
+        Found::Unknown(why) => return Err(why),
+    };
+    Ok(path.map(|path| Session { path, guessed: false }))
+}
+
+/// A pi that never told its session (its terminal gives it no
+/// OSC7577_TOKEN, as one an older hc made): the session file of its
+/// folder written last, when it is the only pi there and the file was
+/// written since it started. Another pi in the folder (in a terminal or
+/// not) and it is not guessed: it could be that one's.
+fn guess(src: &mut impl Source, root: u32) -> Result<Option<Session>, String> {
+    let never = "pi never told this terminal its session (its terminal gives it no OSC7577_TOKEN, as one an older hc made)";
+    let f = facts(&src.sh(GUESS, &[root.to_string()])?);
+    let me = nearest(&f, root, "pi").map_err(|why| format!("{never}, and {why}"))?;
+    let Some(cwd) = f.cwd.get(&me) else { return Err(format!("{never}, and where it runs isn't known")) };
+    let others = f.procs.iter().filter(|(p, (_, runs))| *runs && **p != me && f.cwd.get(p).is_none_or(|c| c == cwd)).count();
+    if others > 0 {
+        return Err(format!("{never}, and {others} other pi run in {cwd}, so it can't be guessed"));
     }
+    let folder = format!("{}/.pi/agent/sessions/{}", f.home, crate::folder(cwd));
+    let newest = src.sh(NEWEST, &[folder])?;
+    let mut fields = newest.trim_end_matches('\n').splitn(3, '\t');
+    let (Some(now), Some(written), Some(path)) = (fields.next(), fields.next(), fields.next()) else { return Ok(None) };
+    let (Ok(now), Ok(written)) = (now.parse::<u64>(), written.parse::<u64>()) else { return Ok(None) };
+    let started = now.saturating_sub(f.age.get(&me).copied().unwrap_or(u64::MAX));
+    // ps says how long, to the second: a second's slack.
+    Ok((written + 1 >= started).then(|| Session { path: path.to_owned(), guessed: true }))
 }
 
 fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-fn told(words: Option<Vec<Vec<String>>>) -> Found {
-    let Some(words) = words else { return Found::Unknown("pi never told this terminal its session: its terminal gives it no OSC7577_TOKEN (one an older hc made), or it started before pi could".into()) };
+fn told(words: Vec<Vec<String>>) -> Found {
     let sessions: BTreeSet<&String> = words
         .iter()
         .filter(|w| w.first().is_some_and(|p| p.rsplit('/').next() == Some("pi")))
@@ -89,6 +157,9 @@ struct Facts {
     home: String,
     /// pid: (parent, whether it runs the harness).
     procs: HashMap<u32, (u32, bool)>,
+    /// Seconds each has run, and where each pi runs (`GUESS`).
+    age: HashMap<u32, u64>,
+    cwd: HashMap<u32, String>,
     open: Vec<(u32, String)>,
     subagents: BTreeSet<String>,
     claude: Vec<(u32, String)>,
@@ -102,11 +173,19 @@ fn facts(text: &str) -> Facts {
         match kind {
             "home" => f.home = rest.to_owned(),
             "p" => {
-                if let Some((p, more)) = pid_and(rest)
-                    && let Some((pp, runs)) = more.split_once('\t')
-                    && let Ok(pp) = pp.parse()
-                {
-                    f.procs.insert(p, (pp, runs == "1"));
+                if let Some((p, more)) = pid_and(rest) {
+                    let mut more = more.split('\t');
+                    if let (Some(Ok(pp)), Some(runs)) = (more.next().map(str::parse), more.next()) {
+                        f.procs.insert(p, (pp, runs == "1"));
+                    }
+                    if let Some(Ok(age)) = more.next().map(str::parse) {
+                        f.age.insert(p, age);
+                    }
+                }
+            }
+            "d" => {
+                if let Some((p, cwd)) = pid_and(rest) {
+                    f.cwd.insert(p, cwd);
                 }
             }
             "f" => f.open.extend(pid_and(rest)),
@@ -132,11 +211,9 @@ fn facts(text: &str) -> Facts {
     f
 }
 
-/// What the agent nearest the terminal's process holds, not what another
-/// of its kind under it holds.
-fn held(h: Harness, root: u32, look: &str) -> Found {
-    let f = facts(look);
-    let name = h.name();
+/// The agent nearest the terminal's process `root`: not another of its
+/// kind under it, nor one of two side by side.
+fn nearest(f: &Facts, root: u32, name: &str) -> Result<u32, String> {
     let depth = |mut p: u32| {
         let mut d = 0;
         while p != root {
@@ -146,9 +223,23 @@ fn held(h: Harness, root: u32, look: &str) -> Found {
         Some(d)
     };
     let runs: Vec<(u32, usize)> = f.procs.iter().filter(|(_, (_, r))| *r).filter_map(|(p, _)| Some((*p, depth(*p)?))).collect();
-    let Some(near) = runs.iter().map(|r| r.1).min() else { return Found::Unknown(format!("no {name} running in the terminal")) };
+    let Some(near) = runs.iter().map(|r| r.1).min() else { return Err(format!("no {name} running in the terminal")) };
     let nearest: Vec<u32> = runs.iter().filter(|r| r.1 == near).map(|r| r.0).collect();
-    let [agent] = nearest[..] else { return Found::Unknown(format!("{} {name} running in the terminal side by side", nearest.len())) };
+    match nearest[..] {
+        [agent] => Ok(agent),
+        _ => Err(format!("{} {name} running in the terminal side by side", nearest.len())),
+    }
+}
+
+/// What the agent nearest the terminal's process holds, not what another
+/// of its kind under it holds.
+fn held(h: Harness, root: u32, look: &str) -> Found {
+    let f = facts(look);
+    let name = h.name();
+    let agent = match nearest(&f, root, name) {
+        Ok(agent) => agent,
+        Err(why) => return Found::Unknown(why),
+    };
     let mut tree = vec![agent];
     let mut i = 0;
     while i < tree.len() {
@@ -224,13 +315,65 @@ mod tests {
 
     #[test]
     fn pi_is_in_the_session_it_told_the_terminal_to_resume() {
-        let w = |argv: &[&str]| Some(vec![argv.iter().map(|a| (*a).to_owned()).collect()]);
+        let w = |argv: &[&str]| vec![argv.iter().map(|a| (*a).to_owned()).collect()];
         assert_eq!(told(w(&["pi", "--session", "01a2-c0ca", "--append-system-prompt", "x"])), Found::Id("01a2-c0ca".into()));
         assert_eq!(told(w(&["/usr/local/bin/pi", "--session", "/s/a.jsonl"])), Found::Path("/s/a.jsonl".into()));
         assert_eq!(told(w(&["codex", "resume", "x"])), Found::NotYet);
-        assert_eq!(told(Some(vec![])), Found::NotYet);
-        assert!(matches!(told(None), Found::Unknown(_)));
-        let two = Some(vec![vec!["pi".into(), "--session".into(), "a".into()], vec!["pi".into(), "--session".into(), "b".into()]]);
+        assert_eq!(told(vec![]), Found::NotYet);
+        let two = vec![vec!["pi".into(), "--session".into(), "a".into()], vec!["pi".into(), "--session".into(), "b".into()]];
         assert!(matches!(told(two), Found::Unknown(_)));
+    }
+
+    /// What `GUESS` and `NEWEST` print, as a pi's terminal would have them.
+    struct Machine {
+        procs: String,
+        newest: String,
+        asked: Vec<String>,
+    }
+
+    impl Source for Machine {
+        fn sh(&mut self, script: &str, args: &[String]) -> Result<String, String> {
+            self.asked.extend(args.iter().cloned());
+            Ok(if script == GUESS { self.procs.clone() } else { self.newest.clone() })
+        }
+        fn reported(&mut self, _: &str, _: u32) -> Result<Option<Vec<Vec<String>>>, String> {
+            Ok(None)
+        }
+        fn lines(&mut self, _: &str) -> Result<usize, String> {
+            Ok(0)
+        }
+        fn read(&mut self, _: &str, _: usize) -> Result<(String, usize), String> {
+            Ok((String::new(), 0))
+        }
+    }
+
+    /// A shell (40) running pi (41) for 100 seconds in /w/nova, at 1000.
+    const PI: &str = "now\t1000\nhome\t/h\np\t40\t1\t0\t500\np\t41\t40\t1\t100\nd\t41\t/w/nova\n";
+
+    fn guessed(procs: &str, newest: &str) -> (Result<Option<Session>, String>, Vec<String>) {
+        let mut m = Machine { procs: procs.into(), newest: newest.into(), asked: Vec::new() };
+        let asked = Asked { harness: Harness::Pi, terminal: "t7".into(), pid: Some(40), ..Asked::default() };
+        (session(&mut m, &asked), m.asked)
+    }
+
+    #[test]
+    fn a_pi_that_never_told_is_guessed_at_only_alone_in_its_folder() {
+        let file = "/h/.pi/agent/sessions/--w-nova--/s1.jsonl";
+        let (got, asked) = guessed(PI, &format!("1000\t950\t{file}\n"));
+        assert_eq!(got, Ok(Some(Session { path: file.into(), guessed: true })));
+        assert_eq!(asked, ["40", "/h/.pi/agent/sessions/--w-nova--"]);
+        // Written before it started (at 900): not its; a second's slack.
+        assert_eq!(guessed(PI, &format!("1000\t898\t{file}\n")).0, Ok(None));
+        assert!(guessed(PI, &format!("1000\t899\t{file}\n")).0.unwrap().is_some());
+        assert_eq!(guessed(PI, "").0, Ok(None));
+        // Another pi there, in a terminal or not, or one whose folder isn't
+        // known: not guessed. One elsewhere changes nothing.
+        let not = |procs: String| guessed(&procs, &format!("1000\t950\t{file}\n")).0.unwrap_err();
+        assert!(not(format!("{PI}p\t77\t1\t1\t9\nd\t77\t/w/nova\n")).contains("1 other pi run in /w/nova"));
+        assert!(not(format!("{PI}p\t77\t1\t1\t9\n")).contains("1 other pi"));
+        assert!(guessed(&format!("{PI}p\t77\t1\t1\t9\nd\t77\t/w/ops\n"), &format!("1000\t950\t{file}\n")).0.unwrap().is_some());
+        // No pi in the terminal, or where it runs not known.
+        assert!(not("now\t1000\nhome\t/h\np\t40\t1\t0\t500\n".into()).contains("no pi running in the terminal"));
+        assert!(not("now\t1000\nhome\t/h\np\t40\t1\t0\t500\np\t41\t40\t1\t100\n".into()).contains("where it runs isn't known"));
     }
 }

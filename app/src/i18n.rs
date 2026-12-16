@@ -220,6 +220,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "Show the terminal" => "显示终端",
         "Show the conversation" => "显示对话",
         "Nothing said yet" => "还没说过话",
+        "Guessed: this pi never said which session it's in; this is the one its folder wrote last" => "推测：这个 pi 没报过在用哪份会话，这是它目录里最近写过的那份",
         "Its conversation shows here once it's sent a message." => "给它发一条消息，对话就会显示在这里。",
         "Not here" => "这里改不了",
         "Only Pi's messages are edited here; send it again instead." => "只有 Pi 的消息能在这里改；请重新发一条。",

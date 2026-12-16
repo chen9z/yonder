@@ -3,8 +3,8 @@
 //! what it shows, not the file (an agy session's last [`TAIL`] lines
 //! can be megabytes of tool output).
 //!
-//! An answer is JSON Lines ([`Out`]): `header`, then `log` (the file
-//! and the cursor to pass back), then `unchanged`, or `splice` and its
+//! An answer is JSON Lines ([`Out`]): `header`, then `log` (the file,
+//! whether it is only a guess, and the cursor to pass back), then `unchanged`, or `splice` and its
 //! `row`s; `error` when it failed; `end` last. Nothing is kept between
 //! calls: the cursor says what the screen has (the file, the line its
 //! rows start from, how many lines were read, a hash of each row), so
@@ -28,8 +28,15 @@ pub const PROTOCOL: u32 = 1;
 pub enum Out {
     Header { protocol: u32 },
     /// The session file (None: none yet), the cursor for the next call,
-    /// and whether it began before the rows (`cut`: earlier can be read).
-    Log { path: Option<String>, cursor: String, cut: bool },
+    /// and whether it began before the rows (`cut`: earlier can be read);
+    /// `guessed`: the file is only a guess (`locate`).
+    Log {
+        path: Option<String>,
+        cursor: String,
+        cut: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        guessed: bool,
+    },
     Unchanged,
     /// Rows from `at` on go; `count` rows are there after the `row`s
     /// that follow.
@@ -47,6 +54,7 @@ pub struct Cursor {
     /// Whose session was looked for ([`key`]): another, looked for again.
     pub key: String,
     pub path: String,
+    pub guessed: bool,
     /// The line the rows start from (from 1; 0: none read).
     pub start: usize,
     /// Lines read whole (a line still being written is read again).
@@ -59,21 +67,26 @@ pub struct Cursor {
 impl Cursor {
     pub fn encode(&self) -> String {
         let rows: Vec<String> = self.rows.iter().map(|h| format!("{h:08x}")).collect();
-        format!("1:{}:{}:{}:{}:{}:{}", self.key, self.start, self.whole, self.total, rows.join(","), self.path)
+        format!("2:{}:{}:{}:{}:{}:{}:{}", self.key, u8::from(self.guessed), self.start, self.whole, self.total, rows.join(","), self.path)
     }
 
     /// None when it is not one (another version's, cut short).
     pub fn decode(text: &str) -> Option<Cursor> {
-        let mut parts = text.splitn(7, ':');
-        if parts.next()? != "1" {
+        let mut parts = text.splitn(8, ':');
+        if parts.next()? != "2" {
             return None;
         }
         let key = parts.next()?.to_owned();
+        let guessed = match parts.next()? {
+            "0" => false,
+            "1" => true,
+            _ => return None,
+        };
         let mut n = || parts.next()?.parse::<usize>().ok();
         let (start, whole, total) = (n()?, n()?, n()?);
         let rows = parts.next()?;
         let rows = if rows.is_empty() { Vec::new() } else { rows.split(',').map(|h| u32::from_str_radix(h, 16).ok()).collect::<Option<_>>()? };
-        Some(Cursor { key, path: parts.next()?.to_owned(), start, whole, total, rows })
+        Some(Cursor { key, path: parts.next()?.to_owned(), guessed, start, whole, total, rows })
     }
 }
 
@@ -141,17 +154,18 @@ pub fn answer(src: &mut impl Source, asked: &Asked) -> Vec<Out> {
 fn told(src: &mut impl Source, asked: &Asked) -> Result<Vec<Out>, (&'static str, String)> {
     let key = key(asked);
     let before = asked.cursor.clone().filter(|c| c.key == key);
-    let path = match before.as_ref().filter(|c| !c.path.is_empty()) {
-        Some(c) => Some(c.path.clone()),
+    let session = match before.as_ref().filter(|c| !c.path.is_empty()) {
+        Some(c) => Some(locate::Session { path: c.path.clone(), guessed: c.guessed }),
         None => locate::session(src, asked).map_err(|why| ("locate", format!("can't tell which session it is: {why}")))?,
     };
-    match path.filter(|p| p.ends_with(".jsonl")) {
-        Some(path) => rows(src, asked, key, before.filter(|c| c.path == path), path).map_err(|e| ("read", e)),
-        None => Ok(vec![Out::Log { path: None, cursor: Cursor { key, ..Cursor::default() }.encode(), cut: false }, Out::Splice { at: 0, count: 0 }]),
+    match session.filter(|s| s.path.ends_with(".jsonl")) {
+        Some(s) => rows(src, asked, key, before.filter(|c| c.path == s.path), s).map_err(|e| ("read", e)),
+        None => Ok(vec![Out::Log { path: None, cursor: Cursor { key, ..Cursor::default() }.encode(), cut: false, guessed: false }, Out::Splice { at: 0, count: 0 }]),
     }
 }
 
-fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor>, path: String) -> Result<Vec<Out>, String> {
+fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor>, session: locate::Session) -> Result<Vec<Out>, String> {
+    let locate::Session { path, guessed } = session;
     let total = src.lines(&path)?;
     if let Some(c) = &before
         && !asked.earlier
@@ -159,7 +173,7 @@ fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor
         && total == c.total
         && c.whole == c.total
     {
-        return Ok(vec![Out::Log { path: Some(path), cursor: c.encode(), cut: c.start > 1 }, Out::Unchanged]);
+        return Ok(vec![Out::Log { path: Some(path), cursor: c.encode(), cut: c.start > 1, guessed }, Out::Unchanged]);
     }
     let tail = (total.saturating_sub(TAIL) + 1).max(1);
     // Shorter than read (made again): from its end, as at first.
@@ -183,8 +197,8 @@ fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor
     let hashes: Vec<u32> = rows.iter().map(row_hash).collect();
     let same_start = kept.filter(|c| c.start == start && !asked.earlier);
     let at = same_start.map_or(0, |c| c.rows.iter().zip(&hashes).take_while(|(a, b)| a == b).count());
-    let cursor = Cursor { key, path: path.clone(), start, whole, total, rows: hashes };
-    let log = Out::Log { path: Some(path), cursor: cursor.encode(), cut: start > 1 };
+    let cursor = Cursor { key, path: path.clone(), guessed, start, whole, total, rows: hashes };
+    let log = Out::Log { path: Some(path), cursor: cursor.encode(), cut: start > 1, guessed };
     if same_start.is_some_and(|c| c.rows.len() == rows.len() && at == rows.len()) {
         return Ok(vec![log, Out::Unchanged]);
     }
@@ -216,6 +230,8 @@ pub struct Shown {
     pub cursor: Option<String>,
     /// The session file (None: none yet).
     pub path: Option<String>,
+    /// The file is only a guess.
+    pub guessed: bool,
 }
 
 impl Shown {
@@ -239,9 +255,9 @@ impl Shown {
         let mut splice = None;
         for o in outs {
             match o {
-                Out::Log { path, cursor, cut } => {
-                    changed |= path != self.path || cut != self.cut;
-                    (self.path, self.cursor, self.cut) = (path, Some(cursor), cut);
+                Out::Log { path, cursor, cut, guessed } => {
+                    changed |= path != self.path || cut != self.cut || guessed != self.guessed;
+                    (self.path, self.cursor, self.cut, self.guessed) = (path, Some(cursor), cut, guessed);
                 }
                 Out::Splice { at, count } => splice = Some((at, count)),
                 Out::Row(line) => rows.push(line),
@@ -274,6 +290,8 @@ mod tests {
         finds: usize,
         reads: Vec<usize>,
         look: String,
+        /// What `GUESS` and `NEWEST` print.
+        guess: (String, String),
         ids: Vec<String>,
         words: Option<Vec<Vec<String>>>,
     }
@@ -282,6 +300,12 @@ mod tests {
         fn sh(&mut self, script: &str, args: &[String]) -> Result<String, String> {
             if script == crate::locate::LOOK {
                 return Ok(self.look.clone());
+            }
+            if script == crate::locate::GUESS {
+                return Ok(self.guess.0.clone());
+            }
+            if script == crate::locate::NEWEST {
+                return Ok(self.guess.1.clone());
             }
             self.finds += 1;
             self.ids.push(args[1].clone());
@@ -382,7 +406,7 @@ mod tests {
     fn another_session_or_none_is_looked_for_again() {
         let mut src = told("");
         let none = answer(&mut src, &asked(None));
-        assert_eq!(none[1], Out::Log { path: None, cursor: match &none[1] { Out::Log { cursor, .. } => cursor.clone(), _ => unreachable!() }, cut: false });
+        assert_eq!(none[1], Out::Log { path: None, cursor: match &none[1] { Out::Log { cursor, .. } => cursor.clone(), _ => unreachable!() }, cut: false, guessed: false });
         assert_eq!(none[2], Out::Splice { at: 0, count: 0 });
         src.found = "/s/b.jsonl".into();
         src.files.insert("/s/b.jsonl".into(), user("1", None, "new"));
@@ -397,7 +421,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_session_is_the_one_its_agent_says_or_holds_and_never_a_guess() {
+    fn an_unnamed_session_is_the_one_its_agent_says_or_holds_or_a_guess_said_to_be_one() {
         let path = "/s/x.jsonl".to_owned();
         let mut src = told(&path);
         src.files.insert(path.clone(), user("1", None, "hi"));
@@ -408,11 +432,21 @@ mod tests {
         // Past a `/new`.
         src.words = Some(vec![]);
         assert!(matches!(&answer(&mut src, &pi)[1], Out::Log { path: None, .. }));
-        // An older pi, which never told.
+        // An older pi, which never told: not guessed with another pi in
+        // its folder; alone, guessed, and said to be, from the cursor too.
         src.words = None;
+        let procs = "now\t1000\nhome\t/h\np\t10\t1\t1\t100\nd\t10\t/w\np\t11\t1\t1\t5\nd\t11\t/w\n";
+        src.guess = (procs.into(), format!("1000\t990\t{path}\n"));
         let out = answer(&mut src, &pi);
         assert!(matches!(&out[1], Out::Error { code, .. } if code == "locate"), "{out:?}");
         assert_eq!(out.last(), Some(&Out::End { ok: false }));
+        src.guess.0.truncate(procs.find("p\t11").unwrap());
+        let mut shown = Shown::default();
+        through(&mut shown, &answer(&mut src, &pi));
+        assert_eq!((shown.path.as_deref(), shown.guessed), (Some(path.as_str()), true));
+        src.guess = Default::default();
+        let again = answer(&mut src, &asked(shown.cursor.as_deref()));
+        assert!(matches!(&again[1], Out::Log { guessed: true, .. }), "{again:?}");
         src.look = "home\t/h\np\t10\t1\t1\nf\t10\t/h/.gemini/antigravity-cli/presence/2608de24-164f.lock\n".into();
         let agy = Asked { harness: Harness::Agy, ..pi.clone() };
         assert!(matches!(&answer(&mut src, &agy)[1], Out::Log { path: Some(p), .. } if *p == path));
@@ -446,10 +480,11 @@ mod tests {
 
     #[test]
     fn a_cursor_says_where_a_screen_is_and_a_broken_one_is_none() {
-        let c = Cursor { key: "0a0b".into(), path: "/a:b/c.jsonl".into(), start: 3, whole: 9, total: 10, rows: vec![1, 0xdead_beef] };
+        let c = Cursor { key: "0a0b".into(), path: "/a:b/c.jsonl".into(), guessed: true, start: 3, whole: 9, total: 10, rows: vec![1, 0xdead_beef] };
         assert_eq!(Cursor::decode(&c.encode()), Some(c));
         assert_eq!(Cursor::decode("2:x"), None);
-        assert_eq!(Cursor::decode("1:k:1:2"), None);
+        assert_eq!(Cursor::decode("2:k:0:1:2"), None);
+        assert_eq!(Cursor::decode("1:0a0b:3:9:10:00000001:/a.jsonl"), None, "another version's");
         let mut shown = Shown::default();
         assert!(shown.take(r#"{"type":"header","protocol":2}"#).is_err());
         assert!(shown.take(r#"{"type":"header","protocol":1}"#).is_err());

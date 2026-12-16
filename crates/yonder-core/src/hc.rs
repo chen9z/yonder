@@ -495,7 +495,9 @@ fn resume_words(text: &str, address: &str, pid: u32) -> Result<Option<Vec<Vec<St
     let v: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("hc's terminals: {e}"))?;
     let all = v["terminals"].as_object().ok_or("hc's terminals: none listed")?.values();
     let t = all.into_iter().find(|t| t["address"] == address && t["pid"].as_u64() == Some(u64::from(pid))).ok_or_else(|| format!("hc keeps no terminal {address} of process {pid}"))?;
-    let Some(words) = t["resume"]["words"].as_object() else { return Ok(None) };
+    // None kept (an older hc), or none yet: never told. One told, then
+    // past a `/new`, is kept with no record.
+    let Some(words) = t["resume"]["words"].as_object().filter(|w| !w.is_empty()) else { return Ok(None) };
     let live = words.values().map(|w| &w["record"]).filter(|r| r.is_object() && r["gone_since"].is_null());
     Ok(Some(live.map(|r| r["argv"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(str::to_owned)).collect()).collect()))
 }

@@ -125,6 +125,7 @@ svg { display: block; }
 
 .mark { color: var(--dim); font-size: 12px; text-align: center; margin: 22px 0; }
 .mark.bad { color: var(--blocked); }
+.guessed { position: sticky; top: 0; z-index: 1; margin: 0 auto 16px; width: fit-content; max-width: 100%; padding: 6px 12px; border-radius: 10px; background: var(--hover); color: var(--muted); font-size: 12px; text-align: center; }
 #earlier { display: block; margin: 0 auto 16px; color: var(--accent); font-size: 13px; padding: 4px 12px; border-radius: 999px; }
 #earlier:hover { background: var(--hover); }
 
@@ -210,7 +211,7 @@ const stateWord = (s) => STATE[s] ? T(...STATE[s]) : s || "";
 let agents = [];
 // The one talked to, and its conversation as told (rows, cursor) and what
 // was sent and doesn't show yet.
-let on = null, rows = [], cursor = null, cut = false, path = null, pending = [], opened = new Set(), busy = false, failed = null;
+let on = null, rows = [], cursor = null, cut = false, guessed = false, path = null, pending = [], opened = new Set(), busy = false, failed = null;
 const folded = new Set(JSON.parse(localStorage.getItem("yonder.folded") || "[]"));
 
 function inline(s) {
@@ -386,6 +387,7 @@ function told(r, v) {
 function drawRows(keepAt) {
   const box = $("rows"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 48, height = box.scrollHeight;
   const out = [];
+  if (guessed) out.push(`<div class="guessed">${T("Guessed: this pi never said which session it's in; this is the one its folder wrote last", "推测：这个 pi 没报过在用哪份会话，这是它目录里最近写过的那份")}</div>`);
   if (cut) out.push(`<button id="earlier">${T("Show earlier messages", "显示更早的消息")}</button>`);
   let last = 0;
   for (let i = 0; i < rows.length; i++) {
@@ -428,7 +430,7 @@ function take(text) {
   let changed = false, splice = null;
   const got = [];
   for (const o of outs) {
-    if (o.type === "log") { changed ||= o.path !== path || o.cut !== cut; ({ path, cursor, cut } = o); }
+    if (o.type === "log") { const g = !!o.guessed; changed ||= o.path !== path || o.cut !== cut || g !== guessed; ({ path, cursor, cut } = o); guessed = g; }
     else if (o.type === "splice") splice = o;
     else if (o.type === "row") got.push(o);
   }
@@ -480,7 +482,7 @@ function head() {
 }
 
 function talkTo(t) {
-  on = t; rows = []; cursor = null; cut = false; path = undefined; pending = []; opened = new Set(); failed = null;
+  on = t; rows = []; cursor = null; cut = false; guessed = false; path = undefined; pending = []; opened = new Set(); failed = null;
   history.replaceState(null, "", "#" + encodeURIComponent(t));
   $("compose").style.display = "block";
   $("top").style.display = "flex";
