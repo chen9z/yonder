@@ -10,6 +10,7 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 - `crates/herdc-*`：手机 app 的连接、协议、终端、引擎和测试工具（`herdc-testkit` 起隔离的 hc core）；`herdc-transcript` 把各家 harness 的会话读成对话，`yonder feed`（`yonder-core/src/feed.rs`）在电脑上用它，把行发给手机和网页（`docs/adr/0039`；网页在 `yonder-core/src/web.rs`，页面是 `web/index.html`，`docs/adr/0040`）。
 - `app/`：Android app，独立 workspace，不依赖 `yonder-*`。
 - `docs/adr/`：架构决定，一篇一个，写为什么。
+- `GLOSSARY.md`：术语，一个词一个意思；代码、手册、ADR 用词以它为准。
 
 ## 命令
 
@@ -36,4 +37,4 @@ sh app/apk.sh --debug    # 调试签名的 APK；不带 --debug 用正式签名
 
 仓库是公开的。代码、注释、测试、文档里不出现个人信息：家目录绝对路径、真实机器名、Tailscale 主机、域名、真实 agent 名、会话 id。示例名用 nova（主 agent）、gpu-box、homelab、ops、trainer，路径用 `/tmp/example` 或临时目录。
 
-提交和推送前跑 `python3 scripts/privacy.py`，要输出 `nothing personal`、退出 0。它查现在的文件（真实路径、机器名、agent 名、项目名；`docs/`、`README.md` 和本文件另查 owner 的名字和账号），还没推到 origin 的提交加了什么、提交说明，以及不是测试用的 token（测试只用 `tok-synthetic-*`）。要加词就加在它里面。
+提交和推送前跑 `python3 scripts/privacy.py`，要输出 `nothing personal`、退出 0。它查现在的文件（真实路径、机器名、agent 名、项目名；`docs/`、`README.md`、`GLOSSARY.md` 和本文件另查 owner 的名字和账号），还没推到 origin 的提交加了什么、提交说明，以及不是测试用的 token（测试只用 `tok-synthetic-*`）。要加词就加在它里面。

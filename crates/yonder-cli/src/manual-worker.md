@@ -29,7 +29,8 @@ risk, and what should come next.
 What you learned that is worth keeping (the owner corrected you, a
 decision that holds beyond the job, something that took a while to find
 out) goes at the end of the report, under "Worth keeping", one line
-each: whoever started you keeps it, not you.
+each: whoever started you judges it, and keeps in your memory what
+helps the next of you do the job.
 
 ## What a worker does not do
 

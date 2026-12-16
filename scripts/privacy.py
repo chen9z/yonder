@@ -21,7 +21,7 @@ EVERYWHERE = r'(/User[s]/che[n]|/home/che[n]|workmachin[e]|echoni[l]|tailscale\.
 EVERYWHERE_IN = ['.']
 # In the documents only: the owner's name, machines, account, any home.
 DOCS = r'(\bche[n]\b|mac ?min[i]|\bubunt[u]\b|chen9[z]/|/User[s]/|qwe[n])'
-DOCS_IN = ['docs/', 'AGENTS.md', 'README.md']
+DOCS_IN = ['docs/', 'AGENTS.md', 'README.md', 'GLOSSARY.md']
 # Anywhere in what the commits add: a token that is not a test's.
 TOKEN = r'tok-(?!synthetic)[a-z0-9]{8,}'
 
