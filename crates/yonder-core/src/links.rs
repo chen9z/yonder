@@ -17,10 +17,18 @@
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use yonder_model::envelope;
 
+use crate::flight::{Edge, HELD, Kind};
 use crate::redact::redact;
 use crate::store::{Result, Store};
 use crate::wechat::Inbound;
 use crate::when::format_utc;
+
+const TAKE: Edge = HELD.edge("held", "sending", Kind::Take);
+const EXPIRED: Edge = HELD.edge("held", "expired", Kind::Timeout);
+const SENT: Edge = HELD.edge("sending", "sent", Kind::Went);
+const REFUSED: Edge = HELD.edge("sending", "held", Kind::Refused);
+const FAILED: Edge = HELD.edge("sending", "failed", Kind::Unsure);
+const CUT_OFF: Edge = HELD.edge("sending", "failed", Kind::Restart);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
@@ -163,8 +171,8 @@ impl Store {
     pub fn hold(&mut self, bot: &str, platform: &str, text: &str, now: i64) -> Result<i64> {
         let at = format_utc(now);
         self.conn.execute(
-            "INSERT INTO held (bot, platform, text, state, held_at, updated_at) VALUES (?1, ?2, ?3, 'held', ?4, ?4)",
-            params![bot, platform, redact(text), at],
+            "INSERT INTO held (bot, platform, text, state, held_at, updated_at) VALUES (?1, ?2, ?3, ?5, ?4, ?4)",
+            params![bot, platform, redact(text), at, HELD.start],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -172,7 +180,7 @@ impl Store {
     /// The newest message held for `bot`'s owner on `platform` (0: none):
     /// as far as one release goes.
     pub fn held_last(&self, bot: &str, platform: &str) -> Result<i64> {
-        Ok(self.conn.query_row("SELECT coalesce(max(id), 0) FROM held WHERE bot = ?1 AND platform = ?2 AND state = 'held'", [bot, platform], |r| r.get(0))?)
+        Ok(self.conn.query_row("SELECT coalesce(max(id), 0) FROM held WHERE bot = ?1 AND platform = ?2 AND state = ?3", [bot, platform, TAKE.from], |r| r.get(0))?)
     }
 
     /// The oldest message held for the owner of `link`, still linked, after
@@ -183,15 +191,15 @@ impl Store {
         let held = tx
             .query_row(
                 "SELECT h.id, h.text, CAST(strftime('%s', h.held_at) AS INTEGER) FROM held h JOIN links l ON l.bot = h.bot AND l.platform = h.platform
-                 WHERE h.bot = ?1 AND h.platform = ?2 AND h.state = 'held' AND h.id > ?3 AND h.id <= ?4 AND h.held_at >= ?5
+                 WHERE h.bot = ?1 AND h.platform = ?2 AND h.state = ?7 AND h.id > ?3 AND h.id <= ?4 AND h.held_at >= ?5
                      AND l.state = 'linked' AND l.linked_at = ?6
                  ORDER BY h.id LIMIT 1",
-                params![link.bot, link.platform, after, last, held_since(now), link.linked_at],
+                params![link.bot, link.platform, after, last, held_since(now), link.linked_at, TAKE.from],
                 |r| Ok(Held { id: r.get(0)?, text: r.get(1)?, held_at: r.get(2)? }),
             )
             .optional()?;
         if let Some(h) = &held {
-            tx.execute("UPDATE held SET state = 'sending', updated_at = ?2 WHERE id = ?1 AND state = 'held'", params![h.id, format_utc(now)])?;
+            tx.execute("UPDATE held SET state = ?4, updated_at = ?2 WHERE id = ?1 AND state = ?3", params![h.id, format_utc(now), TAKE.from, TAKE.to])?;
         }
         tx.commit()?;
         Ok(held)
@@ -200,9 +208,10 @@ impl Store {
     /// Held message `id`, being sent, `sent`, or `failed` with `error`.
     /// Whether it was being sent.
     pub fn settle_held(&mut self, id: i64, error: Option<&str>, now: i64) -> Result<bool> {
+        let edge = if error.is_none() { SENT } else { FAILED };
         let n = self.conn.execute(
-            "UPDATE held SET state = CASE WHEN ?2 IS NULL THEN 'sent' ELSE 'failed' END, error = ?2, updated_at = ?3 WHERE id = ?1 AND state = 'sending'",
-            params![id, error, format_utc(now)],
+            "UPDATE held SET state = ?5, error = ?2, updated_at = ?3 WHERE id = ?1 AND state = ?4",
+            params![id, error, format_utc(now), edge.from, edge.to],
         )?;
         Ok(n == 1)
     }
@@ -211,7 +220,10 @@ impl Store {
     /// `rest`, what did not go. Whether it was being sent.
     pub fn held_again(&mut self, id: i64, rest: &str, now: i64) -> Result<bool> {
         let at = format_utc(now);
-        let n = self.conn.execute("UPDATE held SET state = 'held', text = ?2, held_at = ?3, updated_at = ?3 WHERE id = ?1 AND state = 'sending'", params![id, redact(rest), at])?;
+        let n = self.conn.execute(
+            "UPDATE held SET state = ?5, text = ?2, held_at = ?3, updated_at = ?3 WHERE id = ?1 AND state = ?4",
+            params![id, redact(rest), at, REFUSED.from, REFUSED.to],
+        )?;
         Ok(n == 1)
     }
 
@@ -219,8 +231,8 @@ impl Store {
     /// for they may have gone. How many.
     pub fn held_cut_off(&mut self, bot: &str, now: i64) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE held SET state = 'failed', error = 'cut off while it was sent; it may have arrived', updated_at = ?2 WHERE bot = ?1 AND state = 'sending'",
-            params![bot, format_utc(now)],
+            "UPDATE held SET state = ?4, error = 'cut off while it was sent; it may have arrived', updated_at = ?2 WHERE bot = ?1 AND state = ?3",
+            params![bot, format_utc(now), CUT_OFF.from, CUT_OFF.to],
         )?)
     }
 
@@ -230,10 +242,10 @@ impl Store {
         let before = held_since(now);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let bots: Vec<String> = {
-            let mut stmt = tx.prepare("SELECT bot FROM held WHERE state = 'held' AND held_at < ?1 ORDER BY id")?;
-            stmt.query_map([&before], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+            let mut stmt = tx.prepare("SELECT bot FROM held WHERE state = ?2 AND held_at < ?1 ORDER BY id")?;
+            stmt.query_map([&before, EXPIRED.from], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
         };
-        tx.execute("UPDATE held SET state = 'expired', updated_at = ?2 WHERE state = 'held' AND held_at < ?1", params![before, format_utc(now)])?;
+        tx.execute("UPDATE held SET state = ?4, updated_at = ?2 WHERE state = ?3 AND held_at < ?1", params![before, format_utc(now), EXPIRED.from, EXPIRED.to])?;
         tx.commit()?;
         Ok(bots)
     }

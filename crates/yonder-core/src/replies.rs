@@ -27,6 +27,7 @@ use std::time::{Duration, SystemTime};
 use rusqlite::params;
 
 use crate::commands::Harness;
+use crate::flight::{ANSWER, Edge, Kind};
 use crate::store::{Result, Store};
 use crate::when::format_utc;
 
@@ -317,29 +318,17 @@ pub struct Waiting {
 /// How long a message is waited on for its answer: past it, `expired`.
 pub const ANSWER_LIMIT: Duration = Duration::from_secs(12 * 3600);
 
-impl Store {
-    /// The owner's messages among `ids` (deliveries just sent to a pi or
-    /// codex, at hc's `turn`) wait for their answer.
-    pub fn await_answers(&mut self, ids: &[i64], turn: Option<u64>) -> Result<()> {
-        let tx = self.conn.transaction()?;
-        for id in ids {
-            tx.execute(
-                "UPDATE deliveries SET reply = 'waiting', reply_turn = ?2 WHERE id = ?1 AND state = 'sent' AND message_id IS NOT NULL AND reply IS NULL",
-                params![id, turn.map(|t| t as i64)],
-            )?;
-        }
-        tx.commit()?;
-        Ok(())
-    }
+const CUT_OFF: Edge = ANSWER.edge("answering", "failed", Kind::Restart);
 
+impl Store {
     /// The owner's messages waiting for an answer, oldest first.
     pub fn waiting_answers(&self) -> Result<Vec<Waiting>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, bot, substr(message_id, 1, instr(message_id, '/') - 1), substr(message_id, instr(message_id, '/') + 1), sent_to, reply_turn,
                  CAST(strftime('%s', sent_at) AS INTEGER)
-             FROM deliveries WHERE reply = 'waiting' ORDER BY id",
+             FROM deliveries WHERE reply = ?1 ORDER BY id",
         )?;
-        let rows = stmt.query_map([], |r| {
+        let rows = stmt.query_map([ANSWER.start], |r| {
             Ok(Waiting {
                 id: r.get(0)?,
                 bot: r.get(1)?,
@@ -353,15 +342,15 @@ impl Store {
         Ok(rows.collect::<std::result::Result<_, _>>()?)
     }
 
-    /// Moves the answers of `ids` from `from` to `to` (with `why`); how
-    /// many moved. One already moved on is left as it is.
-    pub fn move_answers(&mut self, ids: &[i64], from: &str, to: &str, why: Option<&str>, now: i64) -> Result<usize> {
+    /// Moves the answers of `ids` along `edge` (with `why`); how many
+    /// moved. One already moved on is left as it is.
+    pub fn move_answers(&mut self, ids: &[i64], edge: Edge, why: Option<&str>, now: i64) -> Result<usize> {
         let tx = self.conn.transaction()?;
         let mut moved = 0;
         for id in ids {
             moved += tx.execute(
                 "UPDATE deliveries SET reply = ?3, reply_error = ?4, replied_at = ?5 WHERE id = ?1 AND reply = ?2",
-                params![id, from, to, why, format_utc(now)],
+                params![id, edge.from, edge.to, why, format_utc(now)],
             )?;
         }
         tx.commit()?;
@@ -371,7 +360,7 @@ impl Store {
     /// At yonderd's start: answers it was sending when it stopped are
     /// `failed` (they may have gone; never sent again).
     pub fn fail_answering(&mut self) -> Result<usize> {
-        Ok(self.conn.execute("UPDATE deliveries SET reply = 'failed', reply_error = 'yonderd stopped while answering' WHERE reply = 'answering'", [])?)
+        Ok(self.conn.execute("UPDATE deliveries SET reply = ?2, reply_error = 'yonderd stopped while answering' WHERE reply = ?1", [CUT_OFF.from, CUT_OFF.to])?)
     }
 }
 

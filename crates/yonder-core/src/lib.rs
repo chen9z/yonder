@@ -3,8 +3,9 @@
 //! (`memory`), what a bot's terminal runs and the hc
 //! template that starts it (`exec`), the one terminal a bot runs in
 //! (`seat`) and a kept agy bot's conversation (`agy`), with values from the
-//! keychain (`keychain`), the ledger (`store`, and `firing` for what
-//! yonderd does to it), times and repeat rules (`when`), running a
+//! keychain (`keychain`), the ledger (`store`, `firing` for what
+//! yonderd does to it, and `flight` for the state machines of what is
+//! sent out), times and repeat rules (`when`), running a
 //! command to its end or its deadline (`check_exec`), hc (`hc`),
 //! yonderd's rounds (`daemon`) and its launchd plist (`service`), masking secrets (`redact`), the config file
 //! (`config`) and personal WeChat (`wechat`, and `links` for what the
@@ -19,6 +20,7 @@ pub mod daemon;
 pub mod exec;
 pub mod feed;
 pub mod firing;
+pub mod flight;
 pub mod hc;
 pub mod history;
 pub mod home;

@@ -21,7 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::check_exec;
 use crate::commands::{self, Command, Harness, Plan};
-use crate::firing::{BATCH_BYTES, COMMAND, Delivery, Fired, Outcome, SEPARATOR};
+use crate::firing::{Await, BATCH_BYTES, COMMAND, Delivery, Fired, Outcome, SEPARATOR};
+use crate::flight::{ANSWER, Edge, Kind};
 use crate::hc::{Deliver, Running, SendError};
 use crate::replies::{self, ANSWER_LIMIT, Said, Sessions, Waiting};
 use crate::store::{Store, StoreError};
@@ -49,6 +50,14 @@ const NOT_IN_A_FILE: Duration = Duration::from_secs(60);
 /// The files looked through were written since a little before the
 /// message went in.
 const FILE_SLACK: u64 = 120;
+
+const EXPIRED: Edge = ANSWER.edge("waiting", "expired", Kind::Timeout);
+const TERMINAL_GONE: Edge = ANSWER.edge("waiting", "lost", Kind::Gone);
+const NOT_FOUND: Edge = ANSWER.edge("waiting", "failed", Kind::Gone);
+const STOPPED: Edge = ANSWER.edge("waiting", "stopped", Kind::Nothing);
+const ANSWERING: Edge = ANSWER.edge("waiting", "answering", Kind::Take);
+const ANSWERED: Edge = ANSWER.edge("answering", "answered", Kind::Went);
+const NOT_ANSWERED: Edge = ANSWER.edge("answering", "failed", Kind::Unsure);
 
 /// How the daemon says something to a bot's owner (`listen::answer`): bot,
 /// the owner's message it is about (`<platform>/<its id>`: there), text.
@@ -324,11 +333,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let ids = claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>().join(", ");
         match self.to.send(&to, &text) {
             Ok(turn) => {
-                self.store.settle(claimed, Outcome::Sent(&to), now)?;
-                if Harness::of(on.agent.as_deref()) != Harness::Other {
-                    self.store.await_answers(&claimed.iter().map(|d| d.id).collect::<Vec<_>>(), turn)?;
-                    self.awaiting = true;
-                }
+                let answer = if Harness::of(on.agent.as_deref()) == Harness::Other { Await::No } else { Await::Yes(turn) };
+                self.store.settle(claimed, Outcome::Sent(&to, answer), now)?;
+                self.awaiting |= answer != Await::No;
                 self.trouble.remove(bot);
                 (self.log)(&format!("sent {ids} to {bot} at {to}"));
             }
@@ -354,7 +361,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 Some(c) => format!("{c}: {bot} is not running; start it from Herdr or the app (messages to it wait for it)"),
                 None => String::new(),
             };
-            self.done(bot, d, &reply, Outcome::Sent("owner"), now)?;
+            self.done(bot, d, &reply, Outcome::Sent("owner", Await::No), now)?;
         }
         Ok(claimed.len())
     }
@@ -367,7 +374,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             return self.done(bot, d, "", Outcome::Lost("not a command (any longer)"), now);
         };
         let (h, at) = (Harness::of(on.agent.as_deref()), on.address.as_str());
-        let mut typed = Outcome::Sent("owner");
+        let mut typed = Outcome::Sent("owner", Await::No);
         let lost;
         let reply = match commands::plan(&c, h) {
             Plan::Help => commands::help(bot, h),
@@ -387,7 +394,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 let before = self.to.screen(at).unwrap_or_default();
                 match self.to.send(at, &text) {
                     Ok(_) => {
-                        typed = Outcome::Sent(at);
+                        typed = Outcome::Sent(at, Await::No);
                         self.watch(at, &before, &text, &c, done)
                     }
                     Err(SendError::NotSent(e)) => format!("{c}: not typed: {e}"),
@@ -475,7 +482,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let rows = |ws: &[Waiting]| ws.iter().map(|w| w.id).collect::<Vec<_>>();
         let (old, waiting): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|w| now - w.sent_at > ANSWER_LIMIT.as_secs() as i64);
         if !old.is_empty() {
-            let n = self.store.move_answers(&rows(&old), "waiting", "expired", Some("no answer in 12 hours"), now)?;
+            let n = self.store.move_answers(&rows(&old), EXPIRED, Some("no answer in 12 hours"), now)?;
             (self.log)(&format!("{n} of {bot}'s owner's messages got no answer in 12 hours; not waiting for it any longer"));
         }
         if waiting.is_empty() {
@@ -485,7 +492,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let Ok(on) = self.to.find(bot) else { return Ok(()) };
         let (gone, waiting): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|w| on.as_ref().is_none_or(|o| o.address != w.to));
         if !gone.is_empty() {
-            let n = self.store.move_answers(&rows(&gone), "waiting", "lost", Some("its terminal went before it answered"), now)?;
+            let n = self.store.move_answers(&rows(&gone), TERMINAL_GONE, Some("its terminal went before it answered"), now)?;
             if n > 0 {
                 for (about, n) in by_app(gone.iter()) {
                     let what = if n == 1 { "your last message".to_string() } else { format!("your last {n} messages") };
@@ -526,7 +533,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 self.give(bot, &[w], &Said::Answer(String::new()), now)?;
             } else if !open.contains(&w.message) && since.elapsed() >= NOT_IN_A_FILE {
                 let why = format!("not found in {}'s session files", h.name());
-                if self.store.move_answers(&[w.id], "waiting", "failed", Some(&why), now)? > 0 {
+                if self.store.move_answers(&[w.id], NOT_FOUND, Some(&why), now)? > 0 {
                     let about = format!("{}/{}", w.via, w.message);
                     self.tell(bot, &about, &format!("({bot}'s answer to your message was not found; it is in its terminal)"), &format!("{about} not answered: {why}"));
                 }
@@ -541,24 +548,24 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     fn give(&mut self, bot: &str, ws: &[&Waiting], said: &Said, now: i64) -> Result<(), StoreError> {
         let rows: Vec<i64> = ws.iter().map(|w| w.id).collect();
         let Some(text) = replies::text_of(bot, said) else {
-            let n = self.store.move_answers(&rows, "waiting", "stopped", None, now)?;
+            let n = self.store.move_answers(&rows, STOPPED, None, now)?;
             (self.log)(&format!("{bot} was stopped before it answered {n} of its owner's messages; nothing sent"));
             return Ok(());
         };
         for (about, _) in by_app(ws.iter().copied()) {
             let via = about.split('/').next().unwrap_or_default().to_owned();
             let rows: Vec<i64> = ws.iter().filter(|w| w.via == via).map(|w| w.id).collect();
-            if self.store.move_answers(&rows, "waiting", "answering", None, now)? == 0 {
+            if self.store.move_answers(&rows, ANSWERING, None, now)? == 0 {
                 continue;
             }
             let name = if via == "wechat" { "WeChat" } else { &via };
             match (self.answer)(&mut self.store, bot, &about, &text) {
                 Ok(()) => {
-                    let n = self.store.move_answers(&rows, "answering", "answered", None, now)?;
+                    let n = self.store.move_answers(&rows, ANSWERED, None, now)?;
                     (self.log)(&format!("answered {n} of {bot}'s owner's messages on {name}"));
                 }
                 Err(e) => {
-                    let n = self.store.move_answers(&rows, "answering", "failed", Some(&e), now)?;
+                    let n = self.store.move_answers(&rows, NOT_ANSWERED, Some(&e), now)?;
                     (self.log)(&format!("{bot}'s answer to {n} of its owner's messages on {name} did not go: {e}; not sent again"));
                 }
             }
@@ -1319,3 +1326,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "daemon_sim.rs"]
+mod sim;

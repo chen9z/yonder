@@ -10,8 +10,9 @@ use std::path::Path;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use yonder_model::{Reminder, ReminderState, envelope};
 
+use crate::flight::{ANSWER, DELIVERY, Edge, Kind};
 use crate::redact::redact;
-use crate::store::{HOW_DIR, MAX_HOW, Result, Store, get_reminder};
+use crate::store::{HOW_DIR, MAX_HOW, Result, Store, StoreError, get_reminder};
 use crate::when::{Rule, format_utc};
 
 /// The most bytes of envelopes in one message to a bot.
@@ -49,15 +50,32 @@ impl Delivery {
     }
 }
 
+const TAKE: Edge = DELIVERY.edge("pending", "sending", Kind::Take);
+const TOO_BIG: Edge = DELIVERY.edge("pending", "lost", Kind::Gone);
+const SENT: Edge = DELIVERY.edge("sending", "sent", Kind::Went);
+const RETRY: Edge = DELIVERY.edge("sending", "pending", Kind::Refused);
+const LOST: Edge = DELIVERY.edge("sending", "lost", Kind::Unsure);
+const CUT_OFF: Edge = DELIVERY.edge("sending", "lost", Kind::Restart);
+
 /// How a send of claimed deliveries went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome<'a> {
-    /// Arrived at this terminal.
-    Sent(&'a str),
+    /// Arrived at this terminal; the owner's messages among them wait
+    /// for its answer as `Await` says.
+    Sent(&'a str, Await),
     /// Surely did not arrive, for this reason: send again.
     Retry(&'a str),
     /// May have arrived: never send again.
     Lost(&'a str),
+}
+
+/// Whether the owner's messages sent (not their commands, nor
+/// reminders) wait for the bot's answer (`replies`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Await {
+    No,
+    /// Sent to a pi, codex or agy, at hc's turn of its terminal.
+    Yes(Option<u64>),
 }
 
 impl Store {
@@ -100,8 +118,8 @@ impl Store {
     /// nothing would ever take it). How many.
     pub fn lose_pending(&mut self, bot: &str, why: &str) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE deliveries SET state = 'lost', last_error = ?2 WHERE state = 'pending' AND bot = ?1",
-            params![bot, why],
+            "UPDATE deliveries SET state = ?3, last_error = ?2 WHERE state = ?4 AND bot = ?1",
+            params![bot, why, TOO_BIG.to, TOO_BIG.from],
         )?)
     }
 
@@ -125,10 +143,10 @@ impl Store {
         let (mut claimed, mut too_big, mut size) = (Vec::new(), Vec::new(), 0);
         {
             let mut stmt = tx.prepare(
-                "SELECT id, coalesce(reminder_id, message_id), body, reminder_id IS NULL FROM deliveries WHERE state = 'pending' AND bot = ?1 ORDER BY id",
+                "SELECT id, coalesce(reminder_id, message_id), body, reminder_id IS NULL FROM deliveries WHERE state = ?2 AND bot = ?1 ORDER BY id",
             )?;
             let all: Vec<(Delivery, bool)> = stmt
-                .query_map([bot], |r| Ok((Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }, r.get(3)?)))?
+                .query_map(params![bot, TAKE.from], |r| Ok((Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }, r.get(3)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             let owners = all.iter().any(|(_, owner)| *owner);
             if !owners && !idle {
@@ -151,12 +169,10 @@ impl Store {
                 }
             }
         }
-        for d in &claimed {
-            tx.execute("UPDATE deliveries SET state = 'sending', attempts = attempts + 1 WHERE id = ?1", [d.id])?;
-        }
+        take(&tx, &claimed)?;
         for d in &too_big {
             let why = format!("{} bytes, more than one message holds ({budget})", d.body.len());
-            tx.execute("UPDATE deliveries SET state = 'lost', last_error = ?2 WHERE id = ?1", params![d.id, why])?;
+            tx.execute("UPDATE deliveries SET state = ?3, last_error = ?2 WHERE id = ?1 AND state = ?4", params![d.id, why, TOO_BIG.to, TOO_BIG.from])?;
         }
         tx.commit()?;
         Ok((claimed, too_big))
@@ -170,34 +186,46 @@ impl Store {
         let claimed = {
             let mut stmt = tx.prepare(
                 "SELECT id, coalesce(reminder_id, message_id), body FROM deliveries
-                 WHERE state = 'pending' AND bot = ?1 AND substr(body, 1, ?2) = ?3 ORDER BY id",
+                 WHERE state = ?4 AND bot = ?1 AND substr(body, 1, ?2) = ?3 ORDER BY id",
             )?;
-            let rows = stmt.query_map(params![bot, COMMAND.len() as i64, COMMAND], |r| Ok(Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }))?;
+            let rows = stmt.query_map(params![bot, COMMAND.len() as i64, COMMAND, TAKE.from], |r| Ok(Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for d in &claimed {
-            tx.execute("UPDATE deliveries SET state = 'sending', attempts = attempts + 1 WHERE id = ?1", [d.id])?;
-        }
+        take(&tx, &claimed)?;
         tx.commit()?;
         Ok(claimed)
     }
 
-    /// Claimed deliveries as the send went.
+    /// Claimed deliveries as the send went, all or (one of them no longer
+    /// being sent: settled already) none; the owner's messages sent wait
+    /// for its answer in the same transaction, if they are to.
     pub fn settle(&mut self, claimed: &[Delivery], outcome: Outcome, now: i64) -> Result<()> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (edge, error, to) = match outcome {
+            Outcome::Sent(to, _) => (SENT, None, Some(to)),
+            Outcome::Retry(why) => (RETRY, Some(why), None),
+            Outcome::Lost(why) => (LOST, Some(why), None),
+        };
+        let at = to.map(|_| format_utc(now));
         for d in claimed {
-            match outcome {
-                Outcome::Sent(to) => tx.execute(
-                    "UPDATE deliveries SET state = 'sent', sent_to = ?2, sent_at = ?3, last_error = NULL WHERE id = ?1",
-                    params![d.id, to, format_utc(now)],
-                )?,
-                Outcome::Retry(why) => {
-                    tx.execute("UPDATE deliveries SET state = 'pending', last_error = ?2 WHERE id = ?1", params![d.id, why])?
-                }
-                Outcome::Lost(why) => {
-                    tx.execute("UPDATE deliveries SET state = 'lost', last_error = ?2 WHERE id = ?1", params![d.id, why])?
-                }
-            };
+            let changed = tx.execute(
+                "UPDATE deliveries SET state = ?3, last_error = ?4, sent_to = ?5, sent_at = ?6 WHERE id = ?1 AND state = ?2",
+                params![d.id, edge.from, edge.to, error, to, at],
+            )?;
+            if changed == 0 {
+                let state: Option<String> = tx.query_row("SELECT state FROM deliveries WHERE id = ?1", [d.id], |r| r.get(0)).optional()?;
+                let id = format!("delivery {}", d.id);
+                return Err(match state {
+                    Some(state) => StoreError::WrongState { id, state, want: edge.from },
+                    None => StoreError::NotFound("delivery", d.id.to_string()),
+                });
+            }
+            if let Outcome::Sent(_, Await::Yes(turn)) = outcome {
+                tx.execute(
+                    "UPDATE deliveries SET reply = ?2, reply_turn = ?3 WHERE id = ?1 AND message_id IS NOT NULL AND substr(body, 1, ?4) <> ?5",
+                    params![d.id, ANSWER.start, turn.map(|t| t as i64), COMMAND.len() as i64, COMMAND],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -207,8 +235,8 @@ impl Store {
     /// they are never sent again. How many.
     pub fn lose_sending(&mut self) -> Result<usize> {
         Ok(self.conn.execute(
-            "UPDATE deliveries SET state = 'lost', last_error = 'yonderd stopped while sending' WHERE state = 'sending'",
-            [],
+            "UPDATE deliveries SET state = ?2, last_error = 'yonderd stopped while sending' WHERE state = ?1",
+            [CUT_OFF.from, CUT_OFF.to],
         )?)
     }
 
@@ -223,6 +251,14 @@ impl Store {
     pub fn meta(&self, key: &str) -> Result<Option<String>> {
         Ok(self.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional()?)
     }
+}
+
+/// `claimed`, pending, now being sent.
+fn take(tx: &Transaction, claimed: &[Delivery]) -> Result<()> {
+    for d in claimed {
+        tx.execute("UPDATE deliveries SET state = ?3, attempts = attempts + 1 WHERE id = ?1 AND state = ?2", params![d.id, TAKE.from, TAKE.to])?;
+    }
+    Ok(())
 }
 
 fn move_on(tx: &Transaction, id: &str, next: i64, at: &str) -> Result<()> {
@@ -356,16 +392,113 @@ mod tests {
         let what = |c: &[Delivery]| c.iter().map(|d| d.what.clone()).collect::<Vec<_>>();
         let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, false).unwrap();
         assert_eq!(what(&claimed), ["wechat/7", "wechat/8"]);
-        s.settle(&claimed, Outcome::Sent("t9"), T0).unwrap();
+        s.settle(&claimed, Outcome::Sent("t9", Await::No), T0).unwrap();
         assert!(s.claim_pending("nova", BATCH_BYTES, false).unwrap().0.is_empty());
         let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
         assert_eq!(what(&claimed), ["R-0001", "R-0002"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The owner's message `id` to nova, a command if `text` is one.
+    fn said(s: &Store, id: &str, text: &str) {
+        let m = crate::wechat::Inbound { id: id.into(), from: "o1".into(), text: text.into(), media: vec![], context: None, at_ms: None };
+        s.conn
+            .execute(
+                "INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, created_at) VALUES ('nova', ?1, 'message', 't', ?2, 't')",
+                [format!("wechat/{id}"), crate::links::envelope_of(&m, "t")],
+            )
+            .unwrap();
+    }
+
+    /// Each delivery's state, reply and reply_turn, by what it is.
+    fn rows(s: &Store) -> Vec<(String, String, Option<String>, Option<i64>)> {
+        let mut stmt = s.conn.prepare("SELECT coalesce(reminder_id, message_id), state, reply, reply_turn FROM deliveries ORDER BY id").unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    fn row(what: &str, state: &str, reply: Option<&str>, turn: Option<i64>) -> (String, String, Option<String>, Option<i64>) {
+        (what.into(), state.into(), reply.map(Into::into), turn)
+    }
+
+    /// Sent, the owner's messages wait for the answer in the same
+    /// transaction, if the bot's harness is one answers are found for:
+    /// at hc's turn, or none; not a reminder, nor a command.
+    #[test]
+    fn what_is_sent_waits_for_its_answer_as_it_is_written_sent() {
+        let (mut s, dir) = store("what_is_sent_waits_for_its_answer_as_it_is_written_sent");
+        for (id, text) in [("1", "hi"), ("2", "and"), ("3", "/help"), ("4", "yo"), ("5", "/status"), ("6", "other")] {
+            said(&s, id, text);
+        }
+        add(&mut s, "a", T0, None);
+        s.fire("R-0001", T0).unwrap();
+        let send = |s: &mut Store, answer: Await, n: usize| {
+            let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
+            assert_eq!(claimed.len(), n);
+            s.settle(&claimed, Outcome::Sent("t9", answer), T0).unwrap();
+        };
+        send(&mut s, Await::Yes(Some(3)), 2);
+        send(&mut s, Await::Yes(Some(3)), 1);
+        send(&mut s, Await::Yes(None), 1);
+        send(&mut s, Await::No, 1);
+        send(&mut s, Await::No, 1);
+        send(&mut s, Await::Yes(Some(4)), 1);
+        assert_eq!(
+            rows(&s),
+            [
+                row("wechat/1", "sent", Some("waiting"), Some(3)),
+                row("wechat/2", "sent", Some("waiting"), Some(3)),
+                row("wechat/3", "sent", None, None),
+                row("wechat/4", "sent", Some("waiting"), None),
+                row("wechat/5", "sent", None, None),
+                row("wechat/6", "sent", None, None),
+                row("R-0001", "sent", None, None),
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A settling of deliveries no longer being sent (settled already, or
+    /// cut off by a restart) changes nothing, not even those of the batch
+    /// still being sent; one that fails halfway leaves none sent without
+    /// its wait for an answer.
+    #[test]
+    fn a_late_settling_changes_nothing_and_none_half_settles() {
+        let (mut s, dir) = store("a_late_settling_changes_nothing_and_none_half_settles");
+        said(&s, "1", "hi");
+        let (first, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
+        s.settle(&first, Outcome::Sent("t9", Await::Yes(Some(3))), T0).unwrap();
+        for late in [Outcome::Lost("late"), Outcome::Retry("late"), Outcome::Sent("t10", Await::No)] {
+            let e = s.settle(&first, late, T0 + 1).unwrap_err();
+            assert_eq!(e.to_string(), format!("delivery {} is sent, not sending", first[0].id));
+        }
+        said(&s, "2", "and");
+        let (second, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
+        let both = [second.clone(), first.clone()].concat();
+        assert!(s.settle(&both, Outcome::Sent("t9", Await::Yes(Some(4))), T0 + 2).is_err());
+        assert_eq!(rows(&s), [row("wechat/1", "sent", Some("waiting"), Some(3)), row("wechat/2", "sending", None, None)]);
+        let sent_to: Option<String> = s.conn.query_row("SELECT sent_to FROM deliveries WHERE id = ?1", [first[0].id], |r| r.get(0)).unwrap();
+        assert_eq!(sent_to.as_deref(), Some("t9"));
+        // The wait for its answer cannot be written: not sent either.
+        s.conn
+            .execute_batch(
+                "CREATE TEMP TRIGGER no_wait BEFORE UPDATE OF reply ON deliveries WHEN NEW.reply = 'waiting' BEGIN SELECT RAISE(ABORT, 'cut short'); END",
+            )
+            .unwrap();
+        assert!(s.settle(&second, Outcome::Sent("t9", Await::Yes(Some(4))), T0 + 3).is_err());
+        assert_eq!(rows(&s)[1], row("wechat/2", "sending", None, None));
+        s.conn.execute_batch("DROP TRIGGER no_wait").unwrap();
+        // A restart now: lost, and settled no more.
+        assert_eq!(s.lose_sending().unwrap(), 1);
+        assert!(s.settle(&second, Outcome::Sent("t9", Await::Yes(Some(4))), T0 + 4).is_err());
+        assert_eq!(rows(&s)[1], row("wechat/2", "lost", None, None));
+        let gone = Delivery { id: 99, what: "R-0099".into(), body: String::new() };
+        assert!(matches!(s.settle(&[gone], Outcome::Lost("x"), T0), Err(StoreError::NotFound("delivery", _))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn bodies(s: &mut Store) -> Vec<String> {
         let (claimed, _) = s.claim_pending("nova", BATCH_BYTES, true).unwrap();
-        s.settle(&claimed, Outcome::Sent("t9"), T0).unwrap();
+        s.settle(&claimed, Outcome::Sent("t9", Await::No), T0).unwrap();
         claimed.into_iter().map(|d| d.body).collect()
     }
 
@@ -417,7 +550,7 @@ mod tests {
         let why: String = s.conn.query_row("SELECT last_error FROM deliveries WHERE id = 3", [], |r| r.get(0)).unwrap();
         assert!(why.contains("more than one message holds"), "{why}");
         assert_eq!(s.pending().unwrap(), 1);
-        s.settle(&claimed, Outcome::Sent("t9"), T0).unwrap();
+        s.settle(&claimed, Outcome::Sent("t9", Await::No), T0).unwrap();
         // One at least, even past the budget it is under on its own.
         let (claimed, too_big) = s.claim_pending("nova", len(&s, 4), true).unwrap();
         assert_eq!((ids(&claimed), too_big.len()), (vec!["R-0004".to_string()], 0));
