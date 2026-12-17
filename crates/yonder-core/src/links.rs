@@ -9,9 +9,10 @@
 //! linked again (another `linked_at`) changes nothing.
 //!
 //! What the app would not take until the owner writes again is `held`
-//! (ADR 0044): `sending` once they do, then `sent` or `failed`, or
-//! `held` again if refused again; `expired` after `HELD_LIMIT`. One
-//! `sending` when its listener stopped is `failed`: it may have gone.
+//! (ADR 0044): once they do, each in turn `sending`, then `sent` or
+//! `failed`, or `held` again, what did not go of it, if refused again;
+//! `expired` after `HELD_LIMIT`, and not taken past it. One `sending`
+//! when its listener stopped is `failed`: it may have gone.
 
 use rusqlite::{OptionalExtension, Row, TransactionBehavior, params};
 use yonder_model::envelope;
@@ -168,29 +169,49 @@ impl Store {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// What is held for `bot`'s owner on `platform`, oldest first, now
-    /// `sending`: they wrote again.
-    pub fn take_held(&mut self, bot: &str, platform: &str, now: i64) -> Result<Vec<Held>> {
+    /// The newest message held for `bot`'s owner on `platform` (0: none):
+    /// as far as one release goes.
+    pub fn held_last(&self, bot: &str, platform: &str) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT coalesce(max(id), 0) FROM held WHERE bot = ?1 AND platform = ?2 AND state = 'held'", [bot, platform], |r| r.get(0))?)
+    }
+
+    /// The oldest message held for the owner of `link`, still linked, after
+    /// id `after` up to `last`, now `sending`: they wrote again. None held
+    /// longer than `HELD_LIMIT` is taken, expired yet or not.
+    pub fn take_held(&mut self, link: &Link, after: i64, last: i64, now: i64) -> Result<Option<Held>> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let held: Vec<Held> = {
-            let mut stmt = tx.prepare("SELECT id, text, CAST(strftime('%s', held_at) AS INTEGER) FROM held WHERE bot = ?1 AND platform = ?2 AND state = 'held' ORDER BY id")?;
-            stmt.query_map([bot, platform], |r| Ok(Held { id: r.get(0)?, text: r.get(1)?, held_at: r.get(2)? }))?.collect::<rusqlite::Result<_>>()?
-        };
-        for h in &held {
+        let held = tx
+            .query_row(
+                "SELECT h.id, h.text, CAST(strftime('%s', h.held_at) AS INTEGER) FROM held h JOIN links l ON l.bot = h.bot AND l.platform = h.platform
+                 WHERE h.bot = ?1 AND h.platform = ?2 AND h.state = 'held' AND h.id > ?3 AND h.id <= ?4 AND h.held_at >= ?5
+                     AND l.state = 'linked' AND l.linked_at = ?6
+                 ORDER BY h.id LIMIT 1",
+                params![link.bot, link.platform, after, last, held_since(now), link.linked_at],
+                |r| Ok(Held { id: r.get(0)?, text: r.get(1)?, held_at: r.get(2)? }),
+            )
+            .optional()?;
+        if let Some(h) = &held {
             tx.execute("UPDATE held SET state = 'sending', updated_at = ?2 WHERE id = ?1 AND state = 'held'", params![h.id, format_utc(now)])?;
         }
         tx.commit()?;
         Ok(held)
     }
 
-    /// Moves held message `id` from `from` to `to`, `held_at` now when
-    /// held again. Whether it was `from`.
-    pub fn move_held(&mut self, id: i64, from: &str, to: &str, error: Option<&str>, now: i64) -> Result<bool> {
-        let at = format_utc(now);
+    /// Held message `id`, being sent, `sent`, or `failed` with `error`.
+    /// Whether it was being sent.
+    pub fn settle_held(&mut self, id: i64, error: Option<&str>, now: i64) -> Result<bool> {
         let n = self.conn.execute(
-            "UPDATE held SET state = ?3, error = ?4, updated_at = ?5, held_at = CASE WHEN ?3 = 'held' THEN ?5 ELSE held_at END WHERE id = ?1 AND state = ?2",
-            params![id, from, to, error, at],
+            "UPDATE held SET state = CASE WHEN ?2 IS NULL THEN 'sent' ELSE 'failed' END, error = ?2, updated_at = ?3 WHERE id = ?1 AND state = 'sending'",
+            params![id, error, format_utc(now)],
         )?;
+        Ok(n == 1)
+    }
+
+    /// Held message `id`, being sent, refused again: `held` from now, only
+    /// `rest`, what did not go. Whether it was being sent.
+    pub fn held_again(&mut self, id: i64, rest: &str, now: i64) -> Result<bool> {
+        let at = format_utc(now);
+        let n = self.conn.execute("UPDATE held SET state = 'held', text = ?2, held_at = ?3, updated_at = ?3 WHERE id = ?1 AND state = 'sending'", params![id, redact(rest), at])?;
         Ok(n == 1)
     }
 
@@ -206,7 +227,7 @@ impl Store {
     /// Held messages held longer than `HELD_LIMIT`: `expired`. Their bots,
     /// one for each.
     pub fn expire_held(&mut self, now: i64) -> Result<Vec<String>> {
-        let before = format_utc(now - HELD_LIMIT.as_secs() as i64);
+        let before = held_since(now);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let bots: Vec<String> = {
             let mut stmt = tx.prepare("SELECT bot FROM held WHERE state = 'held' AND held_at < ?1 ORDER BY id")?;
@@ -230,6 +251,11 @@ pub struct Held {
 /// How long a message is held for the owner to write again: past it,
 /// `expired`. By then a day's news has a newer one.
 pub const HELD_LIMIT: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// The oldest `held_at` still within `HELD_LIMIT` at `now`.
+fn held_since(now: i64) -> String {
+    format_utc(now - HELD_LIMIT.as_secs() as i64)
+}
 
 #[cfg(test)]
 mod tests {
@@ -282,30 +308,86 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Held: taken once the owner writes, then sent, failed or held again
-    /// (from then); one cut off while sent fails; past a day, expired.
+    fn held(s: &Store, id: i64) -> (String, String, String) {
+        s.conn.query_row("SELECT state, text, held_at FROM held WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
+    }
+
+    /// Held: taken one by one once the owner writes, then sent, failed or
+    /// held again, only what did not go, from then; past a day, expired.
     #[test]
     fn what_is_held_goes_once_or_expires() {
         let dir = crate::test_dir("what_is_held_goes_once_or_expires");
         let mut s = Store::open(&dir).unwrap();
-        let state = |s: &Store, id: i64| -> (String, String) { s.conn.query_row("SELECT state, held_at FROM held WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?))).unwrap() };
+        let link = s.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
         let a = s.hold("nova", "wechat", "morning news, sk-1234567890abcdefghijklmno", T0).unwrap();
-        let b = s.hold("nova", "wechat", "second", T0 + 1).unwrap();
+        let b = s.hold("nova", "wechat", "first part\nsecond part", T0 + 1).unwrap();
         s.hold("ops", "wechat", "not nova's", T0).unwrap();
-        let taken = s.take_held("nova", "wechat", T0 + 60).unwrap();
-        assert_eq!(taken.iter().map(|h| (h.id, h.text.as_str(), h.held_at)).collect::<Vec<_>>(), [(a, "morning news, [REDACTED]", T0), (b, "second", T0 + 1)]);
-        assert!(s.take_held("nova", "wechat", T0 + 61).unwrap().is_empty());
-        assert!(s.move_held(a, "sending", "sent", None, T0 + 62).unwrap());
-        assert!(!s.move_held(a, "sending", "failed", Some("late"), T0 + 63).unwrap());
-        assert!(s.move_held(b, "sending", "held", None, T0 + 64).unwrap());
-        assert_eq!(state(&s, b), ("held".into(), format_utc(T0 + 64)));
-        s.take_held("nova", "wechat", T0 + 70).unwrap();
-        assert_eq!(s.held_cut_off("nova", T0 + 71).unwrap(), 1);
-        assert_eq!(state(&s, b).0, "failed");
+        let last = s.held_last("nova", "wechat").unwrap();
+        assert_eq!(last, b);
+        let taken = s.take_held(&link, 0, last, T0 + 60).unwrap().unwrap();
+        assert_eq!((taken.id, taken.text.as_str(), taken.held_at), (a, "morning news, [REDACTED]", T0));
+        assert_eq!(held(&s, b).0, "held");
+        assert!(s.settle_held(a, None, T0 + 62).unwrap());
+        assert!(!s.settle_held(a, Some("late"), T0 + 63).unwrap());
+        assert!(!s.held_again(a, "late", T0 + 63).unwrap());
+        assert_eq!(held(&s, a).0, "sent");
+        // Refused again after its first part went: the rest held, from then,
+        // and not taken again by this release.
+        assert_eq!(s.take_held(&link, a, last, T0 + 64).unwrap().unwrap().id, b);
+        assert!(s.held_again(b, "second part sk-abcdefghijklmnopqrstu", T0 + 65).unwrap());
+        assert_eq!(held(&s, b), ("held".into(), "second part [REDACTED]".into(), format_utc(T0 + 65)));
+        assert_eq!(s.take_held(&link, b, last, T0 + 66).unwrap(), None);
+        assert_eq!(s.take_held(&link, 0, s.held_last("nova", "wechat").unwrap(), T0 + 67).unwrap().unwrap().id, b);
+        assert!(s.settle_held(b, Some("WeChat refused (-5)"), T0 + 68).unwrap());
+        assert_eq!(held(&s, b).0, "failed");
+        assert_eq!(s.held_last("nova", "wechat").unwrap(), 0);
         let day = HELD_LIMIT.as_secs() as i64;
         assert!(s.expire_held(T0 + day).unwrap().is_empty());
         assert_eq!(s.expire_held(T0 + day + 1).unwrap(), ["ops"]);
-        assert_eq!(state(&s, a).0, "sent");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A listener stopped while it sent one of several held: that one
+    /// failed (it may have gone), the others still held, taken next time.
+    #[test]
+    fn one_cut_off_while_sent_fails_alone() {
+        let dir = crate::test_dir("one_cut_off_while_sent_fails_alone");
+        let mut s = Store::open(&dir).unwrap();
+        let link = s.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let ids: Vec<i64> = (0..3).map(|n| s.hold("nova", "wechat", &format!("news {n}"), T0 + n).unwrap()).collect();
+        let last = s.held_last("nova", "wechat").unwrap();
+        assert_eq!(s.take_held(&link, 0, last, T0 + 60).unwrap().unwrap().id, ids[0]);
+        assert_eq!(s.held_cut_off("nova", T0 + 61).unwrap(), 1);
+        assert_eq!(ids.iter().map(|&id| held(&s, id).0).collect::<Vec<_>>(), ["failed", "held", "held"]);
+        let last = s.held_last("nova", "wechat").unwrap();
+        let next = s.take_held(&link, 0, last, T0 + 62).unwrap().unwrap();
+        assert_eq!(next.id, ids[1]);
+        assert!(s.settle_held(next.id, None, T0 + 63).unwrap());
+        assert_eq!(s.take_held(&link, next.id, last, T0 + 64).unwrap().unwrap().id, ids[2]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Held a day exactly, it is still taken; a second longer, not, expired
+    /// yet or not; nor for a link since revoked or linked again.
+    #[test]
+    fn what_is_held_is_taken_within_a_day_for_its_link() {
+        let dir = crate::test_dir("what_is_held_is_taken_within_a_day_for_its_link");
+        let mut s = Store::open(&dir).unwrap();
+        let day = HELD_LIMIT.as_secs() as i64;
+        let link = s.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let a = s.hold("nova", "wechat", "a day", T0).unwrap();
+        assert_eq!(s.take_held(&link, 0, a, T0 + day).unwrap().map(|h| h.id), Some(a));
+        let b = s.hold("nova", "wechat", "a day and a second", T0).unwrap();
+        assert_eq!(s.take_held(&link, 0, b, T0 + day + 1).unwrap(), None);
+        assert_eq!(held(&s, b).0, "held");
+        assert_eq!(s.expire_held(T0 + day + 1).unwrap(), ["nova"]);
+        assert_eq!(held(&s, b).0, "expired");
+        let c = s.hold("nova", "wechat", "for the old link", T0 + 10).unwrap();
+        let again = s.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0 + 20).unwrap();
+        assert_eq!(s.take_held(&link, 0, c, T0 + 30).unwrap(), None);
+        assert!(s.revoke(&again, "token refused", T0 + 40).unwrap());
+        assert_eq!(s.take_held(&again, 0, c, T0 + 50).unwrap(), None);
+        assert_eq!(held(&s, c).0, "held");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

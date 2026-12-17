@@ -1334,11 +1334,13 @@ fn harnesses_are_found_by_the_login_shell() {
 
 /// A fake iLink on a loopback port (`YONDER_ILINK_URL`): each endpoint
 /// answers from its queue, the last answer again and again (`{"ret":0}`
-/// when it has none); it keeps every request it gets, head and body.
+/// when it has none); it keeps every request it gets, head and body, and
+/// each text it took (answered `ret` 0).
 struct FakeIlink {
     url: String,
     answers: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>>>,
     asked: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    took: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// Its CDN (`c2c/`): what `download` gives for a query, and what was
     /// uploaded, in order (each answered `x-encrypted-param: up-<n>`).
     cdn: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
@@ -1350,8 +1352,8 @@ impl FakeIlink {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-        let fake = FakeIlink { url, answers: Default::default(), asked: Default::default(), cdn: Default::default(), uploaded: Default::default() };
-        let (answers, asked, cdn, uploaded) = (fake.answers.clone(), fake.asked.clone(), fake.cdn.clone(), fake.uploaded.clone());
+        let fake = FakeIlink { url, answers: Default::default(), asked: Default::default(), took: Default::default(), cdn: Default::default(), uploaded: Default::default() };
+        let (answers, asked, took, cdn, uploaded) = (fake.answers.clone(), fake.asked.clone(), fake.took.clone(), fake.cdn.clone(), fake.uploaded.clone());
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
@@ -1383,9 +1385,13 @@ impl FakeIlink {
                 }
                 let answer = {
                     let mut all = answers.lock().unwrap();
-                    let queue = all.entry(endpoint).or_default();
+                    let queue = all.entry(endpoint.clone()).or_default();
                     if queue.len() > 1 { queue.pop_front() } else { queue.front().cloned() }.unwrap_or_else(|| "{\"ret\":0}".into())
                 };
+                if endpoint == "ilink/bot/sendmessage" && answer == r#"{"ret":0}"# {
+                    let said: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    took.lock().unwrap().extend(said["msg"]["item_list"][0]["text_item"]["text"].as_str().map(str::to_owned));
+                }
                 let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
             }
         });
@@ -1400,6 +1406,16 @@ impl FakeIlink {
     /// The requests to `endpoint`: head and body.
     fn asked(&self, endpoint: &str) -> Vec<(String, String)> {
         self.asked.lock().unwrap().iter().filter(|(head, _)| head.split_whitespace().nth(1).is_some_and(|p| p.trim_start_matches('/').starts_with(endpoint))).cloned().collect()
+    }
+
+    /// The texts asked to be sent, taken or not.
+    fn texts(&self) -> Vec<String> {
+        self.asked("ilink/bot/sendmessage").iter().filter_map(|(_, body)| serde_json::from_str::<serde_json::Value>(body).unwrap()["msg"]["item_list"][0]["text_item"]["text"].as_str().map(str::to_owned)).collect()
+    }
+
+    /// The texts it took, in order.
+    fn took(&self) -> Vec<String> {
+        self.took.lock().unwrap().clone()
     }
 }
 
@@ -1605,6 +1621,89 @@ fn a_bot_linked_to_wechat_hears_its_owner_and_answers() {
     assert_eq!(gone.status.code(), Some(44));
     assert_eq!(run(&["wechat", "ls"]).1.trim(), "no bots linked to WeChat");
     assert!(run(&["wechat", "unlink", &name]).2.starts_with("not_linked: "));
+    forget();
+}
+
+/// A long text WeChat refuses (-2) midway is held from the part refused,
+/// and goes on from there each time the owner writes: no part taken twice,
+/// and all of it in the parts one send has, however it is cut. A part that
+/// fails otherwise is not sent again.
+#[test]
+fn a_long_text_refused_midway_goes_on_from_there() {
+    let l = Ledger::new("a_long_text_refused_midway_goes_on_from_there");
+    let name = format!("wv-{}", std::process::id() % 100000);
+    let account = format!("{name}/@wechat");
+    let forget = || {
+        let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", "dev.yonder.bots.test", "-a", &account]).output();
+    };
+    forget();
+    bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
+    let ilink = FakeIlink::start();
+    let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str()), ("YONDER_BOT", name.as_str())];
+    let run = |args: &[&str]| {
+        let out = l.cmd(args).envs(env).stdin(Stdio::null()).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), stderr(&out))
+    };
+    ilink.answer("ilink/bot/get_bot_qrcode", &[r#"{"ret":0,"qrcode":"q1","qrcode_img_content":"{URL}q?qrcode=q1"}"#]);
+    ilink.answer("ilink/bot/get_qrcode_status", &[r#"{"status":"confirmed","bot_token":"tok-synthetic-3","ilink_bot_id":"b3@im.bot","ilink_user_id":"o3@im.wechat","baseurl":"{URL}"}"#]);
+    let (code, _, err) = run(&["wechat", "link", &name]);
+    assert_eq!(code, Some(0), "{err}");
+    let mut said = 0;
+    let mut owner_writes = || {
+        said += 1;
+        ilink.answer("ilink/bot/getupdates", &[
+            &format!(r#"{{"ret":0,"get_updates_buf":"k{said}","msgs":[{{"message_id":{said},"from_user_id":"o3@im.wechat","message_type":1,"context_token":"c-{said}","item_list":[{{"type":1,"text_item":{{"text":"在吗"}}}}]}}]}}"#),
+            &format!(r#"{{"ret":0,"get_updates_buf":"k{said}","msgs":[]}}"#),
+        ]);
+        let (code, _, err) = run(&["daemon", "--once"]);
+        assert_eq!(code, Some(0), "{err}");
+    };
+    let (ok, stale) = (r#"{"ret":0}"#, r#"{"ret":-2,"errmsg":"prepare failed"}"#);
+
+    let letters = |i: usize| (b'a' + (i % 26) as u8) as char;
+    let texts: [String; 4] = [
+        (0..3605).map(letters).collect(),
+        (0..3605).map(|i| if i % 60 == 59 { '\n' } else { letters(i) }).collect(),
+        (0..3605).map(|i| "春夏秋冬晴雨风雪".chars().nth(i % 8).unwrap()).collect(),
+        // A cut among spaces, and one after a line break before blank ones.
+        format!("{}{}{}\n\n  {}", "x".repeat(1797), " ".repeat(5), "y".repeat(1498), "z".repeat(301)),
+    ];
+    for text in &texts {
+        assert_eq!(text.chars().count(), 3605);
+        ilink.answer("ilink/bot/sendmessage", &[ok]);
+        let (before, took) = (ilink.texts().len(), ilink.took().len());
+        let (code, _, err) = run(&["wechat", "send", text]);
+        assert_eq!(code, Some(0), "{err}");
+        let whole = ilink.took()[took..].to_vec();
+        assert_eq!((ilink.texts().len() - before, whole.len()), (3, 3));
+
+        // The second part refused: held from it on.
+        let (before, took) = (ilink.texts().len(), ilink.took().len());
+        ilink.answer("ilink/bot/sendmessage", &[ok, stale]);
+        let (code, out, err) = run(&["wechat", "send", text]);
+        assert!(code == Some(0) && out.starts_with(&format!("held for {name}'s owner")), "{out}{err}");
+        // The owner writes: it goes, the third refused; again: that goes.
+        ilink.answer("ilink/bot/sendmessage", &[ok, stale]);
+        owner_writes();
+        ilink.answer("ilink/bot/sendmessage", &[ok]);
+        owner_writes();
+        owner_writes();
+        assert_eq!(ilink.took()[took..], whole[..]);
+        let tried = [&whole[0], &whole[1], &whole[1], &whole[2], &whole[2]];
+        assert_eq!(ilink.texts()[before..].iter().collect::<Vec<_>>(), tried);
+    }
+
+    // Refused otherwise as it goes on: failed, not sent again.
+    let (before, took) = (ilink.texts().len(), ilink.took().len());
+    ilink.answer("ilink/bot/sendmessage", &[ok, stale]);
+    let (code, _, err) = run(&["wechat", "send", &texts[0]]);
+    assert_eq!(code, Some(0), "{err}");
+    ilink.answer("ilink/bot/sendmessage", &[ok, r#"{"ret":-5}"#, ok]);
+    owner_writes();
+    owner_writes();
+    assert_eq!((ilink.texts().len() - before, ilink.took().len() - took), (4, 2));
+    let log = std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap();
+    assert!(log.contains(&format!("{name}'s held WeChat message did not go: WeChat refused (-5); not sent again")), "{log}");
     forget();
 }
 

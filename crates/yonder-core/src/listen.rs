@@ -26,8 +26,8 @@ use crate::daemon::LEDGER_WAIT;
 use crate::inbox;
 use crate::keychain::{Keychain, wechat_account};
 use crate::links::{Heard, Link};
-use crate::store::Store;
-use crate::wechat::{self, Ilink, Inbound};
+use crate::store::{Store, StoreError};
+use crate::wechat::{self, Ilink, Inbound, Said};
 use crate::when;
 
 const RETRY_FIRST: Duration = Duration::from_secs(2);
@@ -86,33 +86,41 @@ pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str, home
 }
 
 /// Sends what was held for `link`'s owner, now they wrote again, with
-/// the context of their latest message; lines for the log.
+/// the context of their latest message: each in turn, up to the newest
+/// held now; lines for the log.
 fn release(store: &mut Store, ilink: &Ilink, link: &Link, token: &str) -> Vec<String> {
     let bot = &link.bot;
+    let trouble = |e: StoreError| vec![format!("{bot}'s held WeChat messages: {e}")];
     let context = match store.link_of(bot, &link.platform) {
-        Ok(Some(now)) => now.context,
-        Ok(None) => return Vec::new(),
-        Err(e) => return vec![format!("{bot}'s held WeChat messages: {e}")],
+        Ok(now) => now.and_then(|l| l.context),
+        Err(e) => return trouble(e),
     };
-    let now = when::now();
-    let held = match store.take_held(bot, &link.platform, now) {
-        Ok(held) => held,
-        Err(e) => return vec![format!("{bot}'s held WeChat messages: {e}")],
+    let last = match store.held_last(bot, &link.platform) {
+        Ok(last) => last,
+        Err(e) => return trouble(e),
     };
-    let mut lines = Vec::new();
-    for h in held {
-        let said = wechat::parts(&h.text).iter().try_for_each(|part| ilink.send(&link.base_url, token, &link.owner, part, context.as_deref()));
-        let (to, error, line) = match said {
-            Ok(()) => ("sent", None, format!("sent {bot}'s owner what was held for them on WeChat since {}", when::format_utc(h.held_at))),
-            Err(wechat::Error::Stale) => ("held", None, format!("WeChat still takes nothing for {bot}'s owner; held again")),
-            Err(e) => ("failed", Some(e.to_string()), format!("{bot}'s held WeChat message did not go: {e}; not sent again")),
+    let (mut lines, mut after) = (Vec::new(), 0);
+    loop {
+        let h = match store.take_held(link, after, last, when::now()) {
+            Ok(Some(h)) => h,
+            Ok(None) => return lines,
+            Err(e) => return [lines, trouble(e)].concat(),
         };
-        if let Err(e) = store.move_held(h.id, "sending", to, error.as_deref(), when::now()) {
-            lines.push(format!("{bot}'s held WeChat message: {e}"));
-        }
-        lines.push(line);
+        after = h.id;
+        let (stored, line) = match ilink.say(&link.base_url, token, &link.owner, &h.text, context.as_deref()) {
+            Said::All(_) => (store.settle_held(h.id, None, when::now()), format!("sent {bot}'s owner what was held for them on WeChat since {}", when::format_utc(h.held_at))),
+            Said::Stale { went, rest } => {
+                let but = if went > 0 { format!(", but for the {went} parts it took") } else { String::new() };
+                (store.held_again(h.id, rest, when::now()), format!("WeChat still takes nothing for {bot}'s owner; held again{but}"))
+            }
+            Said::Failed { error, .. } => (store.settle_held(h.id, Some(&error.to_string()), when::now()), format!("{bot}'s held WeChat message did not go: {error}; not sent again")),
+        };
+        lines.push(match stored {
+            Ok(true) => line,
+            Ok(false) => format!("{bot}'s held WeChat message {} was no longer being sent; left as it is", h.id),
+            Err(e) => format!("{bot}'s held WeChat message {}: {e}; not sent again", h.id),
+        });
     }
-    lines
 }
 
 /// Fetches the pictures and files of `m`, the owner's message to `bot`,
@@ -150,16 +158,16 @@ pub fn answer(store: &mut Store, bot: &str, about: &str, text: &str) -> Result<(
     let link = store.link_of(bot, via).map_err(|e| e.to_string())?.filter(|l| l.state == "linked").ok_or_else(|| format!("{bot} is not linked to WeChat"))?;
     let secret = Keychain::from_env().get(&wechat_account(bot)).map_err(|e| e.to_string())?.ok_or_else(|| format!("{bot}'s WeChat secret is not in the keychain"))?;
     let ilink = Ilink::from_env().map_err(|e| e.to_string())?;
-    for part in wechat::parts(text) {
-        match ilink.send(&link.base_url, &secret, &link.owner, &part, link.context.as_deref()) {
-            Err(wechat::Error::Revoked) => {
+    match ilink.say(&link.base_url, &secret, &link.owner, text, link.context.as_deref()) {
+        Said::All(_) => Ok(()),
+        Said::Stale { .. } => Err(wechat::Error::Stale.to_string()),
+        Said::Failed { error, .. } => {
+            if error == wechat::Error::Revoked {
                 let _ = store.revoke(&link, "WeChat no longer takes its token: link it again", when::now());
-                return Err(wechat::Error::Revoked.to_string());
             }
-            sent => sent.map_err(|e| e.to_string())?,
+            Err(error.to_string())
         }
     }
-    Ok(())
 }
 
 /// A line for the log about what a poll heard, if anything.

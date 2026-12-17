@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use yonder_core::keychain::{Keychain, wechat_account};
 use yonder_core::links::Link;
-use yonder_core::wechat::{self, Ilink, Scan};
+use yonder_core::wechat::{self, Ilink, Said, Scan};
 use yonder_core::{Store, store};
 
 use super::{Fail, a_bot, local, not_a_worker, owner, print_json};
@@ -123,9 +123,9 @@ pub fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<Str
             t
         }
     };
-    let parts = wechat::parts(&text);
+    let parts = wechat::parts(&text).len();
     let files = files.iter().map(|f| read_file(f)).collect::<Result<Vec<_>, _>>()?;
-    if parts.is_empty() && files.is_empty() {
+    if parts == 0 && files.is_empty() {
         return Err(Fail { code: "empty", msg: "nothing to send".into(), hint: "give it some text" });
     }
     let mut store = Store::open_default()?;
@@ -136,8 +136,7 @@ pub fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<Str
         hint: "link it again: yonder wechat link <bot>",
     })?;
     let ilink = Ilink::from_env().map_err(failed)?;
-    let total = parts.len() + files.len();
-    let mut went = 0;
+    let total = parts + files.len();
     let fail = |e: wechat::Error, store: &mut Store, went: usize, uploading: bool| -> Result<(), Fail> {
         if e == wechat::Error::Revoked {
             store.revoke(&link, "WeChat no longer takes its token: link it again", yonder_core::when::now())?;
@@ -152,22 +151,20 @@ pub fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<Str
         }
         Err(fail)
     };
-    for (n, part) in parts.iter().enumerate() {
-        match ilink.send(&link.base_url, &token, &link.owner, part, link.context.as_deref()) {
-            Ok(()) => went += 1,
-            Err(wechat::Error::Stale) => {
-                store.hold(&bot, "wechat", &parts[n..].join("\n"), yonder_core::when::now())?;
-                let held = format!("held for {bot}'s owner: WeChat takes nothing until they write again; it goes then, if within a day");
-                if files.is_empty() {
-                    println!("{held}");
-                    return Ok(());
-                }
-                return Err(Fail { code: "stale", msg: format!("{held}; the files are not held"), hint: "send the files once the owner has written" });
+    match ilink.say(&link.base_url, &token, &link.owner, &text, link.context.as_deref()) {
+        Said::All(_) => {}
+        Said::Stale { rest, .. } => {
+            store.hold(&bot, "wechat", rest, yonder_core::when::now())?;
+            let held = format!("held for {bot}'s owner: WeChat takes nothing until they write again; it goes then, if within a day");
+            if files.is_empty() {
+                println!("{held}");
+                return Ok(());
             }
-            Err(e) => return fail(e, &mut store, went, false),
+            return Err(Fail { code: "stale", msg: format!("{held}; the files are not held"), hint: "send the files once the owner has written" });
         }
+        Said::Failed { went, error } => return fail(error, &mut store, went, false),
     }
-    for (name, bytes) in &files {
+    for (went, (name, bytes)) in (parts..).zip(&files) {
         let item = match ilink.upload(&link.base_url, &token, &link.owner, bytes, name, wechat::is_picture(name)) {
             Ok(item) => item,
             Err(e) => return fail(e, &mut store, went, true),
@@ -175,14 +172,13 @@ pub fn send(text: Option<String>, files: Vec<std::path::PathBuf>, to: Option<Str
         if let Err(e) = ilink.send_item(&link.base_url, &token, &link.owner, item, link.context.as_deref()) {
             return fail(e, &mut store, went, false);
         }
-        went += 1;
     }
     let files = match files.len() {
         0 => String::new(),
         1 => "1 file".into(),
         n => format!("{n} files"),
     };
-    match (parts.len(), files.as_str()) {
+    match (parts, files.as_str()) {
         (1, "") => println!("sent to {bot}'s owner on WeChat"),
         (n, "") => println!("sent to {bot}'s owner on WeChat, in {n} parts"),
         (0, files) => println!("sent to {bot}'s owner on WeChat: {files}"),

@@ -304,6 +304,20 @@ impl Ilink {
         self.send_item(base, token, to, json!({ "type": 1, "text_item": { "text": text } }), context)
     }
 
+    /// Sends `text` to `to` in its `parts`, in order, carrying `context`,
+    /// until one does not go.
+    pub fn say<'a>(&self, base: &str, token: &str, to: &str, text: &'a str, context: Option<&str>) -> Said<'a> {
+        let parts = parts(text);
+        for (went, (at, part)) in parts.iter().enumerate() {
+            match self.send(base, token, to, part, context) {
+                Ok(()) => {}
+                Err(Error::Stale) => return Said::Stale { went, rest: &text[*at..] },
+                Err(error) => return Said::Failed { went, error },
+            }
+        }
+        Said::All(parts.len())
+    }
+
     /// Sends one item (text, or a picture or file `upload` gave) to `to`,
     /// carrying `context`. `Timeout` may have arrived.
     pub fn send_item(&self, base: &str, token: &str, to: &str, item: Value, context: Option<&str>) -> Result<(), Error> {
@@ -450,20 +464,41 @@ fn dress<B>(mut r: ureq::RequestBuilder<B>, token: Option<&str>, wait: Duration)
 }
 
 /// `text` in parts iLink sends whole: at most `MAX_TEXT` characters each,
-/// cut after a line break where one is near the end.
-pub fn parts(text: &str) -> Vec<String> {
+/// cut after a line break where one is near the end, without the space
+/// around them. Each with where in `text` it starts: `text` from there is
+/// in the parts that follow, the same.
+pub fn parts(text: &str) -> Vec<(usize, &str)> {
     let mut parts = Vec::new();
-    let mut rest: Vec<char> = text.trim().chars().collect();
-    while rest.len() > MAX_TEXT {
-        let cut = rest[MAX_TEXT / 2..MAX_TEXT].iter().rposition(|&c| c == '\n').map_or(MAX_TEXT, |i| MAX_TEXT / 2 + i + 1);
-        parts.push(rest[..cut].iter().collect::<String>().trim_end().to_owned());
-        rest.drain(..cut);
-    }
-    if !rest.is_empty() {
-        parts.push(rest.into_iter().collect());
+    let end = text.trim_end().len();
+    let mut at = text.len() - text.trim_start().len();
+    while at < end {
+        let rest = &text[at..end];
+        let cut = match rest.char_indices().nth(MAX_TEXT) {
+            None => rest.len(),
+            Some((most, _)) => {
+                let half = rest.char_indices().nth(MAX_TEXT / 2).map_or(0, |(i, _)| i);
+                rest[half..most].rfind('\n').map_or(most, |i| half + i + 1)
+            }
+        };
+        parts.push((at, rest[..cut].trim_end()));
+        at += cut + (rest[cut..].len() - rest[cut..].trim_start().len());
     }
     parts
 }
+
+/// How far `Ilink::say` got.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Said<'a> {
+    /// Every part went: how many.
+    All(usize),
+    /// `went` parts went, then WeChat took nothing until the owner writes
+    /// again: `rest`, the text from the part refused on, did not go.
+    Stale { went: usize, rest: &'a str },
+    /// `went` parts went, then the next failed; it may have arrived
+    /// (`Timeout`).
+    Failed { went: usize, error: Error },
+}
+
 
 /// An iLink message as Yonder takes it: not the bot's own (type 2), from
 /// someone, with an id. Text and voice (as WeChat transcribed it) are
@@ -833,14 +868,39 @@ mod tests {
 
     #[test]
     fn long_replies_go_in_parts() {
-        assert_eq!(parts("  hi \n"), vec!["hi"]);
+        let texts = |text| parts(text).into_iter().map(|(_, p)| p).collect::<Vec<_>>();
+        assert_eq!(parts("  hi \n"), vec![(2, "hi")]);
         assert!(parts(" ").is_empty());
         let long = "字".repeat(MAX_TEXT * 2 + 5);
-        let p = parts(&long);
-        assert_eq!(p.iter().map(|p| p.chars().count()).collect::<Vec<_>>(), vec![MAX_TEXT, MAX_TEXT, 5]);
+        assert_eq!(texts(&long).iter().map(|p| p.chars().count()).collect::<Vec<_>>(), vec![MAX_TEXT, MAX_TEXT, 5]);
         // At a line break near the end.
         let lines = format!("{}\n{}", "a".repeat(MAX_TEXT - 10), "b".repeat(20));
-        assert_eq!(parts(&lines), vec!["a".repeat(MAX_TEXT - 10), "b".repeat(20)]);
+        assert_eq!(texts(&lines), vec!["a".repeat(MAX_TEXT - 10), "b".repeat(20)]);
+        // Cut among spaces, or before blank lines: they go.
+        let spaced = format!("{}{}{}\n\n  {}", "x".repeat(MAX_TEXT - 3), " ".repeat(5), "y".repeat(MAX_TEXT - 302), "z".repeat(301));
+        assert_eq!(texts(&spaced), vec!["x".repeat(MAX_TEXT - 3), "y".repeat(MAX_TEXT - 302), "z".repeat(301)]);
+    }
+
+    /// What is left from any part on is cut as the whole was: held and sent
+    /// later, it goes in the same parts.
+    #[test]
+    fn the_rest_from_a_part_on_is_cut_the_same() {
+        let letter = |i: usize| (b'a' + (i % 26) as u8) as char;
+        let texts: [String; 5] = [
+            (0..3605).map(letter).collect(),
+            (0..3605).map(|i| if i % 60 == 59 { '\n' } else { letter(i) }).collect(),
+            (0..3605).map(|i| "春夏秋冬晴雨风雪".chars().nth(i % 8).unwrap()).collect(),
+            format!(" \n{}{}{}\n\n  {}\n ", "x".repeat(1797), " ".repeat(5), "y".repeat(1498), "z".repeat(301)),
+            (0..3605).map(|i| if i % 7 == 0 { ' ' } else if i % 450 == 449 { '\n' } else { '字' }).collect(),
+        ];
+        for text in &texts {
+            let whole = parts(text);
+            assert!(whole.len() > 1 && whole.iter().all(|(_, p)| !p.is_empty() && p.chars().count() <= MAX_TEXT && p.trim() == *p));
+            for (n, (at, _)) in whole.iter().enumerate() {
+                let rest: Vec<&str> = parts(&text[*at..]).into_iter().map(|(_, p)| p).collect();
+                assert_eq!(rest, whole[n..].iter().map(|(_, p)| *p).collect::<Vec<_>>());
+            }
+        }
     }
 
     #[test]
