@@ -118,6 +118,9 @@ pub struct Daemon<D: Deliver, N: Notifier> {
     keeping: HashMap<String, Keeping>,
     /// The bots with `keep = true` not kept up, and why, as logged once.
     held: HashMap<String, String>,
+    /// Each bot's terminal as hc listed it this round (or this look for
+    /// answers), until something is typed there or it is started.
+    looked: HashMap<String, Result<Option<Running>, String>>,
 }
 
 /// A bot with `keep = true` and no live terminal. Yonderd starts it
@@ -163,7 +166,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let answer = crate::listen::answer;
         let sessions = Sessions::under(Path::new(&std::env::var_os("HOME").unwrap_or_default()));
         let (unanswered, awaiting) = (HashMap::new(), true);
-        Ok(Daemon { store, to, notifier, log, stop, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, tails: HashMap::new(), awaiting, kept: Vec::new(), keeping: HashMap::new(), held: HashMap::new() })
+        Ok(Daemon { store, to, notifier, log, stop, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, tails: HashMap::new(), awaiting, kept: Vec::new(), keeping: HashMap::new(), held: HashMap::new(), looked: HashMap::new() })
     }
 
     /// Whether an owner's message waits for its answer (as of the last
@@ -176,15 +179,28 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         self.stop.load(Ordering::Relaxed)
     }
 
+    /// `bot`'s live terminal: hc asked once a round, and again after
+    /// `forget`.
+    fn find(&mut self, bot: &str) -> Result<Option<Running>, String> {
+        self.looked.entry(bot.to_owned()).or_insert_with(|| self.to.find(bot)).clone()
+    }
+
+    /// What hc said of `bot`'s terminal is old: something was typed there,
+    /// or it was started.
+    fn forget(&mut self, bot: &str) {
+        self.looked.remove(bot);
+    }
+
     /// One round at `now`.
     pub fn tick(&mut self, now: i64) -> Result<(), StoreError> {
+        self.looked.clear();
         self.fire_due(now)?;
         if self.stopping() {
             return Ok(());
         }
         self.keep_up(now);
         self.deliver(now)?;
-        self.answer_turns(now)?;
+        self.answer_waiting(now)?;
         for bot in self.store.expire_held(now)? {
             (self.log)(&format!("a message held for {bot}'s owner on WeChat expired: they did not write in a day"));
         }
@@ -210,7 +226,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             if self.stopping() {
                 return;
             }
-            match self.to.find(&bot) {
+            match self.find(&bot) {
                 Ok(Some(on)) => {
                     if self.keeping.remove(&bot).is_some() {
                         (self.log)(&format!("{bot} is up at {}", on.address));
@@ -240,7 +256,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             k.tries += 1;
             let wait = keep_wait(k.tries);
             k.next = now + wait;
-            match self.to.start(&bot) {
+            let started = self.to.start(&bot);
+            self.looked.remove(&bot);
+            match started {
                 Ok(at) => {
                     (self.log)(&format!("started {bot} at {at}: keep = true, and it had no live terminal"));
                     (k.started, k.at, k.told) = (Some(at), now, false);
@@ -288,7 +306,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             self.trouble.remove(bot);
             return Ok(());
         }
-        let mut on = match self.to.find(bot) {
+        let mut on = match self.find(bot) {
             Ok(Some(on)) => on,
             Ok(None) => {
                 // One kept up is being started, or held till its name is
@@ -321,7 +339,8 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             let first = first.clone();
             self.command(bot, &on, &first, now)?;
             // As it is after the command.
-            on = match self.to.find(bot) {
+            self.forget(bot);
+            on = match self.find(bot) {
                 Ok(Some(on)) => on,
                 _ => return Ok(()),
             };
@@ -335,7 +354,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let to = on.address.clone();
         let text = claimed.iter().map(|d| d.body.as_str()).collect::<Vec<_>>().join(SEPARATOR);
         let ids = claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>().join(", ");
-        match self.to.send(&to, &text) {
+        let sent = self.to.send(&to, &text);
+        self.forget(bot);
+        match sent {
             Ok(turn) => {
                 let answer = if replies::answers_of(on.agent.as_deref()).is_none() { Await::No } else { Await::Yes(turn) };
                 self.store.settle(claimed, Outcome::Sent(&to, answer), now)?;
@@ -465,6 +486,12 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     /// terminal went is `lost`, and the owner told; one waiting over
     /// `ANSWER_LIMIT`, `expired`.
     pub fn answer_turns(&mut self, now: i64) -> Result<(), StoreError> {
+        self.looked.clear();
+        self.answer_waiting(now)
+    }
+
+    /// [`Self::answer_turns`], with what hc said this round.
+    fn answer_waiting(&mut self, now: i64) -> Result<(), StoreError> {
         let waiting = self.store.waiting_answers()?;
         let live: HashSet<i64> = waiting.iter().map(|w| w.id).collect();
         self.unanswered.retain(|id, _| live.contains(id));
@@ -494,7 +521,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             return Ok(());
         }
         // hc not answering: looked at again in a second.
-        let Ok(on) = self.to.find(bot) else { return Ok(()) };
+        let Ok(on) = self.find(bot) else { return Ok(()) };
         let (gone, waiting): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|w| on.as_ref().is_none_or(|o| o.address != w.to));
         if !gone.is_empty() {
             let n = self.store.move_answers(&rows(&gone), TERMINAL_GONE, Some("its terminal went before it answered"), now)?;
@@ -718,6 +745,12 @@ mod tests {
         started: Rc<RefCell<Vec<String>>>,
         /// Live terminals among those started.
         live: Rc<RefCell<Vec<String>>>,
+        /// The bots looked for (`hc ls`), in order.
+        finds: Rc<RefCell<Vec<String>>>,
+        /// `hc ls` fails.
+        ls_fails: Rc<RefCell<bool>>,
+        /// A send says no turn, and its pi works on it at once.
+        works_untold: Rc<RefCell<bool>>,
     }
 
     impl FakeHc {
@@ -732,6 +765,10 @@ mod tests {
             !self.gone.borrow().iter().any(|b| b == bot)
         }
         fn find(&mut self, bot: &str) -> Result<Option<Running>, String> {
+            self.finds.borrow_mut().push(bot.into());
+            if *self.ls_fails.borrow() {
+                return Err("hc ls: exit:1: no kind: the core is restarting".into());
+            }
             let (agent, status) = self.agent.borrow().get(bot).cloned().unwrap_or(("pi".into(), "idle".into()));
             let turn = Some(*self.turn.borrow());
             Ok(self.to.borrow().get(bot).map(|a| Running { address: a.clone(), agent: Some(agent), status: Some(status), turn }))
@@ -767,6 +804,11 @@ mod tests {
                 return Err(SendError::NotSent("hc send: exit:3: busy".into()));
             }
             self.sent.borrow_mut().push((to.into(), text.into()));
+            if *self.works_untold.borrow() {
+                let bot = self.to.borrow().iter().find(|(_, a)| *a == to).map(|(b, _)| b.clone()).unwrap();
+                self.agent.borrow_mut().insert(bot, ("pi".into(), "working".into()));
+                return Ok(None);
+            }
             match how {
                 Send::PastedThenTimedOut => Err(SendError::Unknown("hc send: timeout".into())),
                 _ => Ok(Some(*self.turn.borrow())),
@@ -1260,6 +1302,102 @@ mod tests {
         d.answer_turns(T0 + 16).unwrap();
         assert!(d.unanswered.is_empty());
         assert_eq!(reply(&d, "32").as_deref(), Some("waiting"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn replies(d: &Daemon<FakeHc, FakeNotifier>) -> Vec<String> {
+        let mut stmt = d.store.conn.prepare("SELECT reply FROM deliveries WHERE message_id IS NOT NULL ORDER BY id").unwrap();
+        stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
+    }
+
+    /// The bots looked for since the last call, in order of name.
+    fn looked(hc: &FakeHc) -> Vec<String> {
+        let mut bots = std::mem::take(&mut *hc.finds.borrow_mut());
+        bots.sort();
+        bots
+    }
+
+    /// Kept up, sent to and waited on, each bot's terminal is listed once a
+    /// round, and once more after something was typed there; once a look
+    /// for answers.
+    #[test]
+    fn each_bot_is_looked_for_once_a_round_and_again_once_typed_into() {
+        use crate::wechat::Inbound;
+        let (mut d, hc, _, dir) = daemon("each_bot_is_looked_for_once_a_round");
+        d.answer = answered;
+        *hc.turn.borrow_mut() = 3;
+        let bots = ["nova", "ops", "trainer"];
+        for (i, bot) in bots.iter().enumerate() {
+            hc.to.borrow_mut().insert((*bot).into(), format!("t{}", i + 1));
+            hc.kept.borrow_mut().push((*bot).into());
+            let link = d.store.link(bot, "wechat", &format!("b{i}"), "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+            let got = [Inbound { id: i.to_string(), from: "o1".into(), text: "hi".into(), media: vec![], context: None, at_ms: None }];
+            d.store.heard(&link, "", &got, T0).unwrap();
+        }
+        let twice = ["nova", "nova", "ops", "ops", "trainer", "trainer"];
+        d.tick(T0).unwrap();
+        assert_eq!((hc.sent.borrow().len(), looked(&hc)), (3, twice.map(String::from).to_vec()));
+        assert_eq!(replies(&d), ["waiting"; 3]);
+        for bot in bots {
+            let new = NewReminder { content: format!("for {bot}"), next_fire_at: T0 + 60, every: None, bot: bot.into(), how: None };
+            d.store.add_reminder(&new, T0).unwrap();
+        }
+        d.tick(T0 + 60).unwrap();
+        assert_eq!((hc.sent.borrow().len(), looked(&hc)), (6, twice.map(String::from).to_vec()));
+        d.tick(T0 + 75).unwrap();
+        assert_eq!(looked(&hc), bots);
+        d.answer_turns(T0 + 76).unwrap();
+        assert_eq!(looked(&hc), bots);
+        assert_eq!((replies(&d), hc.started.borrow().len()), (vec!["waiting".to_string(); 3], 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A pi typed into is looked at again before its answer is: working on
+    /// the message, it is not taken for done with it.
+    #[test]
+    fn a_bot_typed_into_is_looked_at_again() {
+        use crate::wechat::Inbound;
+        let (mut d, hc, _, dir) = daemon("a_bot_typed_into_is_looked_at_again");
+        d.answer = answered;
+        hc.at("t9");
+        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "done".into()));
+        *hc.works_untold.borrow_mut() = true;
+        let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let got = [Inbound { id: "1".into(), from: "o1".into(), text: "hi".into(), media: vec![], context: None, at_ms: None }];
+        d.store.heard(&link, "", &got, T0).unwrap();
+        d.tick(T0).unwrap();
+        assert_eq!(replies(&d), ["waiting"]);
+        assert!(d.unanswered.is_empty(), "its turn taken for over: {:?}", d.unanswered);
+        assert_eq!(looked(&hc), ["nova", "nova"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// hc failing to list terminals: what waits for an answer is not taken
+    /// for its terminal gone, nor anything sent; each bot asked for once.
+    #[test]
+    fn hc_failing_to_list_loses_nothing() {
+        use crate::wechat::Inbound;
+        let (mut d, hc, _, dir) = daemon("hc_failing_to_list_loses_nothing");
+        d.answer = answered;
+        hc.at("t9");
+        hc.kept.borrow_mut().push("nova".into());
+        let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let got = [Inbound { id: "1".into(), from: "o1".into(), text: "hi".into(), media: vec![], context: None, at_ms: None }];
+        d.store.heard(&link, "", &got, T0).unwrap();
+        d.tick(T0).unwrap();
+        assert_eq!(replies(&d), ["waiting"]);
+        looked(&hc);
+        *hc.ls_fails.borrow_mut() = true;
+        remind(&mut d, "drink water", None);
+        d.tick(T0 + 60).unwrap();
+        d.answer_turns(T0 + 61).unwrap();
+        assert_eq!(looked(&hc), ["nova", "nova"], "once in the round, once in the look");
+        assert_eq!((replies(&d), d.store.pending().unwrap(), hc.sent.borrow().len()), (vec!["waiting".to_string()], 1, 1));
+        assert!(answers().is_empty() && hc.started.borrow().is_empty());
+        *hc.ls_fails.borrow_mut() = false;
+        d.tick(T0 + 75).unwrap();
+        assert_eq!((d.store.pending().unwrap(), hc.sent.borrow().len()), (0, 2));
+        assert_eq!(replies(&d), ["waiting"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
