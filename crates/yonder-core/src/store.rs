@@ -13,13 +13,9 @@ use crate::redact::redact;
 use crate::when::{Rule, format_utc};
 
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
-/// (`schema.sql`); older ones are brought to it a version at a time
-/// (`schema12.sql` to `schema15.sql`).
+/// (`schema.sql`); one a version older is brought to it (`schema15.sql`).
 const VERSION: i64 = 15;
 const SCHEMA: &str = include_str!("schema.sql");
-const FROM_11: &str = include_str!("schema12.sql");
-const FROM_12: &str = include_str!("schema13.sql");
-const FROM_13: &str = include_str!("schema14.sql");
 const FROM_14: &str = include_str!("schema15.sql");
 
 /// The longest an open waits for another writer of the ledger.
@@ -46,7 +42,7 @@ pub enum StoreError {
     Dir(PathBuf, std::io::Error),
     #[error("the ledger is version {0}, newer than this yonder knows")]
     TooNew(i64),
-    #[error("the ledger is version {0}, older than this yonder brings up to date (10)")]
+    #[error("the ledger is version {0}, older than this yonder brings up to date (14)")]
     TooOld(i64),
     #[error("ledger: {0}")]
     Sql(#[from] rusqlite::Error),
@@ -359,9 +355,6 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        11 => tx.execute_batch(&format!("{FROM_11}\n{FROM_12}\n{FROM_13}\n{FROM_14}"))?,
-        12 => tx.execute_batch(&format!("{FROM_12}\n{FROM_13}\n{FROM_14}"))?,
-        13 => tx.execute_batch(&format!("{FROM_13}\n{FROM_14}"))?,
         14 => tx.execute_batch(FROM_14)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
@@ -521,14 +514,14 @@ mod tests {
         shape
     }
 
-    /// A version 11 ledger keeps everything, its links now one per bot
-    /// and platform, ending as a new one is made.
+    /// A version 14 ledger keeps everything and gains `held`, ending as a
+    /// new one is made.
     #[test]
-    fn a_version_11_ledger_is_brought_up_to_date() {
-        let dir = crate::test_dir("a_version_11_ledger_is_brought_up_to_date");
+    fn a_version_14_ledger_is_brought_up_to_date() {
+        let dir = crate::test_dir("a_version_14_ledger_is_brought_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
-        conn.execute_batch(include_str!("ledger-v11.sql")).unwrap();
-        conn.pragma_update(None, "user_version", 11).unwrap();
+        conn.execute_batch(&format!("{SCHEMA}\nDROP TABLE held;")).unwrap();
+        conn.pragma_update(None, "user_version", 14).unwrap();
         conn.execute_batch(
             "INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at, bot) VALUES ('R-0001', 'old', 'fired', 'n', 't', 't', 'ops');
              INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at, reply, reply_turn) VALUES ('ops', 'wechat/7', 'message', 'b', 'y', 'sent', 't', 'waiting', 3);
@@ -546,37 +539,8 @@ mod tests {
         let reply: String = s.conn.query_row("SELECT reply FROM deliveries WHERE message_id = 'wechat/7'", [], |r| r.get(0)).unwrap();
         assert_eq!(reply, "waiting");
         assert_eq!(s.meta("last_tick_at").unwrap().as_deref(), Some("z"));
-        assert_eq!(s.links().unwrap().len(), 1);
-        let (new, new_dir) = store("a_version_11_ledger_is_brought_up_to_date_new");
-        assert_eq!(shape(&s.conn), shape(&new.conn));
-        drop((s, new));
-        std::fs::remove_dir_all(dir).unwrap();
-        std::fs::remove_dir_all(new_dir).unwrap();
-    }
-
-    /// A version 13 ledger forgets its links to Feishu and keeps the rest;
-    /// a message from Feishu still waiting stays, to fail as it is answered.
-    #[test]
-    fn a_version_13_ledger_forgets_feishu() {
-        let dir = crate::test_dir("a_version_13_ledger_forgets_feishu");
-        let conn = Connection::open(dir.join("ledger.db")).unwrap();
-        conn.execute_batch(&format!("{}\n{FROM_11}\n{FROM_12}", include_str!("ledger-v11.sql"))).unwrap();
-        conn.pragma_update(None, "user_version", 13).unwrap();
-        conn.execute_batch(
-            "INSERT INTO links (bot, platform, account, owner, base_url, cursor, context, me, state, linked_at, heard_at, updated_at) VALUES
-                 ('ops', 'wechat', 'b1', 'o1', 'https://ilinkai.weixin.qq.com/', 'k9', 'c1', NULL, 'linked', 'l', 'h', 'u'),
-                 ('ops', 'feishu', 'cli_1', 'ou_1', 'https://open.feishu.cn', '', 'oc_1', 'ou_bot', 'linked', 'l', 'h', 'u');
-             INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at, reply, reply_turn) VALUES ('ops', 'feishu/om_1', 'message', 'b', 'y', 'sent', 't', 'waiting', 3);",
-        )
-        .unwrap();
-        drop(conn);
-        let s = Store::open(&dir).unwrap();
-        assert_eq!(s.version().unwrap(), VERSION);
-        let links = s.links().unwrap();
-        assert_eq!(links.iter().map(|l| (l.platform.as_str(), l.cursor.as_str(), l.context.as_deref())).collect::<Vec<_>>(), [("wechat", "k9", Some("c1"))]);
-        let reply: String = s.conn.query_row("SELECT reply FROM deliveries WHERE message_id = 'feishu/om_1'", [], |r| r.get(0)).unwrap();
-        assert_eq!(reply, "waiting");
-        let (new, new_dir) = store("a_version_13_ledger_forgets_feishu_new");
+        assert_eq!(count(&s, "held"), 0);
+        let (new, new_dir) = store("a_version_14_ledger_is_brought_up_to_date_new");
         assert_eq!(shape(&s.conn), shape(&new.conn));
         drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();
@@ -588,9 +552,9 @@ mod tests {
         let dir = crate::test_dir("refuses_a_ledger_too_old_to_bring_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
         conn.execute_batch("CREATE TABLE reminders (id TEXT PRIMARY KEY);").unwrap();
-        conn.pragma_update(None, "user_version", 9).unwrap();
+        conn.pragma_update(None, "user_version", 13).unwrap();
         drop(conn);
-        assert!(matches!(Store::open(&dir), Err(StoreError::TooOld(9))));
+        assert!(matches!(Store::open(&dir), Err(StoreError::TooOld(13))));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
