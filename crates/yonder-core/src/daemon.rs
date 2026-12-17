@@ -306,6 +306,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             self.trouble.remove(bot);
             return Ok(());
         }
+        // It may have started working since `keep_up` looked: a /stop
+        // would not stop it, a reminder would go into its turn.
+        self.forget(bot);
         let mut on = match self.find(bot) {
             Ok(Some(on)) => on,
             Ok(None) => {
@@ -751,6 +754,8 @@ mod tests {
         ls_fails: Rc<RefCell<bool>>,
         /// A send says no turn, and its pi works on it at once.
         works_untold: Rc<RefCell<bool>>,
+        /// Once the first is looked for, the second starts working.
+        then_working: Rc<RefCell<Option<(String, String)>>>,
     }
 
     impl FakeHc {
@@ -766,6 +771,10 @@ mod tests {
         }
         fn find(&mut self, bot: &str) -> Result<Option<Running>, String> {
             self.finds.borrow_mut().push(bot.into());
+            if self.then_working.borrow().as_ref().is_some_and(|(after, _)| after == bot) {
+                let (_, works) = self.then_working.borrow_mut().take().unwrap();
+                self.agent.borrow_mut().insert(works, ("pi".into(), "working".into()));
+            }
             if *self.ls_fails.borrow() {
                 return Err("hc ls: exit:1: no kind: the core is restarting".into());
             }
@@ -1318,12 +1327,13 @@ mod tests {
     }
 
     /// Kept up, sent to and waited on, each bot's terminal is listed once a
-    /// round, and once more after something was typed there; once a look
-    /// for answers.
+    /// round, again before what waits for it goes (it may have started
+    /// working since), and once more after something was typed there; once
+    /// a look for answers.
     #[test]
-    fn each_bot_is_looked_for_once_a_round_and_again_once_typed_into() {
+    fn each_bot_is_looked_for_once_a_round_and_again_to_send() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("each_bot_is_looked_for_once_a_round");
+        let (mut d, hc, _, dir) = daemon("each_bot_is_looked_for_once_a_round_and_again_to_send");
         d.answer = answered;
         *hc.turn.borrow_mut() = 3;
         let bots = ["nova", "ops", "trainer"];
@@ -1334,21 +1344,48 @@ mod tests {
             let got = [Inbound { id: i.to_string(), from: "o1".into(), text: "hi".into(), media: vec![], context: None, at_ms: None }];
             d.store.heard(&link, "", &got, T0).unwrap();
         }
-        let twice = ["nova", "nova", "ops", "ops", "trainer", "trainer"];
+        let thrice = bots.iter().flat_map(|b| [b.to_string(), b.to_string(), b.to_string()]).collect::<Vec<_>>();
         d.tick(T0).unwrap();
-        assert_eq!((hc.sent.borrow().len(), looked(&hc)), (3, twice.map(String::from).to_vec()));
+        assert_eq!((hc.sent.borrow().len(), looked(&hc)), (3, thrice.clone()));
         assert_eq!(replies(&d), ["waiting"; 3]);
         for bot in bots {
             let new = NewReminder { content: format!("for {bot}"), next_fire_at: T0 + 60, every: None, bot: bot.into(), how: None };
             d.store.add_reminder(&new, T0).unwrap();
         }
         d.tick(T0 + 60).unwrap();
-        assert_eq!((hc.sent.borrow().len(), looked(&hc)), (6, twice.map(String::from).to_vec()));
+        assert_eq!((hc.sent.borrow().len(), looked(&hc)), (6, thrice));
         d.tick(T0 + 75).unwrap();
         assert_eq!(looked(&hc), bots);
         d.answer_turns(T0 + 76).unwrap();
         assert_eq!(looked(&hc), bots);
         assert_eq!((replies(&d), hc.started.borrow().len()), (vec!["waiting".to_string(); 3], 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A bot that starts working after it was kept up, before what waits
+    /// for it goes, is looked at again first: a /stop stops it, a reminder
+    /// waits for its turn to end.
+    #[test]
+    fn a_bot_is_looked_at_again_before_what_waits_for_it_goes() {
+        use crate::wechat::Inbound;
+        let (mut d, hc, _, dir) = daemon("a_bot_is_looked_at_again_before_what_waits_for_it_goes");
+        d.answer = answered;
+        for (bot, at) in [("nova", "t1"), ("ops", "t2")] {
+            hc.to.borrow_mut().insert(bot.into(), at.into());
+            hc.kept.borrow_mut().push(bot.into());
+        }
+        // nova is idle when kept up, working by the time ops is.
+        *hc.then_working.borrow_mut() = Some(("ops".into(), "nova".into()));
+        let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        let got = [Inbound { id: "1".into(), from: "o1".into(), text: "/stop".into(), media: vec![], context: None, at_ms: None }];
+        d.store.heard(&link, "", &got, T0).unwrap();
+        d.tick(T0).unwrap();
+        assert_eq!((answers(), hc.keys.borrow().clone()), (vec!["nova: /stop: stopped".to_string()], vec!["interrupt t1".to_string()]));
+        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "idle".into()));
+        *hc.then_working.borrow_mut() = Some(("ops".into(), "nova".into()));
+        remind(&mut d, "drink water", None);
+        d.tick(T0 + 60).unwrap();
+        assert_eq!((hc.sent.borrow().len(), d.store.pending().unwrap()), (0, 1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1373,7 +1410,8 @@ mod tests {
     }
 
     /// hc failing to list terminals: what waits for an answer is not taken
-    /// for its terminal gone, nor anything sent; each bot asked for once.
+    /// for its terminal gone, nor anything sent; each bot asked for once,
+    /// and again before what waits for it goes.
     #[test]
     fn hc_failing_to_list_loses_nothing() {
         use crate::wechat::Inbound;
@@ -1391,7 +1429,7 @@ mod tests {
         remind(&mut d, "drink water", None);
         d.tick(T0 + 60).unwrap();
         d.answer_turns(T0 + 61).unwrap();
-        assert_eq!(looked(&hc), ["nova", "nova"], "once in the round, once in the look");
+        assert_eq!(looked(&hc), ["nova", "nova", "nova"], "kept up, before delivering, in the look");
         assert_eq!((replies(&d), d.store.pending().unwrap(), hc.sent.borrow().len()), (vec!["waiting".to_string()], 1, 1));
         assert!(answers().is_empty() && hc.started.borrow().is_empty());
         *hc.ls_fails.borrow_mut() = false;

@@ -511,5 +511,3 @@ fn what_must_hold_holds_in_short_histories() {
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
-
-
