@@ -4,7 +4,7 @@
 //! templates `yonder bot templates` writes; and `yonder daemon`, which fires the
 //! reminders. On failure it
 //! exits non-zero with one line on stderr: a stable code, what went wrong
-//! and what to do next, such as `check_failed: exit:3; ...`.
+//! and what to do next, such as `bad_time: ...; give a later --at`.
 
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
@@ -13,12 +13,10 @@ use clap::{Args, Parser, Subcommand};
 use yonder_core::bot::{self, Bot, BotError, Kind};
 use yonder_core::config::Config;
 use yonder_core::exec;
-use yonder_core::firing::ECHO_CHARS;
 use yonder_core::hc::{Hc, HcBots};
 use yonder_core::keychain::KeychainError;
-use yonder_core::redact::excerpt;
 use yonder_core::when::{self, Rule};
-use yonder_core::{NewReminder, Store, StoreError, check_exec, daemon, home, service, store};
+use yonder_core::{NewReminder, Store, StoreError, daemon, home, service, store};
 use yonder_model::Reminder;
 
 /// What agents are told about Yonder: `yonder manual`, and the end of the
@@ -73,10 +71,6 @@ mod wechat_cmd;
 /// hc calls from `yonder` are never stopped early, only timed out.
 static NEVER: AtomicBool = AtomicBool::new(false);
 
-/// How long a check runs if --for does not say, and the most it may say.
-const CHECK_FOR: &str = "7d";
-const CHECK_FOR_MAX: i64 = 90 * 86400;
-
 #[derive(Parser)]
 #[command(name = "yonder", version, about = "Reminders for your bots, and the bots' SOUL.md, USER.md and memory, on hc")]
 struct Cli {
@@ -86,13 +80,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Reminders: once, repeating, or watching a command's output.
+    /// Reminders: once or repeating.
     #[command(subcommand)]
     Remind(RemindCmd),
     /// The daemon's state, and a launchd plist that runs it.
     #[command(subcommand)]
     Ctl(CtlCmd),
-    /// Run in the background: fire reminders, run checks, deliver each to its bot.
+    /// Run in the background: fire reminders, deliver each to its bot.
     ///
     /// One per Yonder home; SIGTERM or SIGINT stop it within two seconds.
     /// Logs to logs/yonderd.log in Yonder's home; launchd runs it (see ctl
@@ -373,16 +367,6 @@ struct SetArgs {
     content: String,
     #[command(flatten)]
     when: When,
-    /// A shell command run on each repeat; the reminder is about its
-    /// output changing. Needs --every; it must succeed now.
-    #[arg(long)]
-    check: Option<String>,
-    /// How long to keep checking: a duration up to 90d, or forever.
-    #[arg(long = "for", value_name = "DURATION", requires = "check", default_value = CHECK_FOR)]
-    check_for: String,
-    /// Stop after the first change.
-    #[arg(long, requires = "check")]
-    once: bool,
     /// The bot it is delivered to. In a bot's terminal ($YONDER_BOT), that
     /// bot unless said otherwise; in a worker's, it must be said.
     #[arg(long, value_name = "BOT")]
@@ -421,12 +405,11 @@ impl From<StoreError> for Fail {
             StoreError::NotFound(..) => "see yonder remind ls --all",
             StoreError::WrongState { .. } => "only active reminders change",
             StoreError::Empty(_) => "give it some text",
-            StoreError::CheckNeedsEvery => "add --every",
             StoreError::TooLong(..) => "say it in fewer words; details can go in a file it names",
             StoreError::Home(home::HomeError::Relative(_)) => home::ABSOLUTE,
             StoreError::Home(_) | StoreError::Dir(..) => "set YONDER_HOME to a writable directory",
             StoreError::TooNew(_) => "use a newer yonder",
-            StoreError::TooOld(_) => "bring it up to version 14 with a yonder from before version 15 first",
+            StoreError::TooOld(_) => "bring it up to version 15 with a yonder from before version 16 first",
             StoreError::Sql(_) => "try again; if it stays, look at ledger.db in Yonder's home",
         };
         Fail { code: e.code(), msg: e.to_string(), hint }
@@ -561,7 +544,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
 }
 
 fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> {
-    let SetArgs { content, when, check, check_for, once, to, how } = args;
+    let SetArgs { content, when, to, how } = args;
     let bot = owner(to)?;
     let how = how.as_deref().map(read_how).transpose()?;
     let (next_fire_at, every) = match (when.after, when.at, when.every) {
@@ -593,43 +576,13 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
         }
         (None, None, None) => unreachable!("clap requires one of --in, --at, --every"),
     };
-    if check.is_some() && every.is_none() {
-        return Err(StoreError::CheckNeedsEvery.into());
-    }
-    let check_until = match check_for.as_str() {
-        "forever" => None,
-        d if when::parse_duration(d).is_some_and(|s| s > CHECK_FOR_MAX) => {
-            let msg = format!("--for {d} is longer than 90d");
-            return Err(Fail { code: "bad_time", msg, hint: "give 90d or less, or forever" });
-        }
-        d => Some(later(now, d)?),
-    };
-    let mut baseline = None;
-    let check = match check {
-        None => None,
-        Some(cmd) => {
-            let out = check_exec::run(&cmd).map_err(|e| Fail {
-                code: "check_failed",
-                msg: e.to_string(),
-                hint: "fix the command so it succeeds and prints what to watch, then set it again",
-            })?;
-            baseline = Some(out.stdout);
-            Some((cmd, out.hash))
-        }
-    };
-    let new = NewReminder { content, next_fire_at, every, check, check_once: once, check_until, bot, how };
+    let new = NewReminder { content, next_fire_at, every, bot, how };
     let r = store.add_reminder(&new, now)?;
     println!("{} set for {}: {}", r.id, new.bot, r.content);
     if let Some(path) = store.how_path(&r) {
         println!("how to do it: {}", path.display());
     }
     println!("next: {} local ({}), {}", when::format_local(next_fire_at), r.next_fire_at, rule_of(&r));
-    if let Some(out) = baseline {
-        let until = r.check_until.as_deref().map_or("forever".into(), local);
-        let after = if r.check_once { ", or its first change" } else { "" };
-        println!("checking until {until}{after}");
-        println!("check baseline:\n{}", excerpt(&out, ECHO_CHARS));
-    }
     Ok(())
 }
 
@@ -844,14 +797,6 @@ fn print_reminder(r: &Reminder) {
     let mut extra = String::new();
     if r.due_at() != r.next_fire_at {
         extra += &format!("  snoozed until {}", local(r.due_at()));
-    }
-    if r.check_cmd.is_some() {
-        let last = r.last_checked_at.as_deref().map_or("never".into(), local);
-        extra += &format!("  [check: last {last}, {} failed", r.check_failures);
-        if let Some(e) = r.check_error.as_ref().filter(|_| r.check_failures > 0) {
-            extra += &format!(" ({e})");
-        }
-        extra += "]";
     }
     if let Some(how) = &r.how {
         extra += &format!("  [how: {}/{how}]", store::HOW_DIR);

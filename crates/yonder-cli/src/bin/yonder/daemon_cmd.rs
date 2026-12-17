@@ -83,10 +83,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     if cli.once {
         hear_once(&mut daemon.store, &dir, &mut |line| log.borrow_mut().line(line));
         let now = now.unwrap_or_else(when::now);
-        let ticked = daemon.tick(now, true);
-        // Stopped mid-round: the checks still running end now, not orphaned.
-        daemon.finish();
-        return ticked.map_err(|e| (e.code(), e.to_string(), "try again; the log says more"));
+        return daemon.tick(now).map_err(|e| (e.code(), e.to_string(), "try again; the log says more"));
     }
     let tick = Duration::from_secs(config.daemon.tick_secs);
     log.borrow_mut().line(&format!("started, pid {}, a round every {}s", std::process::id(), tick.as_secs()));
@@ -126,7 +123,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             log.borrow_mut().line(&format!("woke after {}s", now - last));
         }
         last = now;
-        if let Err(e) = daemon.tick(now, false) {
+        if let Err(e) = daemon.tick(now) {
             log.borrow_mut().line(&format!("round failed: {e}"));
         }
         if commit_at.is_some_and(|at| now >= at) {
@@ -180,7 +177,6 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             }
         }
     }
-    daemon.finish();
     log.borrow_mut().line("stopped");
     Ok(())
 }

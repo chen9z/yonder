@@ -22,8 +22,6 @@ pub struct Reminder {
     pub next_fire_at: Option<String>,
     #[serde(default)]
     pub snooze_until: Option<String>,
-    #[serde(default)]
-    pub check_cmd: Option<String>,
 }
 
 impl Reminder {
@@ -160,7 +158,7 @@ fn chip(r: ReadSignal<Reminder>, shown: Signal<Option<Reminder>>) -> impl IntoEl
         .child(ui::at_most(160.0, text(move || r.with(|r| r.content.clone())).text_size(theme::CALLOUT).text_color(theme::MUTED).number_of_lines(1)))
 }
 
-/// The whole of one: what it says, when, and the command it watches.
+/// The whole of one: what it says, and when.
 fn sheet(shown: Signal<Option<Reminder>>) -> impl IntoElement {
     let close = move || shown.set(None);
     let field = |label: &'static str, value: String| {
@@ -180,7 +178,6 @@ fn sheet(shown: Signal<Option<Reminder>>) -> impl IntoElement {
                     .child(text(r.id.clone()).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
                     .child(field("When", when_said(&r)))
                     .child(field("Says", r.content.clone()))
-                    .children(r.check_cmd.clone().map(|c| field("Watches", c)))
                     .child(text(t!("Changed with yonder remind on the computer.")).text_size(theme::FOOTNOTE).text_color(theme::DIM))
                     .into_element()
             })),

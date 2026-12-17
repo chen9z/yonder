@@ -13,16 +13,15 @@ use crate::redact::redact;
 use crate::when::{Rule, format_utc};
 
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
-/// (`schema.sql`); one a version older is brought to it (`schema15.sql`).
-const VERSION: i64 = 15;
+/// (`schema.sql`); one a version older is brought to it (`schema16.sql`).
+const VERSION: i64 = 16;
 const SCHEMA: &str = include_str!("schema.sql");
-const FROM_14: &str = include_str!("schema15.sql");
+const FROM_15: &str = include_str!("schema16.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
 
-pub(crate) const REMINDER_COLS: &str = "id, content, state, next_fire_at, every_spec, snooze_until, check_cmd, check_hash, \
-     check_once, check_until, last_checked_at, check_failures, check_error, last_fired_at, bot, created_at, updated_at, how";
+pub(crate) const REMINDER_COLS: &str = "id, content, state, next_fire_at, every_spec, snooze_until, last_fired_at, bot, created_at, updated_at, how";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -32,8 +31,6 @@ pub enum StoreError {
     WrongState { id: String, state: String, want: &'static str },
     #[error("{0} is empty")]
     Empty(&'static str),
-    #[error("a check needs a repeat rule")]
-    CheckNeedsEvery,
     #[error("{0} is {1} bytes, more than {MAX_CONTENT}")]
     TooLong(&'static str, usize),
     #[error("{0}")]
@@ -42,7 +39,7 @@ pub enum StoreError {
     Dir(PathBuf, std::io::Error),
     #[error("the ledger is version {0}, newer than this yonder knows")]
     TooNew(i64),
-    #[error("the ledger is version {0}, older than this yonder brings up to date (14)")]
+    #[error("the ledger is version {0}, older than this yonder brings up to date (15)")]
     TooOld(i64),
     #[error("ledger: {0}")]
     Sql(#[from] rusqlite::Error),
@@ -55,7 +52,6 @@ impl StoreError {
             StoreError::NotFound(..) => "not_found",
             StoreError::WrongState { .. } => "wrong_state",
             StoreError::Empty(_) => "empty",
-            StoreError::CheckNeedsEvery => "check_needs_every",
             StoreError::TooLong(..) => "bad_input",
             StoreError::Home(crate::home::HomeError::Relative(_)) => "bad_home",
             StoreError::Home(_) | StoreError::Dir(..) => "home",
@@ -90,12 +86,6 @@ pub struct NewReminder {
     pub content: String,
     pub next_fire_at: i64,
     pub every: Option<Rule>,
-    /// The check command and the hash of its first output.
-    pub check: Option<(String, String)>,
-    /// The check ends after its first change.
-    pub check_once: bool,
-    /// The check stops after this; None: never.
-    pub check_until: Option<i64>,
     /// The bot it is delivered to.
     pub bot: String,
     /// How to do it, written to its file in [`HOW_DIR`].
@@ -120,8 +110,9 @@ impl Store {
         let mut conn = Connection::open(dir.join("ledger.db"))?;
         conn.busy_timeout(OPEN_WAIT)?;
         wal(&conn)?;
-        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = OFF;")?;
         migrate(&mut conn)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         Ok(Store { conn, dir: dir.into() })
     }
 
@@ -169,9 +160,6 @@ impl Store {
         if content.len() > MAX_CONTENT {
             return Err(StoreError::TooLong("the reminder", content.len()));
         }
-        if new.check.is_some() && new.every.is_none() {
-            return Err(StoreError::CheckNeedsEvery);
-        }
         if new.bot.trim().is_empty() {
             return Err(StoreError::Empty("the bot it is for"));
         }
@@ -179,25 +167,18 @@ impl Store {
         let now = format_utc(now);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = next_id(&tx, "reminders", "R")?;
-        let (cmd, hash) = new.check.clone().unzip();
-        let until = new.check.as_ref().and(new.check_until).map(format_utc);
         let file = match &how {
             Some(text) => Some(write_how(&self.dir, &id, text)?),
             None => None,
         };
         let added = tx.execute(
-            "INSERT INTO reminders (id, content, state, next_fire_at, every_spec, check_cmd, check_hash, check_once, check_until,
-                                    bot, created_at, updated_at, how)
-             VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11)",
+            "INSERT INTO reminders (id, content, state, next_fire_at, every_spec, bot, created_at, updated_at, how)
+             VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?6, ?7)",
             params![
                 id,
                 content,
                 format_utc(new.next_fire_at),
                 new.every.map(|r| r.spec()),
-                cmd,
-                hash,
-                new.check.is_some() && new.check_once,
-                until,
                 new.bot,
                 now,
                 file.as_ref().map(|_| how_name(&id)),
@@ -345,6 +326,8 @@ fn write_how(home: &Path, id: &str, text: &str) -> Result<PathBuf> {
     Ok(file)
 }
 
+/// Makes the ledger, or brings it up to date, with foreign keys off (a
+/// table they point at is made anew), then checks they all still hold.
 fn migrate(conn: &mut Connection) -> Result<()> {
     let version = |c: &Connection| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0));
     if version(conn)? == VERSION {
@@ -355,9 +338,16 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        14 => tx.execute_batch(FROM_14)?,
+        15 => tx.execute_batch(FROM_15)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
+    }
+    let broken: Option<String> = tx.query_row("SELECT \"table\" FROM pragma_foreign_key_check", [], |r| r.get(0)).optional()?;
+    if let Some(table) = broken {
+        return Err(StoreError::Sql(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY),
+            Some(format!("a row of {table} points at nothing after the upgrade")),
+        )));
     }
     tx.pragma_update(None, "user_version", VERSION)?;
     tx.commit()?;
@@ -393,18 +383,11 @@ fn reminder_row(r: &Row) -> rusqlite::Result<Reminder> {
         next_fire_at: r.get(3)?,
         every: r.get(4)?,
         snooze_until: r.get(5)?,
-        check_cmd: r.get(6)?,
-        check_hash: r.get(7)?,
-        check_once: r.get(8)?,
-        check_until: r.get(9)?,
-        last_checked_at: r.get(10)?,
-        check_failures: r.get(11)?,
-        check_error: r.get(12)?,
-        last_fired_at: r.get(13)?,
-        bot: r.get(14)?,
-        created_at: r.get(15)?,
-        updated_at: r.get(16)?,
-        how: r.get(17)?,
+        last_fired_at: r.get(6)?,
+        bot: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+        how: r.get(10)?,
     })
 }
 
@@ -423,7 +406,7 @@ mod tests {
     #[test]
     fn the_ledger_is_copied_a_day_at_a_time() {
         let (mut s, dir) = store("the_ledger_is_copied_a_day_at_a_time");
-        s.add_reminder(&NewReminder { content: "stand-up".into(), next_fire_at: T0 + 60, every: None, check: None, check_once: false, check_until: None, bot: "nova".into(), how: None }, T0).unwrap();
+        s.add_reminder(&NewReminder { content: "stand-up".into(), next_fire_at: T0 + 60, every: None, bot: "nova".into(), how: None }, T0).unwrap();
         let backups = dir.join("backups");
         for day in ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-03"] {
             s.back_up(&backups, day, 2).unwrap();
@@ -467,9 +450,6 @@ mod tests {
             content: content.into(),
             next_fire_at: at,
             every: None,
-            check: None,
-            check_once: false,
-            check_until: None,
             bot: "nova".into(),
             how: None,
         }
@@ -514,33 +494,78 @@ mod tests {
         shape
     }
 
-    /// A version 14 ledger keeps everything and gains `held`, ending as a
-    /// new one is made.
+    /// `reminders` as version 15 had it, watching commands.
+    const REMINDERS_15: &str = "
+        CREATE TABLE reminders (
+            id TEXT PRIMARY KEY, content TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('active', 'fired', 'cancelled', 'expired')),
+            next_fire_at TEXT NOT NULL, every_spec TEXT, snooze_until TEXT, last_fired_at TEXT,
+            check_cmd TEXT, check_hash TEXT, check_once INTEGER NOT NULL DEFAULT 0 CHECK (check_once IN (0, 1)),
+            check_until TEXT, last_checked_at TEXT, check_failures INTEGER NOT NULL DEFAULT 0, check_error TEXT,
+            check_alerted INTEGER NOT NULL DEFAULT 0 CHECK (check_alerted IN (0, 1)),
+            bot TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, how TEXT,
+            CHECK (check_cmd IS NULL OR (every_spec IS NOT NULL AND check_hash IS NOT NULL))
+        );
+        CREATE INDEX idx_rem_active ON reminders(state, next_fire_at);";
+
+    /// A version 15 ledger keeps everything but what its reminders watched,
+    /// ending as a new one is made: one still watching is cancelled, the
+    /// deliveries checks made stay, and foreign keys hold again.
     #[test]
-    fn a_version_14_ledger_is_brought_up_to_date() {
-        let dir = crate::test_dir("a_version_14_ledger_is_brought_up_to_date");
+    fn a_version_15_ledger_is_brought_up_to_date() {
+        let dir = crate::test_dir("a_version_15_ledger_is_brought_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
-        conn.execute_batch(&format!("{SCHEMA}\nDROP TABLE held;")).unwrap();
-        conn.pragma_update(None, "user_version", 14).unwrap();
+        conn.execute_batch(&format!("{SCHEMA}\nDROP TABLE reminders;\n{REMINDERS_15}")).unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
         conn.execute_batch(
-            "INSERT INTO reminders (id, content, state, next_fire_at, created_at, updated_at, bot) VALUES ('R-0001', 'old', 'fired', 'n', 't', 't', 'ops');
+            "PRAGMA foreign_keys = ON;
+             INSERT INTO reminders (id, content, state, next_fire_at, every_spec, last_fired_at, created_at, updated_at, bot, how)
+                 VALUES ('R-0001', 'old', 'fired', 'n', NULL, 'f', 't', 't', 'ops', 'R-0001.md');
+             INSERT INTO reminders (id, content, state, next_fire_at, every_spec, check_cmd, check_hash, created_at, updated_at, bot)
+                 VALUES ('R-0002', 'watching', 'active', 'n', '5m', 'true', 'h', 't', 't', 'ops');
+             INSERT INTO reminders (id, content, state, next_fire_at, every_spec, check_cmd, check_hash, created_at, updated_at, bot)
+                 VALUES ('R-0003', 'watched', 'expired', 'n', '5m', 'true', 'h', 't', 't', 'ops');
+             INSERT INTO reminders (id, content, state, next_fire_at, every_spec, snooze_until, created_at, updated_at, bot)
+                 VALUES ('R-0004', 'stand-up', 'active', 'n', 'daily@09:00', 's', 't', 't', 'ops');
+             INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('ops', 'R-0001', 'time', 'a', 'x', 'sent', 't');
+             INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('ops', 'R-0002', 'check_changed', 'a', 'x', 'pending', 't');
+             INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('ops', 'R-0003', 'check_expired', 'a', 'x', 'sent', 't');
              INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at, reply, reply_turn) VALUES ('ops', 'wechat/7', 'message', 'b', 'y', 'sent', 't', 'waiting', 3);
              INSERT INTO links (bot, platform, account, owner, base_url, cursor, context, state, linked_at, heard_at, updated_at)
                  VALUES ('ops', 'wechat', 'b1', 'o1', 'https://ilinkai.weixin.qq.com/', 'k9', 'c1', 'linked', 'l', 'h', 'u');
+             INSERT INTO held (bot, platform, text, state, held_at, updated_at) VALUES ('ops', 'wechat', 'later', 'held', 'h', 'u');
              INSERT INTO meta VALUES ('last_tick_at', 'z');",
         )
         .unwrap();
         drop(conn);
-        let s = Store::open(&dir).unwrap();
+        let mut s = Store::open(&dir).unwrap();
         assert_eq!(s.version().unwrap(), VERSION);
-        assert_eq!(s.reminder("R-0001").unwrap().bot.as_deref(), Some("ops"));
+        let r = |s: &Store, id: &str| s.reminder(id).unwrap();
+        let old = r(&s, "R-0001");
+        assert_eq!((old.state, old.bot.as_deref(), old.how.as_deref(), old.last_fired_at.as_deref()), (ReminderState::Fired, Some("ops"), Some("R-0001.md"), Some("f")));
+        let watching = r(&s, "R-0002");
+        assert_eq!(watching.state, ReminderState::Cancelled);
+        assert_ne!(watching.updated_at, "t");
+        assert_eq!(r(&s, "R-0003").state, ReminderState::Expired);
+        let kept = r(&s, "R-0004");
+        assert_eq!((kept.state, kept.every.as_deref(), kept.snooze_until.as_deref(), kept.updated_at.as_str()), (ReminderState::Active, Some("daily@09:00"), Some("s"), "t"));
+        let mut stmt = s.conn.prepare("SELECT coalesce(reminder_id, message_id), trigger_kind, state FROM deliveries ORDER BY id").unwrap();
+        let deliveries: Vec<(String, String, String)> = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(|d| d.unwrap()).collect();
+        drop(stmt);
+        let want = [("R-0001", "time", "sent"), ("R-0002", "check_changed", "pending"), ("R-0003", "check_expired", "sent"), ("wechat/7", "message", "sent")];
+        assert_eq!(deliveries, want.map(|(a, b, c)| (a.to_string(), b.to_string(), c.to_string())));
         let link = s.link_of("ops", "wechat").unwrap().unwrap();
         assert_eq!((link.cursor.as_str(), link.context.as_deref(), link.heard_at.as_deref()), ("k9", Some("c1"), Some("h")));
         let reply: String = s.conn.query_row("SELECT reply FROM deliveries WHERE message_id = 'wechat/7'", [], |r| r.get(0)).unwrap();
         assert_eq!(reply, "waiting");
         assert_eq!(s.meta("last_tick_at").unwrap().as_deref(), Some("z"));
-        assert_eq!(count(&s, "held"), 0);
-        let (new, new_dir) = store("a_version_14_ledger_is_brought_up_to_date_new");
+        assert_eq!(count(&s, "held"), 1);
+        // Foreign keys are on again, and point at the new table.
+        let orphan = s.conn.execute("INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES ('ops', 'R-0009', 'time', 'a', 'x', 't')", []);
+        assert!(orphan.is_err(), "{orphan:?}");
+        assert!(s.conn.execute("DELETE FROM reminders WHERE id = 'R-0001'", []).is_err());
+        assert_eq!(s.add_reminder(&once("next", T0), T0).unwrap().id, "R-0005");
+        let (new, new_dir) = store("a_version_15_ledger_is_brought_up_to_date_new");
         assert_eq!(shape(&s.conn), shape(&new.conn));
         drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();
@@ -552,9 +577,9 @@ mod tests {
         let dir = crate::test_dir("refuses_a_ledger_too_old_to_bring_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
         conn.execute_batch("CREATE TABLE reminders (id TEXT PRIMARY KEY);").unwrap();
-        conn.pragma_update(None, "user_version", 13).unwrap();
+        conn.pragma_update(None, "user_version", 14).unwrap();
         drop(conn);
-        assert!(matches!(Store::open(&dir), Err(StoreError::TooOld(13))));
+        assert!(matches!(Store::open(&dir), Err(StoreError::TooOld(14))));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -613,31 +638,13 @@ mod tests {
     }
 
     #[test]
-    fn reminders_with_rules_checks_and_bots() {
-        let (mut s, dir) = store("reminders_with_rules_checks_and_bots");
+    fn reminders_with_rules_and_bots() {
+        let (mut s, dir) = store("reminders_with_rules_and_bots");
         let rule = Rule::parse("5m").unwrap();
-        let new = NewReminder {
-            content: "trainer log".into(),
-            next_fire_at: rule.next_after(T0).unwrap(),
-            every: Some(rule),
-            check: Some(("tail -1 /tmp/example/log".into(), "ab".repeat(32))),
-            check_once: true,
-            check_until: Some(T0 + 7 * 86400),
-            bot: "trainer".into(),
-            how: None,
-        };
+        let new = NewReminder { content: "trainer log".into(), next_fire_at: rule.next_after(T0).unwrap(), every: Some(rule), bot: "trainer".into(), how: None };
         let r = s.add_reminder(&new, T0).unwrap();
         assert_eq!(r.every.as_deref(), Some("5m"));
-        assert!(r.check_once);
-        assert_eq!(r.check_until.as_deref(), Some("2026-12-03T04:45:22Z"));
-        assert_eq!((r.check_failures, r.last_checked_at.as_deref()), (0, None));
-        assert_eq!(r.check_cmd.as_deref(), Some("tail -1 /tmp/example/log"));
         assert_eq!(r.bot.as_deref(), Some("trainer"));
-
-        // A check without a rule: nothing written.
-        let no_rule = NewReminder { every: None, ..new.clone() };
-        assert!(matches!(s.add_reminder(&no_rule, T0), Err(StoreError::CheckNeedsEvery)));
-        assert_eq!(count(&s, "reminders"), 1);
 
         // Soonest first.
         s.add_reminder(&once("sooner", T0 + 60), T0).unwrap();

@@ -35,8 +35,8 @@ macro_rules! words {
 }
 
 words! {
-    /// `fired`: a one-off reminder that went off, or a `check_once` one
-    /// whose output changed. `expired`: a check past its `check_until`.
+    /// `fired`: a one-off reminder that went off. `expired`: a check past
+    /// its end, from before reminders stopped watching commands (ADR 0045).
     ReminderState { Active = "active", Fired = "fired", Cancelled = "cancelled", Expired = "expired" }
 }
 
@@ -74,19 +74,6 @@ pub struct Reminder {
     pub every: Option<String>,
     /// Not before this, even if `next_fire_at` has passed.
     pub snooze_until: Option<String>,
-    /// A shell command; the reminder is about its output changing.
-    pub check_cmd: Option<String>,
-    /// SHA-256 hex of the command's trimmed output, never the output.
-    pub check_hash: Option<String>,
-    /// Ends after the first change.
-    pub check_once: bool,
-    /// The check stops after this; None: never.
-    pub check_until: Option<String>,
-    pub last_checked_at: Option<String>,
-    /// Failures in a row; the third is told once.
-    pub check_failures: u32,
-    /// Why the last check failed: `exit:N`, `timeout` and so on.
-    pub check_error: Option<String>,
     pub last_fired_at: Option<String>,
     /// The bot it is delivered to: who set it, or `--to`. None only for
     /// one older than ledger version 8, which is told on this computer
@@ -134,13 +121,6 @@ mod tests {
             next_fire_at: "2026-01-02T09:00:00Z".into(),
             every: None,
             snooze_until: None,
-            check_cmd: None,
-            check_hash: None,
-            check_once: false,
-            check_until: None,
-            last_checked_at: None,
-            check_failures: 0,
-            check_error: None,
             last_fired_at: None,
             bot: Some("nova".into()),
             created_at: "2026-01-01T00:00:00Z".into(),

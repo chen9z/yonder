@@ -315,7 +315,6 @@ fn zh(en: &str) -> Option<&'static str> {
         "Reminder, {}: {}" => "提醒，{}：{}",
         "When" => "什么时候",
         "Says" => "内容",
-        "Watches" => "检查命令",
         "Changed with yonder remind on the computer." => "要改的话，在电脑上用 yonder remind。",
         "{}/{} {}" => "{}月{}日 {}",
         "No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not." => "还没有 agent 状态。agent 报告状态后会出现在这里；旧版本和 tmux 里的 agent 可能不会报告。",

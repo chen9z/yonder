@@ -1,7 +1,6 @@
-//! Running a reminder's check: `/bin/sh -c` in a process group of its own,
-//! with a short list of environment variables (no keys or tokens leak in),
-//! a time limit after which the whole group is killed, and a cap on the
-//! output. Only the trimmed stdout counts; stderr is dropped.
+//! Running a command for yonder (hc, a notification, a keychain read):
+//! in a process group of its own, with a time limit after which the whole
+//! group is killed, and a cap on the output.
 
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -10,75 +9,19 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
-
-pub const TIMEOUT: Duration = Duration::from_secs(60);
-pub const MAX_OUTPUT: usize = 1 << 20;
-
-/// Variables a check sees, if set; `LC_*` too.
-const KEEP_ENV: &[&str] = &["PATH", "HOME", "USER", "SHELL", "LANG", "TZ", "TMPDIR"];
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CheckOutput {
-    /// Stdout without leading and trailing white space.
-    pub stdout: String,
-    /// SHA-256 hex of `stdout`.
-    pub hash: String,
-}
-
-/// Why a check failed; shown as `exit:N`, `signal:N`, `timeout`, `output_too_large`, `spawn_failed`, `wait_failed`.
+/// Why a command could not be run to its end; shown as `timeout`, `stopped`, `spawn_failed`, `wait_failed`.
 #[derive(Debug, thiserror::Error)]
 pub enum CheckError {
-    #[error("exit:{0}")]
-    Exit(i32),
-    #[error("signal:{0}")]
-    Signal(i32),
     #[error("timeout")]
     Timeout,
-    /// Given up because the daemon is stopping: says nothing of the check.
+    /// Given up because the daemon is stopping: says nothing of the command.
     #[error("stopped")]
     Stopped,
-    #[error("output_too_large")]
-    OutputTooLarge,
     #[error("spawn_failed: {0}")]
     Spawn(std::io::Error),
     /// Started, then lost track of: what it did is not known.
     #[error("wait_failed: {0}")]
     Wait(std::io::Error),
-}
-
-pub fn run(cmd: &str) -> Result<CheckOutput, CheckError> {
-    run_with(cmd, TIMEOUT, MAX_OUTPUT)
-}
-
-pub fn run_with(cmd: &str, timeout: Duration, max_output: usize) -> Result<CheckOutput, CheckError> {
-    run_until(cmd, timeout, max_output, &AtomicBool::new(false))
-}
-
-/// As `run_with`, but given up (`Stopped`) as soon as `stop` is set.
-pub fn run_until(cmd: &str, timeout: Duration, max_output: usize, stop: &AtomicBool) -> Result<CheckOutput, CheckError> {
-    let mut command = Command::new("/bin/sh");
-    command
-        .arg("-c")
-        .arg(cmd)
-        .env_clear()
-        .envs(std::env::vars_os().filter(|(k, _)| {
-            k.to_str().is_some_and(|k| KEEP_ENV.contains(&k) || k.starts_with("LC_"))
-        }))
-        .stderr(Stdio::null());
-    let (status, buf) = capture(command, timeout, max_output, stop, false)?;
-    if let Some(code) = status.code().filter(|c| *c != 0) {
-        return Err(CheckError::Exit(code));
-    }
-    if let Some(sig) = std::os::unix::process::ExitStatusExt::signal(&status) {
-        return Err(CheckError::Signal(sig));
-    }
-    if buf.len() > max_output {
-        return Err(CheckError::OutputTooLarge);
-    }
-    let stdout = String::from_utf8_lossy(&buf).trim().to_string();
-    let hash = hex(&Sha256::digest(stdout.as_bytes()));
-    Ok(CheckOutput { stdout, hash })
 }
 
 /// Runs `command` in a process group of its own and reads its stdout (and
@@ -244,22 +187,25 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn hashes_trimmed_stdout() {
-        let out = run("printf '  ok\\n\\n'; echo noise >&2").unwrap();
-        assert_eq!(out.stdout, "ok");
-        // sha256("ok")
-        assert_eq!(out.hash, "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df");
-        assert_eq!(run("echo ok").unwrap().hash, out.hash);
+    const TIMEOUT: Duration = Duration::from_secs(60);
+    const MAX_OUTPUT: usize = 1 << 20;
+
+    fn sh(cmd: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.arg("-c").arg(cmd).stderr(Stdio::null());
+        c
+    }
+
+    fn run_until(cmd: &str, timeout: Duration, max_output: usize, stop: &AtomicBool) -> Result<(ExitStatus, Vec<u8>), CheckError> {
+        capture(sh(cmd), timeout, max_output, stop, false)
+    }
+
+    fn run_with(cmd: &str, timeout: Duration, max_output: usize) -> Result<(ExitStatus, Vec<u8>), CheckError> {
+        run_until(cmd, timeout, max_output, &AtomicBool::new(false))
     }
 
     #[test]
     fn gives_input_on_stdin() {
-        let sh = |cmd: &str| {
-            let mut c = Command::new("/bin/sh");
-            c.arg("-c").arg(cmd);
-            c
-        };
         let never = AtomicBool::new(false);
         let (status, out) = capture_input(sh("cat"), Some(b"a\nb".to_vec()), TIMEOUT, MAX_OUTPUT, &never, false).unwrap();
         assert!(status.success());
@@ -274,15 +220,14 @@ mod tests {
     }
 
     #[test]
-    fn reports_failures() {
-        assert!(matches!(run("exit 3"), Err(CheckError::Exit(3))));
-        assert_eq!(run("exit 3").unwrap_err().to_string(), "exit:3");
-        assert!(matches!(run("kill -9 $$"), Err(CheckError::Signal(9))));
-        let big = run_with("head -c 2000 /dev/zero", TIMEOUT, 1000);
-        assert!(matches!(big, Err(CheckError::OutputTooLarge)));
+    fn keeps_one_byte_past_the_cap_and_ends_at_the_deadline() {
+        let (status, out) = run_with("exit 3", TIMEOUT, MAX_OUTPUT).unwrap();
+        assert_eq!((status.code(), out.len()), (Some(3), 0));
+        let (_, out) = run_with("printf 'ok\\n'; echo noise >&2", TIMEOUT, MAX_OUTPUT).unwrap();
+        assert_eq!(out, b"ok\n");
+        assert_eq!(run_with("head -c 2000 /dev/zero", TIMEOUT, 1000).unwrap().1.len(), 1001);
         // Far past the cap, the rest is read and dropped.
-        let huge = run_with("head -c 50000000 /dev/zero", TIMEOUT, 1000);
-        assert!(matches!(huge, Err(CheckError::OutputTooLarge)));
+        assert_eq!(run_with("head -c 50000000 /dev/zero", TIMEOUT, 1000).unwrap().1.len(), 1001);
         // Without end: the deadline stops it.
         let start = Instant::now();
         let endless = run_with("yes", Duration::from_millis(500), 1000);
@@ -291,31 +236,16 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_safe_env() {
-        // cargo runs tests with CARGO_* and more set; the check sees none of it.
-        assert!(std::env::var_os("CARGO_PKG_NAME").is_some());
-        let out = run("env").unwrap();
-        assert!(!out.stdout.contains("CARGO_"), "{}", out.stdout);
-        for line in out.stdout.lines() {
-            let key = line.split('=').next().unwrap();
-            // sh sets PWD, SHLVL and _ itself.
-            let own = ["PWD", "SHLVL", "_", "OLDPWD"].contains(&key);
-            assert!(KEEP_ENV.contains(&key) || key.starts_with("LC_") || own, "{line}");
-        }
-        assert_eq!(run("echo $PATH").unwrap().stdout, std::env::var("PATH").unwrap());
-    }
-
-    #[test]
     fn kills_what_the_shell_leaves_behind() {
         // The shell exits at once; the sleep in its group holds stdout.
         let start = Instant::now();
-        let out = run("sleep 30 & echo ok").unwrap();
-        assert_eq!(out.stdout, "ok");
+        let (_, out) = run_with("sleep 30 & echo ok", TIMEOUT, MAX_OUTPUT).unwrap();
+        assert_eq!(out, b"ok\n");
         assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     }
 
     /// A process in a session of its own, out of reach of the group kill,
-    /// holding the check's stdout open. Killed when this is dropped, even
+    /// holding the command's stdout open. Killed when this is dropped, even
     /// if the test fails.
     struct Escaped {
         dir: std::path::PathBuf,
@@ -326,9 +256,9 @@ mod tests {
             Escaped { dir: crate::test_dir(&format!("escaped_{name}")) }
         }
 
-        /// A check that starts it, waits until it is in its own session
+        /// A command that starts it, waits until it is in its own session
         /// (it writes its pid after setsid), then runs `then`.
-        fn check(&self, then: &str) -> String {
+        fn command(&self, then: &str) -> String {
             let pid = self.dir.join("pid");
             let perl = r#"use POSIX; setsid(); open my $f, ">", "$ARGV[0].tmp"; print $f $$; close $f; rename "$ARGV[0].tmp", $ARGV[0]; sleep 30"#;
             let wait = format!("n=0; while [ ! -s '{p}' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done", p = pid.display());
@@ -358,7 +288,7 @@ mod tests {
         for (name, then) in [("running", "sleep 30"), ("exited", "echo ok")] {
             let escaped = Escaped::new(name);
             let start = Instant::now();
-            let r = run_with(&escaped.check(then), short, MAX_OUTPUT);
+            let r = run_with(&escaped.command(then), short, MAX_OUTPUT);
             let took = start.elapsed();
             assert!(matches!(r, Err(CheckError::Timeout)), "{name}: {r:?}");
             assert!(took < short + Duration::from_secs(2), "{name}: {took:?}");

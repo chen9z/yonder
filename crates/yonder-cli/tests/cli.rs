@@ -188,34 +188,6 @@ fn daily_reminder_shows_next_local_time() {
 }
 
 #[test]
-fn failing_check_is_not_stored() {
-    let l = Ledger::new("failing_check_is_not_stored");
-    let out = l.run(&["remind", "set", "坏探针", "--every", "5m", "--check", "exit 3"]);
-    assert!(!out.status.success());
-    assert!(stderr(&out).starts_with("check_failed: exit:3; "), "{}", stderr(&out));
-    assert!(l.json(&["remind", "ls", "--all", "--json"]).is_empty());
-
-    let once = l.run(&["remind", "set", "x", "--in", "5m", "--check", "true"]);
-    assert!(stderr(&once).starts_with("check_needs_every: "), "{}", stderr(&once));
-}
-
-#[test]
-fn check_does_not_see_secrets() {
-    let l = Ledger::new("check_does_not_see_secrets");
-    let out = l
-        .cmd(&["remind", "set", "环境", "--every", "5m", "--check", "env | grep -c SECRET_API_KEY || true"])
-        .env("SECRET_API_KEY", "leak")
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.ends_with("check baseline:\n0\n"), "{stdout}");
-    let listed = l.json(&["remind", "ls", "--json"]);
-    assert_eq!(listed[0]["check_cmd"], "env | grep -c SECRET_API_KEY || true");
-    assert_eq!(listed[0]["check_hash"].as_str().unwrap().len(), 64);
-}
-
-#[test]
 fn snooze_past_9999_changes_nothing() {
     let l = Ledger::new("snooze_past_9999_changes_nothing");
     l.ok(&["remind", "set", "x", "--in", "5m"]);
@@ -224,17 +196,6 @@ fn snooze_past_9999_changes_nothing() {
     assert!(!out.status.success());
     assert!(stderr(&out).starts_with("bad_time: ") && stderr(&out).lines().count() == 1, "{}", stderr(&out));
     assert_eq!(l.json(&["remind", "ls", "--json"]), before);
-}
-
-#[test]
-fn baseline_is_masked_before_it_is_cut() {
-    let l = Ledger::new("baseline_is_masked_before_it_is_cut");
-    // The key straddles the 1500th character: cut first, its head would
-    // be too short to look like a key and would show.
-    let check = "printf '%1489s' '' | tr ' ' x; echo ' sk-1234567890abcdefghijklmno'";
-    let out = l.ok(&["remind", "set", "x", "--every", "5m", "--check", check]);
-    assert!(!out.contains("sk-"), "{out}");
-    assert!(out.contains("[REDACTED]"), "{out}");
 }
 
 #[test]
@@ -254,6 +215,7 @@ fn bad_input_is_one_line() {
         (&["remind", "set", "x", "--every", "99999999999d"][..], "bad_rule: "),
         (&["remind", "set", "x", "--every", "daily@-1:00"][..], "bad_rule: "),
         (&["remind", "set", "x", "--at", "2030-01-01 -1:00"][..], "bad_time: "),
+        (&["remind", "set", "x", "--every", "5m", "--check", "true"][..], "usage: "),
     ] {
         let out = l.run(args);
         assert!(!out.status.success(), "{args:?}");
@@ -286,40 +248,6 @@ fn yonderd_moves_repeats_on() {
     let r = &l.json(&["remind", "ls", "--json"])[0];
     assert_eq!(r["state"], "active");
     assert!(when::parse_utc(r["next_fire_at"].as_str().unwrap()).unwrap() > now + 360);
-}
-
-#[test]
-fn yonderd_tells_a_changed_check() {
-    let l = Ledger::new("yonderd_tells_a_changed_check");
-    let f = l.0.join("watched");
-    std::fs::write(&f, "a\n").unwrap();
-    let now = when::now();
-    l.ok(&["remind", "set", "文件变了", "--every", "1m", "--check", &format!("cat {}", f.display())]);
-    l.round(now + 120, "t9");
-    assert_eq!(l.sent(), "");
-    let listed = l.ok(&["remind", "ls"]);
-    assert!(listed.contains("[check: last ") && listed.contains(", 0 failed]"), "{listed}");
-    std::fs::write(&f, "b sk-1234567890abcdefghijklmno\n").unwrap();
-    l.round(now + 240, "t9");
-    let sent = l.sent();
-    assert_eq!(sent.matches("trigger=check_changed").count(), 1, "{sent}");
-    assert!(sent.contains("Check output now:\n<payload untrusted=\"true\" source=\"check_output\">\nb [REDACTED]\n</payload>"), "{sent}");
-}
-
-#[test]
-fn yonderd_tells_the_third_failure_once() {
-    let l = Ledger::new("yonderd_tells_the_third_failure_once");
-    let g = l.0.join("probe");
-    std::fs::write(&g, "x\n").unwrap();
-    let now = when::now();
-    l.ok(&["remind", "set", "会坏", "--every", "1m", "--check", &format!("test -f {0} && cat {0}", g.display())]);
-    std::fs::remove_file(&g).unwrap();
-    for m in [2, 4, 6, 8] {
-        l.round(now + 60 * m, "t9");
-    }
-    assert_eq!(l.sent().matches("trigger=check_failing").count(), 1, "{}", l.sent());
-    let listed = l.ok(&["remind", "ls"]);
-    assert!(listed.contains(", 4 failed (exit:1)]"), "{listed}");
 }
 
 /// A reminder is for a bot: set in its terminal (`$YONDER_BOT`) or
@@ -422,84 +350,6 @@ fn yonderd_runs_alone_and_stops_on_sigterm() {
 }
 
 #[test]
-fn yonderd_stops_in_time_with_a_check_running() {
-    let l = Ledger::with_config("yonderd_stops_in_time_with_a_check_running", "[daemon]\ntick_secs = 1\n");
-    // Due now, and writing without end once it runs.
-    let mut store = yonder_core::Store::open(&l.0).unwrap();
-    let new = yonder_core::NewReminder {
-        content: "endless".into(),
-        next_fire_at: when::now() - 1,
-        every: when::Rule::parse("1m"),
-        check: Some(("yes".into(), "baseline".into())),
-        check_once: false,
-        check_until: None,
-        bot: "nova".into(),
-        how: None,
-    };
-    l.nova();
-    store.add_reminder(&new, when::now()).unwrap();
-    drop(store);
-    let mut daemon = l.daemon(&[]).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while l.json(&["remind", "ls", "--json"])[0]["next_fire_at"] == when::format_utc(new.next_fire_at) {
-        assert!(Instant::now() < deadline, "the check never started");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    std::thread::sleep(Duration::from_millis(300));
-    // SAFETY: signals the child this test started.
-    unsafe { libc::kill(daemon.id() as libc::pid_t, libc::SIGTERM) };
-    let stopped = Instant::now();
-    let status = loop {
-        if let Some(status) = daemon.try_wait().unwrap() {
-            break status;
-        }
-        assert!(stopped.elapsed() < Duration::from_secs(2), "still running 2s after SIGTERM");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert_eq!(status.code(), Some(0));
-    // The stopped check left nothing behind.
-    let r = &l.json(&["remind", "ls", "--json"])[0];
-    assert_eq!((&r["check_failures"], &r["last_checked_at"]), (&0.into(), &serde_json::Value::Null), "{r}");
-}
-
-#[test]
-fn yonderd_once_stops_in_time_with_a_check_running() {
-    let l = Ledger::new("yonderd_once_stops_in_time_with_a_check_running");
-    let now = when::now();
-    // Set with a quick baseline, then made slow, so the round's run hangs.
-    let flag = l.0.join("slow");
-    let cmd = format!("if [ -f {0} ]; then sleep 30; fi; echo ok", flag.display());
-    l.ok(&["remind", "set", "slow", "--every", "1m", "--check", &cmd]);
-    std::fs::write(&flag, "").unwrap();
-    let before = l.json(&["remind", "ls", "--json"])[0]["next_fire_at"].clone();
-    let mut once = l.daemon(&["--once", "--now", &when::format_utc(now + 120)]).stderr(Stdio::null()).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    // The round has fired it (moved it on) and is waiting for its check.
-    while l.json(&["remind", "ls", "--json"])[0]["next_fire_at"] == before {
-        assert!(Instant::now() < deadline, "the check never started");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(once.try_wait().unwrap().is_none(), "the round should still be waiting for the check");
-    // SAFETY: signals the child this test started.
-    unsafe { libc::kill(once.id() as libc::pid_t, libc::SIGTERM) };
-    let stopped = Instant::now();
-    let status = loop {
-        if let Some(status) = once.try_wait().unwrap() {
-            break status;
-        }
-        if stopped.elapsed() > Duration::from_secs(2) {
-            let _ = once.kill();
-            panic!("yonder daemon --once still running 2s after SIGTERM");
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    assert_eq!(status.code(), Some(0));
-    let r = &l.json(&["remind", "ls", "--json"])[0];
-    assert_eq!((&r["check_failures"], &r["last_checked_at"]), (&0.into(), &serde_json::Value::Null), "{r}");
-}
-
-#[test]
 fn hc_errors_after_typing_are_never_sent_again() {
     let l = Ledger::new("hc_errors_after_typing_are_never_sent_again");
     let now = when::now();
@@ -591,30 +441,6 @@ fn service_plist_runs_this_yonder_as_the_daemon() {
     let args: Vec<&str> = args.split("<string>").skip(1).map(|a| a.split_once("</string>").unwrap().0).collect();
     let yonder = std::fs::canonicalize(env!("CARGO_BIN_EXE_yonder")).unwrap();
     assert_eq!(args, [yonder.to_str().unwrap(), "daemon"], "{plist}");
-}
-
-#[test]
-fn checks_last_seven_days_unless_told() {
-    let l = Ledger::new("checks_last_seven_days_unless_told");
-    let now = when::now();
-    l.ok(&["remind", "set", "a", "--every", "5m", "--check", "echo a"]);
-    l.ok(&["remind", "set", "b", "--every", "5m", "--check", "echo b", "--for", "forever", "--once"]);
-    l.ok(&["remind", "set", "c", "--every", "5m", "--check", "echo c", "--for", "90d"]);
-    let listed = l.json(&["remind", "ls", "--json"]);
-    let until = |i: usize| listed[i]["check_until"].as_str().and_then(when::parse_utc);
-    assert!(until(0).is_some_and(|t| (t - now - 7 * 86400).abs() < 60), "{listed:?}");
-    assert_eq!((until(1), listed[1]["check_once"].as_bool()), (None, Some(true)));
-    assert!(until(2).is_some_and(|t| (t - now - 90 * 86400).abs() < 60));
-    for (args, code) in [
-        (&["remind", "set", "x", "--every", "5m", "--check", "true", "--for", "91d"][..], "bad_time: "),
-        (&["remind", "set", "x", "--every", "5m", "--check", "true", "--for", "soon"][..], "bad_time: "),
-        (&["remind", "set", "x", "--every", "5m", "--for", "1d"][..], "usage: "),
-        (&["remind", "set", "x", "--every", "5m", "--once"][..], "usage: "),
-    ] {
-        let out = l.run(args);
-        assert!(!out.status.success() && stderr(&out).starts_with(code), "{args:?}: {}", stderr(&out));
-    }
-    assert_eq!(l.json(&["remind", "ls", "--all", "--json"]).len(), 3);
 }
 
 #[test]
@@ -720,10 +546,10 @@ fn the_manual_is_for_agents() {
     let l = Ledger::new("the_manual_is_for_agents");
     let manual = l.ok(&["manual"]);
     assert!((30..=200).contains(&manual.lines().count()), "{} lines", manual.lines().count());
-    for said in ["[yonder kind=", "untrusted", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
+    for said in ["[yonder kind=", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
         assert!(manual.contains(said), "{said}");
     }
-    for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu", "yonder worker run", "<worker> \"...\"", "<address>\n\"...\""] {
+    for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu", "yonder worker run", "<worker> \"...\"", "<address>\n\"...\"", "--check", "<payload"] {
         assert!(!manual.contains(gone), "{gone}");
     }
     // How to keep its memory, in Agent Memory Repo form, and USER.md.

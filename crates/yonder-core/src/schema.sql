@@ -3,25 +3,15 @@
 CREATE TABLE reminders (
     id              TEXT PRIMARY KEY,          -- R-0001
     content         TEXT NOT NULL,
-    state           TEXT NOT NULL CHECK (state IN ('active', 'fired', 'cancelled', 'expired')),
+    state           TEXT NOT NULL CHECK (state IN ('active', 'fired', 'cancelled', 'expired')),  -- expired: a check's, before ADR 0045
     next_fire_at    TEXT NOT NULL,
     every_spec      TEXT,                      -- NULL: once; else 5m | 2h | 1d | daily@09:00 | weekly:1@09:00
     snooze_until    TEXT,
     last_fired_at   TEXT,
-    check_cmd       TEXT,
-    check_hash      TEXT,                      -- SHA-256 hex of the trimmed stdout, never the output
-    check_once      INTEGER NOT NULL DEFAULT 0 CHECK (check_once IN (0, 1)),
-    check_until     TEXT,                      -- NULL: forever
-    last_checked_at TEXT,
-    check_failures  INTEGER NOT NULL DEFAULT 0,
-    check_error     TEXT,                      -- exit:N | signal:N | timeout | output_too_large | spawn_failed: ...
-    check_alerted   INTEGER NOT NULL DEFAULT 0 CHECK (check_alerted IN (0, 1)),
     bot             TEXT,                      -- whose it is; NULL: set before reminders had one
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
-    how             TEXT,                      -- its file in reminders/ (R-0006.md): how to do it, read at each firing
-
-    CHECK (check_cmd IS NULL OR (every_spec IS NOT NULL AND check_hash IS NOT NULL))
+    how             TEXT                       -- its file in reminders/ (R-0006.md): how to do it, read at each firing
 );
 
 CREATE TABLE deliveries (
@@ -29,7 +19,7 @@ CREATE TABLE deliveries (
     bot             TEXT,                      -- whose terminal; NULL: a reminder that had no bot
     reminder_id     TEXT REFERENCES reminders(id),   -- NULL: a message
     message_id      TEXT,                      -- <platform>/<its id>, for a message
-    trigger_kind    TEXT NOT NULL CHECK (trigger_kind IN ('time', 'check_changed', 'check_failing', 'check_expired', 'message')),
+    trigger_kind    TEXT NOT NULL CHECK (trigger_kind IN ('time', 'check_changed', 'check_failing', 'check_expired', 'message')),  -- check_*: before ADR 0045
     due_at          TEXT NOT NULL,             -- the time that went off, or the message was sent
     body            TEXT NOT NULL,             -- the envelope, as sent
     state           TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sending', 'sent', 'lost')),
