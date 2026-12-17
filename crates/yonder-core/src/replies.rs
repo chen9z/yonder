@@ -9,16 +9,10 @@
 //! (`[yonder kind=message id=<id> ...]`, at the start of a line; a body's
 //! own is escaped, `envelope::escape`; one written before 2026-12-08 has
 //! `via=<app> from=owner` before its id; one from Feishu, before it went,
-//! `group=` after). What
-//! ends a turn: pi's assistant message with `stopReason` `stop` (`toolUse`
-//! is a step on the way; `error` and `aborted` end it too), codex's
-//! assistant message not in its `commentary` phase (`final_answer`), or
-//! its `turn_aborted` event (stopped), agy's `PLANNER_RESPONSE` done
-//! without tool calls (`CANCELED`: stopped) or its `ERROR_MESSAGE`, as
-//! seen in their files (pi 1.7.0, codex-cli 0.172.0, agy 1.5.22; agy
-//! writes nothing for a turn whose request failed). A message that
-//! came while one was being answered (pi takes it into the same turn) is
-//! answered with it, by the one answer at the end.
+//! `group=` after). What came in and what ends a turn is the
+//! conversation's own reading of the file (`herdc_transcript::turn`). A
+//! message that came while one was being answered (pi takes it into the
+//! same turn) is answered with it, by the one answer at the end.
 //!
 //! The bot may hand the owner's words on to an agent of its harness.
 //! What hc brought (`<hc from=...>`) has no owner's message: Yonder sends
@@ -26,12 +20,14 @@
 //! where it came first: it came to the bot before it could be handed on.
 
 use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use herdc_transcript::{Harness, Turn};
 use rusqlite::params;
 
-use crate::commands::Harness;
 use crate::flight::{ANSWER, Edge, Kind};
 use crate::store::{Result, Store};
 use crate::when::format_utc;
@@ -66,14 +62,6 @@ pub struct Found {
     pub open: Vec<String>,
 }
 
-enum Event {
-    /// What came in (the owner's, a reminder, another agent's), and when
-    /// in milliseconds, if the file says.
-    In(String, Option<i64>),
-    /// A turn's end.
-    End(Said),
-}
-
 /// The owner's message ids in `text`, envelopes at the start of a line,
 /// not in what hc brought (`<hc from=...>` to `</hc>`).
 pub fn ids_in(text: &str) -> Vec<String> {
@@ -92,26 +80,6 @@ pub fn ids_in(text: &str) -> Vec<String> {
     ids
 }
 
-/// `YYYY-MM-DDTHH:MM:SS[.fff…]Z` in milliseconds.
-fn millis(at: &str) -> Option<i64> {
-    let at = at.strip_suffix('Z')?;
-    let (secs, frac) = at.split_once('.').unwrap_or((at, ""));
-    let frac = frac.get(..3).unwrap_or(frac);
-    let ms: i64 = if frac.is_empty() { 0 } else { format!("{frac:0<3}").parse().ok()? };
-    Some(crate::when::parse_utc(&format!("{secs}Z"))? * 1000 + ms)
-}
-
-/// The text parts of a message's `content`: a string, or the `text` of
-/// its parts of `kinds`.
-fn texts(content: &serde_json::Value, kinds: &[&str]) -> String {
-    if let Some(s) = content.as_str() {
-        return s.to_owned();
-    }
-    let parts = content.as_array().into_iter().flatten();
-    let texts: Vec<&str> = parts.filter(|p| p["type"].as_str().is_some_and(|t| kinds.contains(&t))).filter_map(|p| p["text"].as_str()).collect();
-    texts.join("\n")
-}
-
 /// The first line of `text`; an API's error (`429 {"error":{"message":
 /// "..."}}`, as pi writes it) its status and message only.
 fn first_line(text: &str) -> String {
@@ -125,49 +93,59 @@ fn first_line(text: &str) -> String {
     said.as_deref().unwrap_or(line).chars().take(300).collect()
 }
 
-/// The comings in and turns' ends in session file `text`, in order.
-fn events(h: Harness, text: &str) -> Vec<Event> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
-        // pi's and codex's `timestamp`, agy's `created_at`.
-        let at = v["timestamp"].as_str().or(v["created_at"].as_str()).and_then(millis);
-        match h {
-            Harness::Pi if v["type"] == "message" => {
-                let m = &v["message"];
-                match m["role"].as_str() {
-                    Some("user") => out.push(Event::In(texts(&m["content"], &["text"]), at)),
-                    Some("assistant") => match m["stopReason"].as_str() {
-                        Some("toolUse") => {}
-                        Some("error") => out.push(Event::End(Said::Failed(first_line(m["errorMessage"].as_str().unwrap_or(""))))),
-                        Some("aborted") => out.push(Event::End(Said::Stopped)),
-                        _ => out.push(Event::End(Said::Answer(texts(&m["content"], &["text"])))),
-                    },
-                    _ => {}
+/// The harness of a bot running `agent` (as `hc ls` says), if its
+/// answers are found in its session files.
+pub fn answers_of(agent: Option<&str>) -> Option<Harness> {
+    agent.and_then(Harness::of).filter(|h| h.turns())
+}
+
+/// A session file's turns as read so far, for the owner's messages
+/// looked for.
+#[derive(Clone, Debug, Default)]
+struct Turns {
+    found: Found,
+    /// Come in, in the turn going on.
+    asked: Vec<String>,
+    /// How that turn ended, if it did; it is over once something else
+    /// comes in.
+    end: Option<Said>,
+    /// When each came in first (None: the file does not say).
+    came: HashMap<String, Option<u64>>,
+}
+
+impl Turns {
+    /// Takes in `text`, lines of the file after those taken.
+    fn take(&mut self, h: Harness, text: &str, ids: &[&str]) {
+        for line in text.lines() {
+            match herdc_transcript::turn(h, line) {
+                Some(Turn::In { text, at }) => {
+                    if let Some(said) = self.end.take() {
+                        self.found.answered.push(Answered { ids: std::mem::take(&mut self.asked), said });
+                    }
+                    for id in ids_in(&text) {
+                        if ids.contains(&id.as_str()) && !self.came.contains_key(&id) {
+                            self.came.insert(id.clone(), at);
+                            self.asked.push(id);
+                        }
+                    }
                 }
+                Some(_) if self.asked.is_empty() => {}
+                Some(Turn::Done(words)) => self.end = Some(Said::Answer(words)),
+                Some(Turn::Failed(why)) => self.end = Some(Said::Failed(first_line(&why))),
+                Some(Turn::Stopped) => self.end = Some(Said::Stopped),
+                None => {}
             }
-            Harness::Codex if v["type"] == "response_item" && v["payload"]["type"] == "message" => {
-                let p = &v["payload"];
-                match p["role"].as_str() {
-                    Some("user") => out.push(Event::In(texts(&p["content"], &["input_text"]), at)),
-                    Some("assistant") if p["phase"] != "commentary" => out.push(Event::End(Said::Answer(texts(&p["content"], &["output_text"])))),
-                    _ => {}
-                }
-            }
-            Harness::Codex if v["type"] == "event_msg" && v["payload"]["type"] == "turn_aborted" => out.push(Event::End(Said::Stopped)),
-            Harness::Agy => match (v["type"].as_str(), v["status"].as_str()) {
-                (Some("USER_INPUT"), _) => out.push(Event::In(v["content"].as_str().unwrap_or("").to_owned(), at)),
-                (Some("PLANNER_RESPONSE"), Some("CANCELED")) => out.push(Event::End(Said::Stopped)),
-                (Some("PLANNER_RESPONSE"), Some("DONE")) if v["tool_calls"].as_array().is_none_or(Vec::is_empty) => {
-                    out.push(Event::End(Said::Answer(v["content"].as_str().unwrap_or("").to_owned())))
-                }
-                (Some("ERROR_MESSAGE"), _) => out.push(Event::End(Said::Failed(first_line(v["error"].as_str().or(v["content"].as_str()).unwrap_or(""))))),
-                _ => {}
-            },
-            _ => {}
         }
     }
-    out
+
+    /// What the lines taken hold, and when each id found came in.
+    fn close(mut self) -> (Found, HashMap<String, Option<u64>>) {
+        match self.end {
+            Some(said) => self.found.answered.push(Answered { ids: self.asked, said }),
+            None => self.found.open = self.asked,
+        }
+        (self.found, self.came)
+    }
 }
 
 /// What session file `text` of harness `h` holds for the owner's
@@ -176,37 +154,9 @@ fn events(h: Harness, text: &str) -> Vec<Event> {
 /// after a turn ended starts another; what comes in before (pi takes it
 /// into the turn going on) is answered with the rest.
 pub fn answers(h: Harness, text: &str, ids: &[&str]) -> Found {
-    answers_and_when(h, text, ids).0
-}
-
-/// `answers`, and when each id found came in (None: the file does not say).
-fn answers_and_when(h: Harness, text: &str, ids: &[&str]) -> (Found, HashMap<String, Option<i64>>) {
-    let mut found = Found::default();
-    let (mut asked, mut end, mut came) = (Vec::new(), None, HashMap::new());
-    for e in events(h, text) {
-        match e {
-            Event::In(text, at) => {
-                if let Some(said) = end.take()
-                    && !asked.is_empty()
-                {
-                    found.answered.push(Answered { ids: std::mem::take(&mut asked), said });
-                }
-                for id in ids_in(&text) {
-                    if ids.contains(&id.as_str()) && !came.contains_key(&id) {
-                        came.insert(id.clone(), at);
-                        asked.push(id);
-                    }
-                }
-            }
-            Event::End(said) if !asked.is_empty() => end = Some(said),
-            Event::End(_) => {}
-        }
-    }
-    match end {
-        Some(said) if !asked.is_empty() => found.answered.push(Answered { ids: asked, said }),
-        _ => found.open = asked,
-    }
-    (found, came)
+    let mut turns = Turns::default();
+    turns.take(h, text, ids);
+    turns.close().0
 }
 
 /// Where the harnesses keep their sessions: pi's `~/.pi/agent/sessions`
@@ -234,7 +184,7 @@ impl Sessions {
             Harness::Pi => (&self.pi, 2),
             Harness::Codex => (&self.codex, 4),
             Harness::Agy => (&self.agy, 4),
-            Harness::Other => return Vec::new(),
+            Harness::Claude => return Vec::new(),
         };
         let mut files = Vec::new();
         walk(root, depth, since, &mut files);
@@ -278,6 +228,11 @@ fn walk(dir: &Path, depth: usize, since: SystemTime, out: &mut Vec<(PathBuf, Sys
     }
 }
 
+/// Whether `text` has one of `ids` as an envelope's field, a quick look.
+fn marked(text: &str, ids: &[&str]) -> bool {
+    ids.iter().any(|id| text.contains(&format!(" id={id} ")))
+}
+
 /// What `files` (of harness `h`, newest first) hold for the owner's
 /// messages `ids`, each file read whole that has one of them (a `/new`
 /// in between moves the rest to another). Each id from the file it came
@@ -285,13 +240,23 @@ fn walk(dir: &Path, depth: usize, since: SystemTime, out: &mut Vec<(PathBuf, Sys
 pub fn look(h: Harness, files: &[PathBuf], ids: &[&str]) -> Found {
     let mut read = Vec::new();
     for file in files {
-        let Ok(text) = std::fs::read_to_string(file) else { continue };
-        // A quick look first: the id as an envelope's field.
-        if ids.iter().any(|id| text.contains(&format!(" id={id} "))) {
-            read.push(answers_and_when(h, &text, ids));
+        let Ok(bytes) = std::fs::read(file) else { continue };
+        let whole = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        // The line being written may stop inside a character.
+        let Some(text) = std::str::from_utf8(&bytes).ok().or_else(|| std::str::from_utf8(&bytes[..whole]).ok()) else { continue };
+        if marked(text, ids) {
+            let mut turns = Turns::default();
+            turns.take(h, text, ids);
+            read.push(turns.close());
         }
     }
-    let first = |id: &String| read.iter().enumerate().filter_map(|(i, (_, came))| Some((came.get(id)?.unwrap_or(i64::MAX), i))).min().map(|(_, i)| i);
+    first_came(read)
+}
+
+/// What the files read (newest first) hold, each id from the file it
+/// came in first.
+fn first_came(read: Vec<(Found, HashMap<String, Option<u64>>)>) -> Found {
+    let first = |id: &String| read.iter().enumerate().filter_map(|(i, (_, came))| Some((came.get(id)?.unwrap_or(u64::MAX), i))).min().map(|(_, i)| i);
     let mut found = Found::default();
     for (i, (here, _)) in read.iter().enumerate() {
         let ours = |id: &String| first(id) == Some(i);
@@ -304,6 +269,121 @@ pub fn look(h: Harness, files: &[PathBuf], ids: &[&str]) -> Found {
         found.open.extend(here.open.iter().filter(|id| ours(id)).cloned());
     }
     found
+}
+
+/// Session files as read so far, kept between looks while the same
+/// messages are waited on: what `look` finds, a file that grew read from
+/// the end of its last whole line, one that did not change not read. The
+/// harnesses only add to them; one that is another file now (cut short,
+/// made anew, written over) is read again whole. In memory only: the
+/// first look after a start reads them all whole.
+#[derive(Debug, Default)]
+pub struct Tails {
+    /// What they were read for.
+    harness: Option<Harness>,
+    ids: Vec<String>,
+    files: HashMap<PathBuf, Tail>,
+}
+
+/// A session file read up to the end of its last whole line.
+#[derive(Debug)]
+struct Tail {
+    /// Its device and inode.
+    file: (u64, u64),
+    /// Its length and when it changed, as last read.
+    len: u64,
+    changed: Option<SystemTime>,
+    /// Where its last whole line ends, and the bytes before (some), to
+    /// tell it is still the file read.
+    whole: u64,
+    before: Vec<u8>,
+    turns: Turns,
+    marked: bool,
+    /// Its lines are not all UTF-8.
+    broken: bool,
+    /// What is after its last whole line: one being written.
+    rest: Vec<u8>,
+}
+
+/// How many bytes before the end of what is read tell the same file.
+const BEFORE: usize = 64;
+
+impl Tail {
+    fn new(file: (u64, u64)) -> Tail {
+        Tail { file, len: 0, changed: None, whole: 0, before: Vec::new(), turns: Turns::default(), marked: false, broken: false, rest: Vec::new() }
+    }
+
+    /// `old` (if any) brought up to `path` as it is now.
+    fn read(old: Option<Tail>, path: &Path, h: Harness, ids: &[&str]) -> std::io::Result<Tail> {
+        let meta = std::fs::metadata(path)?;
+        let (file, changed) = ((meta.dev(), meta.ino()), meta.modified().ok());
+        let mut tail = match old {
+            Some(t) if t.file == file && t.whole <= meta.len() => t,
+            _ => Tail::new(file),
+        };
+        if (tail.len, tail.changed) == (meta.len(), changed) && changed.is_some() {
+            return Ok(tail);
+        }
+        let mut f = std::fs::File::open(path)?;
+        let from = tail.whole - tail.before.len() as u64;
+        f.seek(SeekFrom::Start(from))?;
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes)?;
+        if !bytes.starts_with(&tail.before) {
+            return Tail::read(None, path, h, ids);
+        }
+        let new = &bytes[tail.before.len()..];
+        let whole = new.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        match std::str::from_utf8(&new[..whole]) {
+            Ok(text) => {
+                tail.marked |= marked(text, ids);
+                // Nothing looked for is going on, nor mentioned: nothing to take.
+                if !tail.turns.asked.is_empty() || ids.iter().any(|id| text.contains(&format!("id={id}"))) {
+                    tail.turns.take(h, text, ids);
+                }
+            }
+            Err(_) => tail.broken = true,
+        }
+        let end = tail.before.len() + whole;
+        tail.before = bytes[end.saturating_sub(BEFORE)..end].to_vec();
+        tail.rest = new[whole..].to_vec();
+        tail.whole += whole as u64;
+        (tail.len, tail.changed) = (from + bytes.len() as u64, changed);
+        Ok(tail)
+    }
+
+    /// What it holds, if it has one of `ids`, as `look` reads it whole.
+    fn found(&self, h: Harness, ids: &[&str]) -> Option<(Found, HashMap<String, Option<u64>>)> {
+        if self.broken {
+            return None;
+        }
+        let rest = std::str::from_utf8(&self.rest).unwrap_or_default();
+        if !self.marked && !marked(rest, ids) {
+            return None;
+        }
+        let mut turns = self.turns.clone();
+        turns.take(h, rest, ids);
+        Some(turns.close())
+    }
+}
+
+impl Tails {
+    /// `look`, reading only what was added since the last.
+    pub fn look(&mut self, h: Harness, files: &[PathBuf], ids: &[&str]) -> Found {
+        if self.harness != Some(h) || self.ids != ids {
+            self.files.clear();
+            self.harness = Some(h);
+            self.ids = ids.iter().map(|id| id.to_string()).collect();
+        }
+        let mut read = Vec::new();
+        for path in files {
+            let old = self.files.remove(path);
+            let Ok(tail) = Tail::read(old, path, h, ids) else { continue };
+            read.extend(tail.found(h, ids));
+            self.files.insert(path.clone(), tail);
+        }
+        first_came(read)
+    }
 }
 
 /// The most of an answer sent: the rest is in the terminal.
@@ -529,7 +609,7 @@ mod tests {
             r#"{"type":"event_msg","payload":{"type":"turn_aborted","turn_id":"x"}}"#.into(),
         ]);
         assert_eq!(answers(Harness::Codex, &stopped, &["222"]).answered[0].said, Said::Stopped);
-        assert!(answers(Harness::Other, &text, &["111"]).answered.is_empty());
+        assert!(answers(Harness::Claude, &text, &["111"]).answered.is_empty());
     }
 
     /// agy 1.5.22's transcript_full.jsonl (cut down): what it says on the
@@ -641,10 +721,175 @@ mod tests {
         assert_eq!(ids_in(&format!("<USER_REQUEST>\n{asked}\n</USER_REQUEST>")), ["111", "222"]);
         assert!(ids_in(&format!("<USER_REQUEST>\n<hc from=\"t1 nova\">\n{asked}\n</hc>\n</USER_REQUEST>")).is_empty());
         // When it came, as pi and codex write it and as agy does.
+        let millis = herdc_transcript::epoch_ms;
         assert_eq!(millis("2026-11-30T15:58:33.1Z"), Some(1_796_054_313_100));
         assert_eq!(millis("2026-11-30T15:58:33.123456Z"), Some(1_796_054_313_123));
         assert_eq!(millis("2026-11-30T15:58:33Z"), Some(1_796_054_313_000));
         assert_eq!(millis("2026-11-30T15:58:33.x1Z"), None);
+    }
+
+    /// A bot's session files growing for 60 looks after a history of about
+    /// `history` bytes: `each` is given the files, newest first, and the
+    /// messages waited on, after each look's lines are written. Between
+    /// looks come messages, steps, answers and others' turns, a line cut
+    /// halfway (in a character, too), one whole but for its end; a `/new`
+    /// at look 30; a worker's
+    /// file, the owner's words handed on, cut short (40), written over from
+    /// its start (44: a `/fork` of the bot's, its last message as it came);
+    /// another's made anew longer (48) and gone (52).
+    fn growing(name: &str, history: usize, mut each: impl FnMut(usize, &[PathBuf], &[&str])) {
+        use std::io::{Seek, Write};
+        let dir = crate::test_dir(name);
+        let path = |f: &str| dir.join(f);
+        let add = |f: &str, text: &str| std::fs::OpenOptions::new().create(true).append(true).open(path(f)).unwrap().write_all(text.as_bytes()).unwrap();
+        let mut clock = 1_796_000_000;
+        let mut tick = || {
+            clock += 1;
+            format_utc(clock)
+        };
+        let big = "ok ".repeat(1400) + "好";
+        let result = |text: &str| pi("toolResult", None, serde_json::json!([{"type": "text", "text": text}]));
+        let mut text = file(&[]);
+        let mut k = 0;
+        while text.len() < history {
+            for l in [user(&env(&format!("old{k}"), "earlier")), said("toolUse", "looking"), result(&big), said("stop", &format!("old {k}"))] {
+                text += &at(&tick(), l);
+                text += "\n";
+            }
+            k += 1;
+        }
+        add("a.jsonl", &text);
+        let (mut bot, mut ids, mut half, mut asked) = ("a.jsonl", Vec::new(), String::new(), String::new());
+        for round in 0..60 {
+            let id = format!("m{}", round / 6);
+            if round == 30 {
+                bot = "b.jsonl";
+                add(bot, &file(&[]));
+            }
+            let mut line = |l: String| at(&tick(), l) + "\n";
+            match round % 6 {
+                0 => {
+                    ids.push(id.clone());
+                    asked = line(user(&env(&id, "how goes it?")));
+                    add(bot, &asked);
+                }
+                1 => add(bot, &(line(said("toolUse", "let me see")) + &line(result(&big)))),
+                2 => {
+                    let whole = line(said("toolUse", &format!("好{}", "看".repeat(round))));
+                    let cut = if round == 14 { whole.find('看').unwrap() + 1 } else { whole.len() / 2 };
+                    std::fs::OpenOptions::new().append(true).open(path(bot)).unwrap().write_all(&whole.as_bytes()[..cut]).unwrap();
+                    half = whole;
+                }
+                3 => {
+                    let written = std::fs::read(path(bot)).unwrap();
+                    let start = written.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+                    let done = half.as_bytes()[written.len() - start..].to_vec();
+                    std::fs::OpenOptions::new().append(true).open(path(bot)).unwrap().write_all(&done).unwrap();
+                    add(bot, &line(result(&big)));
+                }
+                // Once whole before its line's end is.
+                4 if round == 22 => add(bot, line(said("stop", &format!("answer to {id}"))).trim_end()),
+                4 => add(bot, &line(said("stop", &format!("answer to {id}")))),
+                5 if round == 23 => add(bot, &(String::from("\n") + &line(user("[yonder kind=remind id=R-1]\nwater")))),
+                _ => add(bot, &(line(user("[yonder kind=remind id=R-1]\nwater")) + &line(said("stop", "drunk")))),
+            }
+            match round {
+                13 => add("w.jsonl", &(file(&[]) + &line(user(&format!("<hc from=\"t1 nova\">\n{}\n</hc>", env("m2", "how goes it?")))) + &line(said("stop", "the worker's")))),
+                19 => add("v.jsonl", &(file(&[]) + &line(user(&env("m3", "how goes it?"))) + &line(said("stop", "the other's")))),
+                40 => {
+                    let w = std::fs::OpenOptions::new().write(true).open(path("w.jsonl")).unwrap();
+                    w.set_len(40).unwrap();
+                    add("w.jsonl", &(String::from("\n") + &line(user(&env("m6", "how goes it?")))));
+                }
+                44 => {
+                    let mut w = std::fs::OpenOptions::new().write(true).open(path("w.jsonl")).unwrap();
+                    w.seek(std::io::SeekFrom::Start(0)).unwrap();
+                    w.write_all((file(&[]) + &asked + &line(said("stop", "over it")) + &" ".repeat(400) + "\n").as_bytes()).unwrap();
+                }
+                48 => {
+                    std::fs::remove_file(path("v.jsonl")).unwrap();
+                    add("v.jsonl", &(file(&[]) + &line(user(&env("m8", "how goes it?"))) + &line(result(&big)) + &line(said("stop", "anew"))));
+                }
+                52 => std::fs::remove_file(path("v.jsonl")).unwrap(),
+                _ => {}
+            }
+            // The messages still waited on: the last three.
+            let waited: Vec<&str> = ids.iter().rev().take(3).map(String::as_str).collect();
+            each(round, &[path("v.jsonl"), path("w.jsonl"), path("b.jsonl"), path("a.jsonl")], &waited);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Each look at files growing (`growing`) read on from where the last
+    /// left off (`Tails`) and whole (`look`): the same, every time. How
+    /// long each took, the first's and the second's.
+    fn read_on_and_whole(name: &str, history: usize) -> (Vec<Duration>, Vec<Duration>) {
+        let (mut tails, mut on, mut whole, mut seen) = (Tails::default(), Vec::new(), Vec::new(), Found::default());
+        growing(name, history, |round, files, ids| {
+            let t = std::time::Instant::now();
+            let read_on = tails.look(Harness::Pi, files, ids);
+            on.push(t.elapsed());
+            let t = std::time::Instant::now();
+            let read_whole = look(Harness::Pi, files, ids);
+            whole.push(t.elapsed());
+            assert_eq!(read_on, read_whole, "look {round} for {ids:?}");
+            seen.answered.extend(read_whole.answered);
+            seen.open.extend(read_whole.open);
+        });
+        // What was looked for was found: answers, open ones, the fork's
+        // (m7, as it came at the same time) and nothing handed on.
+        let said: Vec<String> = seen.answered.iter().map(|a| format!("{:?}", a.said)).collect();
+        assert!(said.iter().any(|s| s.contains("answer to m9")) && said.iter().any(|s| s.contains("over it")), "{said:?}");
+        assert!(!said.iter().any(|s| s.contains("the worker's") || s.contains("the other's")) && !seen.open.is_empty());
+        (on, whole)
+    }
+
+    #[test]
+    fn what_is_read_on_from_where_the_last_look_left_off_is_what_is_read_whole() {
+        read_on_and_whole("replies-read-on", 1 << 20);
+    }
+
+    /// How long looks took: the median, the longest and all.
+    fn spread(mut took: Vec<Duration>) -> String {
+        let all: Duration = took.iter().sum();
+        took.sort();
+        format!("median {:?}, longest {:?}, all {all:?}", took[took.len() / 2], took[took.len() - 1])
+    }
+
+    /// E1: `cargo test --release -p yonder-core --lib reading_on -- --ignored
+    /// --nocapture`, the history `E1_BYTES` (16 MiB if not said). With
+    /// `E1_FILE` (of `E1_HARNESS`), a session file of this computer's too:
+    /// written again from its half in 60 pieces cut anywhere, looked
+    /// through for its last three of the owner's messages.
+    #[test]
+    #[ignore]
+    fn reading_on_takes_a_fraction_of_reading_whole() {
+        let history: usize = std::env::var("E1_BYTES").ok().and_then(|b| b.parse().ok()).unwrap_or(16 << 20);
+        let (on, whole) = read_on_and_whole("replies-e1", history);
+        eprintln!("E1: {history} bytes, 60 looks; read on: {}; whole: {}", spread(on), spread(whole));
+        let (Ok(real), Some(h)) = (std::env::var("E1_FILE"), std::env::var("E1_HARNESS").ok().as_deref().and_then(Harness::of)) else { return };
+        let bytes = std::fs::read(real).unwrap();
+        let all = ids_in(&String::from_utf8_lossy(&bytes).replace("\\n", "\n"));
+        let ids: Vec<&str> = all.iter().rev().take(3).map(String::as_str).collect();
+        let dir = crate::test_dir("replies-e1-real");
+        let files = [dir.join("transcript.jsonl")];
+        let (mut tails, mut on, mut whole, mut written) = (Tails::default(), Vec::new(), Vec::new(), 0);
+        for round in 0..60 {
+            let upto = bytes.len() / 2 + (bytes.len() - bytes.len() / 2) * (round + 1) / 60 - if round % 7 == 3 { 37 } else { 0 };
+            std::io::Write::write_all(&mut std::fs::OpenOptions::new().create(true).append(true).open(&files[0]).unwrap(), &bytes[written..upto]).unwrap();
+            written = upto;
+            let t = std::time::Instant::now();
+            let read_on = tails.look(h, &files, &ids);
+            on.push(t.elapsed());
+            let t = std::time::Instant::now();
+            assert_eq!(read_on, look(h, &files, &ids), "look {round}");
+            whole.push(t.elapsed());
+        }
+        let t = std::time::Instant::now();
+        let parsed = answers(h, &String::from_utf8_lossy(&bytes), &ids);
+        let once = t.elapsed();
+        eprintln!("E1 real: {} bytes, {} of its {} messages; read on: {}; whole: {}; one parse of it whole {once:?} ({} answered)", bytes.len(), ids.len(), all.len(), spread(on), spread(whole), parsed.answered.len());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Handed on some other way (as the words a worker starts with, `hc

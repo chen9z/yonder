@@ -19,12 +19,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use herdc_transcript::Harness;
+
 use crate::check_exec;
-use crate::commands::{self, Command, Harness, Plan};
+use crate::commands::{self, Command, Plan};
 use crate::firing::{Await, BATCH_BYTES, COMMAND, Delivery, Fired, Outcome, SEPARATOR};
 use crate::flight::{ANSWER, Edge, Kind};
 use crate::hc::{Deliver, Running, SendError};
-use crate::replies::{self, ANSWER_LIMIT, Said, Sessions, Waiting};
+use crate::replies::{self, ANSWER_LIMIT, Said, Sessions, Tails, Waiting};
 use crate::store::{Store, StoreError};
 use crate::when::format_utc;
 
@@ -106,6 +108,8 @@ pub struct Daemon<D: Deliver, N: Notifier> {
     /// The owner's messages whose turn is over and whose answer is not
     /// found yet: since when.
     unanswered: HashMap<i64, Instant>,
+    /// Each bot's session files as read for its messages waited on.
+    tails: HashMap<String, Tails>,
     /// Whether an owner's message waits for its answer.
     awaiting: bool,
     /// The bots with `keep = true`, as of the last round.
@@ -159,7 +163,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let answer = crate::listen::answer;
         let sessions = Sessions::under(Path::new(&std::env::var_os("HOME").unwrap_or_default()));
         let (unanswered, awaiting) = (HashMap::new(), true);
-        Ok(Daemon { store, to, notifier, log, stop, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, awaiting, kept: Vec::new(), keeping: HashMap::new(), held: HashMap::new() })
+        Ok(Daemon { store, to, notifier, log, stop, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, tails: HashMap::new(), awaiting, kept: Vec::new(), keeping: HashMap::new(), held: HashMap::new() })
     }
 
     /// Whether an owner's message waits for its answer (as of the last
@@ -333,7 +337,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let ids = claimed.iter().map(|d| d.what.as_str()).collect::<Vec<_>>().join(", ");
         match self.to.send(&to, &text) {
             Ok(turn) => {
-                let answer = if Harness::of(on.agent.as_deref()) == Harness::Other { Await::No } else { Await::Yes(turn) };
+                let answer = if replies::answers_of(on.agent.as_deref()).is_none() { Await::No } else { Await::Yes(turn) };
                 self.store.settle(claimed, Outcome::Sent(&to, answer), now)?;
                 self.awaiting |= answer != Await::No;
                 self.trouble.remove(bot);
@@ -357,7 +361,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let claimed = self.store.claim_commands(bot)?;
         for d in &claimed {
             let reply = match d.command() {
-                Some(c) if commands::plan(&c, Harness::Other) == Plan::Help => format!("{}\n({bot} is not running)", commands::help(bot, Harness::Other)),
+                Some(c) if commands::plan(&c, None) == Plan::Help => format!("{}\n({bot} is not running)", commands::help(bot, None)),
                 Some(c) => format!("{c}: {bot} is not running; start it from Herdr or the app (messages to it wait for it)"),
                 None => String::new(),
             };
@@ -373,7 +377,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let Some(c) = d.command() else {
             return self.done(bot, d, "", Outcome::Lost("not a command (any longer)"), now);
         };
-        let (h, at) = (Harness::of(on.agent.as_deref()), on.address.as_str());
+        let (h, at) = (on.agent.as_deref().and_then(Harness::of), on.address.as_str());
         let mut typed = Outcome::Sent("owner", Await::No);
         let lost;
         let reply = match commands::plan(&c, h) {
@@ -468,6 +472,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         for w in waiting {
             by_bot.entry(w.bot.clone()).or_default().push(w);
         }
+        self.tails.retain(|bot, _| by_bot.contains_key(bot));
         for (bot, waiting) in by_bot {
             if self.stopping() {
                 break;
@@ -501,22 +506,22 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             }
         }
         let Some(on) = on else { return Ok(()) };
-        let h = Harness::of(on.agent.as_deref());
+        let h = replies::answers_of(on.agent.as_deref());
         // hc says a turn is over; while it says agy works, agy may say so
         // of its conversation.
         let hc_over = !on.busy();
-        if !hc_over && h != Harness::Agy {
+        if !hc_over && h != Some(Harness::Agy) {
             return Ok(());
         }
         let ended: Vec<Waiting> = waiting.into_iter().filter(|w| !hc_over || !matches!((w.turn, on.turn), (Some(t), Some(n)) if n <= t)).collect();
         let Some(first) = ended.iter().map(|w| w.sent_at).min() else { return Ok(()) };
         let since = UNIX_EPOCH + Duration::from_secs((first.max(0) as u64).saturating_sub(FILE_SLACK));
         let ids: Vec<&str> = ended.iter().map(|w| w.message.as_str()).collect();
-        let mut files = self.sessions.files(h, since.min(SystemTime::now()));
+        let mut files = h.map(|h| self.sessions.files(h, since.min(SystemTime::now()))).unwrap_or_default();
         if !hc_over {
             files.retain(|f| self.sessions.agy_idle(f));
         }
-        let found = replies::look(h, &files, &ids);
+        let found = h.map(|h| self.tails.entry(bot.to_owned()).or_default().look(h, &files, &ids)).unwrap_or_default();
         let of = |id: &String| ended.iter().find(|w| &w.message == id);
         for a in &found.answered {
             self.give(bot, &a.ids.iter().filter_map(of).collect::<Vec<_>>(), &a.said, now)?;
@@ -532,7 +537,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             if open.contains(&w.message) && since.elapsed() >= NO_END_YET {
                 self.give(bot, &[w], &Said::Answer(String::new()), now)?;
             } else if !open.contains(&w.message) && since.elapsed() >= NOT_IN_A_FILE {
-                let why = format!("not found in {}'s session files", h.name());
+                let why = format!("not found in {}'s session files", h.map_or("its harness", Harness::name));
                 if self.store.move_answers(&[w.id], NOT_FOUND, Some(&why), now)? > 0 {
                     let about = format!("{}/{}", w.via, w.message);
                     self.tell(bot, &about, &format!("({bot}'s answer to your message was not found; it is in its terminal)"), &format!("{about} not answered: {why}"));

@@ -7,10 +7,10 @@ use std::time::Duration;
 
 use yonder_core::agy;
 use yonder_core::bot::{self, Bot, Kind};
-use yonder_core::commands::Harness;
 use yonder_core::exec;
 use yonder_core::hc::HcBots;
 use yonder_core::keychain::{self, Keychain};
+use yonder_core::replies;
 use yonder_core::seat::{Seat, SeatError, Start};
 use yonder_core::{Store, when};
 use yonder_model::BotDef;
@@ -229,7 +229,7 @@ fn manual(kind: Kind, def: &BotDef, linked: &[String]) -> String {
         Kind::Bot if linked.is_empty() => MANUAL.to_owned(),
         Kind::Bot => {
             let platforms: Vec<&str> = linked.iter().map(String::as_str).collect();
-            let answers = !matches!(Harness::of(Some(exec::program(&def.harness))), Harness::Other);
+            let answers = replies::answers_of(Some(exec::program(&def.harness))).is_some();
             format!("{MANUAL}\n{}", chat_manual(&platforms, answers))
         }
     }

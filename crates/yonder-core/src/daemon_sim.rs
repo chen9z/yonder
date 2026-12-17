@@ -446,7 +446,7 @@ fn check(s: &Store, before: &std::collections::BTreeMap<String, Row>) -> std::co
         let mut stmt = s.conn.prepare("SELECT message_id IS NOT NULL AND body NOT LIKE '[yonder kind=command %', state, sent_to, reply FROM deliveries").unwrap();
         for row in stmt.query_map([], |r| Ok((r.get::<_, bool>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?, r.get::<_, Option<String>>(3)?))).unwrap() {
             let (message, state, to, reply) = row.unwrap();
-            let answered = message && state == "sent" && to.and_then(|t| w.harness.get(&t).cloned()).is_some_and(|h| Harness::of(Some(&h)) != Harness::Other);
+            let answered = message && state == "sent" && to.and_then(|t| w.harness.get(&t).cloned()).is_some_and(|h| replies::answers_of(Some(&h)).is_some());
             assert_eq!(answered, reply.is_some(), "{state} {reply:?}");
         }
     });

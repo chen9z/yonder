@@ -8,34 +8,7 @@
 //! its `/clear` starts a new conversation; its `/model <name>` keeps the
 //! model as its default too.
 
-/// The program a bot runs, as `hc ls` says (`agent`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Harness {
-    Pi,
-    Codex,
-    Agy,
-    Other,
-}
-
-impl Harness {
-    pub fn name(self) -> &'static str {
-        match self {
-            Harness::Pi => "pi",
-            Harness::Codex => "codex",
-            Harness::Agy => "agy",
-            Harness::Other => "its harness",
-        }
-    }
-
-    pub fn of(agent: Option<&str>) -> Harness {
-        match agent.map(|a| a.rsplit('/').next().unwrap_or(a)) {
-            Some("pi") => Harness::Pi,
-            Some("codex") => Harness::Codex,
-            Some("agy" | "antigravity") => Harness::Agy,
-            _ => Harness::Other,
-        }
-    }
-}
+use herdc_transcript::Harness;
 
 /// A command: `/name args`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,8 +55,8 @@ pub enum Plan {
     Refuse(String),
 }
 
-/// What `c` is for a bot running `h`.
-pub fn plan(c: &Command, h: Harness) -> Plan {
+/// What `c` is for a bot running `h` (None: a program not known here).
+pub fn plan(c: &Command, h: Option<Harness>) -> Plan {
     let typed = |text: String| Plan::Type { text, done: None };
     let bare = c.args.is_empty();
     if c.args.len() > MAX_ARGS || c.args.chars().any(char::is_control) {
@@ -93,28 +66,28 @@ pub fn plan(c: &Command, h: Harness) -> Plan {
         ("help", _) => Plan::Help,
         ("status", _) if bare => Plan::Status,
         ("stop", _) if bare => Plan::Stop,
-        ("new", Harness::Pi) if bare => Plan::Type { text: "/new".into(), done: Some("new session started") },
-        ("new" | "clear", Harness::Codex | Harness::Agy) if bare => Plan::Type { text: "/clear".into(), done: Some("new session started") },
-        ("compact", Harness::Pi) => typed(c.to_string()),
-        ("compact", Harness::Codex | Harness::Agy) if bare => typed("/compact".into()),
-        ("model", Harness::Pi | Harness::Codex | Harness::Agy) | ("thinking", Harness::Pi) if !bare => typed(c.to_string()),
-        ("model", Harness::Pi | Harness::Codex | Harness::Agy) | ("thinking", Harness::Pi) => {
+        ("new", Some(Harness::Pi)) if bare => Plan::Type { text: "/new".into(), done: Some("new session started") },
+        ("new" | "clear", Some(Harness::Codex | Harness::Agy)) if bare => Plan::Type { text: "/clear".into(), done: Some("new session started") },
+        ("compact", Some(Harness::Pi)) => typed(c.to_string()),
+        ("compact", Some(Harness::Codex | Harness::Agy)) if bare => typed("/compact".into()),
+        ("model", Some(Harness::Pi | Harness::Codex | Harness::Agy)) | ("thinking", Some(Harness::Pi)) if !bare => typed(c.to_string()),
+        ("model", Some(Harness::Pi | Harness::Codex | Harness::Agy)) | ("thinking", Some(Harness::Pi)) => {
             Plan::Refuse(format!("/{} opens a menu, which a chat app cannot use: say which, as /{} <name>", c.name, c.name))
         }
-        ("session" | "reload", Harness::Pi) if bare => typed(c.to_string()),
+        ("session" | "reload", Some(Harness::Pi)) if bare => typed(c.to_string()),
         _ => Plan::Refuse(format!("{c} is not a command here; /help lists them")),
     }
 }
 
 /// The commands for a bot running `h`.
-pub fn help(bot: &str, h: Harness) -> String {
+pub fn help(bot: &str, h: Option<Harness>) -> String {
     let mut lines = vec![
         format!("Commands for {bot} (anything else is a message to it):"),
         "/stop  stop what it is doing".into(),
         "/status  whether it works, its model and context".into(),
     ];
     match h {
-        Harness::Pi => lines.extend([
+        Some(Harness::Pi) => lines.extend([
             "/new  a new session".into(),
             "/compact [how]  compact its context".into(),
             "/model <name>  another model, for this session".into(),
@@ -122,17 +95,17 @@ pub fn help(bot: &str, h: Harness) -> String {
             "/session  this session's numbers".into(),
             "/reload  read its skills, prompts and context files again".into(),
         ]),
-        Harness::Codex => lines.extend([
+        Some(Harness::Codex) => lines.extend([
             "/new  a new session".into(),
             "/compact  compact its context".into(),
             "/model <name> [--reasoning=high]  another model, for this session (low reasoning unless said)".into(),
         ]),
-        Harness::Agy => lines.extend([
+        Some(Harness::Agy) => lines.extend([
             "/new  a new session".into(),
             "/compact  compact its context".into(),
             "/model <name>  another model, kept as agy's default".into(),
         ]),
-        Harness::Other => lines.push("(its program takes no other commands from here)".into()),
+        Some(Harness::Claude) | None => lines.push("(its program takes no other commands from here)".into()),
     }
     lines.join("\n")
 }
@@ -255,31 +228,32 @@ mod tests {
     fn each_harness_takes_what_finishes_by_itself() {
         let typed = |t: &str| Plan::Type { text: t.into(), done: None };
         let new = |t: &str| Plan::Type { text: t.into(), done: Some("new session started") };
-        assert_eq!(plan(&c("/new"), Harness::Pi), new("/new"));
+        assert_eq!(plan(&c("/new"), Some(Harness::Pi)), new("/new"));
         // codex's /new asks which worktree in a Git repository.
-        assert_eq!(plan(&c("/new"), Harness::Codex), new("/clear"));
-        assert_eq!(plan(&c("/clear"), Harness::Codex), new("/clear"));
-        assert_eq!(plan(&c("/compact keep the plan"), Harness::Pi), typed("/compact keep the plan"));
-        assert_eq!(plan(&c("/compact"), Harness::Codex), typed("/compact"));
-        assert_eq!(plan(&c("/model gpt-6.2-sol"), Harness::Codex), typed("/model gpt-6.2-sol"));
-        assert_eq!(plan(&c("/thinking low"), Harness::Pi), typed("/thinking low"));
-        assert_eq!(plan(&c("/session"), Harness::Pi), typed("/session"));
-        assert_eq!(plan(&c("/new"), Harness::Agy), new("/clear"));
-        assert_eq!(plan(&c("/compact"), Harness::Agy), typed("/compact"));
-        assert_eq!(plan(&c("/model flash"), Harness::Agy), typed("/model flash"));
+        assert_eq!(plan(&c("/new"), Some(Harness::Codex)), new("/clear"));
+        assert_eq!(plan(&c("/clear"), Some(Harness::Codex)), new("/clear"));
+        assert_eq!(plan(&c("/compact keep the plan"), Some(Harness::Pi)), typed("/compact keep the plan"));
+        assert_eq!(plan(&c("/compact"), Some(Harness::Codex)), typed("/compact"));
+        assert_eq!(plan(&c("/model gpt-6.2-sol"), Some(Harness::Codex)), typed("/model gpt-6.2-sol"));
+        assert_eq!(plan(&c("/thinking low"), Some(Harness::Pi)), typed("/thinking low"));
+        assert_eq!(plan(&c("/session"), Some(Harness::Pi)), typed("/session"));
+        assert_eq!(plan(&c("/new"), Some(Harness::Agy)), new("/clear"));
+        assert_eq!(plan(&c("/compact"), Some(Harness::Agy)), typed("/compact"));
+        assert_eq!(plan(&c("/model flash"), Some(Harness::Agy)), typed("/model flash"));
         for own in ["/stop", "/status", "/help"] {
-            for h in [Harness::Pi, Harness::Codex, Harness::Agy, Harness::Other] {
+            for h in [Some(Harness::Pi), Some(Harness::Codex), Some(Harness::Agy), Some(Harness::Claude), None] {
                 assert!(matches!(plan(&c(own), h), Plan::Stop | Plan::Status | Plan::Help), "{own} {h:?}");
             }
         }
         // A menu, something else's, or nothing known.
-        for (text, h) in [("/model", Harness::Pi), ("/thinking", Harness::Pi), ("/resume", Harness::Pi), ("/thinking low", Harness::Codex), ("/new", Harness::Other), ("/compact", Harness::Other), ("/new now", Harness::Pi), ("/quit", Harness::Pi), ("/compact keep it", Harness::Agy), ("/model", Harness::Agy)] {
+        for (text, h) in [("/model", Some(Harness::Pi)), ("/thinking", Some(Harness::Pi)), ("/resume", Some(Harness::Pi)), ("/thinking low", Some(Harness::Codex)), ("/new", None), ("/compact", None), ("/new", Some(Harness::Claude)), ("/new now", Some(Harness::Pi)), ("/quit", Some(Harness::Pi)), ("/compact keep it", Some(Harness::Agy)), ("/model", Some(Harness::Agy))] {
             assert!(matches!(plan(&c(text), h), Plan::Refuse(_)), "{text} {h:?}");
         }
-        assert!(matches!(plan(&c(&format!("/model {}", "x".repeat(201))), Harness::Pi), Plan::Refuse(_)));
-        assert!(help("nova", Harness::Codex).contains("/model <name>") && !help("nova", Harness::Codex).contains("/thinking"));
-        assert_eq!((Harness::of(Some("pi")), Harness::of(Some("/opt/bin/codex")), Harness::of(Some("claude")), Harness::of(None)), (Harness::Pi, Harness::Codex, Harness::Other, Harness::Other));
-        assert_eq!(Harness::of(Some("antigravity")), Harness::Agy);
+        assert!(matches!(plan(&c(&format!("/model {}", "x".repeat(201))), Some(Harness::Pi)), Plan::Refuse(_)));
+        assert!(help("nova", Some(Harness::Codex)).contains("/model <name>") && !help("nova", Some(Harness::Codex)).contains("/thinking"));
+        assert_eq!((Harness::of("pi"), Harness::of("/opt/bin/codex"), Harness::of("claude"), Harness::of("vim")), (Some(Harness::Pi), Some(Harness::Codex), Some(Harness::Claude), None));
+        assert_eq!(Harness::of("antigravity"), Some(Harness::Agy));
+        assert_eq!(help("nova", Some(Harness::Claude)), help("nova", None));
     }
 
     /// Pi's screens around `/thinking low`, `/model` and its status line,

@@ -47,15 +47,22 @@ pub enum Harness {
 
 impl Harness {
     /// The harness a program's key (herdr's program table: `pi`,
-    /// `claude`, `codex`) or a report's app names, if one read here.
+    /// `claude`, `codex`; its path, too) or a report's app names, if one
+    /// read here.
     pub fn of(name: &str) -> Option<Harness> {
-        match name {
+        match name.rsplit('/').next().unwrap_or(name) {
             "pi" => Some(Harness::Pi),
             "claude" | "claude-code" => Some(Harness::Claude),
             "codex" => Some(Harness::Codex),
             "antigravity" | "agy" => Some(Harness::Agy),
             _ => None,
         }
+    }
+
+    /// Whether `turn` knows when its turns are over: Claude Code's answers
+    /// are not known to end (not tried).
+    pub fn turns(self) -> bool {
+        self != Harness::Claude
     }
 
     /// Its name as `yonder feed --harness` takes it.
@@ -131,8 +138,9 @@ pub struct Line {
 #[derive(Clone, Debug)]
 enum Kind {
     You { text: String, images: usize },
-    /// Its words and tool calls in order (thinking left out); how it ended.
-    Answer { parts: Vec<Part>, failed: Option<String>, stopped: bool },
+    /// Its words and tool calls in order (thinking left out); how it
+    /// leaves its turn.
+    Answer { parts: Vec<Part>, end: End },
     /// What tools gave back: the call each answers, the text, whether it
     /// failed (Claude Code gives back several in one entry).
     Results(Vec<(String, String, bool)>),
@@ -140,6 +148,19 @@ enum Kind {
     Compacted,
     Change(Change),
     Other,
+}
+
+/// How an answer leaves its turn.
+#[derive(Clone, Debug)]
+enum End {
+    /// Going on: a step on the way (tools to call), or not known to end.
+    Going,
+    /// The turn is over: the agent said all it would.
+    Done,
+    /// The model failed: why.
+    Failed(String),
+    /// Stopped before it was done (Esc, `/stop`).
+    Stopped,
 }
 
 #[derive(Clone, Debug)]
@@ -198,16 +219,10 @@ impl Transcript {
 
     fn add(&mut self, line: &str, n: usize) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        let got = match self.harness {
-            Harness::Pi => pi(&v),
-            Harness::Claude => claude::entry(&v),
-            Harness::Codex => codex::entry(&v, n),
-            Harness::Agy => agy::entry(&v),
-        };
-        let Some((id, parent, kind)) = got else { return };
+        let Some((id, parent, kind)) = entry(self.harness, &v, n) else { return };
         // agy's steps in their order: one written again later replaces it.
         let n = if self.harness == Harness::Agy { v["step_index"].as_u64().map_or(n, |s| s as usize) } else { n };
-        let at = v["timestamp"].as_str().or(v["created_at"].as_str()).and_then(epoch_ms).unwrap_or(0);
+        let at = when(&v).unwrap_or(0);
         self.entries.insert(id.clone(), Entry { parent, kind, at, n });
         if self.last.as_ref().is_none_or(|(m, _)| n >= *m) {
             self.last = Some((n, id));
@@ -215,21 +230,89 @@ impl Transcript {
     }
 }
 
+/// An entry of `h`'s (on line `n`): its id, the one before it, what it is.
+fn entry(h: Harness, v: &Value, n: usize) -> Option<(String, Option<String>, Kind)> {
+    match h {
+        Harness::Pi => pi(v),
+        Harness::Claude => claude::entry(v),
+        Harness::Codex => codex::entry(v, n),
+        Harness::Agy => agy::entry(v),
+    }
+}
+
+/// What a line of `h`'s is, whether or not it has its id.
+fn kind(h: Harness, v: &Value) -> Option<Kind> {
+    match h {
+        Harness::Pi => Some(pi_kind(v)),
+        Harness::Claude => claude::entry(v).map(|e| e.2),
+        Harness::Codex => codex::entry(v, 0).map(|e| e.2),
+        Harness::Agy => agy::kind(v, v["step_index"].as_u64().unwrap_or(0)),
+    }
+}
+
+/// When an entry was written: pi's and codex's `timestamp`, agy's
+/// `created_at`.
+fn when(v: &Value) -> Option<u64> {
+    v["timestamp"].as_str().or(v["created_at"].as_str()).and_then(epoch_ms)
+}
+
+/// What a line of a session file says of a turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// What came in: the person's words, or another agent's, or a
+    /// reminder; when (ms since the epoch), if the line says.
+    In { text: String, at: Option<u64> },
+    /// The turn is over; the agent's words in its last answer.
+    Done(String),
+    /// The model failed: why.
+    Failed(String),
+    /// Stopped before it was done.
+    Stopped,
+}
+
+/// What `line` of `h`'s session file says of its turns, if anything:
+/// read in the file's order, whatever branch it is on. A turn is over at
+/// pi's answer with `stopReason` `stop` (`toolUse` is a step on the way;
+/// `error` and `aborted` end it too), codex's not in its `commentary`
+/// phase (`final_answer`) or its `turn_aborted` (stopped), agy's
+/// `PLANNER_RESPONSE` done without tool calls (`CANCELED`: stopped) or its
+/// `ERROR_MESSAGE`, as seen in their files (pi 1.7.0, codex-cli 0.172.0,
+/// agy 1.5.22; agy writes nothing for a turn whose request failed).
+/// codex's `error` event fails it too (not seen in a file).
+pub fn turn(h: Harness, line: &str) -> Option<Turn> {
+    let v = serde_json::from_str::<Value>(line).ok()?;
+    match kind(h, &v)? {
+        Kind::You { text, .. } => Some(Turn::In { text, at: when(&v) }),
+        Kind::Answer { end: End::Going, .. } => None,
+        Kind::Answer { end: End::Failed(why), .. } => Some(Turn::Failed(why)),
+        Kind::Answer { end: End::Stopped, .. } => Some(Turn::Stopped),
+        Kind::Answer { parts, end: End::Done } => {
+            let words: Vec<&str> = parts.iter().filter_map(|p| match p {
+                Part::Words(w) => Some(w.as_str()),
+                Part::Call(_) => None,
+            }).collect();
+            Some(Turn::Done(words.join("\n")))
+        }
+        _ => None,
+    }
+}
+
 /// A Pi entry: its id, the one before it, what it is.
 fn pi(v: &Value) -> Option<(String, Option<String>, Kind)> {
-    {
-        let id = v["id"].as_str()?;
-        let parent = v["parentId"].as_str().map(str::to_owned);
-        let kind = match v["type"].as_str() {
-            Some("message") => message(&v["message"]),
-            Some("compaction") => Kind::Compacted,
-            Some("session_info") => v["name"].as_str().map_or(Kind::Other, |n| Kind::Change(Change::Name(n.to_owned()))),
-            // The model without its provider's path.
-            Some("model_change") => v["modelId"].as_str().map_or(Kind::Other, |m| Kind::Change(Change::Model(m.rsplit('/').next().unwrap_or(m).to_owned()))),
-            Some("thinking_level_change") => v["thinkingLevel"].as_str().map_or(Kind::Other, |l| Kind::Change(Change::Thinking(l.to_owned()))),
-            _ => Kind::Other,
-        };
-        Some((id.to_owned(), parent, kind))
+    let id = v["id"].as_str()?;
+    Some((id.to_owned(), v["parentId"].as_str().map(str::to_owned), pi_kind(v)))
+}
+
+/// What a Pi entry is.
+fn pi_kind(v: &Value) -> Kind {
+    match v["type"].as_str() {
+        Some("message") => message(&v["message"]),
+        Some("compaction") => Kind::Compacted,
+        Some("session_info") => v["name"].as_str().map_or(Kind::Other, |n| Kind::Change(Change::Name(n.to_owned()))),
+        // The model without its provider's path.
+        Some("model_change") => v["modelId"].as_str().map_or(Kind::Other, |m| Kind::Change(Change::Model(m.rsplit('/').next().unwrap_or(m).to_owned()))),
+        Some("thinking_level_change") => v["thinkingLevel"].as_str().map_or(Kind::Other, |l| Kind::Change(Change::Thinking(l.to_owned()))),
+        _ => Kind::Other,
     }
 }
 
@@ -259,7 +342,7 @@ impl Transcript {
             let mut at = 0;
             branch.retain(|(_, e)| {
                 at += 1;
-                !(matches!(e.kind, Kind::Answer { failed: Some(_), .. }) && answered.is_some_and(|a| at - 1 < a))
+                !(matches!(e.kind, Kind::Answer { end: End::Failed(_), .. }) && answered.is_some_and(|a| at - 1 < a))
             });
         }
         let results: HashMap<&str, (&str, bool)> = branch
@@ -286,7 +369,7 @@ impl Transcript {
                     };
                     out.push(Line { id, said, at });
                 }
-                Kind::Answer { parts, failed, stopped } => {
+                Kind::Answer { parts, end } => {
                     for (i, part) in parts.iter().enumerate() {
                         match part {
                             Part::Words(words) => out.push(Line { id: format!("{id}:{i}"), said: Said::Reply(words.clone()), at }),
@@ -296,10 +379,10 @@ impl Transcript {
                             }
                         }
                     }
-                    if let Some(why) = failed {
-                        out.push(Line { id: format!("{id}:failed"), said: Said::Failed(why.clone()), at });
-                    } else if *stopped {
-                        out.push(Line { id: format!("{id}:stopped"), said: Said::Stopped, at });
+                    match end {
+                        End::Failed(why) => out.push(Line { id: format!("{id}:failed"), said: Said::Failed(why.clone()), at }),
+                        End::Stopped => out.push(Line { id: format!("{id}:stopped"), said: Said::Stopped, at }),
+                        End::Going | End::Done => {}
                     }
                 }
                 Kind::Shell { command, output, failed } => {
@@ -335,8 +418,14 @@ fn message(m: &Value) -> Kind {
                     _ => None,
                 })
                 .collect();
-            let failed = (m["stopReason"] == "error").then(|| m["errorMessage"].as_str().unwrap_or_default().to_owned());
-            Kind::Answer { parts, failed, stopped: m["stopReason"] == "aborted" }
+            // `toolUse` is a step on the way.
+            let end = match m["stopReason"].as_str() {
+                Some("toolUse") => End::Going,
+                Some("error") => End::Failed(m["errorMessage"].as_str().unwrap_or_default().to_owned()),
+                Some("aborted") => End::Stopped,
+                _ => End::Done,
+            };
+            Kind::Answer { parts, end }
         }
         Some("toolResult") => {
             let text = parts().iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
@@ -414,12 +503,16 @@ fn input(name: &str, args: &Value) -> (String, bool) {
 }
 
 /// An entry's time (`2026-11-05T17:59:34.063Z`), in ms since the epoch.
-fn epoch_ms(iso: &str) -> Option<u64> {
+pub fn epoch_ms(iso: &str) -> Option<u64> {
     let n = |r: std::ops::Range<usize>| iso.get(r)?.parse::<i64>().ok();
     let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
     let (h, min, s) = (n(11..13)?, n(14..16)?, n(17..19)?);
     // Its fraction of a second, in ms: `.5` is 500.
     let fraction: String = iso.get(19..).and_then(|f| f.strip_prefix('.')).unwrap_or_default().chars().take_while(char::is_ascii_digit).take(3).collect();
+    // A point with no digits after: not a time.
+    if fraction.is_empty() && iso.get(19..20) == Some(".") {
+        return None;
+    }
     let ms = format!("{fraction:0<3}").parse::<i64>().unwrap_or(0);
     // Days since 1970-01-01 of a civil date (Howard Hinnant's).
     let y = if m <= 2 { y - 1 } else { y };
@@ -507,7 +600,7 @@ pub mod claude {
         };
         let text = text.trim();
         if text.starts_with("[Request interrupted by user") {
-            return Kind::Answer { parts: Vec::new(), failed: None, stopped: true };
+            return Kind::Answer { parts: Vec::new(), end: End::Stopped };
         }
         if WRAPPED.iter().any(|w| text.starts_with(w)) {
             return Kind::Other;
@@ -527,7 +620,7 @@ pub mod claude {
         let words = || parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
         // An error said as an answer (the API refused, the limit hit).
         if v["isApiErrorMessage"] == true {
-            return Kind::Answer { parts: Vec::new(), failed: Some(words()), stopped: false };
+            return Kind::Answer { parts: Vec::new(), end: End::Failed(words()) };
         }
         let parts = parts
             .iter()
@@ -537,7 +630,7 @@ pub mod claude {
                 _ => None,
             })
             .collect();
-        Kind::Answer { parts, failed: None, stopped: false }
+        Kind::Answer { parts, end: End::Going }
     }
 
 }
@@ -558,18 +651,18 @@ pub mod codex {
         let p = &v["payload"];
         let kind = match (v["type"].as_str()?, p["type"].as_str()) {
             ("compacted", _) => Kind::Compacted,
-            ("event_msg", Some("turn_aborted")) => Kind::Answer { parts: Vec::new(), failed: None, stopped: true },
-            ("event_msg", Some("error")) => Kind::Answer { parts: Vec::new(), failed: Some(p["message"].as_str().unwrap_or_default().to_owned()), stopped: false },
+            ("event_msg", Some("turn_aborted")) => Kind::Answer { parts: Vec::new(), end: End::Stopped },
+            ("event_msg", Some("error")) => Kind::Answer { parts: Vec::new(), end: End::Failed(p["message"].as_str().unwrap_or_default().to_owned()) },
             ("response_item", Some("message")) => message(p),
             ("response_item", Some("function_call")) => {
                 let args = p["arguments"].as_str().and_then(|a| serde_json::from_str::<Value>(a).ok()).unwrap_or(Value::Null);
                 let args = shell_args(&args);
-                Kind::Answer { parts: vec![Part::Call(call(p["call_id"].as_str().unwrap_or_default(), &shell_name(p["name"].as_str().unwrap_or_default()), &args))], failed: None, stopped: false }
+                Kind::Answer { parts: vec![Part::Call(call(p["call_id"].as_str().unwrap_or_default(), &shell_name(p["name"].as_str().unwrap_or_default()), &args))], end: End::Going }
             }
             ("response_item", Some("custom_tool_call")) => custom(p),
             ("response_item", Some("local_shell_call")) => {
                 let args = shell_args(&p["action"]);
-                Kind::Answer { parts: vec![Part::Call(call(p["call_id"].as_str().unwrap_or_default(), "bash", &args))], failed: None, stopped: false }
+                Kind::Answer { parts: vec![Part::Call(call(p["call_id"].as_str().unwrap_or_default(), "bash", &args))], end: End::Going }
             }
             ("response_item", Some("function_call_output" | "custom_tool_call_output")) => {
                 let (text, error) = output(&p["output"]);
@@ -587,7 +680,11 @@ pub mod codex {
         match p["role"].as_str() {
             Some("user") if ADDED.iter().any(|a| text.starts_with(a)) => Kind::Other,
             Some("user") => Kind::You { text: text.to_owned(), images: parts.iter().filter(|c| c["type"] == "input_image").count() },
-            Some("assistant") if !text.is_empty() => Kind::Answer { parts: vec![Part::Words(text.to_owned())], failed: None, stopped: false },
+            // Its `commentary` is on the way, its `final_answer` the end.
+            Some("assistant") => {
+                let words = Some(text).filter(|t| !t.is_empty()).map(|t| Part::Words(t.to_owned()));
+                Kind::Answer { parts: words.into_iter().collect(), end: if p["phase"] == "commentary" { End::Going } else { End::Done } }
+            }
             _ => Kind::Other,
         }
     }
@@ -632,7 +729,7 @@ pub mod codex {
             }
             other => call(id, other, &json!({ "input": input })),
         };
-        Kind::Answer { parts: vec![Part::Call(c)], failed: None, stopped: false }
+        Kind::Answer { parts: vec![Part::Call(c)], end: End::Going }
     }
 
     /// The command a script runs (`cmd:"…"` or `"cmd":"…"`, a JSON
@@ -675,6 +772,11 @@ pub mod agy {
 
     pub(super) fn entry(v: &Value) -> Option<(String, Option<String>, Kind)> {
         let step = v["step_index"].as_u64()?;
+        Some((format!("a{step}"), None, kind(v, step)?))
+    }
+
+    /// What step `step` is.
+    pub(super) fn kind(v: &Value, step: u64) -> Option<Kind> {
         let text = || v["content"].as_str().unwrap_or_default();
         let kind = match v["type"].as_str()? {
             "USER_INPUT" => {
@@ -687,7 +789,14 @@ pub mod agy {
                     let (name, args) = tool(c["name"].as_str().unwrap_or_default(), &c["args"]);
                     Part::Call(call(&format!("a{}", step + 1 + k as u64), name, &args))
                 });
-                Kind::Answer { parts: words.into_iter().chain(calls).collect(), failed: None, stopped: v["status"] == "CANCELED" }
+                let calls: Vec<Part> = calls.collect();
+                // Done without tool calls: its answer.
+                let end = match v["status"].as_str() {
+                    Some("CANCELED") => End::Stopped,
+                    Some("DONE") if calls.is_empty() => End::Done,
+                    _ => End::Going,
+                };
+                Kind::Answer { parts: words.into_iter().chain(calls).collect(), end }
             }
             "GENERIC" => {
                 let (output, code) = result(text());
@@ -695,11 +804,11 @@ pub mod agy {
                 let output = if output.is_empty() { error.unwrap_or_default().to_owned() } else { output };
                 Kind::Results(vec![(format!("a{step}"), cut(&output, RESULT), v["status"] == "ERROR" || code.is_some_and(|c| c != 0))])
             }
-            "ERROR_MESSAGE" => Kind::Answer { parts: Vec::new(), failed: Some(v["error"].as_str().unwrap_or_default().to_owned()), stopped: false },
+            "ERROR_MESSAGE" => Kind::Answer { parts: Vec::new(), end: End::Failed(v["error"].as_str().or(v["content"].as_str()).unwrap_or_default().to_owned()) },
             "CHECKPOINT" => Kind::Compacted,
             _ => return None,
         };
-        Some((format!("a{step}"), None, kind))
+        Some(kind)
     }
 
     /// A tool as Pi's, with Pi's arguments: `run_command` is `bash`, the
@@ -1006,6 +1115,25 @@ mod tests {
 
     fn input_of(name: &str, args: Value) -> String {
         input(name, &args).0
+    }
+
+    /// What ends a turn as `turn` reads it, beyond what the answers' own
+    /// tests show: codex's error, and Claude Code's answers never.
+    #[test]
+    fn a_turn_is_over_where_its_harness_says() {
+        let line = |v: Value| v.to_string();
+        let codex = |p: Value| line(json!({"type": "event_msg", "timestamp": "2026-12-04T14:02:02Z", "payload": p}));
+        assert_eq!(turn(Harness::Codex, &codex(json!({"type": "error", "message": "stream disconnected"}))), Some(Turn::Failed("stream disconnected".into())));
+        assert_eq!(turn(Harness::Codex, &codex(json!({"type": "task_complete"}))), None);
+        let said = |phase: &str| line(json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": phase, "content": [{"type": "output_text", "text": "hm"}]}}));
+        assert_eq!((turn(Harness::Codex, &said("commentary")), turn(Harness::Codex, &said("final_answer"))), (None, Some(Turn::Done("hm".into()))));
+        let claude = line(json!({"type": "assistant", "uuid": "u1", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}}));
+        assert!(turn(Harness::Claude, &claude).is_none() && !Harness::Claude.turns() && Harness::Agy.turns());
+        let agy = line(json!({"type": "ERROR_MESSAGE", "status": "DONE", "content": "quota"}));
+        assert_eq!(turn(Harness::Agy, &agy), Some(Turn::Failed("quota".into())));
+        let asked = line(json!({"type": "USER_INPUT", "created_at": "2026-12-04T14:02:02Z", "content": "<USER_REQUEST>\nhi\n</USER_REQUEST>"}));
+        assert_eq!(turn(Harness::Agy, &asked), Some(Turn::In { text: "hi".into(), at: epoch_ms("2026-12-04T14:02:02Z") }));
+        assert_eq!(epoch_ms("2026-12-04T14:02:02.Z"), None);
     }
 
     #[test]
