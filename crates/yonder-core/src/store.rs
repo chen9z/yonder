@@ -123,7 +123,8 @@ impl Store {
 
     /// A copy of the whole ledger in `dir` (made if need be, only its
     /// owner can read it), `ledger-<day>.db`, written again if there is
-    /// one; only the newest `kept` stay. What links, reminders and
+    /// one; only the newest `kept` of those stay (another file there, such
+    /// as one an upgrade left, is not one of them). What links, reminders and
     /// deliveries were, kept beside the bots' daily commit, which leaves
     /// the ledger out.
     pub fn back_up(&self, dir: &Path, day: &str, kept: usize) -> Result<PathBuf> {
@@ -138,7 +139,10 @@ impl Store {
         let mut made: Vec<PathBuf> = std::fs::read_dir(dir)
             .map_err(|e| StoreError::Dir(dir.into(), e))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("ledger-") && n.ends_with(".db")))
+            .filter(|p| {
+                let day = p.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("ledger-")?.strip_suffix(".db"));
+                day.is_some_and(crate::when::is_day)
+            })
             .collect();
         made.sort();
         for old in made.iter().rev().skip(kept) {
@@ -419,6 +423,29 @@ mod tests {
         let copy = Connection::open(backups.join("ledger-2026-01-03.db")).unwrap();
         let n: i64 = copy.query_row("SELECT count(*) FROM reminders", [], |r| r.get(0)).unwrap();
         assert_eq!(n, 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Only a day's copy (`ledger-<YYYY-MM-DD>.db`, a real day) counts
+    /// towards those kept or goes: one an upgrade or the owner left stays.
+    #[test]
+    fn only_a_day_s_copy_goes_with_the_days() {
+        let (s, dir) = store("only_a_day_s_copy_goes_with_the_days");
+        let backups = dir.join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        let others = ["ledger-v15-pre-upgrade-20261218.db", "ledger-before-test.db", "ledger-2026-02-30.db"];
+        for name in others {
+            std::fs::write(backups.join(name), "").unwrap();
+        }
+        for day in ["2026-12-06", "2026-12-07", "2026-12-08"] {
+            s.back_up(&backups, day, 2).unwrap();
+        }
+        let mut left: Vec<String> = std::fs::read_dir(&backups).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut want = vec!["ledger-2026-12-07.db", "ledger-2026-12-08.db"];
+        want.extend(others);
+        want.sort();
+        assert_eq!(left, want);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

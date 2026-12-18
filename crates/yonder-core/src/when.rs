@@ -175,6 +175,12 @@ fn parse_hhmm(s: &str) -> Option<(u32, u32)> {
     ((0..24).contains(&h) && (0..60).contains(&m) && s.len() <= 5).then_some((h as u32, m as u32))
 }
 
+/// Whether `s` is a real day written `YYYY-MM-DD`.
+pub(crate) fn is_day(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() == 10 && b[4] == b'-' && b[7] == b'-' && parse_date(s).is_some()
+}
+
 fn parse_date(s: &str) -> Option<(i64, i64, i64)> {
     let mut it = s.splitn(3, '-');
     let y = number(it.next()?)?;
