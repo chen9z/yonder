@@ -2,7 +2,8 @@
 //! sent back to them there: the last thing it said in the turn the message started, as its
 //! harness wrote it in its session file. hc says when the turn is over
 //! (its `turn` went up and it is not working, `hc ls`), or for agy, agy
-//! itself (`Sessions::agy_idle`); the file says what was said: no hook in the harness, nothing typed or read off the
+//! itself: done with the conversation (`Sessions::agy_idle`), or gone on
+//! to what came in next (`Answered::closed`); the file says what was said: no hook in the harness, nothing typed or read off the
 //! screen.
 //!
 //! The owner's message is found in the file by its envelope
@@ -52,6 +53,11 @@ pub enum Said {
 pub struct Answered {
     pub ids: Vec<String>,
     pub said: Said,
+    /// Something came in after its end: its turn is over, whatever its
+    /// harness says now.
+    pub closed: bool,
+    /// The session file it is in, as `look` found it.
+    pub file: Option<PathBuf>,
 }
 
 /// What a session file holds for the owner's messages looked for.
@@ -99,6 +105,9 @@ pub fn answers_of(agent: Option<&str>) -> Option<Harness> {
     agent.and_then(Harness::of).filter(|h| h.turns())
 }
 
+/// When each id found came in first (None: the file does not say).
+type Came = HashMap<String, Option<u64>>;
+
 /// A session file's turns as read so far, for the owner's messages
 /// looked for.
 #[derive(Clone, Debug, Default)]
@@ -109,8 +118,7 @@ struct Turns {
     /// How that turn ended, if it did; it is over once something else
     /// comes in.
     end: Option<Said>,
-    /// When each came in first (None: the file does not say).
-    came: HashMap<String, Option<u64>>,
+    came: Came,
 }
 
 impl Turns {
@@ -120,7 +128,7 @@ impl Turns {
             match herdc_transcript::turn(h, line) {
                 Some(Turn::In { text, at }) => {
                     if let Some(said) = self.end.take() {
-                        self.found.answered.push(Answered { ids: std::mem::take(&mut self.asked), said });
+                        self.found.answered.push(Answered { ids: std::mem::take(&mut self.asked), said, closed: true, file: None });
                     }
                     for id in ids_in(&text) {
                         if ids.contains(&id.as_str()) && !self.came.contains_key(&id) {
@@ -139,9 +147,9 @@ impl Turns {
     }
 
     /// What the lines taken hold, and when each id found came in.
-    fn close(mut self) -> (Found, HashMap<String, Option<u64>>) {
+    fn close(mut self) -> (Found, Came) {
         match self.end {
-            Some(said) => self.found.answered.push(Answered { ids: self.asked, said }),
+            Some(said) => self.found.answered.push(Answered { ids: self.asked, said, closed: false, file: None }),
             None => self.found.open = self.asked,
         }
         (self.found, self.came)
@@ -247,7 +255,7 @@ pub fn look(h: Harness, files: &[PathBuf], ids: &[&str]) -> Found {
         if marked(text, ids) {
             let mut turns = Turns::default();
             turns.take(h, text, ids);
-            read.push(turns.close());
+            read.push((file.as_path(), turns.close()));
         }
     }
     first_came(read)
@@ -255,15 +263,15 @@ pub fn look(h: Harness, files: &[PathBuf], ids: &[&str]) -> Found {
 
 /// What the files read (newest first) hold, each id from the file it
 /// came in first.
-fn first_came(read: Vec<(Found, HashMap<String, Option<u64>>)>) -> Found {
-    let first = |id: &String| read.iter().enumerate().filter_map(|(i, (_, came))| Some((came.get(id)?.unwrap_or(u64::MAX), i))).min().map(|(_, i)| i);
+fn first_came(read: Vec<(&Path, (Found, Came))>) -> Found {
+    let first = |id: &String| read.iter().enumerate().filter_map(|(i, (_, (_, came)))| Some((came.get(id)?.unwrap_or(u64::MAX), i))).min().map(|(_, i)| i);
     let mut found = Found::default();
-    for (i, (here, _)) in read.iter().enumerate() {
+    for (i, (file, (here, _))) in read.iter().enumerate() {
         let ours = |id: &String| first(id) == Some(i);
         for a in &here.answered {
             let ids: Vec<String> = a.ids.iter().filter(|id| ours(id)).cloned().collect();
             if !ids.is_empty() {
-                found.answered.push(Answered { ids, said: a.said.clone() });
+                found.answered.push(Answered { ids, file: Some(file.to_path_buf()), ..a.clone() });
             }
         }
         found.open.extend(here.open.iter().filter(|id| ours(id)).cloned());
@@ -353,7 +361,7 @@ impl Tail {
     }
 
     /// What it holds, if it has one of `ids`, as `look` reads it whole.
-    fn found(&self, h: Harness, ids: &[&str]) -> Option<(Found, HashMap<String, Option<u64>>)> {
+    fn found(&self, h: Harness, ids: &[&str]) -> Option<(Found, Came)> {
         if self.broken {
             return None;
         }
@@ -379,7 +387,7 @@ impl Tails {
         for path in files {
             let old = self.files.remove(path);
             let Ok(tail) = Tail::read(old, path, h, ids) else { continue };
-            read.extend(tail.found(h, ids));
+            read.extend(tail.found(h, ids).map(|f| (path.as_path(), f)));
             self.files.insert(path.clone(), tail);
         }
         first_came(read)
@@ -510,7 +518,17 @@ mod tests {
     }
 
     fn answer(ids: &[&str], text: &str) -> Answered {
-        Answered { ids: ids.iter().map(|s| s.to_string()).collect(), said: Said::Answer(text.into()) }
+        Answered { ids: ids.iter().map(|s| s.to_string()).collect(), said: Said::Answer(text.into()), closed: false, file: None }
+    }
+
+    /// `answer`, something having come in after it.
+    fn closed(ids: &[&str], text: &str) -> Answered {
+        Answered { closed: true, ..answer(ids, text) }
+    }
+
+    /// `answer`, as found in `file`.
+    fn in_file(a: Answered, file: &Path) -> Answered {
+        Answered { file: Some(file.to_path_buf()), ..a }
     }
 
     #[test]
@@ -543,7 +561,7 @@ mod tests {
             said("stop", "drunk"),
         ]);
         let found = answers(Harness::Pi, &text, &["111"]);
-        assert_eq!(found, Found { answered: vec![answer(&["111"], "I am nova.")], open: vec![] });
+        assert_eq!(found, Found { answered: vec![closed(&["111"], "I am nova.")], open: vec![] });
     }
 
     /// Two in one message, then one that came while it worked (pi takes it
@@ -558,7 +576,7 @@ mod tests {
         assert_eq!(answers(Harness::Pi, &going, &["111"]), Found { answered: vec![], open: vec!["111".into()] });
         // Each turn its own: the second message came after the first's end.
         let two = file(&[user(&env("111", "a")), said("stop", "A"), user(&env("222", "b")), said("stop", "B")]);
-        assert_eq!(answers(Harness::Pi, &two, &["111", "222"]).answered, [answer(&["111"], "A"), answer(&["222"], "B")]);
+        assert_eq!(answers(Harness::Pi, &two, &["111", "222"]).answered, [closed(&["111"], "A"), answer(&["222"], "B")]);
         // Not looked for: left alone.
         assert_eq!(answers(Harness::Pi, &two, &["222"]).answered, [answer(&["222"], "B")]);
     }
@@ -630,6 +648,9 @@ mod tests {
             step("PLANNER_RESPONSE", "DONE", serde_json::json!({"content": "all green"})),
         ]);
         assert_eq!(answers(Harness::Agy, &text, &["111"]).answered, [answer(&["111"], "all green")]);
+        // What came in next (agy took it in after its answer): that turn is over.
+        let next = text.clone() + &asked("555", "and?") + "\n";
+        assert_eq!(answers(Harness::Agy, &next, &["111", "555"]), Found { answered: vec![closed(&["111"], "all green")], open: vec!["555".into()] });
         let stopped = file(&[asked("222", "sleep 60"), step("PLANNER_RESPONSE", "CANCELED", serde_json::json!({}))]);
         assert_eq!(answers(Harness::Agy, &stopped, &["222"]).answered[0].said, Said::Stopped);
         let failed = file(&[asked("333", "hi"), step("ERROR_MESSAGE", "DONE", serde_json::json!({"error": "API error (attempt 1): connection reset"}))]);
@@ -672,7 +693,7 @@ mod tests {
         std::fs::write(logs.join("transcript.jsonl"), "").unwrap();
         assert_eq!(s.files(Harness::Agy, since), [logs.join("transcript_full.jsonl")]);
         let found = look(Harness::Pi, &files, &["111", "222", "333"]);
-        assert_eq!(found, Found { answered: vec![answer(&["111"], "A")], open: vec!["222".into()] });
+        assert_eq!(found, Found { answered: vec![in_file(answer(&["111"], "A"), &files[1])], open: vec!["222".into()] });
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -707,9 +728,9 @@ mod tests {
         let handed = format!("<hc from=\"t1 nova\">\n{asked}\nplease look\n</hc>");
         let going = file(&[at("2026-11-30T15:58:50.000Z", user(&handed)), at("2026-11-30T15:58:55.000Z", said("toolUse", "looking"))]);
         let done = file(&[at("2026-11-30T15:58:50.000Z", user(&handed)), at("2026-11-30T15:59:50.000Z", said("stop", "ops's own words"))]);
-        let theirs = Found { answered: vec![answer(&["111", "222"], "asked ops; a and b")], open: vec![] };
         for (name, worker) in [("replies-handed-going", going), ("replies-handed-done", done)] {
             let (dir, files) = written(name, &[("bot.jsonl", bot.clone()), ("worker.jsonl", worker)]);
+            let theirs = Found { answered: vec![in_file(answer(&["111", "222"], "asked ops; a and b"), &files[1])], open: vec![] };
             assert_eq!(look(Harness::Pi, &files, &["111", "222"]), theirs, "{name}");
             std::fs::remove_dir_all(dir).unwrap();
         }
@@ -902,7 +923,7 @@ mod tests {
         let after_new = file(&[at("2026-11-30T16:10:00.000Z", user(&env("222", "b"))), at("2026-11-30T16:10:09.000Z", said("stop", "B"))]);
         let (dir, files) = written("replies-first", &[("bot.jsonl", bot), ("worker.jsonl", worker), ("new.jsonl", after_new)]);
         let found = look(Harness::Pi, &files, &["111", "222"]);
-        assert_eq!(found, Found { answered: vec![answer(&["222"], "B"), answer(&["111"], "A")], open: vec![] });
+        assert_eq!(found, Found { answered: vec![in_file(answer(&["222"], "B"), &files[0]), in_file(answer(&["111"], "A"), &files[2])], open: vec![] });
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

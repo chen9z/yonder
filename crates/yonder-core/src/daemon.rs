@@ -537,8 +537,8 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         }
         let Some(on) = on else { return Ok(()) };
         let h = replies::answers_of(on.agent.as_deref());
-        // hc says a turn is over; while it says agy works, agy may say so
-        // of its conversation.
+        // hc says a turn is over; while it says agy works, agy may say so:
+        // it went on to what came in next, or is done with its conversation.
         let hc_over = !on.busy();
         if !hc_over && h != Some(Harness::Agy) {
             return Ok(());
@@ -547,13 +547,14 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let Some(first) = ended.iter().map(|w| w.sent_at).min() else { return Ok(()) };
         let since = UNIX_EPOCH + Duration::from_secs((first.max(0) as u64).saturating_sub(FILE_SLACK));
         let ids: Vec<&str> = ended.iter().map(|w| w.message.as_str()).collect();
-        let mut files = h.map(|h| self.sessions.files(h, since.min(SystemTime::now()))).unwrap_or_default();
-        if !hc_over {
-            files.retain(|f| self.sessions.agy_idle(f));
-        }
+        let files = h.map(|h| self.sessions.files(h, since.min(SystemTime::now()))).unwrap_or_default();
         let found = h.map(|h| self.tails.entry(bot.to_owned()).or_default().look(h, &files, &ids)).unwrap_or_default();
         let of = |id: &String| ended.iter().find(|w| &w.message == id);
+        let mut idle: HashMap<&Path, bool> = HashMap::new();
         for a in &found.answered {
+            if !hc_over && !a.closed && !a.file.as_deref().is_some_and(|f| *idle.entry(f).or_insert_with(|| self.sessions.agy_idle(f))) {
+                continue;
+            }
             self.give(bot, &a.ids.iter().filter_map(of).collect::<Vec<_>>(), &a.said, now)?;
         }
         if !hc_over {
@@ -1311,6 +1312,149 @@ mod tests {
         d.answer_turns(T0 + 16).unwrap();
         assert!(d.unanswered.is_empty());
         assert_eq!(reply(&d, "32").as_deref(), Some("waiting"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// agy's conversations under `dir` and what agy says of each
+    /// (`conversation_summaries.db`; none: not readable).
+    struct Agy {
+        brain: PathBuf,
+        summaries: Option<rusqlite::Connection>,
+    }
+
+    impl Agy {
+        fn under(dir: &Path, readable: bool) -> Agy {
+            let home = dir.join(".gemini/antigravity-cli");
+            std::fs::create_dir_all(home.join("brain")).unwrap();
+            let summaries = readable.then(|| {
+                let c = rusqlite::Connection::open(home.join("conversation_summaries.db")).unwrap();
+                c.execute_batch("CREATE TABLE conversation_summaries (conversation_id text, status text, PRIMARY KEY (conversation_id))").unwrap();
+                c
+            });
+            Agy { brain: home.join("brain"), summaries }
+        }
+
+        fn says(&self, conversation: &str, status: &str) {
+            let c = self.summaries.as_ref().unwrap();
+            c.execute("INSERT OR REPLACE INTO conversation_summaries VALUES (?1, ?2)", [conversation, status]).unwrap();
+        }
+
+        fn write(&self, conversation: &str, lines: &[String]) {
+            let logs = self.brain.join(conversation).join(".system_generated/logs");
+            std::fs::create_dir_all(&logs).unwrap();
+            std::fs::write(logs.join("transcript_full.jsonl"), lines.join("\n") + "\n").unwrap();
+        }
+    }
+
+    /// A step of agy's at `at` (seconds into 2026-12-19T03:30).
+    fn agy_step(kind: &str, at: u32, extra: serde_json::Value) -> String {
+        let mut v = serde_json::json!({"type": kind, "status": "DONE", "created_at": format!("2026-12-19T03:{:02}:{:02}Z", 30 + at / 60, at % 60)});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v.to_string()
+    }
+
+    fn agy_in(text: &str, at: u32) -> String {
+        agy_step("USER_INPUT", at, serde_json::json!({"content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>")}))
+    }
+
+    fn agy_said(text: &str, at: u32) -> String {
+        agy_step("PLANNER_RESPONSE", at, serde_json::json!({"content": text}))
+    }
+
+    fn agy_working(at: u32) -> String {
+        agy_step("PLANNER_RESPONSE", at, serde_json::json!({"content": "looking", "tool_calls": [{"name": "run_command"}]}))
+    }
+
+    /// An agy bot the owner said `ids` to, one after another, while hc
+    /// says it works: what was typed for each.
+    fn agy_asked(d: &mut Daemon<FakeHc, FakeNotifier>, hc: &FakeHc, ids: &[&str]) -> Vec<String> {
+        use crate::wechat::Inbound;
+        d.answer = answered;
+        let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
+        hc.at("t9");
+        hc.agent.borrow_mut().insert("nova".into(), ("agy".into(), "working".into()));
+        *hc.turn.borrow_mut() = 3;
+        for (i, id) in ids.iter().enumerate() {
+            let got = [Inbound { id: (*id).into(), from: "o1".into(), text: "the report?".into(), media: vec![], context: None, at_ms: None }];
+            d.store.heard(&link, "", &got, T0).unwrap();
+            d.tick(T0 + 15 * i as i64).unwrap();
+        }
+        hc.sent.borrow().iter().map(|(_, typed)| typed.clone()).collect()
+    }
+
+    /// 2026-12-19: the owner asked again while agy worked on their first
+    /// message; agy answered it and went on to the second, not idle in
+    /// between. Its answer to the first goes when the second comes in after
+    /// it (agy started another turn itself); the second's waits for agy to
+    /// be done, or, agy not saying, for hc.
+    #[test]
+    fn an_agy_answer_goes_once_agy_goes_on_to_the_next_message() {
+        for readable in [true, false] {
+            let name = format!("an_agy_answer_goes_once_agy_goes_on_{readable}");
+            let (mut d, hc, _, dir) = daemon(&name);
+            let agy = Agy::under(&dir, readable);
+            let typed = agy_asked(&mut d, &hc, &["112", "113"]);
+            let mut lines = vec![agy_in(&typed[0], 1), agy_working(20), agy_said("the report", 116), agy_in(&typed[1], 141)];
+            agy.write("c1", &lines);
+            if readable {
+                agy.says("c1", "CASCADE_RUN_STATUS_RUNNING");
+            }
+            d.answer_turns(T0 + 16).unwrap();
+            assert_eq!(answers(), ["nova: the report"], "{name}");
+            assert_eq!(replies(&d), ["answered", "waiting"], "{name}");
+            lines.push(agy_said("and again", 346));
+            agy.write("c1", &lines);
+            d.answer_turns(T0 + 17).unwrap();
+            assert_eq!(replies(&d), ["answered", "waiting"], "{name}");
+            if readable {
+                agy.says("c1", "CASCADE_RUN_STATUS_IDLE");
+            } else {
+                hc.agent.borrow_mut().insert("nova".into(), ("agy".into(), "done".into()));
+                *hc.turn.borrow_mut() = 4;
+            }
+            d.answer_turns(T0 + 18).unwrap();
+            d.answer_turns(T0 + 19).unwrap();
+            assert_eq!((answers(), replies(&d)), (vec!["nova: and again".to_string()], vec!["answered".to_string(); 2]), "{name}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    /// The bot (c1) handed the owner's words on, unwrapped, to a worker of
+    /// its harness (c2) that is done with them. hc says the bot works: the
+    /// message is the bot's, where it came first, and waits for the bot's
+    /// answer, whatever agy says of the worker's conversation. A bot done
+    /// before the worker is answered for at once.
+    #[test]
+    fn an_agy_answer_is_the_bot_s_though_a_worker_is_done_first() {
+        let (mut d, hc, _, dir) = daemon("an_agy_answer_is_the_bot_s_though_a_worker_is_done_first");
+        let agy = Agy::under(&dir, true);
+        let typed = agy_asked(&mut d, &hc, &["112"]);
+        let mut bot = vec![agy_in(&typed[0], 1), agy_working(5)];
+        agy.write("c1", &bot);
+        agy.says("c1", "CASCADE_RUN_STATUS_RUNNING");
+        agy.write("c2", &[agy_in(&typed[0], 9), agy_said("the worker's", 30)]);
+        agy.says("c2", "CASCADE_RUN_STATUS_IDLE");
+        d.answer_turns(T0 + 1).unwrap();
+        assert_eq!((answers(), replies(&d)), (vec![], vec!["waiting".to_string()]));
+        bot.push(agy_said("the bot's", 60));
+        agy.write("c1", &bot);
+        d.answer_turns(T0 + 2).unwrap();
+        assert_eq!((answers(), replies(&d)), (vec![], vec!["waiting".to_string()]));
+        agy.says("c1", "CASCADE_RUN_STATUS_IDLE");
+        d.answer_turns(T0 + 3).unwrap();
+        d.answer_turns(T0 + 4).unwrap();
+        assert_eq!((answers(), replies(&d)), (vec!["nova: the bot's".to_string()], vec!["answered".to_string()]));
+        std::fs::remove_dir_all(dir).unwrap();
+        // The bot done, the worker not.
+        let (mut d, hc, _, dir) = daemon("an_agy_answer_is_the_bot_s_the_worker_not_done");
+        let agy = Agy::under(&dir, true);
+        let typed = agy_asked(&mut d, &hc, &["112"]);
+        agy.write("c1", &[agy_in(&typed[0], 1), agy_said("the bot's", 60)]);
+        agy.says("c1", "CASCADE_RUN_STATUS_IDLE");
+        agy.write("c2", &[agy_in(&typed[0], 9), agy_working(30)]);
+        agy.says("c2", "CASCADE_RUN_STATUS_RUNNING");
+        d.answer_turns(T0 + 1).unwrap();
+        assert_eq!((answers(), replies(&d)), (vec!["nova: the bot's".to_string()], vec!["answered".to_string()]));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
