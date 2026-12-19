@@ -7,7 +7,10 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
+use crate::check_exec;
 use crate::when::Rule;
 
 /// When the day's commit is made: each day at 23:50, local time.
@@ -32,6 +35,9 @@ const KEPT: [&str; 10] = [
 
 /// Where a file git knows that is gone is committed as removed.
 const WATCHED: [&str; 2] = ["bots", "workers"];
+
+/// How long a push may take: then it, and all it started, is killed.
+pub const PUSH_LIMIT: Duration = Duration::from_secs(60);
 
 /// A file bigger than this is left out: once in git's history it would
 /// stay there.
@@ -96,9 +102,9 @@ pub fn commit(home: &Path) -> Result<Done, String> {
 /// Pushes the home's branch to its upstream, when it has one: the copy
 /// on another machine, as a disk can die. How many commits went; none
 /// without an upstream or with nothing to push. Over ssh, never waiting
-/// on a question or a stalled connection (`BatchMode`, timeouts), as
-/// yonderd waits for it.
-pub fn push(home: &Path) -> Result<Option<usize>, String> {
+/// on a question or a stalled connection (`BatchMode`, timeouts); given
+/// up at `PUSH_LIMIT`, or at once when `stop` is set.
+pub fn push(home: &Path, stop: &AtomicBool) -> Result<Option<usize>, String> {
     let Ok(upstream) = git(home, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) else {
         return Ok(None);
     };
@@ -106,18 +112,19 @@ pub fn push(home: &Path) -> Result<Option<usize>, String> {
     if ahead == 0 {
         return Ok(None);
     }
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(home)
         .args(["push", "--quiet"])
         .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .map_err(|e| format!("git: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("git push to {}: {}", upstream.trim(), String::from_utf8_lossy(&out.stderr).trim()));
+        .env("GIT_TERMINAL_PROMPT", "0");
+    let failed = |why: &str| Err(format!("git push to {}: {}", upstream.trim(), why.trim()));
+    match check_exec::capture(command, PUSH_LIMIT, 64 << 10, stop, true) {
+        Ok((status, _)) if status.success() => Ok(Some(ahead)),
+        Ok((_, out)) => failed(&String::from_utf8_lossy(&out)),
+        Err(e) => failed(&e.to_string()),
     }
-    Ok(Some(ahead))
 }
 
 /// Git `args` on `paths`, taken as they are, not as patterns.
@@ -208,26 +215,68 @@ mod tests {
     fn pushes_to_its_upstream_if_it_has_one() {
         let dir = crate::test_dir("history-push");
         let (home, copy) = (dir.join("home"), dir.join("copy.git"));
+        let go = AtomicBool::new(false);
         std::fs::create_dir_all(home.join("bots/ops/memory")).unwrap();
         run(&home, &["init", "-q", "-b", "main"]);
         run(&home, &["config", "user.name", "nova"]);
         run(&home, &["config", "user.email", "nova@example.com"]);
         std::fs::write(home.join("bots/ops/memory/MEMORY.md"), "# Memory: ops\n").unwrap();
         assert_eq!(commit(&home), Ok(Done::Committed(1, vec![])));
-        assert_eq!(push(&home), Ok(None));
+        assert_eq!(push(&home, &go), Ok(None));
         run(&dir, &["init", "-q", "--bare", "copy.git"]);
         run(&home, &["remote", "add", "backup", copy.to_str().unwrap()]);
         run(&home, &["push", "-q", "-u", "backup", "main"]);
-        assert_eq!(push(&home), Ok(None));
+        assert_eq!(push(&home, &go), Ok(None));
         std::fs::write(home.join("USER.md"), "- short\n").unwrap();
         assert_eq!(commit(&home), Ok(Done::Committed(1, vec![])));
-        assert_eq!(push(&home), Ok(Some(1)));
+        assert_eq!(push(&home, &go), Ok(Some(1)));
         assert_eq!(out(&copy, &["log", "--format=%s", "-1"]), "bots: daily commit (1 files)");
         std::fs::remove_dir_all(&copy).unwrap();
-        assert!(push(&home).is_ok_and(|p| p.is_none()), "nothing new to push");
+        assert!(push(&home, &go).is_ok_and(|p| p.is_none()), "nothing new to push");
         std::fs::write(home.join("USER.md"), "- shorter\n").unwrap();
         commit(&home).unwrap();
-        assert!(push(&home).unwrap_err().starts_with("git push to backup/main: "));
+        assert!(push(&home, &go).unwrap_err().starts_with("git push to backup/main: "));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A push that hangs (here, what takes it on the other side) is given
+    /// up as soon as the daemon stops, with all it started.
+    #[test]
+    fn a_hanging_push_ends_when_stopped() {
+        let dir = crate::test_dir("history-push-stop");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("bots/ops/memory")).unwrap();
+        run(&home, &["init", "-q", "-b", "main"]);
+        run(&home, &["config", "user.name", "nova"]);
+        run(&home, &["config", "user.email", "nova@example.com"]);
+        std::fs::write(home.join("bots/ops/memory/MEMORY.md"), "# Memory: ops\n").unwrap();
+        commit(&home).unwrap();
+        run(&dir, &["init", "-q", "--bare", "copy.git"]);
+        run(&home, &["remote", "add", "backup", dir.join("copy.git").to_str().unwrap()]);
+        run(&home, &["push", "-q", "-u", "backup", "main"]);
+        std::fs::write(home.join("USER.md"), "- short\n").unwrap();
+        commit(&home).unwrap();
+        let pid = dir.join("hanging.pid");
+        run(&home, &["config", "remote.backup.receivepack", &format!("echo $$ > '{}'; exec sleep 600; git-receive-pack", pid.display())]);
+        let stop = AtomicBool::new(false);
+        let began = std::time::Instant::now();
+        let pushed = std::thread::scope(|s| {
+            let pushing = s.spawn(|| push(&home, &stop));
+            while !pid.exists() {
+                assert!(began.elapsed() < Duration::from_secs(10), "the push never started");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            pushing.join().unwrap()
+        });
+        assert_eq!(pushed, Err("git push to backup/main: stopped".into()));
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        let hanging: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        // SAFETY: only asks whether the process is there.
+        while unsafe { libc::kill(hanging, 0) } == 0 {
+            assert!(began.elapsed() < Duration::from_secs(5), "what the push started still runs");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -1335,7 +1335,8 @@ fn harnesses_are_found_by_the_login_shell() {
 /// A fake iLink on a loopback port (`YONDER_ILINK_URL`): each endpoint
 /// answers from its queue, the last answer again and again (`{"ret":0}`
 /// when it has none); it keeps every request it gets, head and body, and
-/// each text it took (answered `ret` 0).
+/// each text it took (answered `ret` 0). An endpoint it hangs on is
+/// never answered, its connection left open.
 struct FakeIlink {
     url: String,
     answers: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, std::collections::VecDeque<String>>>>,
@@ -1345,6 +1346,7 @@ struct FakeIlink {
     /// uploaded, in order (each answered `x-encrypted-param: up-<n>`).
     cdn: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     uploaded: std::sync::Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    hangs: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl FakeIlink {
@@ -1352,9 +1354,10 @@ impl FakeIlink {
         use std::io::{BufRead, BufReader, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://127.0.0.1:{}/", listener.local_addr().unwrap().port());
-        let fake = FakeIlink { url, answers: Default::default(), asked: Default::default(), took: Default::default(), cdn: Default::default(), uploaded: Default::default() };
-        let (answers, asked, took, cdn, uploaded) = (fake.answers.clone(), fake.asked.clone(), fake.took.clone(), fake.cdn.clone(), fake.uploaded.clone());
+        let fake = FakeIlink { url, answers: Default::default(), asked: Default::default(), took: Default::default(), cdn: Default::default(), uploaded: Default::default(), hangs: Default::default() };
+        let (answers, asked, took, cdn, uploaded, hangs) = (fake.answers.clone(), fake.asked.clone(), fake.took.clone(), fake.cdn.clone(), fake.uploaded.clone(), fake.hangs.clone());
         std::thread::spawn(move || {
+            let mut hung = Vec::new();
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -1366,6 +1369,10 @@ impl FakeIlink {
                 let path = head.split_whitespace().nth(1).unwrap_or_default().to_owned();
                 let endpoint = path.trim_start_matches('/').split('?').next().unwrap().to_owned();
                 asked.lock().unwrap().push((head.clone(), String::from_utf8_lossy(&body).into_owned()));
+                if hangs.lock().unwrap().contains(&endpoint) {
+                    hung.push(stream);
+                    continue;
+                }
                 if endpoint == "c2c/download" {
                     let query = path.split_once("encrypted_query_param=").map_or("", |(_, q)| q.split('&').next().unwrap());
                     let _ = match cdn.lock().unwrap().get(query) {
@@ -1401,6 +1408,11 @@ impl FakeIlink {
     /// What `endpoint` answers from now on, in order.
     fn answer(&self, endpoint: &str, answers: &[&str]) {
         self.answers.lock().unwrap().insert(endpoint.into(), answers.iter().map(|a| a.replace("{URL}", &self.url)).collect());
+    }
+
+    /// `endpoint` is never answered from now on.
+    fn hang(&self, endpoint: &str) {
+        self.hangs.lock().unwrap().insert(endpoint.into());
     }
 
     /// The requests to `endpoint`: head and body.
@@ -1708,7 +1720,8 @@ fn a_long_text_refused_midway_goes_on_from_there() {
 }
 
 /// The daemon running listens to a bot linked to WeChat and delivers what
-/// its owner says at once, not at its next round; it still stops in time.
+/// its owner says at once, not at its next round, nor after "typing…"
+/// (here never answered); it still stops in time.
 #[test]
 fn the_daemon_delivers_what_wechat_brings_at_once() {
     let l = Ledger::with_config("the_daemon_delivers_what_wechat_brings_at_once", "[daemon]\ntick_secs = 60\n");
@@ -1729,6 +1742,7 @@ fn the_daemon_delivers_what_wechat_brings_at_once() {
     assert!(label.status.success());
     // Nothing at first; then a message, while the daemon waits for its next round.
     ilink.answer("ilink/bot/getupdates", &[r#"{"ret":0,"msgs":[]}"#]);
+    ilink.hang("ilink/bot/getconfig");
     let mut daemon = l.daemon(&[]).envs(env).stderr(Stdio::piped()).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while ilink.asked("ilink/bot/getupdates").len() < 2 {
@@ -1737,15 +1751,18 @@ fn the_daemon_delivers_what_wechat_brings_at_once() {
     }
     ilink.answer("ilink/bot/getupdates", &[r#"{"ret":0,"get_updates_buf":"k9","msgs":[{"message_id":21,"from_user_id":"o2@im.wechat","item_list":[{"type":1,"text_item":{"text":"在吗"}}]}]}"#, r#"{"ret":0,"msgs":[]}"#]);
     let heard = Instant::now();
+    // Well before "typing…" would be given up (15 s).
     while !l.sent().contains("在吗") {
-        assert!(heard.elapsed() < Duration::from_secs(10), "not delivered; {}", std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap_or_default());
+        assert!(heard.elapsed() < Duration::from_secs(8), "not delivered; {}", std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap_or_default());
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(l.sent().contains(">>> send to t8\n[yonder kind=message id=21 at="), "{}", l.sent());
-    // Polls a second apart at least, when WeChat answers at once.
+    assert!(ilink.asked("ilink/bot/getconfig")[0].1.contains(r#""ilink_user_id":"o2@im.wechat""#));
+    // Polls go on, a second apart at least when WeChat answers at once.
     let polls = ilink.asked("ilink/bot/getupdates").len();
     std::thread::sleep(Duration::from_millis(1500));
-    assert!(ilink.asked("ilink/bot/getupdates").len() <= polls + 2);
+    let now = ilink.asked("ilink/bot/getupdates").len();
+    assert!(now > polls && now <= polls + 2, "{polls} then {now}");
     // SAFETY: signals the child this test started.
     unsafe { libc::kill(daemon.id() as libc::pid_t, libc::SIGTERM) };
     let stopped = Instant::now();

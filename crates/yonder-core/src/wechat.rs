@@ -157,6 +157,7 @@ pub struct Updates {
     pub cursor: String,
 }
 
+#[derive(Clone)]
 pub struct Ilink {
     agent: ureq::Agent,
     qr_base: String,

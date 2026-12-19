@@ -1,12 +1,11 @@
 //! `yonder daemon` (once a binary of its own, yonderd): fires reminders
 //! when they are due. Every `daemon.tick_secs` it sends what is due to
 //! each bot's own terminal (`hc send`; the terminal labelled
-//! `yonder.bot=<name>`) and shows a notification here; it runs reminder
-//! checks and tells what changed. It listens to the bots linked to
-//! WeChat (`yonder wechat link`), a thread each (`listen`), and delivers
-//! what their owners say there as soon as it is heard; once the bot's
-//! turn is over, what it said goes back to them (`replies`), looked for
-//! every second while one waits.
+//! `yonder.bot=<name>`) and shows a notification here. It listens to
+//! the bots linked to WeChat (`yonder wechat link`), a thread each
+//! (`listen`), and delivers what their owners say there as soon as it
+//! is heard; once the bot's turn is over, what it said goes back to them
+//! (`replies`), looked for every second while one waits.
 //! One per Yonder home; SIGTERM or SIGINT stop it within two seconds.
 //! Logs to `logs/yonderd.log` in Yonder's home (the names of its files
 //! are yonderd's still, so a home it ran in keeps working).
@@ -91,11 +90,13 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     // comes up after the daemon, at login): tried each round till then.
     let mut web_wait = (!config.web.listen.is_empty()).then(String::new);
     let (news_tx, news) = std::sync::mpsc::channel();
-    let mut listeners = Listeners::new(dir.clone(), &STOP, news_tx);
+    let mut listeners = Listeners::new(dir.clone(), &STOP, news_tx.clone());
     let mut last = when::now();
     // The ledger copied and the bots' files committed once a day; missed
     // while asleep, at the next round.
     let mut commit_at = history::AT.next_after(last);
+    // Pushed from a thread of its own, the rounds going on meanwhile; one at a time.
+    let mut pushing: Option<std::thread::JoinHandle<()>> = None;
     while !STOP.load(Ordering::Relaxed) {
         match daemon.store.links() {
             Ok(links) => listeners.keep(&mut daemon.store, &links),
@@ -151,10 +152,18 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             for f in too_big {
                 log.borrow_mut().line(&format!("not committed: {f} is over {} KiB", history::FILE_LIMIT / 1024));
             }
-            match history::push(&dir) {
-                Ok(Some(n)) => log.borrow_mut().line(&format!("pushed {n} commits of Yonder's home to its upstream")),
-                Ok(None) => {}
-                Err(e) => log.borrow_mut().line(&format!("pushing Yonder's home failed: {e}; tried again after the next day's commit")),
+            if pushing.as_ref().is_none_or(|p| p.is_finished()) {
+                let (dir, news) = (dir.clone(), news_tx.clone());
+                pushing = Some(std::thread::spawn(move || {
+                    let line = match history::push(&dir, &STOP) {
+                        Ok(Some(n)) => format!("pushed {n} commits of Yonder's home to its upstream"),
+                        Ok(None) => return,
+                        Err(e) => format!("pushing Yonder's home failed: {e}; tried again after the next day's commit"),
+                    };
+                    let _ = news.send(News::Log(line));
+                }));
+            } else {
+                log.borrow_mut().line("still pushing Yonder's home from before; not pushed again now");
             }
         }
         // Until the next round, or messages are heard: delivered at once.
@@ -175,6 +184,16 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
                     News::Heard => heard = true,
                 }
             }
+        }
+    }
+    // A push going on ends at STOP, all but at once.
+    let stopping = Instant::now();
+    while pushing.as_ref().is_some_and(|p| !p.is_finished()) && stopping.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for n in news.try_iter() {
+        if let News::Log(line) = n {
+            log.borrow_mut().line(&line);
         }
     }
     log.borrow_mut().line("stopped");
@@ -203,9 +222,19 @@ fn hear_once(store: &mut Store, home: &std::path::Path, log: &mut dyn FnMut(&str
         if let Ok(n @ 1..) = store.held_cut_off(&bot, yonder_core::when::now()) {
             log(&format!("{n} of {bot}'s held WeChat messages were being sent when it stopped; they may have arrived, and are not sent again"));
         }
-        let polled = Ilink::from_env().map_err(|e| e.to_string()).and_then(|ilink| listen::poll(store, &ilink, &mut link, &token, home));
-        match polled {
-            Ok(Polled::Heard(heard, went)) => {
+        let ilink = match Ilink::from_env() {
+            Ok(ilink) => ilink,
+            Err(e) => {
+                log(&format!("{bot}'s WeChat: {e}"));
+                continue;
+            }
+        };
+        match listen::poll(store, &ilink, &mut link, &token, home) {
+            Ok(Polled::Heard(heard, went, typing)) => {
+                // Once, nothing else to do meanwhile: shown before the round.
+                if let Some(typing) = typing {
+                    typing.show(&ilink, &link, &token);
+                }
                 went.iter().for_each(|l| log(l));
                 if let Some(line) = listen::told(&bot, &heard) {
                     log(&line);

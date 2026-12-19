@@ -1419,6 +1419,28 @@ mod tests {
         }
     }
 
+    /// Both in one look: agy answered the first message and went on to the
+    /// second, and has said something to that one too, still working. The
+    /// first's answer goes; the second's waits for agy to be idle, then
+    /// goes once.
+    #[test]
+    fn an_agy_answer_closed_goes_and_the_one_at_the_end_waits_in_the_same_look() {
+        let (mut d, hc, _, dir) = daemon("an_agy_answer_closed_goes_and_the_one_at_the_end_waits");
+        let agy = Agy::under(&dir, true);
+        let typed = agy_asked(&mut d, &hc, &["112", "113"]);
+        agy.write("c1", &[agy_in(&typed[0], 1), agy_said("the report", 60), agy_in(&typed[1], 90), agy_said("and again", 120)]);
+        agy.says("c1", "CASCADE_RUN_STATUS_RUNNING");
+        d.answer_turns(T0 + 16).unwrap();
+        assert_eq!((answers(), replies(&d)), (vec!["nova: the report".to_string()], vec!["answered".to_string(), "waiting".to_string()]));
+        d.answer_turns(T0 + 17).unwrap();
+        assert_eq!((answers(), replies(&d)), (vec![], vec!["answered".to_string(), "waiting".to_string()]));
+        agy.says("c1", "CASCADE_RUN_STATUS_IDLE");
+        d.answer_turns(T0 + 18).unwrap();
+        d.answer_turns(T0 + 19).unwrap();
+        assert_eq!((answers(), replies(&d)), (vec!["nova: and again".to_string()], vec!["answered".to_string(); 2]));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// The bot (c1) handed the owner's words on, unwrapped, to a worker of
     /// its harness (c2) that is done with them. hc says the bot works: the
     /// message is the bot's, where it came first, and waits for the bot's

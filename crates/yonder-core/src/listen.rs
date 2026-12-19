@@ -46,17 +46,31 @@ pub enum News {
 /// How a poll went.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Polled {
-    /// What came, and lines for the log about what was held for the
-    /// owner and went now.
-    Heard(Heard, Vec<String>),
+    /// What came, lines for the log about what was held for the owner
+    /// and went now, and "typing…" to show them when they said something.
+    Heard(Heard, Vec<String>, Option<Typing>),
     /// The link changed meanwhile: this listener is done.
     Changed,
     /// WeChat no longer takes the token: the link is revoked.
     Revoked,
 }
 
+/// "Typing…" to the owner while its bot works on what they said, about
+/// their latest message (its context).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Typing(pub Option<String>);
+
+impl Typing {
+    /// Shown or not: nothing waits on it.
+    pub fn show(&self, ilink: &Ilink, link: &Link, token: &str) {
+        let _ = ilink.typing(&link.base_url, token, &link.owner, self.0.as_deref(), true);
+    }
+}
+
 /// One poll of `link` for messages, written down, with the owner's
-/// pictures and files kept in `home` (`inbox`).
+/// pictures and files kept in `home` (`inbox`); "typing…" is left to the
+/// caller, so what was held goes and the message is delivered without
+/// waiting on it.
 pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str, home: &Path) -> Result<Polled, String> {
     let mut got = match ilink.updates(&link.base_url, token, &link.cursor) {
         Err(wechat::Error::Revoked) => {
@@ -72,17 +86,15 @@ pub fn poll(store: &mut Store, ilink: &Ilink, link: &mut Link, token: &str, home
         return Ok(Polled::Changed);
     };
     link.cursor = got.cursor;
-    // "Typing…" to the owner while its bot works on it; shown or not.
-    if heard.taken > 0
-        && let Some(last) = got.messages.iter().rev().find(|m| m.from == link.owner)
-    {
-        let _ = ilink.typing(&link.base_url, token, &link.owner, last.context.as_deref(), true);
-    }
+    let typing = match heard.taken {
+        0 => None,
+        _ => got.messages.iter().rev().find(|m| m.from == link.owner).map(|last| Typing(last.context.clone())),
+    };
     let went = match heard.taken {
         0 => Vec::new(),
         _ => release(store, ilink, link, token),
     };
-    Ok(Polled::Heard(heard, went))
+    Ok(Polled::Heard(heard, went, typing))
 }
 
 /// Sends what was held for `link`'s owner, now they wrote again, with
@@ -254,6 +266,8 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
     // None: not yet (an Instant a day back is before the clock's start on a
     // computer up less than a day, and panics).
     let mut tidied: Option<std::time::Instant> = None;
+    // "Typing…" shown from a thread of its own, one at a time.
+    let mut typing_shown: Option<JoinHandle<()>> = None;
     let (mut wait, mut trouble) = (RETRY_FIRST, String::new());
     let pause = |until: std::time::Instant| {
         while !stopped() && std::time::Instant::now() < until {
@@ -271,7 +285,7 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
         }
         let began = std::time::Instant::now();
         match poll(&mut store, &ilink, &mut link, &token, &home) {
-            Ok(Polled::Heard(heard, went)) => {
+            Ok(Polled::Heard(heard, went, typing)) => {
                 went.into_iter().for_each(say);
                 if !trouble.is_empty() {
                     say(format!("{bot}'s WeChat answers again"));
@@ -282,6 +296,12 @@ fn listen(home: PathBuf, mut link: Link, token: String, mine: Arc<AtomicBool>, a
                 }
                 if heard.taken > 0 {
                     let _ = news.send(News::Heard);
+                }
+                if let Some(typing) = typing
+                    && typing_shown.as_ref().is_none_or(|t| t.is_finished())
+                {
+                    let (ilink, link, token) = (ilink.clone(), link.clone(), token.clone());
+                    typing_shown = Some(std::thread::spawn(move || typing.show(&ilink, &link, &token)));
                 }
                 pause(began + POLL_APART);
             }
