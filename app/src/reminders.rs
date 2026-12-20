@@ -82,15 +82,28 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// Its reminders under the header; nothing while there are none, or
-/// Yonder can't be asked.
+/// Yonder can't be asked. Asked once the computer is reached and its
+/// template says how Yonder runs: a page opened as the app starts (on the
+/// bot talked to first, or where it was left) is made before that.
 pub fn strip(live: Live, bot: String) -> impl IntoElement {
     let found = signal(Vec::<Reminder>::new());
     let shown = signal(None::<Reminder>);
-    let line = live.view.with_untracked(|v| yonder(&v.templates, &bot));
-    if let Some(line) = line {
-        let live = live.clone();
-        spawn(async move {
-            let Ok(there) = live.there(None) else { return };
+    let asked = stored(false);
+    let world = live.view;
+    // The strip's: what the effect starts outlives its next run (the view
+    // changes often as the app starts, and each change runs it again).
+    let owner = Owner::current();
+    effect(move || {
+        let Some(line) = world.with(|v| v.connected().then(|| yonder(&v.templates, &bot)).flatten()) else { return };
+        if asked.replace(true) {
+            return;
+        }
+        let (live, bot) = (live.clone(), bot.clone());
+        owner.run(|| spawn(async move {
+            let Ok(there) = live.there(None) else {
+                asked.replace(false);
+                return;
+            };
             let ran = off(async move { there.run(&["sh", "-c", &format!("{line} remind ls --json")], None, Duration::from_secs(15)).await }).await;
             match ran {
                 Some(Ok(ran)) if ran.ok() => match of(&ran.stdout, &bot) {
@@ -101,8 +114,8 @@ pub fn strip(live: Live, bot: String) -> impl IntoElement {
                 Some(Err(e)) => log::warn!("yonder remind ls: {e}"),
                 None => {}
             }
-        });
-    }
+        }));
+    });
     view()
         .child(when(move || found.with(|f| !f.is_empty()), move || {
             scroll().horizontal().scrollbar(false).flex_grow(0.0).test_id("bot-reminders").child(

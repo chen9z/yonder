@@ -261,10 +261,73 @@ pub fn bot_page(live: Live, bot: String) -> nsh_core::element::Screen {
     let turns = computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)));
     let name = bot.clone();
     let reminders = crate::reminders::strip(live.clone(), bot.clone());
-    ui::page(bot.clone()).header_right(when(move || turns.get(), crate::chat::turn_button)).child(view().flex_1().pb(ui::bottom_inset).child(reminders).child(dynamic(move || match page.get() {
+    ui::page(bot.clone()).header_title(switcher(live.clone(), bot.clone())).header_right(when(move || turns.get(), crate::chat::turn_button)).child(view().flex_1().pb(ui::bottom_inset).child(reminders).child(dynamic(move || match page.get() {
         Some((address, talks)) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))
+}
+
+/// A bot's page's title: its name, a press from the others (a dot while
+/// one of them is done or needs you).
+fn switcher(live: Live, bot: String) -> impl IntoElement {
+    let prefs = use_context::<Prefs>().expect("prefs");
+    let (world, id, first) = (live.view, live.computer.id(), chosen(&live));
+    let all = computed(move || {
+        let seen: Vec<String> = prefs.bots(&id).into_iter().map(|b| b.bot).collect();
+        world.with(|v| listed(v, &seen, first.get().as_deref()))
+    });
+    let calls = {
+        let bot = bot.clone();
+        computed(move || all.with(|rows| calling(rows, &bot)))
+    };
+    let (name, label) = (bot.clone(), t!("{}, switch bot", bot.clone()));
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(40.0))
+        .px(px(6.0))
+        .rounded(px(8.0))
+        .active(|s| s.bg(theme::HOVER))
+        .role(AccessibilityRole::Button)
+        .label(label)
+        .test_id("bot-switch")
+        .on_press(move || switch(all.get_untracked(), bot.clone()))
+        .child(ui::at_most(200.0, text(name).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
+        .child(ui::glyph("chevron-down", 14.0, theme::DIM))
+        .child(when(move || calls.get().is_some(), move || ui::dot(move || calls.get())))
+}
+
+/// What the bots other than `bot` ask of the person: the most pressing
+/// of needing them and being done, if any is.
+fn calling(rows: &[Row], bot: &str) -> Option<&'static str> {
+    let of = |s: &str| rows.iter().any(|r| r.name != bot && r.found.as_ref().is_some_and(|f| f.status == s));
+    if of("blocked") {
+        Some("blocked")
+    } else if of("done") {
+        Some("done")
+    } else {
+        None
+    }
+}
+
+/// The bots to choose from, each with what runs and how it is; another
+/// chosen is the page instead of `bot`'s.
+fn switch(rows: Vec<Row>, bot: String) {
+    spawn(async move {
+        use crate::pick::{self, Icon, Item};
+        let items = rows
+            .into_iter()
+            .map(|r| {
+                let icon = r.found.as_ref().filter(|f| f.program["icon"].is_string()).map_or(Icon::Glyph("lead"), |f| Icon::Program(f.program.clone()));
+                Item { status: r.found.as_ref().map(|f| f.status), ..Item::new(format!("bot:{}", r.name), r.name.clone(), icon).checked(r.name == bot) }
+            })
+            .collect();
+        let picked = pick::one(t!("Bots"), items).await;
+        if let Some(other) = picked.as_deref().and_then(|p| p.strip_prefix("bot:")).filter(|p| *p != bot) {
+            nav::replace(Route::Bot(other.to_owned()));
+        }
+    });
 }
 
 /// A bot not running: started from here, else once on the computer
@@ -450,6 +513,19 @@ mod tests {
         assert_eq!(f.command, ["/tmp/example/yonder", "bot", "exec", "nova"]);
         assert_eq!(f.space.as_deref(), Some("sp1"));
         assert_eq!(bots(&v), ["nova", "ops"]);
+    }
+
+    #[test]
+    fn another_bot_needing_you_comes_before_one_done_and_the_bot_itself_not_at_all() {
+        let mut v = View { terminals: vec![terminal("t1", "nova", "live", "pi", "pi"), terminal("t2", "ops", "live", "codex", "codex")], ..View::default() };
+        v.terminals[0]["status"] = "done".into();
+        v.terminals[1]["status"] = "idle".into();
+        let rows = |v: &View| listed(v, &["trainer".to_owned()], None);
+        assert_eq!(calling(&rows(&v), "ops"), Some("done"));
+        assert_eq!(calling(&rows(&v), "nova"), None);
+        v.terminals[1]["status"] = "blocked".into();
+        assert_eq!(calling(&rows(&v), "trainer"), Some("blocked"));
+        assert_eq!(calling(&rows(&v), "ops"), Some("done"));
     }
 
     #[test]

@@ -1329,6 +1329,38 @@ fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     assert_eq!(theirs.len(), 1, "{theirs:?}");
 }
 
+/// Opened on a bot as the app starts, before the computer is reached:
+/// its reminders show once it is, though what the computer shows keeps
+/// changing meanwhile (an agent working on and off) and Yonder is slow.
+#[test]
+fn a_bot_opened_as_the_app_starts_shows_its_reminders_once_reached() {
+    let session = std::sync::Arc::new(Session::new());
+    let yonder = session.home().join("yonder");
+    let listed = r#"[{"id":"R-0001","content":"stretch","bot":"trainer","every":"daily@09:00","next_fire_at":"2099-01-05T09:00:00Z"}]"#;
+    std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = remind ] && {{ sleep 1; echo '{listed}'; exit 0; }}\nexec sleep 100000\n")).unwrap();
+    std::fs::set_permissions(&yonder, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let templates = session.root.join("config/herdr-core/templates");
+    std::fs::create_dir_all(&templates).unwrap();
+    std::fs::write(templates.join("trainer.md"), format!("---\nname: trainer\ndescription: gpu work\ncommand: exec '{}' bot exec trainer\n---\n", yonder.display())).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    agent_in_a_space(&runtime, &session, r"while :; do printf '\033]7501;state=working:app=pi\033\\'; sleep 0.2; printf '\033]7501;state=idle:app=pi\033\\'; sleep 0.2; done");
+    let computer = serde_json::json!({
+        "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
+        "fingerprint": served.fingerprint, "password": "open sesame",
+    });
+    let id = format!("me@127.0.0.1:{}", served.port);
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(MemoryStorage::new(vec![
+        ("computers".to_owned(), serde_json::json!([computer]).to_string()),
+        ("open".to_owned(), id.clone()),
+        ("prefs".to_owned(), serde_json::json!({ "leads": { id: { "bot": "trainer" } } }).to_string()),
+    ]));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for_within("text:trainer isn't running", Duration::from_secs(45)).unwrap();
+    app.wait_for_within("id:reminder:R-0001", SLOW).unwrap();
+}
+
 /// A bot whose session the app can't read (an agent it doesn't know) is
 /// its terminal, written to from the field under it, with nothing to turn
 /// it to.
@@ -1493,9 +1525,17 @@ fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
     app.type_text("id:talk", "hello").unwrap();
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    // Its reply copied whole, a press under it.
+    app.press("id:copy-reply").unwrap();
+    app.wait_until("the reply copied", SLOW, |s| s.clipboard() == Some("Done with hello")).unwrap();
     app.type_text("id:talk", "half a thought for nova").unwrap();
-    // Another bot's field has none of it; written to, its own.
+    // Another bot, chosen from the title: its page instead of nova's (back
+    // is the Bots tab). Its field has none of it; written to, its own.
+    app.press("id:bot-switch").unwrap();
+    pick(&mut app, "bot:ops");
+    app.wait_for_within("id:terminal", SLOW).unwrap();
     app.back().unwrap();
+    app.wait_for_within("id:bot:ops", SLOW).unwrap();
     app.press("id:bot:ops").unwrap();
     app.wait_for_within("id:terminal", SLOW).unwrap();
     app.wait_until("ops's field empty", SLOW, |s| s.count("id:talk") == Ok(1) && written(s).is_empty()).unwrap();

@@ -1501,14 +1501,7 @@ fn said(l: Memo<Line>, edit: Edit, on: Option<String>) -> impl IntoElement {
                 let edit = move |text| edit(l.with_untracked(|l| l.id.clone()), text);
                 you(move || l.with(|l| match &l.said { Said::You { text, .. } => text.clone(), _ => String::new() }), move || l.with(|l| match &l.said { Said::You { images, .. } => *images, _ => 0 }), edit).into_element()
             }
-            Said::Reply(_) => text_view()
-                .markdown(move || l.with(|l| match &l.said { Said::Reply(words) => Some(SharedString::from(words.clone())), _ => None }))
-                .selectable(true)
-                .on_link_press(crate::files::press_link(on.clone(), None))
-                .text_size(theme::ROW)
-                .line_height(px(23.0))
-                .text_color(theme::FOREGROUND)
-                .into_element(),
+            Said::Reply(_) => reply(l, on.clone()).into_element(),
             Said::Tools(_) => tools(move || l.with(|l| match &l.said { Said::Tools(calls) => calls.clone(), _ => Vec::new() })).into_element(),
             Said::Told { from: Some(from), .. } => told(from, on.clone(), move || l.with(|l| match &l.said { Said::Told { text, .. } => text.clone(), _ => String::new() })).into_element(),
             // hc's own news (one it started ended): a quiet line.
@@ -1547,6 +1540,45 @@ fn said(l: Memo<Line>, edit: Edit, on: Option<String>) -> impl IntoElement {
             .into_element(),
         }
     })
+}
+
+/// The agent's words, as they read (some selected by holding them), and
+/// under them the press that copies them whole, as written.
+fn reply(l: Memo<Line>, on: Option<String>) -> impl IntoElement {
+    let words = move || l.with(|l| match &l.said { Said::Reply(words) => words.clone(), _ => String::new() });
+    view()
+        .gap(px(2.0))
+        .child(
+            text_view()
+                .markdown(move || Some(SharedString::from(words())))
+                .selectable(true)
+                .on_link_press(crate::files::press_link(on, None))
+                .text_size(theme::ROW)
+                .line_height(px(23.0))
+                .text_color(theme::FOREGROUND),
+        )
+        .child(
+            view()
+                .self_start()
+                .w(px(28.0))
+                .h(px(28.0))
+                .ml(px(-6.0))
+                .hit_slop(ui::reach(28.0))
+                .rounded(px(14.0))
+                .items_center()
+                .justify_center()
+                .active(|s| s.bg(theme::HOVER))
+                .role(AccessibilityRole::Button)
+                .label(t!("Copy the reply"))
+                .test_id("copy-reply")
+                .on_press(move || {
+                    set_clipboard(words());
+                    if let Some(live) = crate::live::live() {
+                        live.say(Note::info(t!("Copied"), t!("The reply is on the clipboard.")));
+                    }
+                })
+                .child(ui::glyph("copy", 14.0, theme::DIM)),
+        )
 }
 
 /// The person's words, on the right in a bubble; held, edited (Pi goes
