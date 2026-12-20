@@ -6,11 +6,11 @@
 //! without it.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::check_exec;
+use crate::check_exec::{self, CheckError};
 use crate::when::Rule;
 
 /// When the day's commit is made: each day at 23:50, local time.
@@ -102,29 +102,46 @@ pub fn commit(home: &Path) -> Result<Done, String> {
 /// Pushes the home's branch to its upstream, when it has one: the copy
 /// on another machine, as a disk can die. How many commits went; none
 /// without an upstream or with nothing to push. Over ssh, never waiting
-/// on a question or a stalled connection (`BatchMode`, timeouts); given
-/// up at `PUSH_LIMIT`, or at once when `stop` is set.
+/// on a question or a stalled connection (`BatchMode`, timeouts); all of
+/// it given up at `PUSH_LIMIT`, or at once when `stop` is set.
 pub fn push(home: &Path, stop: &AtomicBool) -> Result<Option<usize>, String> {
-    let Ok(upstream) = git(home, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]) else {
-        return Ok(None);
+    let deadline = Instant::now() + PUSH_LIMIT;
+    let upstream = match git_until(home, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], deadline, stop, false) {
+        Ok((status, out)) if status.success() => String::from_utf8_lossy(&out).trim().to_string(),
+        Ok(_) | Err(CheckError::Spawn(_)) => return Ok(None),
+        Err(e) => return Err(format!("git rev-parse: {e}")),
     };
-    let ahead: usize = git(home, &["rev-list", "--count", "@{u}..HEAD"])?.trim().parse().map_err(|e| format!("git rev-list: {e}"))?;
+    let ahead: usize = match git_until(home, &["rev-list", "--count", "@{u}..HEAD"], deadline, stop, false) {
+        Ok((status, out)) if status.success() => String::from_utf8_lossy(&out).trim().parse().map_err(|e| format!("git rev-list: {e}"))?,
+        Ok((status, _)) => return Err(format!("git rev-list: {status}")),
+        Err(e) => return Err(format!("git rev-list: {e}")),
+    };
     if ahead == 0 {
         return Ok(None);
     }
-    let mut command = Command::new("git");
-    command
-        .arg("-C")
-        .arg(home)
-        .args(["push", "--quiet"])
-        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2")
-        .env("GIT_TERMINAL_PROMPT", "0");
-    let failed = |why: &str| Err(format!("git push to {}: {}", upstream.trim(), why.trim()));
-    match check_exec::capture(command, PUSH_LIMIT, 64 << 10, stop, true) {
+    let failed = |why: &str| Err(format!("git push to {upstream}: {}", why.trim()));
+    match git_until(home, &["push", "--quiet"], deadline, stop, true) {
         Ok((status, _)) if status.success() => Ok(Some(ahead)),
         Ok((_, out)) => failed(&String::from_utf8_lossy(&out)),
         Err(e) => failed(&e.to_string()),
     }
+}
+
+/// Git `args` in the home under `check_exec`, with all it starts killed
+/// at `deadline` or as soon as `stop` is set: its status and stdout, and
+/// its stderr there too with `stderr_too` (else it goes nowhere).
+fn git_until(home: &Path, args: &[&str], deadline: Instant, stop: &AtomicBool, stderr_too: bool) -> Result<(ExitStatus, Vec<u8>), CheckError> {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(home)
+        .args(args)
+        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if !stderr_too {
+        command.stderr(Stdio::null());
+    }
+    check_exec::capture(command, deadline.saturating_duration_since(Instant::now()), 64 << 10, stop, stderr_too)
 }
 
 /// Git `args` on `paths`, taken as they are, not as patterns.
@@ -227,6 +244,8 @@ mod tests {
         run(&home, &["remote", "add", "backup", copy.to_str().unwrap()]);
         run(&home, &["push", "-q", "-u", "backup", "main"]);
         assert_eq!(push(&home, &go), Ok(None));
+        // Stopped before it knows of an upstream is not having none.
+        assert_eq!(push(&home, &AtomicBool::new(true)), Err("git rev-parse: stopped".into()));
         std::fs::write(home.join("USER.md"), "- short\n").unwrap();
         assert_eq!(commit(&home), Ok(Done::Committed(1, vec![])));
         assert_eq!(push(&home, &go), Ok(Some(1)));
@@ -257,24 +276,29 @@ mod tests {
         std::fs::write(home.join("USER.md"), "- short\n").unwrap();
         commit(&home).unwrap();
         let pid = dir.join("hanging.pid");
-        run(&home, &["config", "remote.backup.receivepack", &format!("echo $$ > '{}'; exec sleep 600; git-receive-pack", pid.display())]);
+        // Written whole, then moved into place: once there, it holds the pid.
+        let receivepack = format!("echo $$ > '{0}.new'; mv '{0}.new' '{0}'; exec sleep 600; git-receive-pack", pid.display());
+        run(&home, &["config", "remote.backup.receivepack", &receivepack]);
         let stop = AtomicBool::new(false);
-        let began = std::time::Instant::now();
-        let pushed = std::thread::scope(|s| {
+        let began = Instant::now();
+        let (pushed, hanging, stopped) = std::thread::scope(|s| {
             let pushing = s.spawn(|| push(&home, &stop));
-            while !pid.exists() {
+            let hanging: i32 = loop {
+                if let Some(p) = std::fs::read_to_string(&pid).ok().and_then(|p| p.trim().parse().ok()) {
+                    break p;
+                }
                 assert!(began.elapsed() < Duration::from_secs(10), "the push never started");
                 std::thread::sleep(Duration::from_millis(20));
-            }
+            };
+            let stopped = Instant::now();
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            pushing.join().unwrap()
+            (pushing.join().unwrap(), hanging, stopped)
         });
         assert_eq!(pushed, Err("git push to backup/main: stopped".into()));
-        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
-        let hanging: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        assert!(stopped.elapsed() < Duration::from_secs(5), "{:?}", stopped.elapsed());
         // SAFETY: only asks whether the process is there.
         while unsafe { libc::kill(hanging, 0) } == 0 {
-            assert!(began.elapsed() < Duration::from_secs(5), "what the push started still runs");
+            assert!(stopped.elapsed() < Duration::from_secs(5), "what the push started still runs");
             std::thread::sleep(Duration::from_millis(20));
         }
         std::fs::remove_dir_all(dir).unwrap();

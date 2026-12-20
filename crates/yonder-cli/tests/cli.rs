@@ -1726,11 +1726,25 @@ fn a_long_text_refused_midway_goes_on_from_there() {
 fn the_daemon_delivers_what_wechat_brings_at_once() {
     let l = Ledger::with_config("the_daemon_delivers_what_wechat_brings_at_once", "[daemon]\ntick_secs = 60\n");
     let name = format!("wy-{}", std::process::id() % 100000);
-    let account = format!("{name}/@wechat");
-    let forget = || {
-        let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", "dev.yonder.bots.test", "-a", &account]).output();
-    };
-    forget();
+    // However the test ends: the daemon killed if it still runs, the login forgotten.
+    struct ChildGuard(Option<std::process::Child>, String);
+    impl ChildGuard {
+        fn forget(&self) {
+            let _ = Command::new("/usr/bin/security").args(["delete-generic-password", "-s", "dev.yonder.bots.test", "-a", &self.1]).output();
+        }
+    }
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            if let Some(c) = &mut self.0 {
+                // Once waited for, it is not signalled again.
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            self.forget();
+        }
+    }
+    let mut guard = ChildGuard(None, format!("{name}/@wechat"));
+    guard.forget();
     bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
     let ilink = FakeIlink::start();
     let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str())];
@@ -1743,7 +1757,7 @@ fn the_daemon_delivers_what_wechat_brings_at_once() {
     // Nothing at first; then a message, while the daemon waits for its next round.
     ilink.answer("ilink/bot/getupdates", &[r#"{"ret":0,"msgs":[]}"#]);
     ilink.hang("ilink/bot/getconfig");
-    let mut daemon = l.daemon(&[]).envs(env).stderr(Stdio::piped()).spawn().unwrap();
+    let daemon = guard.0.insert(l.daemon(&[]).envs(env).stderr(Stdio::piped()).spawn().unwrap());
     let deadline = Instant::now() + Duration::from_secs(10);
     while ilink.asked("ilink/bot/getupdates").len() < 2 {
         assert!(Instant::now() < deadline, "never polled");
@@ -1757,12 +1771,27 @@ fn the_daemon_delivers_what_wechat_brings_at_once() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(l.sent().contains(">>> send to t8\n[yonder kind=message id=21 at="), "{}", l.sent());
-    assert!(ilink.asked("ilink/bot/getconfig")[0].1.contains(r#""ilink_user_id":"o2@im.wechat""#));
-    // Polls go on, a second apart at least when WeChat answers at once.
+    // "typing…" is asked for from a thread of its own, maybe after the delivery.
+    let typing = loop {
+        if let Some((_, body)) = ilink.asked("ilink/bot/getconfig").into_iter().next() {
+            break body;
+        }
+        assert!(heard.elapsed() < Duration::from_secs(5), "never asked for typing");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(typing.contains(r#""ilink_user_id":"o2@im.wechat""#), "{typing}");
+    // Polls go on...
+    let polls = ilink.asked("ilink/bot/getupdates").len();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while ilink.asked("ilink/bot/getupdates").len() <= polls {
+        assert!(Instant::now() < deadline, "polls stopped at {polls}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // ...a second apart at least when WeChat answers at once.
     let polls = ilink.asked("ilink/bot/getupdates").len();
     std::thread::sleep(Duration::from_millis(1500));
     let now = ilink.asked("ilink/bot/getupdates").len();
-    assert!(now > polls && now <= polls + 2, "{polls} then {now}");
+    assert!(now <= polls + 2, "{polls} then {now} in 1.5 s");
     // SAFETY: signals the child this test started.
     unsafe { libc::kill(daemon.id() as libc::pid_t, libc::SIGTERM) };
     let stopped = Instant::now();
@@ -1772,7 +1801,6 @@ fn the_daemon_delivers_what_wechat_brings_at_once() {
     }
     let log = std::fs::read_to_string(l.0.join("logs/yonderd.log")).unwrap();
     assert!(log.contains(&format!("listening to {name}'s WeChat")) && log.contains(&format!("heard 1 from {name}'s owner on WeChat")), "{log}");
-    forget();
 }
 
 /// What the owner types on WeChat as a command is done for them, not
