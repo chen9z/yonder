@@ -40,6 +40,16 @@ pub fn opened_for_tests(kept: &str) -> Option<String> {
 mod workspace;
 mod worktrees;
 
+/// Where the headless tests' app keeps conversations (on a phone, its
+/// cache): from now on, for every app in the test process.
+#[cfg(all(feature = "test-vault", not(target_os = "android")))]
+#[doc(hidden)]
+pub fn keep_conversations_for_tests(dir: std::path::PathBuf) {
+    if let Ok(mut kept) = chat::on_phone::FOR_TESTS.lock() {
+        *kept = Some(dir);
+    }
+}
+
 use live::Live;
 use nav::Route;
 use nsh_base::{nav_page, nav_stack};
@@ -76,6 +86,7 @@ fn native(registry: &mut Registry) {
 #[component]
 pub fn App() -> impl IntoElement {
     prefs::Prefs::provide();
+    terminal::keep_drafts();
     let current = live::current();
     if current.with_untracked(|c| c.0.is_none())
         && let Some(computer) = link::reopen()
@@ -90,6 +101,9 @@ pub fn App() -> impl IntoElement {
         let now = lifecycle();
         let active = now == nsh_core::platform::Lifecycle::Active;
         let back = active && !was.replace(active);
+        if !active {
+            untracked(terminal::keep_draft_now);
+        }
         if let Some(live) = current.with(|c| c.0.clone()) {
             live.engine.set_active(active);
             live.engine.set_shown(now != nsh_core::platform::Lifecycle::Background);

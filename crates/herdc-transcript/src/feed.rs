@@ -275,6 +275,17 @@ impl Shown {
         }
         Ok(changed)
     }
+
+    /// This, as one answer told whole: taken into a screen that has
+    /// nothing, it is this again (a screen keeps what it showed so). None
+    /// before an answer came: no cursor to go on with.
+    pub fn told(&self) -> Option<String> {
+        let cursor = self.cursor.clone()?;
+        let mut outs = vec![Out::Header { protocol: PROTOCOL }, Out::Log { path: self.path.clone(), cursor, cut: self.cut, guessed: self.guessed }, Out::Splice { at: 0, count: self.rows.len() }];
+        outs.extend(self.rows.iter().cloned().map(Out::Row));
+        outs.push(Out::End { ok: true });
+        outs.iter().map(|o| serde_json::to_string(o).map(|l| l + "\n")).collect::<Result<String, _>>().ok()
+    }
 }
 
 #[cfg(test)]
@@ -476,6 +487,25 @@ mod tests {
         assert_eq!((call.input.as_str(), call.result.as_deref()), ("df -h", Some("90% used")));
         one.call = Some("c9".into());
         assert!(matches!(&answer(&mut src, &one)[1], Out::Error { .. }));
+    }
+
+    #[test]
+    fn a_screen_told_whole_is_the_same_and_goes_on_from_its_cursor() {
+        let path = "/s/a1.jsonl".to_owned();
+        let mut src = told(&path);
+        let ran = json!({"type": "message", "id": "2", "parentId": "1", "message": {"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "df -h"}}]}}).to_string() + "\n";
+        src.files.insert(path.clone(), user("1", None, "disk?") + &ran + &said("3", "2", "90%"));
+        assert_eq!(Shown::default().told(), None);
+        let mut shown = Shown::default();
+        through(&mut shown, &answer(&mut src, &asked(None)));
+        let mut again = Shown::default();
+        assert!(again.take(&shown.told().unwrap()).unwrap());
+        assert_eq!(again, shown);
+        // Its cursor, as kept: nothing new is unchanged; a line more, it alone.
+        assert_eq!(answer(&mut src, &asked(again.cursor.as_deref()))[2], Out::Unchanged);
+        src.files.get_mut(&path).unwrap().push_str(&user("4", Some("3"), "thanks"));
+        assert_eq!(answer(&mut src, &asked(again.cursor.as_deref()))[2], Out::Splice { at: 3, count: 4 });
     }
 
     #[test]

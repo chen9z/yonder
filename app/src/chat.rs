@@ -348,9 +348,10 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     // `follow` at once, read on from there. Taken here, not in `follow`:
     // a task ended before it ran still gives it back.
     let who = (live.computer.id(), live.view, address.clone());
+    let file = on_phone::file(&live.computer.id(), &address);
     let held = match HELD.with(|h| h.borrow_mut().take()).filter(|k| k.who == who) {
-        Some(Kept { shown, harness, footer, .. }) => Held { who, shown, harness, footer, ready: true },
-        None => Held { who, shown: Shown::default(), harness: Harness::default(), footer: None, ready: false },
+        Some(Kept { shown, harness, footer, on_disk, .. }) => Held { who, shown, harness, footer, ready: true, file, on_disk },
+        None => Held { who, shown: Shown::default(), harness: Harness::default(), footer: None, ready: false, file, on_disk: None },
     };
     spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows }, held));
 
@@ -704,6 +705,7 @@ struct Kept {
     shown: Shown,
     harness: Harness,
     footer: Option<transcript::Footer>,
+    on_disk: Option<String>,
 }
 
 thread_local! {
@@ -723,6 +725,24 @@ struct Held {
     harness: Harness,
     footer: Option<transcript::Footer>,
     ready: bool,
+    /// Where it is kept on the phone ([`on_phone`]), and the cursor of
+    /// what is there: another, and it is kept again.
+    file: Option<std::path::PathBuf>,
+    on_disk: Option<String>,
+}
+
+impl Held {
+    /// Kept on the phone, if what is read changed since.
+    fn keep(&mut self) {
+        if self.ready
+            && self.shown.cursor.is_some()
+            && self.shown.cursor != self.on_disk
+            && let Some(file) = &self.file
+        {
+            self.on_disk = self.shown.cursor.clone();
+            on_phone::save(file.clone(), self.harness, self.shown.clone());
+        }
+    }
 }
 
 impl Drop for Held {
@@ -730,12 +750,142 @@ impl Drop for Held {
         if !self.ready {
             return;
         }
-        let kept = Kept { who: self.who.clone(), shown: std::mem::take(&mut self.shown), harness: self.harness, footer: self.footer.take() };
+        self.keep();
+        let kept = Kept { who: self.who.clone(), shown: std::mem::take(&mut self.shown), harness: self.harness, footer: self.footer.take(), on_disk: self.on_disk.take() };
         let _ = HELD.try_with(|h| {
             if let Ok(mut h) = h.try_borrow_mut() {
                 *h = Some(kept);
             }
         });
+    }
+}
+
+/// While a conversation changes, it is kept on the phone at most this often.
+const KEEP_EVERY: Duration = Duration::from_secs(20);
+
+/// Conversations kept on the phone, a file each (by computer and
+/// agent): shown at once when the app starts again, then read on from
+/// their cursor. In the app's cache: never backed up, and Android may
+/// take them back when it needs the room. The last [`on_phone::KEPT`] stay.
+pub(crate) mod on_phone {
+    use super::{Harness, Shown};
+    use std::path::{Path, PathBuf};
+
+    /// How many are kept: the newest.
+    pub const KEPT: usize = 16;
+
+    #[cfg(target_os = "android")]
+    fn folder() -> Option<PathBuf> {
+        crate::app_folder("cache/conversations")
+    }
+
+    /// Off a phone, none; the headless tests name theirs.
+    #[cfg(not(target_os = "android"))]
+    fn folder() -> Option<PathBuf> {
+        FOR_TESTS.lock().ok()?.clone()
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub static FOR_TESTS: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+    /// Where the conversation with `address` on `computer` is kept,
+    /// named by their bytes (an id has `@`, `:`, `/`).
+    pub fn file(computer: &str, address: &str) -> Option<PathBuf> {
+        Some(folder()?.join(name(computer, address)))
+    }
+
+    fn name(computer: &str, address: &str) -> String {
+        let hex: String = computer.bytes().chain([0]).chain(address.bytes()).map(|b| format!("{b:02x}")).collect();
+        format!("{hex}.jsonl")
+    }
+
+    /// Its harness on the first line, then the answer it is told as.
+    pub fn load(file: &Path) -> Option<(Harness, Shown)> {
+        let text = std::fs::read_to_string(file).ok()?;
+        let (first, answer) = text.split_once('\n')?;
+        let mut shown = Shown::default();
+        shown.take(answer).ok()?;
+        Some((Harness::of(first)?, shown))
+    }
+
+    /// Written whole beside it, then put in its place, off the UI thread;
+    /// the oldest past [`KEPT`] go.
+    pub fn save(file: PathBuf, harness: Harness, shown: Shown) {
+        std::thread::spawn(move || {
+            if let Err(e) = write(&file, harness, &shown) {
+                log::warn!("a conversation not kept: {e}");
+            }
+        });
+    }
+
+    pub fn write(file: &Path, harness: Harness, shown: &Shown) -> std::io::Result<()> {
+        let Some(answer) = shown.told() else { return Ok(()) };
+        let dir = file.parent().ok_or(std::io::ErrorKind::NotFound)?;
+        std::fs::create_dir_all(dir)?;
+        let part = file.with_extension(format!("{}.part", std::process::id()));
+        std::fs::write(&part, format!("{}\n{answer}", harness.name()))?;
+        std::fs::rename(&part, file)?;
+        prune(dir, KEPT);
+        Ok(())
+    }
+
+    /// Its session is gone (a `/new`): what was kept of it goes too.
+    pub fn forget(file: PathBuf) {
+        std::thread::spawn(move || {
+            let _ = std::fs::remove_file(file);
+        });
+    }
+
+    /// The newest `kept` stay.
+    fn prune(dir: &Path, kept: usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut all: Vec<(std::time::SystemTime, PathBuf)> = entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .collect();
+        all.sort_by_key(|f| std::cmp::Reverse(f.0));
+        for (_, old) in all.into_iter().skip(kept) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use herdc_engine::tools::transcript::{Line, Said};
+
+        #[test]
+        fn a_conversation_kept_is_read_back_and_the_oldest_go() {
+            let dir = std::env::temp_dir().join(format!("yonder-conversations-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let shown = Shown {
+                rows: vec![Line { id: "1".into(), said: Said::You { text: "hi".into(), images: 0 }, at: 5 }, Line { id: "2".into(), said: Said::Reply("hello".into()), at: 6 }],
+                cut: true,
+                cursor: Some("2:k:0:1:2:2:1,2:/s/a.jsonl".into()),
+                path: Some("/s/a.jsonl".into()),
+                guessed: false,
+            };
+            let file = dir.join(name("me@studio:22", "t7"));
+            assert_ne!(name("a", "bc"), name("ab", "c"));
+            // Nothing read yet: nothing kept.
+            write(&file, Harness::Pi, &Shown::default()).unwrap();
+            assert!(!file.exists());
+            write(&file, Harness::Codex, &shown).unwrap();
+            assert_eq!(load(&file), Some((Harness::Codex, shown.clone())));
+            assert_eq!(load(&dir.join("none.jsonl")), None);
+            std::fs::write(dir.join("broken.jsonl"), "pi\n{").unwrap();
+            assert_eq!(load(&dir.join("broken.jsonl")), None);
+            for n in 0..KEPT + 2 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                write(&dir.join(name("me", &format!("t{n}"))), Harness::Pi, &shown).unwrap();
+            }
+            let left = std::fs::read_dir(&dir).unwrap().count();
+            assert_eq!(left, KEPT);
+            assert!(dir.join(name("me", &format!("t{}", KEPT + 1))).exists());
+            assert!(!file.exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
 
@@ -785,7 +935,15 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
     // Kept from before: shown, once the frame that made the page is done.
     // Not in it: a tab's change moves smoothly, and hundreds of rows made
     // inside that animation left the page blank, then crashed Android's
-    // renderer (a Galaxy Note10).
+    // renderer (a Galaxy Note10). Not kept in the app: as the phone
+    // kept it (the app started again), read off the UI thread.
+    if !held.ready
+        && let Some(file) = held.file.clone()
+        && let Some(Some((harness, shown))) = off(async move { on_phone::load(&file) }).await
+    {
+        held.on_disk = shown.cursor.clone();
+        (held.shown, held.harness, held.ready) = (shown, harness, true);
+    }
     if held.ready {
         off(async {}).await;
         lines.set(held.shown.rows.clone());
@@ -800,6 +958,8 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
     // Why it isn't reading, logged as that changes ("": reading): a page
     // once stopped showing what came, and nothing told why.
     let mut not_reading = String::new();
+    // Kept on the phone last: again while it changes, at most this often.
+    let mut kept_at = Instant::now();
     loop {
         let (pid, turn, word, harness, yonder) = world.with_untracked(|v| {
             let (pid, turn, word, harness) = v
@@ -829,6 +989,12 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
             live.there(on.clone()).and_then(|t| Ok((t, live.there(None)?)))
         };
         let why = there.as_ref().err().cloned().unwrap_or_default();
+        // Kept as it is when it goes out of sight (Android may stop the
+        // app then), and now and then while it changes.
+        if !why.is_empty() || kept_at.elapsed() >= KEEP_EVERY {
+            kept_at = Instant::now();
+            held.keep();
+        }
         if why != not_reading {
             log::info!("conversation {address}: {}", if why.is_empty() { "reading" } else { &why });
             not_reading = why;
@@ -880,6 +1046,11 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                             }
                             found.set(Found::Unwritten);
                             held.ready = false;
+                            if held.on_disk.take().is_some()
+                                && let Some(file) = held.file.clone()
+                            {
+                                on_phone::forget(file);
+                            }
                         }
                         Some(_) if first || changed => {
                             // Not when a page came over it meanwhile: that

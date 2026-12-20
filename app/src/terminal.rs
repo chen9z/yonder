@@ -454,16 +454,86 @@ struct Unsent(String);
 struct DraftOf(String);
 
 /// The field is for the agent at `address` on the computer open: what
-/// was written for another is let go. Whether it was.
+/// was written for another is kept for it, and what was written for this
+/// one is back. Whether it was another's.
 pub fn draft_for(address: &str) -> bool {
-    let who = format!("{}\0{address}", crate::live::live().map(|l| l.computer.id()).unwrap_or_default());
+    let who = draft_key(address);
     let of = global::<DraftOf>();
     if of.with_untracked(|o| o.0 == who) {
         return false;
     }
-    of.set(DraftOf(who));
-    global::<Unsent>().set(Unsent::default());
+    keep_draft(&of.with_untracked(|o| o.0.clone()), &written());
+    of.set(DraftOf(who.clone()));
+    global::<Unsent>().set(Unsent(draft_of(&who)));
     true
+}
+
+/// Whom the field writes to: a bot by its name (a new terminal of it is
+/// still it), else the terminal; on the computer open.
+fn draft_key(address: &str) -> String {
+    let Some(live) = crate::live::live() else { return format!("\0{address}") };
+    let bot = live.view.with_untracked(|v| v.terminal(address).and_then(|t| t["labels"][crate::bots::LABEL].as_str().filter(|b| !b.is_empty()).map(|b| format!("bot:{b}"))));
+    format!("{}\0{}", live.computer.id(), bot.unwrap_or_else(|| address.to_owned()))
+}
+
+/// What is written and not sent, each for whom ([`draft_key`]), the
+/// newest last: in the app's storage, so a draft outlives the app being
+/// stopped. The newest [`DRAFTS_KEPT`].
+const DRAFTS: &str = "drafts";
+const DRAFTS_KEPT: usize = 32;
+
+/// Kept this long after the last key.
+const DRAFT_KEPT_AFTER: std::time::Duration = std::time::Duration::from_millis(800);
+
+fn drafts() -> Vec<(String, String)> {
+    nsh_core::storage::Storage::get_item(DRAFTS).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn draft_of(who: &str) -> String {
+    drafts().into_iter().find(|(w, _)| w == who).map(|(_, words)| words).unwrap_or_default()
+}
+
+/// `all` with `words` for `who`, the newest; nothing written, none.
+fn with_draft(mut all: Vec<(String, String)>, who: &str, words: &str) -> Vec<(String, String)> {
+    all.retain(|(w, _)| w != who);
+    if !words.trim().is_empty() {
+        all.push((who.to_owned(), words.to_owned()));
+    }
+    let over = all.len().saturating_sub(DRAFTS_KEPT);
+    all.drain(..over);
+    all
+}
+
+fn keep_draft(who: &str, words: &str) {
+    let all = drafts();
+    let now = with_draft(all.clone(), who, words);
+    if who.is_empty() || now == all {
+        return;
+    }
+    if let Err(full) = nsh_core::storage::Storage::set_item(DRAFTS, serde_json::to_string(&now).unwrap_or_default()) {
+        log::warn!("a draft not kept: {full:?}");
+    }
+}
+
+/// Keeps what is written as it changes, a moment after the last key.
+pub fn keep_drafts() {
+    let (draft, of) = (global::<Unsent>(), global::<DraftOf>());
+    let typed = stored(0u64);
+    effect(move || {
+        let words = draft.with(|d| d.0.clone());
+        let n = typed.get() + 1;
+        typed.replace(n);
+        set_timeout(DRAFT_KEPT_AFTER, move || {
+            if typed.get() == n {
+                keep_draft(&of.with_untracked(|o| o.0.clone()), &words);
+            }
+        });
+    });
+}
+
+/// Keeps what is written now (the app going out of sight).
+pub fn keep_draft_now() {
+    keep_draft(&global::<DraftOf>().with_untracked(|o| o.0.clone()), &written());
 }
 
 /// What could not be sent, back in the field (before what was written
@@ -1439,7 +1509,7 @@ mod tests {
         assert_eq!(super::field_height(440.0, 160.0), 160.0);
     }
 
-    use super::{typed, line_keys};
+    use super::{typed, line_keys, with_draft, DRAFTS_KEPT};
 
     #[test]
     fn scrolling_reuses_lines_without_collapsing_duplicates() {
@@ -1475,5 +1545,16 @@ mod tests {
         assert_eq!(typed("ls", "l"), (1, "".into()));
         assert_eq!(typed("teh", "the "), (2, "he ".into()));
         assert_eq!(typed("你", "你好"), (0, "好".into()));
+    }
+
+    #[test]
+    fn a_draft_is_kept_for_whom_it_is_the_newest_last_and_none_when_emptied() {
+        let d = |w: &str, t: &str| (w.to_owned(), t.to_owned());
+        let all = with_draft(Vec::new(), "c\0bot:nova", "half a thought");
+        let all = with_draft(all, "c\0t7", "ls");
+        assert_eq!(with_draft(all.clone(), "c\0bot:nova", "a whole thought"), [d("c\0t7", "ls"), d("c\0bot:nova", "a whole thought")]);
+        assert_eq!(with_draft(all.clone(), "c\0t7", "  \n"), [d("c\0bot:nova", "half a thought")]);
+        let many = (0..DRAFTS_KEPT + 3).fold(Vec::new(), |all, n| with_draft(all, &n.to_string(), "x"));
+        assert_eq!((many.len(), many[0].0.as_str()), (DRAFTS_KEPT, "3"));
     }
 }

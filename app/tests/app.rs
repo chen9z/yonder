@@ -1450,6 +1450,75 @@ fn opens_again_where_it_was_left() {
     assert_eq!(place()["tab"], "agents");
 }
 
+/// What is written to each bot is its own: another's page, then back,
+/// and it is there again. It and the conversation outlive the app: out of
+/// sight, then started again with the computer not answering (as on a
+/// train), the bot talked to shows what was said and what was written.
+#[test]
+fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
+    let kept = std::env::temp_dir().join(format!("yonder-conversations-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&kept);
+    herdc_app::keep_conversations_for_tests(kept.clone());
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let nova = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let ops = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=idle:app=example-agent\033\\'; exec sleep 100000");
+    runtime.block_on(async {
+        let core = session.connect().await;
+        for (address, bot) in [(&nova, "nova"), (&ops, "ops")] {
+            core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": bot } })).await.unwrap();
+        }
+    });
+    let computer = serde_json::json!({
+        "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
+        "fingerprint": served.fingerprint, "password": "open sesame",
+    });
+    let id = format!("me@127.0.0.1:{}", served.port);
+    let storage = MemoryStorage::new(vec![
+        ("computers".to_owned(), serde_json::json!([computer]).to_string()),
+        ("open".to_owned(), id.clone()),
+        ("prefs".to_owned(), serde_json::json!({ "leads": { id.clone(): { "bot": "nova" } } }).to_string()),
+    ]);
+    let start = || {
+        let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+        config.storage = Some(storage.clone());
+        Headless::start(config).unwrap()
+    };
+    let written = |s: &nsh_testing::Screen| s.input_text("id:talk").ok().flatten().unwrap_or_default().to_owned();
+
+    let mut app = start();
+    app.wait_for_within("id:conversation", Duration::from_secs(45)).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    app.type_text("id:talk", "half a thought for nova").unwrap();
+    // Another bot's field has none of it; written to, its own.
+    app.back().unwrap();
+    app.press("id:bot:ops").unwrap();
+    app.wait_for_within("id:terminal", SLOW).unwrap();
+    app.wait_until("ops's field empty", SLOW, |s| s.count("id:talk") == Ok(1) && written(s).is_empty()).unwrap();
+    app.type_text("id:talk", "for ops").unwrap();
+    app.back().unwrap();
+    app.press("id:bot:nova").unwrap();
+    app.wait_until("nova's words back", SLOW, |s| written(s) == "half a thought for nova").unwrap();
+    app.wait_until("both kept", SLOW, |_| storage.entries().get("drafts").is_some_and(|d| d.contains("half a thought for nova") && d.contains("for ops"))).unwrap();
+
+    // Out of sight, the conversation is kept on the phone; then the app
+    // stops, and the computer with it.
+    app.set_environment("background", |e| e.lifecycle = nsh_core::platform::Lifecycle::Background).unwrap();
+    let file_says = |words: &str| std::fs::read_dir(&kept).into_iter().flatten().flatten().any(|f| std::fs::read_to_string(f.path()).is_ok_and(|t| t.contains(words)));
+    app.wait_until("the conversation kept", SLOW, |_| file_says("Done with hello") && storage.entries().contains_key(&format!("seen.{id}"))).unwrap();
+    drop(app);
+    runtime.shutdown_background();
+
+    let mut app = start();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    assert_eq!(written(app.screen()), "half a thought for nova");
+    let _ = std::fs::remove_dir_all(&kept);
+}
+
 /// codex as far as the conversation sees it: a process named codex, no
 /// session file until it is sent a message (codex 0.172), then a rollout
 /// begun in its cwd, held open as codex holds it.
