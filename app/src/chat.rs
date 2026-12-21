@@ -308,6 +308,8 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     let lines = signal(Vec::<Line>::new());
     // Pi's status line, as last read; the folded turns opened.
     let shows = signal(PiScreen::default());
+    // What its context holds, as its session says.
+    let context = signal(None::<transcript::Context>);
     let opened = signal(HashSet::<String>::new());
     let cut = signal(false);
     let guessed = signal(false);
@@ -353,7 +355,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         Some(Kept { shown, harness, footer, on_disk, .. }) => Held { who, shown, harness, footer, ready: true, file, on_disk },
         None => Held { who, shown: Shown::default(), harness: Harness::default(), footer: None, ready: false, file, on_disk: None },
     };
-    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows }, held));
+    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows, context }, held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -640,7 +642,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         .child(when(move || !offered.with(Vec::is_empty), move || commands(offered)))
         .child(when(move || editing.with(Option::is_some), move || edited(editing)))
         // Not while typing: the room above the keyboard is small.
-        .child(when(move || keyboard_height().0 <= 0.0 && shows.with(|p| p.footer.is_some()), move || status_line(shows)))
+        .child(when(move || keyboard_height().0 <= 0.0 && (shows.with(|p| p.footer.is_some()) || context.with(Option::is_some)), move || status_line(shows, context)))
         .child(crate::terminal::talk_bar(placeholder, send, offers))
 }
 
@@ -667,6 +669,7 @@ struct Reading {
     height: Stored<f32>,
     offset: Stored<f32>,
     shows: Signal<PiScreen>,
+    context: Signal<Option<transcript::Context>>,
 }
 
 /// What Pi's screen shows, as last read: its status line and, while it
@@ -865,6 +868,7 @@ pub(crate) mod on_phone {
                 cursor: Some("2:k:0:1:2:2:1,2:/s/a.jsonl".into()),
                 path: Some("/s/a.jsonl".into()),
                 guessed: false,
+                context: Some(herdc_engine::tools::transcript::Context { tokens: Some(131_419), model: Some("model-z".into()) }),
             };
             let file = dir.join(name("me@studio:22", "t7"));
             assert_ne!(name("a", "bc"), name("ab", "c"));
@@ -928,7 +932,7 @@ async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> 
 /// (`yonder feed`, [`herdc_transcript::feed`]): what changed since, earlier
 /// lines when asked, and the messages sent let go of once they show.
 async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held: Held) {
-    let Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows } = r;
+    let Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows, context } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
     let mut fresh = false;
@@ -948,6 +952,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
         off(async {}).await;
         lines.set(held.shown.rows.clone());
         cut.set(held.shown.cut);
+        context.set(held.shown.context.clone());
         guessed.set(held.shown.guessed);
         shows.set(PiScreen { footer: held.footer.clone(), going: Vec::new() });
         found.set(Found::Read);
@@ -1044,6 +1049,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                                 cut.set(false);
                                 guessed.set(false);
                             }
+                            context.set(None);
                             found.set(Found::Unwritten);
                             held.ready = false;
                             if held.on_disk.take().is_some()
@@ -1060,6 +1066,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                             }
                             lines.set(held.shown.rows.clone());
                             cut.set(held.shown.cut);
+                            context.set(held.shown.context.clone());
                             guessed.set(held.shown.guessed);
                             found.set(Found::Read);
                             held.ready = true;
@@ -1091,6 +1098,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                     keep.replace(Some((height.get(), offset.get())));
                     lines.set(held.shown.rows.clone());
                     cut.set(held.shown.cut);
+                    context.set(held.shown.context.clone());
                 }
             }
             loading.set(false);
@@ -1451,16 +1459,15 @@ fn told(from: String, on: Option<String>, words: impl Fn() -> String + Clone + '
 const TOLD_LINES: usize = 5;
 const TOLD_SHOWN: usize = 280;
 
-/// Pi's status line, over the field: the model, how hard it thinks, how
-/// full its context is (amber past 70%, red past 90%, as Pi's).
-fn status_line(pi: Signal<PiScreen>) -> impl IntoElement {
-    let model = move || pi.with(|p| p.footer.as_ref().map(|f| [Some(f.model.clone()), f.thinking.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")).unwrap_or_default());
-    let used = move || pi.with(|p| p.footer.as_ref().and_then(|f| f.used));
-    let ink = move || match used() {
-        Some(u) if u > 90.0 => theme::now(theme::BLOCKED),
-        Some(u) if u > 70.0 => theme::now(theme::WORKING),
-        _ => theme::now(theme::DIM),
+/// Over the field: the model (Pi's as its status line says, with how
+/// hard it thinks; else as its session does) and the tokens its context
+/// holds, as its last answer said.
+fn status_line(pi: Signal<PiScreen>, context: Signal<Option<transcript::Context>>) -> impl IntoElement {
+    let model = move || {
+        let on_screen = pi.with(|p| p.footer.as_ref().map(|f| [Some(f.model.clone()), f.thinking.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
+        on_screen.filter(|m| !m.is_empty()).or_else(|| context.with(|c| c.as_ref().and_then(|c| c.model.clone()))).unwrap_or_default()
     };
+    let tokens = move || context.with(|c| c.as_ref().and_then(|c| c.tokens));
     view()
         .flex_row()
         .items_center()
@@ -1468,26 +1475,30 @@ fn status_line(pi: Signal<PiScreen>) -> impl IntoElement {
         .px(px(16.0))
         .pt(px(4.0))
         .pb(px(2.0))
-        .test_id("pi-status")
+        .test_id("context")
         .child(text(model).flex_1().text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1))
-        .child(when(move || used().is_some(), move || {
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
+        .child(when(move || tokens().is_some(), move || {
+            text(move || t!("{} tokens", grouped(tokens().unwrap_or(0))))
                 .role(AccessibilityRole::Text)
-                .label(move || t!("Context {}% used", used().unwrap_or(0.0).round()))
-                .child(
-                    view()
-                        .w(px(36.0))
-                        .h(px(4.0))
-                        .rounded(px(2.0))
-                        .bg(theme::BORDER)
-                        .overflow_hidden()
-                        .child(view().h_full().w(move || px(36.0 * used().unwrap_or(0.0).clamp(0.0, 100.0) / 100.0)).bg(ink)),
-                )
-                .child(text(move || t!("Context {}%", used().unwrap_or(0.0).round())).text_size(theme::CAPTION).text_color(ink))
+                .label(move || t!("{} tokens in its context", grouped(tokens().unwrap_or(0))))
+                .test_id("tokens")
+                .text_size(theme::CAPTION)
+                .font_family(theme::MONO)
+                .text_color(theme::DIM)
         }))
+}
+
+/// A count with its thousands apart: `131,419`.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
 }
 
 /// One thing said.
@@ -2002,6 +2013,11 @@ fn utc_offset(_: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_count_has_its_thousands_apart() {
+        assert_eq!([0, 999, 1000, 131_419, 1_048_576].map(grouped), ["0", "999", "1,000", "131,419", "1,048,576"]);
+    }
 
     #[test]
     fn a_bot_s_terminal_is_read_as_a_conversation_when_it_runs_pi_claude_code_or_codex() {

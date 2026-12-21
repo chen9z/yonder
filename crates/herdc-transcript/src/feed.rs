@@ -14,10 +14,12 @@
 //! A row's tool calls come without what they were given and gave back
 //! (an empty `input`, a result `""` once there is one): those are most of
 //! a session, and shown only for one call, asked for by its id (`call`).
+//! What the context holds comes with `log` whenever the file was read
+//! (an empty one: nothing says); not read, the screen keeps what it had.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Call, Harness, Line, Read, Said, TAIL, Transcript, locate};
+use crate::{Call, Context, Harness, Line, Read, Said, TAIL, Transcript, locate};
 
 /// What an answer says it speaks; a screen checks it.
 pub const PROTOCOL: u32 = 1;
@@ -36,6 +38,9 @@ pub enum Out {
         cut: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         guessed: bool,
+        /// What the context holds, as the lines read say; None: not read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<Context>,
     },
     Unchanged,
     /// Rows from `at` on go; `count` rows are there after the `row`s
@@ -160,7 +165,7 @@ fn told(src: &mut impl Source, asked: &Asked) -> Result<Vec<Out>, (&'static str,
     };
     match session.filter(|s| s.path.ends_with(".jsonl")) {
         Some(s) => rows(src, asked, key, before.filter(|c| c.path == s.path), s).map_err(|e| ("read", e)),
-        None => Ok(vec![Out::Log { path: None, cursor: Cursor { key, ..Cursor::default() }.encode(), cut: false, guessed: false }, Out::Splice { at: 0, count: 0 }]),
+        None => Ok(vec![Out::Log { path: None, cursor: Cursor { key, ..Cursor::default() }.encode(), cut: false, guessed: false, context: Some(Context::default()) }, Out::Splice { at: 0, count: 0 }]),
     }
 }
 
@@ -173,7 +178,7 @@ fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor
         && total == c.total
         && c.whole == c.total
     {
-        return Ok(vec![Out::Log { path: Some(path), cursor: c.encode(), cut: c.start > 1, guessed }, Out::Unchanged]);
+        return Ok(vec![Out::Log { path: Some(path), cursor: c.encode(), cut: c.start > 1, guessed, context: None }, Out::Unchanged]);
     }
     let tail = (total.saturating_sub(TAIL) + 1).max(1);
     // Shorter than read (made again): from its end, as at first.
@@ -193,12 +198,13 @@ fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor
         let call = rows.iter().filter_map(|l| if let Said::Tools(calls) = &l.said { Some(calls) } else { None }).flatten().find(|c| c.id == *id);
         return call.map(|c| vec![Out::Call(c.clone())]).ok_or_else(|| format!("no call {id} in the lines read"));
     }
+    let context = Some(t.context().unwrap_or_default());
     let rows: Vec<Line> = rows.into_iter().map(slim).collect();
     let hashes: Vec<u32> = rows.iter().map(row_hash).collect();
     let same_start = kept.filter(|c| c.start == start && !asked.earlier);
     let at = same_start.map_or(0, |c| c.rows.iter().zip(&hashes).take_while(|(a, b)| a == b).count());
     let cursor = Cursor { key, path: path.clone(), guessed, start, whole, total, rows: hashes };
-    let log = Out::Log { path: Some(path), cursor: cursor.encode(), cut: start > 1, guessed };
+    let log = Out::Log { path: Some(path), cursor: cursor.encode(), cut: start > 1, guessed, context };
     if same_start.is_some_and(|c| c.rows.len() == rows.len() && at == rows.len()) {
         return Ok(vec![log, Out::Unchanged]);
     }
@@ -232,6 +238,8 @@ pub struct Shown {
     pub path: Option<String>,
     /// The file is only a guess.
     pub guessed: bool,
+    /// What the context holds (None: not known).
+    pub context: Option<Context>,
 }
 
 impl Shown {
@@ -255,9 +263,13 @@ impl Shown {
         let mut splice = None;
         for o in outs {
             match o {
-                Out::Log { path, cursor, cut, guessed } => {
+                Out::Log { path, cursor, cut, guessed, context } => {
                     changed |= path != self.path || cut != self.cut || guessed != self.guessed;
                     (self.path, self.cursor, self.cut, self.guessed) = (path, Some(cursor), cut, guessed);
+                    if let Some(context) = context.map(|c| Some(c).filter(|c| *c != Context::default())) {
+                        changed |= context != self.context;
+                        self.context = context;
+                    }
                 }
                 Out::Splice { at, count } => splice = Some((at, count)),
                 Out::Row(line) => rows.push(line),
@@ -281,7 +293,7 @@ impl Shown {
     /// before an answer came: no cursor to go on with.
     pub fn told(&self) -> Option<String> {
         let cursor = self.cursor.clone()?;
-        let mut outs = vec![Out::Header { protocol: PROTOCOL }, Out::Log { path: self.path.clone(), cursor, cut: self.cut, guessed: self.guessed }, Out::Splice { at: 0, count: self.rows.len() }];
+        let mut outs = vec![Out::Header { protocol: PROTOCOL }, Out::Log { path: self.path.clone(), cursor, cut: self.cut, guessed: self.guessed, context: Some(self.context.clone().unwrap_or_default()) }, Out::Splice { at: 0, count: self.rows.len() }];
         outs.extend(self.rows.iter().cloned().map(Out::Row));
         outs.push(Out::End { ok: true });
         outs.iter().map(|o| serde_json::to_string(o).map(|l| l + "\n")).collect::<Result<String, _>>().ok()
@@ -417,7 +429,7 @@ mod tests {
     fn another_session_or_none_is_looked_for_again() {
         let mut src = told("");
         let none = answer(&mut src, &asked(None));
-        assert_eq!(none[1], Out::Log { path: None, cursor: match &none[1] { Out::Log { cursor, .. } => cursor.clone(), _ => unreachable!() }, cut: false, guessed: false });
+        assert_eq!(none[1], Out::Log { path: None, cursor: match &none[1] { Out::Log { cursor, .. } => cursor.clone(), _ => unreachable!() }, cut: false, guessed: false, context: Some(Context::default()) });
         assert_eq!(none[2], Out::Splice { at: 0, count: 0 });
         src.found = "/s/b.jsonl".into();
         src.files.insert("/s/b.jsonl".into(), user("1", None, "new"));
@@ -506,6 +518,44 @@ mod tests {
         assert_eq!(answer(&mut src, &asked(again.cursor.as_deref()))[2], Out::Unchanged);
         src.files.get_mut(&path).unwrap().push_str(&user("4", Some("3"), "thanks"));
         assert_eq!(answer(&mut src, &asked(again.cursor.as_deref()))[2], Out::Splice { at: 3, count: 4 });
+    }
+
+    /// What the context holds comes as the file is read, stays while it
+    /// isn't, and goes past a compaction; told whole, it is kept. An
+    /// answer without it (an older `yonder`) leaves it, and a line with a
+    /// field this one doesn't know (a newer one) is still read.
+    #[test]
+    fn the_context_comes_as_the_file_is_read_and_stays_while_it_is_not() {
+        let path = "/s/a1.jsonl".to_owned();
+        let mut src = told(&path);
+        let answered = |id: &str, parent: &str, total: u64| json!({"type": "message", "id": id, "parentId": parent, "message": {"role": "assistant", "model": "p/model-x", "stopReason": "stop",
+            "usage": {"totalTokens": total}, "content": [{"type": "text", "text": "ok"}]}}).to_string() + "\n";
+        src.files.insert(path.clone(), user("1", None, "hi") + &answered("2", "1", 1234));
+        let mut shown = Shown::default();
+        through(&mut shown, &answer(&mut src, &asked(None)));
+        let at = |tokens: Option<u64>| Some(Context { tokens, model: Some("model-x".into()) });
+        assert_eq!(shown.context, at(Some(1234)));
+        // Not read again: not said, kept.
+        let again = answer(&mut src, &asked(shown.cursor.as_deref()));
+        assert!(matches!(&again[1], Out::Log { context: None, .. }), "{again:?}");
+        assert!(!through(&mut shown, &again));
+        assert_eq!(shown.context, at(Some(1234)));
+        let mut whole = Shown::default();
+        whole.take(&shown.told().unwrap()).unwrap();
+        assert_eq!(whole.context, at(Some(1234)));
+        // Compacted: no count until the next answer.
+        src.files.get_mut(&path).unwrap().push_str(&(json!({"type": "compaction", "id": "3", "parentId": "2"}).to_string() + "\n"));
+        let more = answer(&mut src, &asked(shown.cursor.as_deref()));
+        assert!(through(&mut shown, &more));
+        assert_eq!(shown.context, at(None));
+        src.files.get_mut(&path).unwrap().push_str(&answered("4", "3", 300));
+        let more = answer(&mut src, &asked(shown.cursor.as_deref()));
+        through(&mut shown, &more);
+        assert_eq!(shown.context, at(Some(300)));
+        // From an older yonder, and to an older screen.
+        let old = format!("{{\"type\":\"header\",\"protocol\":1}}\n{{\"type\":\"log\",\"path\":\"{path}\",\"cursor\":\"x\",\"cut\":false,\"more\":1}}\n{{\"type\":\"unchanged\"}}\n{{\"type\":\"end\",\"ok\":true}}\n");
+        shown.take(&old).unwrap();
+        assert_eq!(shown.context, at(Some(300)));
     }
 
     #[test]

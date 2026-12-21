@@ -176,6 +176,61 @@ struct Entry {
     at: u64,
     /// Its line in the file (codex's are in this order).
     n: usize,
+    /// The tokens it says are in the context, and the model, if it says.
+    tokens: Option<u64>,
+    model: Option<String>,
+}
+
+/// What the agent's context holds, as the last answer said: its tokens
+/// (that request's and what it wrote back: what the next starts from;
+/// None since a compaction, until the next answer) and the model.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Context {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// What a line of `h`'s says of the context: pi's answer its `usage`
+/// (`totalTokens`: input, output and the cache read and written), Claude
+/// Code's its `usage` (the same four), codex's `token_count` event its
+/// last request's `total_tokens` (input with the cached, and output),
+/// agy's answer its `input_tokens`, `cache_read_tokens` and
+/// `output_tokens`; the model as each names it (codex's in its
+/// `turn_context`, pi's `model_change` too), without a provider's path
+/// (as seen in their files, 2026-12-20).
+fn context_of(h: Harness, v: &Value) -> (Option<u64>, Option<String>) {
+    let n = |v: &Value| v.as_u64();
+    let sum = |v: &Value, keys: &[&str]| keys.iter().map(|k| v[*k].as_u64()).sum::<Option<u64>>();
+    let (tokens, model) = match h {
+        Harness::Pi => {
+            let m = &v["message"];
+            let answer = m["role"] == "assistant";
+            let tokens = answer.then(|| n(&m["usage"]["totalTokens"])).flatten();
+            (tokens, if answer { m["model"].as_str() } else { v["modelId"].as_str() })
+        }
+        Harness::Claude => {
+            let m = &v["message"];
+            // Its own notes (`<synthetic>`, no tokens) say nothing of it.
+            let answer = v["type"] == "assistant" && v["isSidechain"] != true && v["isApiErrorMessage"] != true && m["model"] != "<synthetic>";
+            let u = &m["usage"];
+            let tokens = answer.then(|| sum(u, &["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"]).or_else(|| sum(u, &["input_tokens", "output_tokens"]))).flatten();
+            (tokens, answer.then(|| m["model"].as_str()).flatten())
+        }
+        Harness::Codex => {
+            let p = &v["payload"];
+            match (v["type"].as_str(), p["type"].as_str()) {
+                (Some("event_msg"), Some("token_count")) => (n(&p["info"]["last_token_usage"]["total_tokens"]), None),
+                (Some("turn_context"), _) => (None, p["model"].as_str()),
+                _ => (None, None),
+            }
+        }
+        Harness::Agy if v["type"] == "PLANNER_RESPONSE" => (sum(v, &["input_tokens", "cache_read_tokens", "output_tokens"]).or_else(|| sum(v, &["input_tokens", "output_tokens"])), v["model"].as_str()),
+        Harness::Agy => (None, None),
+    };
+    let model = model.filter(|m| !m.is_empty()).map(|m| m.rsplit('/').next().unwrap_or(m).to_owned());
+    (tokens, model)
 }
 
 /// A session as read so far: from line `start` to line `read` of its
@@ -223,7 +278,8 @@ impl Transcript {
         // agy's steps in their order: one written again later replaces it.
         let n = if self.harness == Harness::Agy { v["step_index"].as_u64().map_or(n, |s| s as usize) } else { n };
         let at = when(&v).unwrap_or(0);
-        self.entries.insert(id.clone(), Entry { parent, kind, at, n });
+        let (tokens, model) = context_of(self.harness, &v);
+        self.entries.insert(id.clone(), Entry { parent, kind, at, n, tokens, model });
         if self.last.as_ref().is_none_or(|(m, _)| n >= *m) {
             self.last = Some((n, id));
         }
@@ -317,9 +373,20 @@ fn pi_kind(v: &Value) -> Kind {
 }
 
 impl Transcript {
-    /// What is said now, oldest first: the branch the last entry is on
+    /// What the context holds now, on the branch the last entry is on:
+    /// the last answer's tokens (none past a compaction) and the last
+    /// model named. None: nothing read says.
+    pub fn context(&self) -> Option<Context> {
+        let branch = self.branch();
+        let mut on = branch.iter().rev().map(|(_, e)| e);
+        let tokens = on.find_map(|e| if matches!(e.kind, Kind::Compacted) { Some(None) } else { e.tokens.map(Some) }).flatten();
+        let model = branch.iter().rev().find_map(|(_, e)| e.model.clone());
+        (tokens.is_some() || model.is_some()).then_some(Context { tokens, model })
+    }
+
+    /// The entries on the branch the last entry is on, oldest first
     /// (codex's and agy's: every one, in order).
-    pub fn lines(&self) -> Vec<Line> {
+    fn branch(&self) -> Vec<(String, &Entry)> {
         let mut branch = Vec::new();
         if matches!(self.harness, Harness::Codex | Harness::Agy) {
             branch = self.entries.iter().map(|(id, e)| (id.clone(), e)).collect();
@@ -336,6 +403,13 @@ impl Transcript {
             }
             branch.reverse();
         }
+        branch
+    }
+
+    /// What is said now, oldest first: the branch the last entry is on
+    /// (codex's and agy's: every one, in order).
+    pub fn lines(&self) -> Vec<Line> {
+        let mut branch = self.branch();
         // agy's failed tries, tried again and answered after: not failures.
         if self.harness == Harness::Agy {
             let answered = branch.iter().rposition(|(_, e)| matches!(&e.kind, Kind::Answer { parts, .. } if !parts.is_empty()));
@@ -651,6 +725,8 @@ pub mod codex {
         let p = &v["payload"];
         let kind = match (v["type"].as_str()?, p["type"].as_str()) {
             ("compacted", _) => Kind::Compacted,
+            // What the context holds, and the model: nothing said.
+            ("event_msg", Some("token_count")) | ("turn_context", _) => Kind::Other,
             ("event_msg", Some("turn_aborted")) => Kind::Answer { parts: Vec::new(), end: End::Stopped },
             ("event_msg", Some("error")) => Kind::Answer { parts: Vec::new(), end: End::Failed(p["message"].as_str().unwrap_or_default().to_owned()) },
             ("response_item", Some("message")) => message(p),
@@ -1080,6 +1156,64 @@ mod tests {
             Said::Compacted,
             Said::Failed("stream disconnected".into()),
         ]);
+    }
+
+    /// Each harness's last answer says how many tokens its context holds
+    /// and which model; past a compaction, none until the next answer; a
+    /// pi gone back to an earlier message, its branch's.
+    #[test]
+    fn the_context_is_the_tokens_the_last_answer_says_and_the_model() {
+        let ctx = |h: Harness, lines: &[Value]| {
+            let mut t = Transcript::new(h);
+            t.take(&read(lines, 1));
+            t.context()
+        };
+        let c = |tokens: Option<u64>, model: &str| Some(Context { tokens, model: Some(model.to_owned()) });
+        // pi: its answer's usage, the model without its provider's path.
+        let you = |id: &str, parent: Option<&str>| json!({"type": "message", "id": id, "parentId": parent, "message": {"role": "user", "content": [{"type": "text", "text": "hi"}]}});
+        let pi = |id: &str, parent: &str, total: u64| json!({"type": "message", "id": id, "parentId": parent, "message": {"role": "assistant", "model": "auto/model-x", "stopReason": "stop",
+            "usage": {"input": 2, "output": 8, "cacheRead": 90, "cacheWrite": 0, "totalTokens": total}, "content": [{"type": "text", "text": "ok"}]}});
+        assert_eq!(ctx(Harness::Pi, &[you("1", None)]), None);
+        let lines = [you("1", None), pi("2", "1", 100), you("3", Some("2")), pi("4", "3", 2500)];
+        assert_eq!(ctx(Harness::Pi, &lines), c(Some(2500), "model-x"));
+        // Gone back to the first answer (`/tree`): its count.
+        let mut back = lines.to_vec();
+        back.push(you("5", Some("2")));
+        assert_eq!(ctx(Harness::Pi, &back), c(Some(100), "model-x"));
+        back.push(json!({"type": "compaction", "id": "6", "parentId": "5"}));
+        assert_eq!(ctx(Harness::Pi, &back), c(None, "model-x"));
+        back.push(json!({"type": "model_change", "id": "7", "parentId": "6", "modelId": "other/model-y"}));
+        assert_eq!(ctx(Harness::Pi, &back), c(None, "model-y"));
+
+        // codex: the last request's total, the model in its turn's context.
+        let count = |total: u64| json!({"type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"total_tokens": 900_000}, "last_token_usage": {"input_tokens": 118_362, "cached_input_tokens": 114_939, "output_tokens": total - 118_362, "total_tokens": total}, "model_context_window": 258_400}}});
+        let codex = [
+            json!({"type": "turn_context", "payload": {"cwd": "/work/nova", "model": "model-z"}}),
+            json!({"type": "event_msg", "payload": {"type": "token_count", "info": null}}),
+            count(120_000),
+            json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "done"}]}}),
+            count(131_419),
+        ];
+        assert_eq!(ctx(Harness::Codex, &codex), c(Some(131_419), "model-z"));
+        let mut compacted = codex.to_vec();
+        compacted.push(json!({"type": "compacted", "payload": {"message": ""}}));
+        assert_eq!(ctx(Harness::Codex, &compacted), c(None, "model-z"));
+
+        // agy: what came in uncached, read from the cache, and what went out.
+        let agy = [json!({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "ok", "model": "model-g", "input_tokens": 2218, "cache_read_tokens": 397_050, "output_tokens": 2513})];
+        assert_eq!(ctx(Harness::Agy, &agy), c(Some(401_781), "model-g"));
+
+        // Claude Code: the four; its own notes (no tokens) change nothing.
+        let claude = |id: &str, parent: &str, model: &str, usage: Value| json!({"type": "assistant", "uuid": id, "parentUuid": parent, "message": {"model": model, "usage": usage, "content": [{"type": "text", "text": "ok"}]}});
+        let used = json!({"input_tokens": 2, "cache_creation_input_tokens": 20_149, "cache_read_input_tokens": 1000, "output_tokens": 81});
+        let zero = json!({"input_tokens": 0, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 0});
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "parentUuid": null, "message": {"content": "hi"}}),
+            claude("a1", "u1", "group/model-c", used),
+            claude("a2", "a1", "<synthetic>", zero),
+        ];
+        assert_eq!(ctx(Harness::Claude, &lines), c(Some(21_232), "model-c"));
     }
 
     #[test]

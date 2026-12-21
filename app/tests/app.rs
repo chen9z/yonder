@@ -937,7 +937,7 @@ tree() {
   done
   stty icanon isig echo icrnl
 }
-reply() { add "{\"role\":\"assistant\",\"stopReason\":\"${2:-stop}\",\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
+reply() { add "{\"role\":\"assistant\",\"stopReason\":\"${2:-stop}\",\"usage\":{\"totalTokens\":$((50000+n))},\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
 say idle
 field
 while IFS= read -r m; do
@@ -1042,9 +1042,12 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.wait_until("no longer waiting", SLOW, |s| s.count("text:Sending…") == Ok(0) && s.count("text:Sent") == Ok(0)).unwrap();
     // 2026-11-05T17:59:34Z, in this machine's zone (as the app shows it).
     app.wait_for(&format!("text:{}", local_time(1_793_901_574))).unwrap();
-    // Pi's status line over the field: model, thinking, context used.
+    // Over the field: Pi's model and thinking, as its status line says,
+    // and the tokens its context holds, as its last answer did (written as
+    // its 3rd entry); not how full it is.
     app.wait_for_within("text:model-x · high", SLOW).unwrap();
-    app.wait_for("text:Context 13%").unwrap();
+    app.wait_for_within("text:50,003 tokens", SLOW).unwrap();
+    assert_eq!(app.screen().count("text:Context 13%"), Ok(0));
     // Its terminal, a press away, and back.
     app.press("label:Show the terminal").unwrap();
     app.wait_for_within("id:terminal", SLOW).unwrap();
@@ -1571,8 +1574,10 @@ say idle
 while IFS= read -r m; do
   say working
   [ -f "$f" ] || { mkdir -p "$d"; printf '{"type":"session_meta","payload":{"id":"0c0d-e1","cwd":"%s"}}\n' "$(pwd -P)" > "$f"; exec 3>>"$f"; }
+  printf '{"type":"turn_context","payload":{"model":"model-z"}}\n' >> "$f"
   item user input_text "$m"
   item assistant output_text "Done with $m"
+  printf '{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":131419},"model_context_window":258400}}}\n' >> "$f"
   say idle
 done
 END
@@ -1595,6 +1600,9 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     app.type_text("id:talk", "check the disk").unwrap();
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
+    // Over the field: its model and the tokens its context holds.
+    app.wait_for_within("text:131,419 tokens", SLOW).unwrap();
+    app.wait_for("text:model-z").unwrap();
 }
 
 /// Claude Code as far as the conversation sees it (C1): its session
