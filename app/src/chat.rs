@@ -355,6 +355,12 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         Some(Kept { shown, harness, footer, on_disk, .. }) => Held { who, shown, harness, footer, ready: true, file, on_disk },
         None => Held { who, shown: Shown::default(), harness: Harness::default(), footer: None, ready: false, file, on_disk: None },
     };
+    // A bot's: what shows is seen, for the Bots tab ([`crate::lasts`]).
+    let bot = world.with_untracked(|v| v.terminal(&address).and_then(|t| t["labels"][crate::bots::LABEL].as_str().filter(|b| !b.is_empty()).map(str::to_owned)));
+    if let Some(bot) = bot {
+        let computer = live.computer.id();
+        effect(move || lines.with(|l| untracked(|| crate::lasts::seen(&computer, &bot, l))));
+    }
     spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows, context }, held));
 
     // Asked something in its terminal: the question's viewer, while shown.

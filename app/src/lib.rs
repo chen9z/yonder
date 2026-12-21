@@ -13,6 +13,7 @@ mod chat;
 mod connect;
 mod files;
 mod home;
+mod lasts;
 mod link;
 mod live;
 mod machines;

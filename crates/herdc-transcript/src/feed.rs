@@ -121,6 +121,34 @@ pub struct Asked {
     pub earlier: bool,
     /// One call, whole, instead of the rows: its id.
     pub call: Option<String>,
+    /// Only the last thing said ([`last_said`]), cut short: a list of
+    /// conversations shows it. Its cursor has no rows: changed, it comes
+    /// again.
+    pub last: bool,
+}
+
+/// The last thing said, as a list of conversations shows it: the
+/// person's words, another agent's, the agent's, or how its turn ended;
+/// not its steps, nor what a command changed.
+pub fn last_said(rows: &[Line]) -> Option<&Line> {
+    rows.iter().rev().find(|l| matches!(l.said, Said::You { .. } | Said::Told { from: Some(_), .. } | Said::Reply(_) | Said::Failed(_) | Said::Stopped))
+}
+
+/// How much of the last thing said comes with `last`.
+const LAST: usize = 240;
+
+/// A line as `last` tells it: its words cut short.
+pub fn shortened(mut line: Line) -> Line {
+    let cut = |t: &mut String| {
+        if let Some((at, _)) = t.char_indices().nth(LAST) {
+            t.truncate(at);
+        }
+    };
+    match &mut line.said {
+        Said::You { text, .. } | Said::Told { text, .. } | Said::Reply(text) | Said::Failed(text) => cut(text),
+        _ => {}
+    }
+    line
 }
 
 /// Which session is meant: the one the terminal's agent is in, looked
@@ -199,6 +227,13 @@ fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor
         return call.map(|c| vec![Out::Call(c.clone())]).ok_or_else(|| format!("no call {id} in the lines read"));
     }
     let context = Some(t.context().unwrap_or_default());
+    if asked.last {
+        let line = last_said(&rows).cloned().map(shortened);
+        let cursor = Cursor { key, path: path.clone(), guessed, start, whole, total, rows: Vec::new() };
+        let mut out = vec![Out::Log { path: Some(path), cursor: cursor.encode(), cut: start > 1, guessed, context }, Out::Splice { at: 0, count: usize::from(line.is_some()) }];
+        out.extend(line.map(Out::Row));
+        return Ok(out);
+    }
     let rows: Vec<Line> = rows.into_iter().map(slim).collect();
     let hashes: Vec<u32> = rows.iter().map(row_hash).collect();
     let same_start = kept.filter(|c| c.start == start && !asked.earlier);
@@ -357,7 +392,7 @@ mod tests {
     }
 
     fn asked(cursor: Option<&str>) -> Asked {
-        Asked { harness: Harness::Pi, terminal: "t7".into(), pid: Some(10), turn: 3, cursor: cursor.and_then(Cursor::decode), earlier: false, call: None }
+        Asked { harness: Harness::Pi, terminal: "t7".into(), pid: Some(10), turn: 3, cursor: cursor.and_then(Cursor::decode), earlier: false, call: None, last: false }
     }
 
     /// A pi that told the terminal of session a1, whose file is `path`.
@@ -556,6 +591,34 @@ mod tests {
         let old = format!("{{\"type\":\"header\",\"protocol\":1}}\n{{\"type\":\"log\",\"path\":\"{path}\",\"cursor\":\"x\",\"cut\":false,\"more\":1}}\n{{\"type\":\"unchanged\"}}\n{{\"type\":\"end\",\"ok\":true}}\n");
         shown.take(&old).unwrap();
         assert_eq!(shown.context, at(Some(300)));
+    }
+
+    /// Asked for the last thing said only: that line, cut short, not the
+    /// steps after it; unchanged while the file is; another when it grows.
+    #[test]
+    fn the_last_thing_said_comes_alone_and_again_once_it_changes() {
+        let path = "/s/a1.jsonl".to_owned();
+        let mut src = told(&path);
+        let ran = json!({"type": "message", "id": "3", "parentId": "2", "message": {"role": "assistant", "stopReason": "toolUse", "content": [
+            {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "ls"}}]}}).to_string() + "\n";
+        let long = "界".repeat(LAST + 10);
+        src.files.insert(path.clone(), user("1", None, "hi") + &said("2", "1", &long) + &ran);
+        let last = |cursor: Option<&str>, src: &mut Files| answer(src, &Asked { last: true, ..asked(cursor) });
+        let mut shown = Shown::default();
+        assert!(through(&mut shown, &last(None, &mut src)));
+        assert_eq!(shown.rows.len(), 1);
+        assert_eq!(shown.rows[0].said, crate::Said::Reply("界".repeat(LAST)));
+        let cursor = shown.cursor.clone().unwrap();
+        assert!(Cursor::decode(&cursor).unwrap().rows.is_empty());
+        assert_eq!(last(Some(&cursor), &mut src)[2], Out::Unchanged);
+        src.files.get_mut(&path).unwrap().push_str(&user("4", Some("3"), "thanks"));
+        let more = last(Some(&cursor), &mut src);
+        assert!(through(&mut shown, &more));
+        assert_eq!(shown.rows.iter().map(|l| &l.said).collect::<Vec<_>>(), [&crate::Said::You { text: "thanks".into(), images: 0 }]);
+        // Nothing said yet: no row.
+        src.files.insert(path.clone(), json!({"type": "session", "id": "s"}).to_string() + "\n");
+        let none = last(None, &mut src);
+        assert_eq!(none[2], Out::Splice { at: 0, count: 0 });
     }
 
     #[test]

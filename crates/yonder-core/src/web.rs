@@ -215,6 +215,7 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
         cursor: q.get("cursor").and_then(|c| Cursor::decode(c)),
         earlier: q.get("earlier").is_some_and(|e| e == "1"),
         call: q.get("call").filter(|c| !c.is_empty()).cloned(),
+        last: false,
     };
     let outs = crate::feed::answer(&hc, web.stop, &asked);
     Ok(outs.iter().map(|o| serde_json::to_string(o).unwrap_or_default() + "\n").collect())

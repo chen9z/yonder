@@ -387,6 +387,8 @@ fn zh(en: &str) -> Option<&'static str> {
         "Copy all" => "全部复制",
         "Copied" => "已复制",
         "Copy the reply" => "复制这段回复",
+        "You: {}" => "我：{}",
+        "Unread" => "未读",
         "The reply is on the clipboard." => "回复已复制到剪贴板。",
         "{}, switch bot" => "{}，切换 bot",
         "Add it to ~/.ssh/authorized_keys on the computer." => "把它加到电脑的 ~/.ssh/authorized_keys 里。",

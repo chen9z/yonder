@@ -1562,6 +1562,83 @@ fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
     let _ = std::fs::remove_dir_all(&kept);
 }
 
+/// The Bots tab says what each bot said last and when, the one that
+/// spoke last first; what came while its conversation wasn't on screen is
+/// unread until it is. It is kept: the app started again with the
+/// computer not answering still shows it.
+#[test]
+fn the_bots_tab_shows_what_each_said_last_newest_first_and_what_is_unread() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let nova = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let ops = agent_in_a_space(&runtime, &session, FAKE_CODEX);
+    runtime.block_on(async {
+        let core = session.connect().await;
+        for (address, bot) in [(&nova, "nova"), (&ops, "ops")] {
+            core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": bot } })).await.unwrap();
+        }
+    });
+    let computer = serde_json::json!({
+        "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
+        "fingerprint": served.fingerprint, "password": "open sesame",
+    });
+    let id = format!("me@127.0.0.1:{}", served.port);
+    let storage = MemoryStorage::new(vec![
+        ("computers".to_owned(), serde_json::json!([computer]).to_string()),
+        ("open".to_owned(), id.clone()),
+    ]);
+    let start = || {
+        let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+        config.storage = Some(storage.clone());
+        Headless::start(config).unwrap()
+    };
+    // Which of the two shows first on the list.
+    let first = |s: &nsh_testing::Screen| -> Option<String> {
+        s.texts().into_iter().find(|t| *t == "Done with hello" || *t == "Done with check").map(str::to_owned)
+    };
+
+    let mut app = start();
+    app.wait_until("three tabs", Duration::from_secs(45), |s| s.count("role:tab") == Ok(3)).unwrap();
+    app.press("text:Bots").unwrap();
+    app.wait_for_within("id:bot:ops", SLOW).unwrap();
+    // Talked to on its page: what it said is on the list, seen.
+    app.press("id:bot:nova").unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:bot:nova >> text:Done with hello", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:unread:nova"), Ok(0));
+
+    // ops says something while only the list is on screen: unread, and
+    // first (its answer came later).
+    runtime.block_on(async {
+        session.connect().await.call("terminal.send", serde_json::json!({ "terminal": ops, "text": "check" })).await.unwrap();
+    });
+    app.wait_for_within("id:bot:ops >> text:Done with check", SLOW).unwrap();
+    app.wait_for_within("id:unread:ops", SLOW).unwrap();
+    app.wait_until("ops first", SLOW, |s| first(s).as_deref() == Some("Done with check")).unwrap();
+    // Its conversation seen: read.
+    app.press("id:bot:ops").unwrap();
+    app.wait_for_within("text:Done with check", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_until("ops read", SLOW, |s| s.count("id:bot:ops") == Ok(1) && s.count("id:unread:ops") == Ok(0)).unwrap();
+
+    // Started again, the computer gone: the list as it was.
+    app.set_environment("background", |e| e.lifecycle = nsh_core::platform::Lifecycle::Background).unwrap();
+    app.wait_until("kept", SLOW, |_| storage.entries().get("bot-lasts").is_some_and(|l| l.contains("Done with check") && l.contains("Done with hello"))).unwrap();
+    drop(app);
+    runtime.shutdown_background();
+    let mut app = start();
+    app.wait_for_within("id:bot:ops >> text:Done with check", SLOW).unwrap();
+    app.wait_for_within("id:bot:nova >> text:Done with hello", SLOW).unwrap();
+    assert_eq!(first(app.screen()).as_deref(), Some("Done with check"));
+    assert_eq!(app.screen().count("id:unread:ops"), Ok(0));
+}
+
 /// codex as far as the conversation sees it: a process named codex, no
 /// session file until it is sent a message (codex 0.172), then a rollout
 /// begun in its cwd, held open as codex holds it.

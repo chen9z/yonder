@@ -165,7 +165,8 @@ pub fn rows(live: &Live) -> Memo<Vec<Row>> {
         let id = id.clone();
         computed(move || {
             let seen: Vec<String> = prefs.bots(&id).into_iter().map(|b| b.bot).collect();
-            world.with(|v| listed(v, &seen, first.get().as_deref()))
+            let rows = world.with(|v| listed(v, &seen, first.get().as_deref()));
+            by_recent(rows, |bot| crate::lasts::last(&id, bot).map_or(0, |l| l.at))
         })
     };
     effect(move || {
@@ -175,6 +176,13 @@ pub fn rows(live: &Live) -> Memo<Vec<Row>> {
             }
         }
     });
+    rows
+}
+
+/// `rows`, what said something last first (`at`: when, 0 not known);
+/// the rest after, as they were.
+pub fn by_recent(mut rows: Vec<Row>, at: impl Fn(&str) -> u64) -> Vec<Row> {
+    rows.sort_by_cached_key(|r| std::cmp::Reverse(at(&r.name)));
     rows
 }
 
@@ -190,9 +198,12 @@ pub fn waiting(rows: Memo<Vec<Row>>) -> Memo<(usize, &'static str)> {
     })
 }
 
-/// The Bots tab: a row for each, a tap from its page.
-pub fn bots_page(rows: Memo<Vec<Row>>, list: &ElementRef) -> impl IntoElement {
-    scroll().flex_1().element_ref(list).child(view().pt(px(6.0)).pb(px(8.0)).child(each(move || rows.get(), |r| r.name.clone(), |r, _| row(r))))
+/// The Bots tab: a row for each, a tap from its page; what each said
+/// last kept up to date while it is looked at ([`crate::lasts`]).
+pub fn bots_page(live: Live, rows: Memo<Vec<Row>>, list: &ElementRef) -> impl IntoElement {
+    let computer = live.computer.id();
+    crate::lasts::follow(live, || lifecycle() == nsh_core::platform::Lifecycle::Active && nav::routes().with_untracked(|r| r.0.is_empty()));
+    scroll().flex_1().element_ref(list).child(view().pt(px(6.0)).pb(px(8.0)).child(each(move || rows.get(), |r| r.name.clone(), move |r, _| row(computer.clone(), r))))
 }
 
 /// The words for a bot's status.
@@ -206,12 +217,26 @@ fn said(found: Option<&Found>) -> String {
     }
 }
 
-/// A bot's row: what runs (a bot's glyph while none does), its name and
-/// how it is; a tap opens its page.
-fn row(r: ReadSignal<Row>) -> impl IntoElement {
+/// A bot's row: what runs (a bot's glyph while none does), its name, when
+/// it last said something and what (how it is, while it works or needs
+/// you, or nothing was said); what came since it was last seen stands out.
+/// A tap opens its page.
+fn row(computer: String, r: ReadSignal<Row>) -> impl IntoElement {
     let name = move || r.with(|r| r.name.clone());
     let status = move || r.with(|r| said(r.found.as_ref()));
     let program = computed(move || r.with(|r| r.found.as_ref().map(|f| f.program.clone())));
+    let last = {
+        let computer = computer.clone();
+        computed(move || crate::lasts::last(&computer, &name()))
+    };
+    let unread = computed(move || crate::lasts::unread(&computer, &name()));
+    let busy = computed(move || r.with(|r| r.found.as_ref().is_some_and(|f| matches!(f.status, "working" | "blocked"))));
+    let second = move || match last.get() {
+        Some(l) if !busy.get() => crate::lasts::preview(&l),
+        _ => status(),
+    };
+    let time = move || last.get().filter(|l| l.at > 0).map(|l| crate::chat::time_of(l.at)).unwrap_or_default();
+    let bot = r.with_untracked(|r| r.name.clone());
     view()
         .flex_row()
         .items_center()
@@ -222,7 +247,7 @@ fn row(r: ReadSignal<Row>) -> impl IntoElement {
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .label(move || format!("{}, {}", name(), status()))
-        .test_id(&format!("bot:{}", r.with_untracked(|r| r.name.clone())))
+        .test_id(&format!("bot:{bot}"))
         .on_press(move || nav::push(Route::Bot(r.with_untracked(|r| r.name.clone()))))
         .child(
             view().w(px(36.0)).h(px(36.0)).rounded(px(18.0)).bg(theme::RAISED).border_1().border_color(theme::BORDER).items_center().justify_center().child(dynamic(move || match program.get() {
@@ -235,12 +260,34 @@ fn row(r: ReadSignal<Row>) -> impl IntoElement {
                 .flex_1()
                 .gap(px(2.0))
                 .child(
-                    view().flex_row().items_center().gap(px(6.0)).child(text(name).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)).child(when(
-                        move || r.with(|r| r.first),
-                        || text(t!("First")).px(px(6.0)).rounded(px(5.0)).bg(ui::faint(theme::ACCENT)).text_size(theme::SMALL).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT),
-                    )),
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.0))
+                        .child(view().flex_1().flex_row().items_center().gap(px(6.0)).child(text(name).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)).child(when(
+                            move || r.with(|r| r.first),
+                            || text(t!("First")).px(px(6.0)).rounded(px(5.0)).bg(ui::faint(theme::ACCENT)).text_size(theme::SMALL).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT),
+                        )))
+                        .child(text(time).text_size(theme::CAPTION).text_color(move || if unread.get() { theme::now(theme::ACCENT) } else { theme::now(theme::DIM) }).test_id(&format!("bot-when:{bot}"))),
                 )
-                .child(text(status).text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(1)),
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            text(second)
+                                .flex_1()
+                                .text_size(theme::FOOTNOTE)
+                                .text_color(move || if unread.get() { theme::now(theme::FOREGROUND) } else { theme::now(theme::MUTED) })
+                                .number_of_lines(1)
+                                .test_id(&format!("bot-last:{bot}")),
+                        )
+                        .child(when(move || unread.get(), {
+                            let bot = bot.clone();
+                            move || view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(theme::ACCENT).role(AccessibilityRole::Text).label(t!("Unread")).test_id(&format!("unread:{bot}"))
+                        })),
+                ),
         )
         .child(ui::status_mark(move || r.with(|r| r.found.as_ref().map(|f| f.status)), || true))
 }
@@ -513,6 +560,14 @@ mod tests {
         assert_eq!(f.command, ["/tmp/example/yonder", "bot", "exec", "nova"]);
         assert_eq!(f.space.as_deref(), Some("sp1"));
         assert_eq!(bots(&v), ["nova", "ops"]);
+    }
+
+    #[test]
+    fn what_said_something_last_comes_first_the_rest_as_they_were() {
+        let rows = |names: &[&str]| names.iter().map(|n| Row { name: (*n).into(), first: *n == "trainer", found: None }).collect::<Vec<_>>();
+        let names = |rows: Vec<Row>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
+        let at = |bot: &str| match bot { "ops" => 300, "nova" => 100, _ => 0 };
+        assert_eq!(names(by_recent(rows(&["trainer", "scout", "nova", "ops", "zed"]), at)), ["ops", "nova", "trainer", "scout", "zed"]);
     }
 
     #[test]

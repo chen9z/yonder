@@ -52,6 +52,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
     // are, as the Agents list counts them.
     let waiting = computed(move || world.with(|v| agents::waiting(v, |_| false)));
     let spaces_live = live.clone();
+    let bots_live = live.clone();
     // Reordering the spaces: their handles show, and Done ends it.
     let reorder = signal(false);
     effect(move || if tab.get() != Home::Spaces { reorder.set(false) });
@@ -92,7 +93,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
         .child(top_bar(bar.clone(), tab, reorder))
         .child(workspace::link_banner(live.clone()))
         .child(dynamic(move || match tab.get() {
-            Home::Bots => bots::bots_page(rows, &list).into_element(),
+            Home::Bots => bots::bots_page(bots_live.clone(), rows, &list).into_element(),
             Home::Spaces => scroll().flex_1().element_ref(&list).child(view().pb(px(8.0)).child(spaces(spaces_live.clone(), reorder))).into_element(),
             // Scrolled, a row swiped open closes.
             Home::Agents => scroll().flex_1().element_ref(&list).on_scroll(agents::on_scrolled()).child(view().pb(px(8.0)).child(agents::agents_section(live.clone(), false))).into_element(),
