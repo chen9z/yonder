@@ -1485,6 +1485,69 @@ fn opens_again_where_it_was_left() {
     assert_eq!(place()["tab"], "agents");
 }
 
+/// A reply quoted: its time and first sentence a line before what is
+/// written, once however often pressed. Phrases: what is written saved
+/// from the sheet, a message of yours saved by holding it, one chosen
+/// into the field (not sent), one put away; kept on the phone.
+#[test]
+fn a_reply_is_quoted_and_phrases_go_into_what_is_written() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let nova = agent_in_a_space(&runtime, &session, FAKE_PI);
+    runtime.block_on(async { session.connect().await.call("terminal.label", serde_json::json!({ "terminal": nova, "labels": { "yonder.bot": "nova" } })).await.unwrap() });
+    let id = format!("me@127.0.0.1:{}", served.port);
+    let storage = MemoryStorage::new(vec![
+        ("computers".to_owned(), serde_json::json!([{ "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me", "fingerprint": served.fingerprint, "password": "open sesame" }]).to_string()),
+        ("open".to_owned(), id.clone()),
+        ("prefs".to_owned(), serde_json::json!({ "leads": { id: { "bot": "nova" } } }).to_string()),
+    ]);
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(storage.clone());
+    let mut app = Headless::start(config).unwrap();
+    let written = |s: &nsh_testing::Screen| s.input_text("id:talk").ok().flatten().unwrap_or_default().to_owned();
+    let kept = || storage.entries().get("phrases").and_then(|p| serde_json::from_str::<Vec<String>>(p).ok()).unwrap_or_default();
+
+    app.wait_for_within("id:conversation", Duration::from_secs(45)).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+
+    // Quoted: before what is written, once.
+    app.type_text("id:talk", "why").unwrap();
+    app.press("id:quote-reply").unwrap();
+    let quoted = |s: &str| s.starts_with("Re [") && s.ends_with("] \"Done with hello\"\nwhy") && s.matches("Re [").count() == 1;
+    app.wait_until("the reply quoted", SLOW, |s| quoted(&written(s))).unwrap();
+    app.press("id:quote-reply").unwrap();
+    app.wait_until("quoted once", SLOW, |s| quoted(&written(s))).unwrap();
+
+    // Saved from the field; chosen into an empty one, not sent.
+    app.clear("id:talk").unwrap();
+    app.type_text("id:talk", "run the tests").unwrap();
+    app.press("id:phrases").unwrap();
+    pick(&mut app, "save");
+    app.wait_until("the phrase kept", SLOW, |_| kept() == ["run the tests"]).unwrap();
+    app.clear("id:talk").unwrap();
+    app.press("id:phrases").unwrap();
+    pick(&mut app, "0");
+    app.wait_until("the phrase in the field", SLOW, |s| written(s) == "run the tests").unwrap();
+    // Not sent: sending empties the field.
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(written(app.screen()), "run the tests", "not sent");
+
+    // A message of yours, held: saved too, after it.
+    app.long_press("text:hello").unwrap();
+    pick(&mut app, "phrase");
+    app.wait_until("both kept", SLOW, |_| kept() == ["run the tests", "hello"]).unwrap();
+
+    // Put away: the other stays.
+    app.press("id:phrases").unwrap();
+    pick(&mut app, "remove");
+    pick(&mut app, "0");
+    app.wait_until("one put away", SLOW, |_| kept() == ["hello"]).unwrap();
+}
+
 /// What is written to each bot is its own: another's page, then back,
 /// and it is there again. It and the conversation outlive the app: out of
 /// sight, then started again with the computer not answering (as on a

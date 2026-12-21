@@ -528,7 +528,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             if status.get() == "blocked" {
                 t!("Type an answer").to_owned()
             } else if pi.get() {
-                t!("Message {} · / for commands", name.clone())
+                t!("Message {} · / commands", name.clone())
             } else {
                 t!("Message {}", name.clone())
             }
@@ -565,7 +565,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             _ => Vec::new(),
         }
     });
-    let offers = crate::terminal::Offers { stop: Some((working, stop)), attach: Some(attach(address.clone())) };
+    let offers = crate::terminal::Offers { stop: Some((working, stop)), attach: Some(attach(address.clone())), phrases: true };
     let asked = (live.clone(), address.clone(), name.clone());
     view()
         .flex_1()
@@ -1560,7 +1560,8 @@ fn said(l: Memo<Line>, edit: Edit, on: Option<String>) -> impl IntoElement {
 }
 
 /// The agent's words, as they read (some selected by holding them), and
-/// under them the press that copies them whole, as written.
+/// under them the presses that copy them whole, as written, and that
+/// quote them in what is written.
 fn reply(l: Memo<Line>, on: Option<String>) -> impl IntoElement {
     let words = move || l.with(|l| match &l.said { Said::Reply(words) => words.clone(), _ => String::new() });
     view()
@@ -1577,25 +1578,122 @@ fn reply(l: Memo<Line>, on: Option<String>) -> impl IntoElement {
         .child(
             view()
                 .self_start()
-                .w(px(28.0))
-                .h(px(28.0))
+                .flex_row()
+                .gap(px(10.0))
                 .ml(px(-6.0))
-                .hit_slop(ui::reach(28.0))
-                .rounded(px(14.0))
-                .items_center()
-                .justify_center()
-                .active(|s| s.bg(theme::HOVER))
-                .role(AccessibilityRole::Button)
-                .label(t!("Copy the reply"))
-                .test_id("copy-reply")
-                .on_press(move || {
+                .child(under_reply(t!("Copy the reply"), "copy-reply", "copy", move || {
                     set_clipboard(words());
                     if let Some(live) = crate::live::live() {
                         live.say(Note::info(t!("Copied"), t!("The reply is on the clipboard.")));
                     }
-                })
-                .child(ui::glyph("copy", 14.0, theme::DIM)),
+                }))
+                .child(under_reply(t!("Quote the reply"), "quote-reply", "text-quote", move || {
+                    let at = l.with_untracked(|l| l.at);
+                    crate::terminal::quote(&quoted(&words(), (at > 0).then(|| time_of(at))));
+                })),
         )
+}
+
+/// A small press under a reply.
+fn under_reply(label: &str, id: &str, glyph: &str, act: impl Fn() + 'static) -> View {
+    view()
+        .w(px(28.0))
+        .h(px(28.0))
+        .hit_slop(ui::reach(28.0))
+        .rounded(px(14.0))
+        .items_center()
+        .justify_center()
+        .active(|s| s.bg(theme::HOVER))
+        .role(AccessibilityRole::Button)
+        .label(label.to_owned())
+        .test_id(id)
+        .on_press(act)
+        .child(ui::glyph(glyph, 14.0, theme::DIM))
+}
+
+/// A reply's first sentence, as plain words, this long at most.
+const QUOTED: usize = 40;
+
+/// What says which reply the person's words are about: when it was said
+/// and its first sentence (`Re [14:05] "…"`), as Loomr quotes.
+fn quoted(words: &str, when: Option<String>) -> String {
+    let first = first_sentence(words);
+    match when {
+        Some(when) => format!("Re [{when}] \"{first}\""),
+        None => format!("Re \"{first}\""),
+    }
+}
+
+/// The first sentence of Markdown `words` with words in it, as plain
+/// text (no code, marks, links' addresses or tables' rules), cut short at
+/// [`QUOTED`].
+fn first_sentence(words: &str) -> String {
+    let mut fenced = false;
+    for line in words.lines() {
+        let t = line.trim();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let plain = plain(t);
+        if !plain.chars().any(char::is_alphanumeric) {
+            continue;
+        }
+        let end = plain.char_indices().find(|&(i, c)| matches!(c, '。' | '！' | '？' | '!' | '?') || c == '.' && plain[i + 1..].chars().next().is_none_or(char::is_whitespace));
+        let sentence = match end {
+            Some((i, _)) if plain[..i].chars().any(char::is_alphanumeric) => &plain[..i],
+            _ => plain.as_str(),
+        };
+        let sentence = sentence.replace('"', "'");
+        return match sentence.char_indices().nth(QUOTED - 1) {
+            Some((cut, _)) => format!("{}…", sentence[..cut].trim_end_matches([' ', ',', '，', '、', ';', '；', ':', '：', '-'])),
+            None => sentence,
+        };
+    }
+    String::new()
+}
+
+/// A Markdown line as plain words: its quote, heading or list mark, the
+/// addresses of its links and pictures, and its emphasis taken out.
+fn plain(line: &str) -> String {
+    let mut s = line.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+    s = s.trim_start_matches('#').trim_start();
+    for mark in ["- [ ] ", "- [x] ", "- ", "* ", "+ "] {
+        if let Some(rest) = s.strip_prefix(mark) {
+            s = rest;
+            break;
+        }
+    }
+    if let Some((n, rest)) = s.split_once(['.', ')'])
+        && !n.is_empty()
+        && n.chars().all(|c| c.is_ascii_digit())
+        && rest.starts_with(' ')
+    {
+        s = rest;
+    }
+    // [text](address) and ![text](address): the text.
+    let mut out = String::new();
+    let mut rest = s.trim_matches('|');
+    while let Some(open) = rest.find('[') {
+        let (before, after) = rest.split_at(open);
+        out.push_str(before.strip_suffix('!').unwrap_or(before));
+        match after[1..].split_once("](").and_then(|(text, more)| Some((text, more.split_once(')')?.1))) {
+            Some((text, more)) if !text.contains('[') => {
+                out.push_str(text);
+                rest = more;
+            }
+            _ => {
+                out.push('[');
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    let out = out.replace("**", "").replace("__", "").replace("~~", "").replace('`', "");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The person's words, on the right in a bubble; held, edited (Pi goes
@@ -1611,6 +1709,9 @@ fn you(words: impl Fn() -> String + Clone + 'static, images: impl Fn() -> usize 
                 spawn(async move {
                     use crate::pick::{self, Item};
                     let mut items = vec![Item::glyph("copy", t!("Copy"), "copy"), Item::glyph("again", t!("Write it again"), "corner-down-left")];
+                    if !words.trim().is_empty() && !crate::phrases::all().iter().any(|p| p == words.trim()) {
+                        items.push(Item::glyph("phrase", t!("Save as a phrase"), "message-square-text"));
+                    }
                     if !words.trim().is_empty() {
                         items.insert(0, Item::glyph("edit", t!("Edit"), "pencil"));
                     }
@@ -1623,6 +1724,7 @@ fn you(words: impl Fn() -> String + Clone + 'static, images: impl Fn() -> usize 
                             }
                         }
                         Some("again") => crate::terminal::add_to_draft(&words),
+                        Some("phrase") => crate::phrases::save(&words),
                         _ => {}
                     }
                 });
@@ -2019,6 +2121,20 @@ fn utc_offset(_: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reply_is_quoted_by_its_first_sentence_in_plain_words() {
+        assert_eq!(quoted("改好了。测试都过了。", Some("14:05".into())), "Re [14:05] \"改好了\"");
+        assert_eq!(quoted("Done. Tests pass.", None), "Re \"Done\"");
+        assert_eq!(first_sentence("## **结论**：可以合并\n\n细节……"), "结论：可以合并");
+        assert_eq!(first_sentence("```sh\nls -la\n```\n---\n- 看 [文档](https://example.com/a) 里的 `foo` 一节"), "看 文档 里的 foo 一节", "code, rules, list marks, addresses, backticks out");
+        assert_eq!(first_sentence("| a | b |\n|---|---|"), "a | b");
+        assert_eq!(first_sentence("1. 先跑 v0.4.1 的 check.sh"), "先跑 v0.4.1 的 check.sh", "a dot in a word ends nothing");
+        assert_eq!(first_sentence("他说 \"好\""), "他说 '好'", "quotes inside don't close it");
+        let long = "字".repeat(50);
+        assert_eq!(first_sentence(&long), format!("{}…", "字".repeat(QUOTED - 1)));
+        assert_eq!(first_sentence("  \n```\n\n```"), "");
+    }
 
     #[test]
     fn a_count_has_its_thousands_apart() {

@@ -21,6 +21,7 @@ mod menu;
 mod nav;
 mod new_menu;
 mod notes;
+mod phrases;
 mod pick;
 mod prefs;
 mod reminders;

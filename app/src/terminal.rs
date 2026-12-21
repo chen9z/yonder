@@ -437,7 +437,7 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                         viewer.paste(&words);
                         let viewer = viewer.clone();
                         owner.run(|| set_timeout(ENTER_AFTER, move || viewer.key(Key::Enter, Mods::NONE)));
-                    }, Offers { stop: None, attach: Some(attach.clone()) })
+                    }, Offers { stop: None, attach: Some(attach.clone()), phrases: true })
                 })
                 .into_element()
             }
@@ -566,6 +566,16 @@ pub fn add_to_draft(words: &str) {
     global::<ToEnd>().update(|n| n.0 += 1);
 }
 
+/// What says which reply is meant, a line of its own before what is
+/// written; the caret at the end, to write after it.
+pub fn quote(head: &str) {
+    // Pressed again: once.
+    if !global::<Unsent>().with_untracked(|d| d.0.lines().any(|l| l == head)) {
+        global::<Unsent>().update(|d| d.0 = format!("{head}\n{}", d.0.trim_start_matches('\n')));
+    }
+    global::<ToEnd>().update(|n| n.0 += 1);
+}
+
 /// Asked, the caret goes to the end of what is written (put there, not
 /// typed: the field keeps it where it was).
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -582,6 +592,9 @@ pub struct Offers {
     pub stop: Option<(Memo<bool>, Act)>,
     /// Pictures to send: a button before the field, turning while they go.
     pub attach: Option<(Signal<bool>, Act)>,
+    /// The person's phrases: a button before the field, its sheet chosen
+    /// from into what is written.
+    pub phrases: bool,
 }
 
 /// The field under an agent talked to (its terminal or its conversation):
@@ -648,6 +661,27 @@ pub fn talk_bar(placeholder: impl Fn() -> String + 'static, send: impl Fn(String
                     ui::glyph("image", 22.0, theme::MUTED).into_element()
                 }))
                 .into_element(),
+        })
+        .child(if offers.phrases {
+            view()
+                .w(px(40.0))
+                .h(px(40.0))
+                .rounded(px(20.0))
+                .items_center()
+                .justify_center()
+                .active(|s| s.bg(theme::HOVER).scale(ui::PRESSED))
+                .transition()
+                .duration(ui::QUICK)
+                .role(AccessibilityRole::Button)
+                .label(t!("Phrases"))
+                .test_id("phrases")
+                .on_press(|| {
+                    spawn(crate::phrases::choose());
+                })
+                .child(ui::glyph("message-square-text", 21.0, theme::MUTED))
+                .into_element()
+        } else {
+            view().into_element()
         })
         .child(
             input()
