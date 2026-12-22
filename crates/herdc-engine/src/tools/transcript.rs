@@ -83,12 +83,33 @@ pub async fn put(there: &There, terminal: &str, name: &str, bytes: &[u8]) -> Res
     got["path"].as_str().map(str::to_owned).ok_or_else(|| "terminal.put: no path".to_owned())
 }
 
+/// Why a message didn't go in: surely (the first three), or perhaps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NotSent {
+    /// The line was down: nothing was asked.
+    NoLine,
+    /// It waits for an answer in its terminal.
+    Blocked,
+    /// The core said no before typing.
+    Refused(String),
+    /// It may be in.
+    Unsure(String),
+}
+
+/// Error kinds of `terminal.send` raised before anything is typed
+/// (`yonder-core`'s `hc.rs` has how each was checked).
+const REFUSED_BEFORE_TYPING: [&str; 4] = ["not_found", "machine_unknown", "invalid_params", "status_mismatch"];
+
 /// Says `text` to the agent at `terminal` as `hc send` does: pasted,
 /// then Enter, once nobody is typing to it.
-pub async fn send(there: &There, terminal: &str, text: &str) -> Result<(), String> {
-    there.core.call_timeout("terminal.send", json!({ "terminal": terminal, "text": text }), Duration::from_secs(90)).await.map(|_| ()).map_err(|e| match e {
-        herdc_wire::Error::Rpc { kind: Some(kind), .. } if kind == "blocked" => "blocked".to_owned(),
-        other => other.to_string(),
+pub async fn send(there: &There, terminal: &str, text: &str) -> Result<(), NotSent> {
+    if there.core.is_closed() {
+        return Err(NotSent::NoLine);
+    }
+    there.core.call_timeout("terminal.send", json!({ "terminal": terminal, "text": text }), Duration::from_secs(90)).await.map(|_| ()).map_err(|e| match &e {
+        herdc_wire::Error::Rpc { kind: Some(kind), .. } if kind == "blocked" => NotSent::Blocked,
+        herdc_wire::Error::Rpc { kind: Some(kind), .. } if REFUSED_BEFORE_TYPING.contains(&kind.as_str()) => NotSent::Refused(e.to_string()),
+        _ => NotSent::Unsure(e.to_string()),
     })
 }
 

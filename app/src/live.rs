@@ -210,6 +210,7 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
             }
         });
         crate::away::follow_answers(&live);
+        crate::later::follow(&live);
         let mut said = engine.notes();
         let shown = live.clone();
         spawn(async move {

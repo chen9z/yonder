@@ -904,7 +904,8 @@ fn an_agent_s_row_pulled_left_shows_its_buttons_and_stopping_is_asked() {
 /// the message back in its field between rules, out on Ctrl+C), going
 /// back to before the one chosen; `/name` names the session. `going`
 /// works till a file `.done` beside its session is there; `link` writes
-/// a file and links to it.
+/// a file and links to it. What begins with `today` is written with the
+/// time it is, the rest all at one.
 const FAKE_PI: &str = r#"f="$HOME/.pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl"
 u="$f.yours"
 mkdir -p "${f%/*}"
@@ -918,7 +919,7 @@ trap '' INT
 n=0; p=""
 rule=────────────────
 say() { printf '\033]7501;state=%s:app=pi\033\\' "$1"; }
-add() { n=$((n+1)); printf '{"type":"message","id":"e%s","parentId":"%s","timestamp":"2026-11-05T17:59:34.063Z","message":%s}\n' "$n" "$p" "$1" >> "$f"; p="e$n"; }
+add() { n=$((n+1)); printf '{"type":"message","id":"e%s","parentId":"%s","timestamp":"%s","message":%s}\n' "$n" "$p" "${ts:-2026-11-05T17:59:34.063Z}" "$1" >> "$f"; p="e$n"; }
 you() { printf 'e%s|%s|%s\n' "$((n+1))" "$p" "$1" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
 key() { dd bs=1 count=1 2>/dev/null; }
 field() { printf '%s\n\n%s\n~/fake\n↑1 ↓2 12.5%%/400k (auto)   fake/model-x • high\n' "$rule" "$rule"; }
@@ -952,6 +953,7 @@ reply() { add "{\"role\":\"assistant\",\"stopReason\":\"${2:-stop}\",\"usage\":{
 say idle
 field
 while IFS= read -r m; do
+  case "$m" in today*) ts=$(date -u +%Y-%m-%dT%H:%M:%S.000Z);; *) ts="";; esac
   case "$m" in
     ask) you ask; reply "Which one?"; say blocked; printf 'Pick one:\n> yes\n  no\n'; IFS= read -r a; reply Answered; say idle;;
     going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply Planned; say idle;;
@@ -1745,6 +1747,8 @@ struct Between {
     port: u16,
     cut: tokio::sync::watch::Sender<()>,
     held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// What the computer says is lost, what is said to it is not.
+    mute: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// When each line was asked for.
     asked: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
 }
@@ -1752,19 +1756,30 @@ struct Between {
 async fn between(to: u16) -> Between {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
-    let made = Between { port, cut: tokio::sync::watch::Sender::new(()), held: Default::default(), asked: Default::default() };
-    let (cut, held, asked) = (made.cut.clone(), made.held.clone(), made.asked.clone());
+    let made = Between { port, cut: tokio::sync::watch::Sender::new(()), held: Default::default(), mute: Default::default(), asked: Default::default() };
+    let (cut, held, mute, asked) = (made.cut.clone(), made.held.clone(), made.mute.clone(), made.asked.clone());
     tokio::spawn(async move {
-        while let Ok((mut near, _)) = socket.accept().await {
+        while let Ok((near, _)) = socket.accept().await {
             asked.lock().unwrap().push(std::time::Instant::now());
-            let (mut cut, held) = (cut.subscribe(), held.clone());
+            let (mut cut, held, mute) = (cut.subscribe(), held.clone(), mute.clone());
             tokio::spawn(async move {
                 while held.load(std::sync::atomic::Ordering::SeqCst) {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-                let mut far = tokio::net::TcpStream::connect(("127.0.0.1", to)).await.unwrap();
+                let far = tokio::net::TcpStream::connect(("127.0.0.1", to)).await.unwrap();
+                let ((mut hears, mut says), (mut from, mut into)) = (near.into_split(), far.into_split());
+                let back = async {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut some = vec![0; 65536];
+                    while let Ok(n @ 1..) = from.read(&mut some).await {
+                        if !mute.load(std::sync::atomic::Ordering::SeqCst) && says.write_all(&some[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                };
                 tokio::select! {
-                    _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+                    _ = tokio::io::copy(&mut hears, &mut into) => {}
+                    _ = back => {}
                     _ = cut.changed() => {}
                 }
             });
@@ -1968,6 +1983,128 @@ fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
     app.wait_for_within("text:Done with hello", SLOW).unwrap();
     assert_eq!(written(app.screen()), "half a thought for nova");
     let _ = std::fs::remove_dir_all(&kept);
+}
+
+/// Written while the computer can't be reached, messages wait in the
+/// conversation, outlive the app, and go once it can: each once, in order.
+/// One going as the app stopped may have got there: it isn't sent again.
+#[test]
+fn what_is_written_with_the_line_down_goes_once_it_is_back_each_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let between = runtime.block_on(between(served.port));
+    let nova = agent_in_a_space(&runtime, &session, FAKE_PI);
+    runtime.block_on(async {
+        session.connect().await.call("terminal.label", serde_json::json!({ "terminal": nova, "labels": { "yonder.bot": "nova" } })).await.unwrap();
+    });
+    let id = format!("me@127.0.0.1:{}", between.port);
+    let entries = vec![
+        ("computers".to_owned(), serde_json::json!([{ "name": "Studio", "host": "127.0.0.1", "port": between.port, "user": "me", "fingerprint": served.fingerprint, "password": "open sesame" }]).to_string()),
+        ("open".to_owned(), id.clone()),
+        ("prefs".to_owned(), serde_json::json!({ "leads": { id.clone(): { "bot": "nova" } } }).to_string()),
+    ];
+    let start = |storage: &std::sync::Arc<MemoryStorage>| {
+        let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+        config.storage = Some(storage.clone());
+        Headless::start(config).unwrap()
+    };
+    let written = |s: &nsh_testing::Screen| s.input_text("id:talk").ok().flatten().unwrap_or_default().to_owned();
+    let say = |app: &mut Headless, words: &str| {
+        app.type_text("id:talk", words).unwrap();
+        app.press("label:Send").unwrap();
+    };
+    // How often nova was told `words`, as its session has it.
+    let told = |words: &str| std::fs::read_to_string(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl")).unwrap().lines().filter(|l| l.contains("\"user\"") && l.contains(&format!("\"{words}\""))).count();
+    let later = |n: usize| move |s: &nsh_testing::Screen| s.count("id:later") == Ok(n);
+
+    let storage = MemoryStorage::new(entries);
+    let mut app = start(&storage);
+    app.wait_for_within("id:conversation", Duration::from_secs(45)).unwrap();
+    say(&mut app, "hello");
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    assert_eq!(told("hello"), 1);
+
+    // Out of sight a moment, what it shows is kept.
+    app.set_environment("background", |e| e.lifecycle = nsh_core::platform::Lifecycle::Background).unwrap();
+    app.wait_until("what it showed kept", SLOW, |_| storage.entries().contains_key(&format!("seen.{id}"))).unwrap();
+    app.set_environment("in front", |e| e.lifecycle = nsh_core::platform::Lifecycle::Active).unwrap();
+
+    between.held.store(true, SeqCst);
+    between.cut.send_replace(());
+    let _ = app.wait_until("nothing", Duration::from_secs(1), |_| false);
+    for (n, words) in ["first", "second", "third"].into_iter().enumerate() {
+        say(&mut app, words);
+        app.wait_until("it waits", SLOW, later(n + 1)).unwrap();
+        assert_eq!(written(app.screen()), "");
+    }
+    assert_eq!(app.screen().count("text:Goes once connected"), Ok(3));
+    // One taken back is in the field again, and doesn't go.
+    app.press("id:take-back >> nth=2").unwrap();
+    app.wait_until("taken back", SLOW, |s| written(s) == "third" && later(2)(s)).unwrap();
+
+    // The app stops and starts, the line still down; then it is back.
+    app.set_environment("background", |e| e.lifecycle = nsh_core::platform::Lifecycle::Background).unwrap();
+    app.wait_until("what is written kept", SLOW, |_| storage.entries().get("drafts").is_some_and(|d| d.contains("third"))).unwrap();
+    drop(app);
+    assert!(storage.entries()["later"].contains("second"));
+    let mut app = start(&storage);
+    app.wait_until("still waiting", SLOW, later(2)).unwrap();
+    assert_eq!((told("first"), told("second")), (0, 0));
+    between.held.store(false, SeqCst);
+    app.wait_for_within("text:Done with second", Duration::from_secs(45)).unwrap();
+    app.wait_until("none waits", SLOW, later(0)).unwrap();
+    let _ = app.wait_until("nothing", Duration::from_secs(3), |_| false);
+    assert_eq!((told("first"), told("second"), told("third")), (1, 1, 0));
+    let session_file = std::fs::read_to_string(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl")).unwrap();
+    assert!(session_file.find("Done with first").unwrap() < session_file.find("Done with second").unwrap());
+    assert_eq!(storage.entries()["later"], "[]");
+    drop(app);
+
+    // Stopped as one went: it is said, and stays until taken back.
+    let mut entries = storage.entries();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    entries.insert("later".into(), serde_json::json!([{ "n": 7, "who": format!("{id}\0bot:nova"), "name": "nova", "text": "maybe", "at": now, "went": now, "state": "going" }]).to_string());
+    entries.remove("drafts");
+    let mut app = start(&MemoryStorage::new(entries));
+    app.wait_for_within("text:Done with second", Duration::from_secs(45)).unwrap();
+    app.wait_until("held", SLOW, later(1)).unwrap();
+    // One written after it goes: it holds nothing up.
+    say(&mut app, "fourth");
+    app.wait_for_within("text:Done with fourth", SLOW).unwrap();
+    assert_eq!((told("maybe"), told("fourth")), (0, 1));
+    app.press("id:take-back").unwrap();
+    app.wait_until("in the field", SLOW, |s| written(s) == "maybe" && later(0)(s)).unwrap();
+    app.clear("id:talk").unwrap();
+
+    // The line gone after it got there, before the core's word of it: it
+    // waits as one that may have, isn't sent again, and goes as it shows.
+    between.held.store(true, SeqCst);
+    between.mute.store(true, SeqCst);
+    say(&mut app, "today, fifth");
+    app.wait_until("it got there", SLOW, |_| told("today, fifth") == 1).unwrap();
+    between.cut.send_replace(());
+    app.wait_until("not sure", SLOW, |s| later(1)(s) && s.count("text:It may have got there: the line went as it was sent.") == Ok(1)).unwrap();
+    between.mute.store(false, SeqCst);
+    between.held.store(false, SeqCst);
+    app.wait_for_within("text:Done with today, fifth", Duration::from_secs(45)).unwrap();
+    app.wait_until("sure", SLOW, later(0)).unwrap();
+    let _ = app.wait_until("nothing", Duration::from_secs(3), |_| false);
+    assert_eq!(told("today, fifth"), 1);
+
+    // It asks something: an answer doesn't wait for the line.
+    say(&mut app, "ask");
+    app.wait_for_within("id:question", SLOW).unwrap();
+    app.wait_until("the core took it", SLOW, |s| s.count("text:Sending…") == Ok(0)).unwrap();
+    between.held.store(true, SeqCst);
+    between.cut.send_replace(());
+    let _ = app.wait_until("nothing", Duration::from_secs(1), |_| false);
+    say(&mut app, "yes");
+    app.wait_for_within("text:It asks something: answer it once connected.", SLOW).unwrap();
+    app.wait_until("back in the field", SLOW, |s| written(s) == "yes").unwrap();
+    assert_eq!(app.screen().count("id:later"), Ok(0));
 }
 
 /// The Bots tab says what each bot said last and when, the one that

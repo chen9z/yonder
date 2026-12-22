@@ -9,6 +9,7 @@
 //! is edited by going back to before it ([`transcript::rewind`]).
 
 use crate::i18n::t;
+use crate::later::{Later, State, Why};
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
 use crate::prefs::Prefs;
@@ -16,7 +17,7 @@ use crate::spot::{self, Go, Newest, Spot};
 use crate::{reminders, theme, ui};
 use herdc_engine::tools::There;
 use herdc_engine::tools::transcript::feed::{Out, Shown};
-use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, Said};
+use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, NotSent, Said};
 use herdc_engine::{Note, Viewer};
 use herdc_term::{Key, Mods};
 use nsh_base::text_view;
@@ -135,7 +136,11 @@ enum Failed {
     Unchanged(String),
     /// It went back, then the words didn't go.
     Moved,
+    /// Surely not in: the line was down.
+    NoLine,
     Refused(String),
+    /// It may be in.
+    Unsure,
 }
 
 /// A command sent shows this long after it went.
@@ -297,7 +302,7 @@ fn clock(ms: u64) -> String {
 }
 
 /// The machine the agent at `address` runs on (None: the core's own).
-fn machine_of(live: &Live, address: &str) -> Option<String> {
+pub(crate) fn machine_of(live: &Live, address: &str) -> Option<String> {
     live.view.with_untracked(|v| v.agents.iter().find(|a| a.address == address).and_then(|a| a.machine.clone()))
 }
 
@@ -440,6 +445,20 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     }
     // Going back to before a message: nothing else goes to it meanwhile
     // (Pi's keys are pressed for it, its screen read).
+    // Written while the computer is away: it goes later ([`crate::later`]).
+    let whom = crate::terminal::draft_key(&address);
+    let waits = {
+        let whom = whom.clone();
+        computed(move || crate::later::to(&whom))
+    };
+    {
+        let whom = whom.clone();
+        effect(move || {
+            if waits.with(|w| !w.is_empty()) {
+                lines.with(|l| untracked(|| crate::later::shown(&whom, l)));
+            }
+        });
+    }
     let going_back = move || sent.with_untracked(|s| s.iter().any(|m| m.back && !m.went));
     let wait = {
         let live = live.clone();
@@ -451,8 +470,39 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     // The conversation's: what a button starts outlives the button (Send
     // becomes Stop as the field empties while it works).
     let owner = Owner::current();
+    let row_sent = {
+        let spot = spot.clone();
+        move |text: &str, back: bool, command: bool, went: bool, read_from: bool| {
+            let n = sent.with_untracked(|s| s.last().map_or(0, |m| m.n + 1));
+            ui::smoothly();
+            let known: Rc<HashSet<String>> = Rc::new(lines.with_untracked(|l| l.iter().filter(|l| matches!(l.said, Said::You { .. })).map(|l| l.id.clone()).collect()));
+            if read_from {
+                last_sent.replace(Some((n, text.trim().to_owned(), Rc::clone(&known))));
+                spot.borrow_mut().sent(sent_row(n));
+            }
+            sent.update(|s| s.push(Sent { n, text: text.to_owned(), went, at: Instant::now(), back, command, known }));
+            n
+        }
+    };
+    // One that waited, taken by the core: as if sent now, though what is
+    // being read stays.
+    {
+        let (whom, row_sent, spot, taken) = (whom.clone(), row_sent.clone(), spot.clone(), global::<crate::later::Taken>());
+        effect(move || {
+            if let Some(m) = taken.with(|t| t.0.clone()).filter(|m| m.who == whom) {
+                untracked(|| {
+                    taken.set(crate::later::Taken(None));
+                    let reading = spot.borrow().away();
+                    if !lines.with_untracked(|l| l.iter().any(|l| l.at >= m.went && matches!(&l.said, Said::You { text, .. } if text == m.text.trim()))) {
+                        row_sent(&m.text, false, false, true, !reading);
+                    }
+                    again.update(|a| *a += 1);
+                });
+            }
+        });
+    }
     let send = {
-        let (live, address, spot) = (live.clone(), address.clone(), spot.clone());
+        let (live, address, spot, name) = (live.clone(), address.clone(), spot.clone(), name.clone());
         let wait = wait.clone();
         move |text: String| {
             spot.borrow_mut().follow_end();
@@ -464,6 +514,13 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             if status.get_untracked() == "blocked" && editing.with_untracked(Option::is_some) {
                 crate::terminal::unsent(&text);
                 live.say(Note::info(t!("It is asking something"), t!("Answer it first, then edit.")));
+                return;
+            }
+            let line = live.there(None).is_ok();
+            // An answer isn't kept for later: it may ask something else then.
+            if status.get_untracked() == "blocked" && !line {
+                crate::terminal::unsent(&text);
+                live.say(Note::info(t!("Not connected"), t!("It asks something: answer it once connected.")));
                 return;
             }
             // Waiting for an answer: what is written answers it there.
@@ -504,14 +561,20 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                 live.say(Note::info(t!("Still working"), t!("Commands go in once it's done.")));
                 return;
             }
-            let n = sent.with_untracked(|s| s.last().map_or(0, |m| m.n + 1));
-            ui::smoothly();
-            let known: Rc<HashSet<String>> = Rc::new(lines.with_untracked(|l| l.iter().filter(|l| matches!(l.said, Said::You { .. })).map(|l| l.id.clone()).collect()));
-            if command.is_none() {
-                last_sent.replace(Some((n, text.trim().to_owned(), Rc::clone(&known))));
-                spot.borrow_mut().sent(sent_row(n));
+            // The computer away, or others before it still waiting: later.
+            let written = now_ms();
+            let keep = {
+                let (whom, name) = (whom.clone(), name.clone());
+                move |text: &str, state| {
+                    ui::smoothly();
+                    crate::later::add(&whom, &name, text, written, state)
+                }
+            };
+            if back.is_none() && command.is_none() && (!line || crate::later::before(&whom)) && keep(&text, State::Waiting) {
+                ui::felt(ui::Felt::Sent);
+                return;
             }
-            sent.update(|s| s.push(Sent { n, text: text.clone(), went: false, at: Instant::now(), back: back.is_some(), command: command.is_some(), known }));
+            let n = row_sent(&text, back.is_some(), command.is_some(), false, command.is_none());
             let (live, address) = (live.clone(), address.clone());
             crate::away::wrote(&live, &address);
             ui::felt(ui::Felt::Sent);
@@ -525,11 +588,17 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                 transcript::Rewound::Moved(_) => Failed::Moved,
                             })?;
                         }
-                        transcript::send(&there, &address, &words).await.map_err(Failed::Refused)
+                        transcript::send(&there, &address, &words).await.map_err(|why| match why {
+                            NotSent::NoLine => Failed::NoLine,
+                            NotSent::Blocked => Failed::Refused(t!("It is waiting for an answer in its terminal.").to_owned()),
+                            NotSent::Refused(why) => Failed::Refused(why),
+                            NotSent::Unsure(_) => Failed::Unsure,
+                        })
                     })
                     .await
-                    .unwrap_or_else(|| Err(Failed::Refused("Not connected".into()))),
-                    Err(e) => Err(Failed::Refused(e)),
+                    .unwrap_or(Err(Failed::Unsure)),
+                    Err(e) if back.is_some() => Err(Failed::Unchanged(e)),
+                    Err(_) => Err(Failed::NoLine),
                 };
                 match went {
                     Ok(()) => {
@@ -549,10 +618,18 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                             sent.update(|s| s.retain(|m| m.n != n));
                         }
                     }
-                    // Not sent: back in the field, and why.
+                    // Not sent: later, or back in the field, and why.
                     Err(not) => {
-                        ui::felt(ui::Felt::Failed);
                         sent.update(|s| s.retain(|m| m.n != n));
+                        let kept = command.is_none() && match not {
+                            Failed::NoLine => keep(&text, State::Waiting),
+                            Failed::Unsure => keep(&text, State::Held(Why::Unsure)),
+                            _ => false,
+                        };
+                        if kept {
+                            return;
+                        }
+                        ui::felt(ui::Felt::Failed);
                         crate::terminal::unsent(&text);
                         again.update(|a| *a += 1);
                         match not {
@@ -563,10 +640,9 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                             }
                             // Gone back: the words, sent now, go on from there.
                             Failed::Moved => live.say(Note::error(t!("Not sent"), t!("It went back to before that message, but your words didn't go: send them again."))),
-                            Failed::Refused(why) => {
-                                let why = if why == "blocked" { t!("It is waiting for an answer in its terminal.").to_owned() } else { why };
-                                live.say(Note::error(t!("Not sent"), why));
-                            }
+                            Failed::Refused(why) => live.say(Note::error(t!("Not sent"), why)),
+                            Failed::NoLine => live.say(Note::error(t!("Not sent"), t!("Not connected"))),
+                            Failed::Unsure => live.say(Note::error(t!("It may have got there"), t!("The line went as it was sent: look before sending it again."))),
                         }
                     }
                 }
@@ -662,9 +738,14 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     });
     let offers = crate::terminal::Offers { stop: Some((working, stop)), attach: Some(attach(address.clone())), phrases: true };
     let asked = (live.clone(), address.clone(), name.clone());
+    // Nothing read of it yet, what waits to go to it shows.
+    let page = computed(move || match found.get() {
+        Found::Looking | Found::Unwritten if waits.with(|w| !w.is_empty()) => Found::Read,
+        found => found,
+    });
     view()
         .flex_1()
-        .child(dynamic(move || match found.get() {
+        .child(dynamic(move || match page.get() {
             Found::Looking => view().flex_1().items_center().justify_center().child(ui::glyph("spinner", 18.0, theme::DIM).animate_spin()).into_element(),
             Found::Not(why) => missing(t!("Can't show it as a conversation").into(), why).into_element(),
             Found::Unwritten => missing(t!("Nothing said yet").into(), t!("Its conversation shows here once it's sent a message.").into()).into_element(),
@@ -777,6 +858,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                             move |m, _| row(sent_row(m.with_untracked(|m| m.n))).child(waiting(m, working)),
                                         )
                                     })
+                                    .child(each(move || waits.get(), |m| m.n, move |m, _| for_later(m, world, status)))
                                     .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, computed(move || shows.with(|p| p.going.clone())), asked.2.clone(), answering, depth)),
                             )),
                     )
@@ -2063,6 +2145,49 @@ fn waiting(m: ReadSignal<Sent>, working: Memo<bool>) -> impl IntoElement {
         .into_element()
 }
 
+/// A message that goes later: why not yet, and a press to have its words
+/// back in the field.
+fn for_later(m: ReadSignal<Later>, world: Signal<Arc<herdc_engine::View>>, status: Memo<&'static str>) -> impl IntoElement {
+    let n = m.with_untracked(|m| m.n);
+    let held = move || m.with(|m| matches!(m.state, State::Held(_)));
+    let how = move || match m.with(|m| m.state.clone()) {
+        State::Going => t!("Sending…").to_owned(),
+        State::Held(why) => crate::later::said(&why),
+        State::Waiting if !world.with(|v| v.connected()) => t!("Goes once connected").to_owned(),
+        State::Waiting if status.get() == "blocked" => t!("Goes once its question is answered").to_owned(),
+        State::Waiting => t!("Waiting to go").to_owned(),
+    };
+    view()
+        .items_end()
+        .pl(px(48.0))
+        .gap(px(4.0))
+        .test_id("later")
+        .child(bubble(move || m.with(|m| m.text.clone()), || 0).opacity(0.6))
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .pr(px(6.0))
+                .child(text(how).flex_shrink(1.0).text_size(theme::CAPTION).text_color(move || if held() { theme::now(theme::BLOCKED) } else { theme::now(theme::DIM) }))
+                .child(when(move || m.with(|m| m.state != State::Going), move || {
+                    text(t!("Take back"))
+                        .text_size(theme::CAPTION)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme::ACCENT)
+                        .hit_slop(ui::reach(16.0))
+                        .role(AccessibilityRole::Button)
+                        .test_id("take-back")
+                        .on_press(move || {
+                            if let Some(words) = crate::later::take_back(n) {
+                                ui::smoothly();
+                                crate::terminal::unsent(&words);
+                            }
+                        })
+                })),
+        )
+}
+
 /// The glyph for a tool.
 fn icon(name: &str) -> &'static str {
     match name {
@@ -2366,7 +2491,7 @@ pub(crate) fn time_of(at: u64) -> String {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64
 }
 
