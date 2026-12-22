@@ -191,6 +191,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "Can't find {} on this network. Trying again…" => "在当前网络找不到 {}，正在重试…",
         "Can't reach {}. Trying again…" => "连不上 {}，正在重试…",
         "Connection lost. Reconnecting…" => "连接断开，正在重连…",
+        "Connected again." => "重新连上了。",
         "Not connected" => "未连接",
 
         // The workspace.

@@ -24,6 +24,7 @@ mod notes;
 mod phrases;
 mod pick;
 mod prefs;
+mod quiet;
 mod reminders;
 mod search;
 mod settings;

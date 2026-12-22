@@ -27,6 +27,8 @@ pub struct Live {
     pub computer: Computer,
     pub engine: Engine,
     pub view: Signal<Arc<View>>,
+    /// Whether to say the line is down ([`crate::quiet`]).
+    pub down: Signal<bool>,
     pub notes: Signal<Vec<(u64, Note)>>,
     /// A command's question that wants words.
     pub asking: Signal<Option<Prompt>>,
@@ -144,10 +146,12 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
     // disposed at once).
     let leads = use_context::<crate::prefs::Prefs>().map(|p| (p, id.clone()));
     let (owner, live) = Owner::detached().run(|| nsh_core::element::create_root(move || {
+        let view = signal(drawn(&stale, engine.view()));
         let live = Live {
             computer,
             engine: engine.clone(),
-            view: signal(drawn(&stale, engine.view())),
+            view,
+            down: crate::quiet::said(move || view.with(|v| v.connected())),
             notes: signal(Vec::new()),
             asking: signal(None),
             answering: stored(None),

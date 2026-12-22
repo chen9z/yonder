@@ -1628,11 +1628,11 @@ fn told(s: &nsh_testing::Screen) -> Vec<nsh_core::notifications::Notification> {
 }
 
 /// Stands between the app and a computer: its lines can be cut, as a phone
-/// does an app's put away, and new ones turned away.
+/// does an app's put away, and new ones kept waiting.
 struct Between {
     port: u16,
     cut: tokio::sync::watch::Sender<()>,
-    closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    held: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// When each line was asked for.
     asked: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
 }
@@ -1640,16 +1640,16 @@ struct Between {
 async fn between(to: u16) -> Between {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
-    let made = Between { port, cut: tokio::sync::watch::Sender::new(()), closed: Default::default(), asked: Default::default() };
-    let (cut, closed, asked) = (made.cut.clone(), made.closed.clone(), made.asked.clone());
+    let made = Between { port, cut: tokio::sync::watch::Sender::new(()), held: Default::default(), asked: Default::default() };
+    let (cut, held, asked) = (made.cut.clone(), made.held.clone(), made.asked.clone());
     tokio::spawn(async move {
         while let Ok((mut near, _)) = socket.accept().await {
-            if closed.load(std::sync::atomic::Ordering::SeqCst) {
-                continue;
-            }
             asked.lock().unwrap().push(std::time::Instant::now());
-            let mut cut = cut.subscribe();
+            let (mut cut, held) = (cut.subscribe(), held.clone());
             tokio::spawn(async move {
+                while held.load(std::sync::atomic::Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
                 let mut far = tokio::net::TcpStream::connect(("127.0.0.1", to)).await.unwrap();
                 tokio::select! {
                     _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
@@ -1690,10 +1690,12 @@ fn a_line_back_in_a_moment_is_not_said() {
     let other = agent_in_a_space(&runtime, &session, FAKE_PI);
     app.wait_for_within(&format!("id:agent:{other}"), SLOW).unwrap();
 
-    between.closed.store(true, SeqCst);
+    between.held.store(true, SeqCst);
     between.cut.send_replace(());
-    app.wait_until("said once it stays down", Duration::from_secs(8), down).unwrap();
-    between.closed.store(false, SeqCst);
+    app.wait_until("said once it stays down", Duration::from_secs(10), down).unwrap();
+    between.held.store(false, SeqCst);
+    // Back as it is said: it stays long enough to be read.
+    app.wait_until("back, said", SLOW, |s| s.count("text:Connected again.") == Ok(1)).unwrap();
     app.wait_until("no longer said", SLOW, |s| !down(s)).unwrap();
 }
 

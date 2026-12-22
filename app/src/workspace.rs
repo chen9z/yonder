@@ -378,12 +378,8 @@ fn tab_said(live: Live) -> impl IntoElement {
     })
 }
 
-/// How long the line may be down, the app in front, before it is said: one
-/// lost while the app was away is back before that.
-const QUIET: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// Said while the core is out of reach, once it has been for [`QUIET`] (at
-/// once with nothing to show meanwhile); a password refused is asked for
+/// Said while the core is out of reach, once it has been a while
+/// ([`crate::quiet`]; at once with nothing to show meanwhile); a password refused is asked for
 /// again from here.
 pub fn link_banner(live: Live) -> impl IntoElement {
     let world = live.view;
@@ -397,17 +393,8 @@ pub fn link_banner(live: Live) -> impl IntoElement {
         })
     });
     let empty = computed(move || world.with(|v| v.spaces.is_empty()));
-    let down = computed(move || said.with(Option::is_some) && lifecycle() != nsh_core::platform::Lifecycle::Background);
-    let (long, turn) = (signal(false), stored(0u64));
-    effect(move || {
-        let mine = turn.get() + 1;
-        turn.replace(mine);
-        long.set(false);
-        if down.get() {
-            set_timeout(QUIET, move || if turn.get() == mine { long.set(true) });
-        }
-    });
-    when(move || said.with(Option::is_some) && (long.get() || refused.get() || empty.get()), move || {
+    let down = live.down;
+    when(move || down.get() || said.with(Option::is_some) && (refused.get() || empty.get()), move || {
         view()
             .px(px(16.0))
             .py(px(8.0))
@@ -418,7 +405,7 @@ pub fn link_banner(live: Live) -> impl IntoElement {
             .items_center()
             .gap(px(8.0))
             .test_id("link-banner")
-            .child(text(move || said.get().unwrap_or_default()).flex_1().text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(2))
+            .child(text(move || said.get().unwrap_or_else(|| t!("Connected again.").to_owned())).flex_1().text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(2))
             .child(when(move || refused.get(), {
                 let live = live.clone();
                 move || {
