@@ -6,7 +6,7 @@ use herdc_testkit::computer::{self, Options};
 use herdc_testkit::Session;
 use nsh_core::prelude::{point, px, size};
 use nsh_engine::{EngineConfig, Root};
-use nsh_testing::{DialogAnswer, Headless, MemoryStorage};
+use nsh_testing::{DialogAnswer, Headless, MemoryStorage, TouchAction, TouchPointer};
 use std::time::Duration;
 
 const SLOW: Duration = Duration::from_secs(30);
@@ -960,7 +960,7 @@ while IFS= read -r m; do
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
     link) printf '# Linked here\n' > "$HOME/linked notes.md"; reply "See [the notes](file://$HOME/linked%20notes.md#L1).";;
     told) t='<hc from=\"t9 ivy\">all done</hc>'; printf 'e%s|%s|%s\n' "$((n+1))" "$p" "ivy" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$t\"}]}"; reply "Thanks ivy";;
-    long) you long; say working; t="It begins here"; i=0; while [ $i -lt 60 ]; do i=$((i+1)); t="$t\\n\\nLine $i of it"; done; reply "$t"; say idle;;
+    long) you long; say working; t='It begins `tail_f`'; i=0; while [ $i -lt 60 ]; do i=$((i+1)); t="$t\\n\\nLine $i of it"; done; reply "$t"; say idle;;
     /name\ *) printf '{"type":"session_info","id":"i%s","parentId":"%s","name":"%s"}\n' "$n" "$p" "${m#/name }" >> "$f";;
     *) you "$m"; say working
        add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"echo hi"}}]}'
@@ -1546,6 +1546,28 @@ fn a_reply_is_quoted_and_phrases_go_into_what_is_written() {
     app.press("id:quote-reply").unwrap();
     app.wait_until("quoted once", SLOW, |s| quoted(&written(s))).unwrap();
 
+    // Some of it selected: that, instead.
+    app.clear("id:talk").unwrap();
+    // (With a mouse: the tests' finger selects nothing.)
+    app.set_environment("a mouse", |e| e.os = nsh_core::platform::Os::MacOs).unwrap();
+    let part = |s: &nsh_testing::Screen| {
+        let head = written(s);
+        let part = head.trim_end().strip_suffix('"').and_then(|h| h.split_once("] \"")).map(|(_, part)| part.to_owned());
+        part.is_some_and(|p| !p.is_empty() && p != "Done with hello" && "Done with hello".contains(&p))
+    };
+    // By the press over the field, there while something is selected; by
+    // the reply's own too.
+    assert_eq!(app.screen().count("id:quote-part"), Ok(0));
+    for press in ["id:quote-part", "id:quote-reply"] {
+        app.clear("id:talk").unwrap();
+        app.drag("text:Done with hello", point(px(-100.0), px(0.0)), Default::default()).unwrap();
+        app.wait_for_within("id:quote-part", SLOW).unwrap();
+        app.press(press).unwrap();
+        app.wait_until("what was selected quoted", SLOW, part).unwrap();
+        app.wait_until("nothing left to quote", SLOW, |s| s.count("id:quote-part") == Ok(0)).unwrap();
+    }
+    app.set_environment("a finger again", |e| e.os = nsh_core::platform::Os::Ios).unwrap();
+
     // Saved from the field; chosen into an empty one, not sent.
     app.clear("id:talk").unwrap();
     app.type_text("id:talk", "run the tests").unwrap();
@@ -1628,6 +1650,37 @@ fn a_long_answer_is_read_from_its_start_and_opened_where_it_was_left() {
     app.press(&row).unwrap();
     app.wait_for_within("id:asked", SLOW).unwrap();
     app.wait_until("at the end again", SLOW, |s| s.count("id:jump") == Ok(0)).unwrap();
+
+    // Its words made larger in Settings, the code in them too.
+    let sizes = |s: &nsh_testing::Screen| ["text:Line 20 of it", "text:long", "text:tail_f"].map(|t| s.span_style(t).unwrap().font_size.0);
+    assert_eq!(sizes(app.screen()), [15.0, 15.0, 13.0]);
+    app.back().unwrap();
+    app.press("label:Settings").unwrap();
+    app.wait_for_within("text:100%", SLOW).unwrap();
+    app.press("label:Larger conversation text").unwrap();
+    app.press("label:Larger conversation text").unwrap();
+    app.wait_for_within("text:120%", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:asked", SLOW).unwrap();
+    app.wait_until("larger", SLOW, |s| s.count("text:Line 20 of it") == Ok(1)).unwrap();
+    assert_eq!(sizes(app.screen()), [18.0, 18.0, 15.5]);
+
+    // Two fingers closing on it, from 200 points apart to 100: smaller,
+    // no further than the least; one finger changes nothing.
+    let line = "text:Line 20 of it";
+    let at = |y: f32| point(px(20.0), px(y));
+    let finger = |id: u32, ys: &[f32]| {
+        let mut does = vec![TouchAction::Down { target: line.into(), position: Some(at(ys[0])) }];
+        does.extend(ys[1..].iter().flat_map(|y| [TouchAction::Move { position: at(*y) }, TouchAction::Pause { duration: Some(Duration::from_millis(100)) }]));
+        does.push(TouchAction::Up);
+        TouchPointer::new(id, does)
+    };
+    app.touch(&[finger(1, &[0.0, 40.0, 80.0])]).unwrap();
+    assert_eq!(sizes(app.screen()), [18.0, 18.0, 15.5]);
+    app.touch(&[finger(1, &[-100.0, -75.0, -50.0]), finger(2, &[100.0, 75.0, 50.0])]).unwrap();
+    app.wait_until("smaller", SLOW, |s| sizes(s) == [12.0, 12.0, 10.5]).unwrap();
 }
 
 /// The app talking to nova, a bot, on a phone that shows notifications,
@@ -1892,6 +1945,15 @@ fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
     app.back().unwrap();
     app.press("id:bot:nova").unwrap();
     app.wait_until("nova's words back", SLOW, |s| written(s) == "half a thought for nova").unwrap();
+    // The title pulled aside: the next bot; a little, nothing.
+    app.drag("id:bot-title", point(px(-20.0), px(0.0)), Default::default()).unwrap();
+    app.wait(Duration::from_millis(300)).unwrap();
+    assert_eq!(written(app.screen()), "half a thought for nova");
+    assert_eq!(app.screen().count("id:pick-bot:ops"), Ok(0), "no press either");
+    app.drag("id:bot-title", point(px(-70.0), px(0.0)), Default::default()).unwrap();
+    app.wait_until("ops's words", SLOW, |s| written(s) == "for ops").unwrap();
+    app.drag("id:bot-title", point(px(70.0), px(0.0)), Default::default()).unwrap();
+    app.wait_until("nova's again", SLOW, |s| written(s) == "half a thought for nova").unwrap();
     app.wait_until("both kept", SLOW, |_| storage.entries().get("drafts").is_some_and(|d| d.contains("half a thought for nova") && d.contains("for ops"))).unwrap();
 
     // Out of sight, the conversation is kept on the phone; then the app

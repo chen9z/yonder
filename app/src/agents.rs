@@ -723,6 +723,7 @@ fn agent_row(live: Live, l: ReadSignal<Line>, now: Signal<u64>, inline: bool, fo
                         return;
                     }
                     let Some(a) = agent() else { return };
+                    ui::felt(ui::Felt::Held);
                     let live = hold.clone();
                     // Called as its row says it, not by its raw title.
                     let called = row.with_untracked(|r| r.as_ref().map(|r| [Some(r.4.clone()), r.5.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ")).unwrap_or_default());

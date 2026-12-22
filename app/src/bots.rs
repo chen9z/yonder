@@ -329,21 +329,61 @@ fn switcher(live: Live, bot: String) -> impl IntoElement {
         computed(move || all.with(|rows| calling(rows, &bot)))
     };
     let (name, label) = (bot.clone(), t!("{}, switch bot", bot.clone()));
-    view()
+    // Pulled aside, it follows some of the way; far enough, the next bot
+    // running (to the left), or the one before.
+    let pulled = signal(0.0f32);
+    let other = {
+        let bot = bot.clone();
+        move |by: f32| all.with_untracked(|rows| beside(rows, &bot, by < 0.0))
+    };
+    let turned = other.clone();
+    // Inside what is pressed, not it: on Android a pan ends the presses
+    // around it, not its own.
+    let title = view()
+        .translate_x(move || px(pulled.get()))
+        .claim_touches(TouchClaim::on_pan(PanActivation::horizontal(px(12.0), px(12.0))))
+        .on_responder_move(move |e: &ResponderEvent| {
+            let by = e.gesture.delta.x.0;
+            // None beside it: it barely gives.
+            pulled.set((by * if other(by).is_some() { 0.5 } else { 0.1 }).clamp(-60.0, 60.0));
+        })
+        .on_responder_terminate(move |_: &ResponderEvent| pulled.set(0.0))
+        .on_responder_release(move |e: &ResponderEvent| {
+            let by = e.gesture.delta.x.0;
+            pulled.set(0.0);
+            if by.abs() >= TURNS && let Some(other) = turned(by) {
+                ui::felt(ui::Felt::Turned);
+                nav::replace(Route::Bot(other));
+            }
+        })
         .flex_row()
         .items_center()
         .gap(px(6.0))
         .h(px(40.0))
         .px(px(6.0))
+        .test_id("bot-title")
+        .child(ui::at_most(200.0, text(name).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
+        .child(ui::glyph("chevron-down", 14.0, theme::DIM))
+        .child(when(move || calls.get().is_some(), move || ui::dot(move || calls.get())));
+    view()
         .rounded(px(8.0))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .label(label)
         .test_id("bot-switch")
         .on_press(move || switch(all.get_untracked(), bot.clone()))
-        .child(ui::at_most(200.0, text(name).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
-        .child(ui::glyph("chevron-down", 14.0, theme::DIM))
-        .child(when(move || calls.get().is_some(), move || ui::dot(move || calls.get())))
+        .child(title)
+}
+
+/// The title pulled this far is another bot's page.
+const TURNS: f32 = 48.0;
+
+/// The bot running after `bot` among `rows` (before it, if not `next`),
+/// around from the last to the first; None, no other runs.
+fn beside(rows: &[Row], bot: &str, next: bool) -> Option<String> {
+    let at = rows.iter().position(|r| r.name == bot)?;
+    let n = rows.len();
+    (1..n).map(|i| &rows[(at + if next { i } else { n - i }) % n]).find(|r| r.found.is_some()).map(|r| r.name.clone())
 }
 
 /// What the bots other than `bot` ask of the person: the most pressing
@@ -582,6 +622,18 @@ mod tests {
         v.terminals[1]["status"] = "blocked".into();
         assert_eq!(calling(&rows(&v), "trainer"), Some("blocked"));
         assert_eq!(calling(&rows(&v), "ops"), Some("done"));
+    }
+
+    #[test]
+    fn the_title_pulled_is_the_next_bot_running_around_the_list() {
+        let v = View { terminals: vec![terminal("t1", "nova", "live", "pi", "pi"), terminal("t2", "ops", "live", "codex", "codex"), terminal("t3", "zed", "live", "pi", "pi")], ..View::default() };
+        // scout isn't running: passed over.
+        let rows = listed(&v, &["scout".to_owned()], None);
+        assert_eq!(rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["nova", "ops", "scout", "zed"]);
+        let beside = |bot, next| super::beside(&rows, bot, next);
+        assert_eq!((beside("ops", true).as_deref(), beside("ops", false).as_deref()), (Some("zed"), Some("nova")));
+        assert_eq!((beside("zed", true).as_deref(), beside("nova", false).as_deref()), (Some("nova"), Some("zed")));
+        assert_eq!(super::beside(&rows[..1], "nova", true), None);
     }
 
     #[test]

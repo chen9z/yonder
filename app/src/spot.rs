@@ -12,11 +12,18 @@ const NEAR_END: f32 = 48.0;
 /// What is left over a row brought to the top.
 const OVER: f32 = 8.0;
 
-/// A row, and how far under its top the page begins.
+/// A row and the piece of it ([`crate::pieces`]), and how far under that
+/// one's top the page begins.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct At {
     row: String,
+    #[serde(default)]
+    piece: usize,
     under: f32,
+    /// How tall that was, when that is about to change with its words'
+    /// size: as far into it as before, not as many points.
+    #[serde(skip)]
+    of: Option<f32>,
 }
 
 /// A spot left, not at the end.
@@ -37,8 +44,10 @@ pub enum Go {
 }
 
 pub struct Spot {
-    /// Each row's top, as last laid out.
-    tops: HashMap<String, f32>,
+    /// Each row's top and height, as last laid out.
+    tops: HashMap<String, (f32, f32)>,
+    /// The same of a row's pieces, from its top.
+    pieces: HashMap<String, Vec<(f32, f32)>>,
     rows: Vec<String>,
     offset: f32,
     height: f32,
@@ -49,8 +58,8 @@ pub struct Spot {
     sent: Option<String>,
     /// Held there while the rows change, until the person scrolls.
     held: Option<At>,
-    /// Where it was last asked to scroll, and whether it got there.
-    asked: Option<(f32, bool)>,
+    /// Where it was last asked to scroll, and, once there, how tall it was.
+    asked: Option<(f32, Option<f32>)>,
     /// The last row when it was left.
     last: Option<String>,
     /// The folded turns open now.
@@ -59,7 +68,7 @@ pub struct Spot {
 
 impl Default for Spot {
     fn default() -> Self {
-        Spot { tops: HashMap::new(), rows: Vec::new(), offset: 0.0, height: 0.0, window: 0.0, follows: true, sent: None, held: None, asked: None, last: None, open: Vec::new() }
+        Spot { tops: HashMap::new(), pieces: HashMap::new(), rows: Vec::new(), offset: 0.0, height: 0.0, window: 0.0, follows: true, sent: None, held: None, asked: None, last: None, open: Vec::new() }
     }
 }
 
@@ -73,6 +82,7 @@ impl Spot {
     pub fn rows(&mut self, rows: Vec<String>) {
         let now: HashSet<&String> = rows.iter().collect();
         self.tops.retain(|row, _| now.contains(row) || self.sent.as_ref() == Some(row));
+        self.pieces.retain(|row, _| now.contains(row));
         // Left at a row no longer there: at the end, as one never left.
         if !rows.is_empty() && self.held.as_ref().is_some_and(|at| !now.contains(&at.row)) {
             self.held = None;
@@ -81,8 +91,23 @@ impl Spot {
         self.rows = rows;
     }
 
-    pub fn row_at(&mut self, row: &str, top: f32) {
-        self.tops.insert(row.to_owned(), top);
+    pub fn row_at(&mut self, row: &str, top: f32, tall: f32) {
+        self.tops.insert(row.to_owned(), (top, tall));
+    }
+
+    /// `row`'s piece `n` is `top` under its top, `tall` tall.
+    pub fn piece_at(&mut self, row: &str, n: usize, top: f32, tall: f32) {
+        let pieces = self.pieces.entry(row.to_owned()).or_default();
+        if pieces.len() <= n {
+            pieces.resize(n + 1, (f32::INFINITY, 0.0));
+        }
+        pieces[n] = (top, tall);
+    }
+
+    /// Top and height of `row`'s piece `n`, else its own.
+    fn of(&self, row: &str, n: usize) -> Option<(f32, f32)> {
+        let (top, tall) = *self.tops.get(row)?;
+        Some(self.pieces.get(row).and_then(|p| p.get(n)).filter(|p| p.0.is_finite()).map_or((top, tall), |p| (top + p.0, p.1)))
     }
 
     /// As tall as `height` now; whether it grew.
@@ -98,9 +123,12 @@ impl Spot {
     pub fn scrolled(&mut self, offset: f32, window: f32, height: f32) {
         (self.offset, self.window, self.height) = (offset, window, height);
         if let Some((to, there)) = &mut self.asked {
+            // Scrolled as tall as it was, the person did; else its rows
+            // took their real heights (guessed until near the screen),
+            // and the list moved with them.
             if (offset - *to).abs() <= 1.0 {
-                *there = true;
-            } else if *there {
+                *there = Some(height);
+            } else if there.is_some_and(|was| (was - height).abs() <= 1.0) {
                 self.held = None;
             }
         }
@@ -118,13 +146,17 @@ impl Spot {
     pub fn settle(&mut self) -> Option<Go> {
         let end = self.end();
         let to = match &self.held {
-            Some(at) => (self.tops.get(&at.row)? + at.under).clamp(0.0, end),
+            Some(at) => {
+                let (top, tall) = self.of(&at.row, at.piece)?;
+                let by = at.of.filter(|was| *was > 0.0).map_or(1.0, |was| tall / was);
+                (top + at.under * by).clamp(0.0, end)
+            }
             None if !self.follows => return None,
             None if self.sent.is_none() => end,
             None => self.sent_at()?.min(end),
         };
         if self.asked.is_none_or(|(was, _)| (was - to).abs() > 1.0) {
-            self.asked = Some((to, false));
+            self.asked = Some((to, None));
         }
         self.offset = to;
         Some(if to >= end { Go::End } else { Go::To(to) })
@@ -180,18 +212,29 @@ impl Spot {
         self.asked = None;
     }
 
+    /// The words are about to change size: what is at the top stays there;
+    /// at the end, it stays at the end.
+    pub fn hold_resized(&mut self) {
+        if !self.away() {
+            return;
+        }
+        self.held = self.here().map(|at| At { of: self.of(&at.row, at.piece).map(|t| t.1), ..at });
+        self.asked = None;
+    }
+
     /// Where it is left, with more under it; None at the end.
     pub fn left(&self) -> Option<Left> {
         // Gone before it got back there: still there.
-        let at = if self.held.is_some() { self.held.clone() } else { self.here().filter(|_| self.away()) }?;
+        let at = if self.held.as_ref().is_some_and(|at| !self.tops.contains_key(&at.row)) { self.held.clone() } else { self.here().filter(|_| self.away()) }?;
         let last = self.last.clone().filter(|_| self.more_since() || self.rows.is_empty()).or_else(|| self.rows.last().cloned())?;
         Some(Left { at, last, open: self.open.clone() })
     }
 
     fn here(&self) -> Option<At> {
-        let top = |row: &String| self.tops.get(row).copied();
+        let top = |row: &String| self.tops.get(row).map(|t| t.0);
         let row = self.rows.iter().rfind(|r| top(r).is_some_and(|t| t <= self.offset)).or(self.rows.first())?;
-        Some(At { row: row.clone(), under: self.offset - top(row)? })
+        let piece = self.pieces.get(row).and_then(|p| p.iter().rposition(|p| top(row).is_some_and(|t| t + p.0 <= self.offset))).unwrap_or(0);
+        Some(At { row: row.clone(), piece, under: self.offset - self.of(row, piece)?.0, of: None })
     }
 
     fn end(&self) -> f32 {
@@ -199,7 +242,7 @@ impl Spot {
     }
 
     fn sent_at(&self) -> Option<f32> {
-        Some((self.tops.get(self.sent.as_ref()?)? - OVER).max(0.0))
+        Some((self.tops.get(self.sent.as_ref()?)?.0 - OVER).max(0.0))
     }
 }
 
@@ -247,7 +290,7 @@ mod tests {
         p.window(100.0);
         let mut y = 0.0;
         for (row, tall) in rows {
-            p.row_at(row, y);
+            p.row_at(row, y, *tall);
             y += tall;
         }
         p.grew(y);
@@ -292,7 +335,7 @@ mod tests {
         p.rows(vec!["a".into(), "m".into(), "b".into()]);
         p.grew(1000.0);
         assert_eq!(p.settle(), None);
-        p.row_at("m", 300.0);
+        p.row_at("m", 300.0, 40.0);
         assert_eq!(p.settle(), Some(Go::To(292.0)));
     }
 
@@ -306,7 +349,7 @@ mod tests {
         assert_eq!(lay(&mut p, &[("a", 300.0), ("b", 300.0), ("c", 600.0)]), None);
         p.open = vec!["f".into()];
         let left = p.left().unwrap();
-        assert_eq!(left, Left { at: At { row: "b".into(), under: 50.0 }, last: "c".into(), open: vec!["f".into()] });
+        assert_eq!(left, Left { at: At { row: "b".into(), piece: 0, under: 50.0, of: None }, last: "c".into(), open: vec!["f".into()] });
         // Opened again, more before it: there, and held as rows change.
         let mut p = Spot::back_to(&left);
         assert_eq!(p.left(), Some(left.clone()), "gone before it was laid out");
@@ -316,12 +359,33 @@ mod tests {
         lay(&mut p, &[("z", 120.0), ("a", 300.0), ("b", 300.0), ("c", 300.0), ("d", 10.0)]);
         assert!(p.more_since());
         assert_eq!(p.left().unwrap().last, "c", "still not come to");
+        // Rows measured as they come near, the list moved by itself: held.
+        p.scrolled(500.0, 100.0, 1060.0);
+        assert_eq!(lay(&mut p, &[("z", 150.0), ("a", 300.0), ("b", 300.0), ("c", 300.0), ("d", 10.0)]), Some(Go::To(500.0)));
+        lay(&mut p, &[("z", 120.0), ("a", 300.0), ("b", 300.0), ("c", 300.0), ("d", 10.0)]);
         // Scrolled by hand: no longer held.
-        p.scrolled(200.0, 100.0, 1020.0);
+        p.scrolled(200.0, 100.0, 1030.0);
         assert_eq!(lay(&mut p, &[("z", 10.0), ("a", 300.0), ("b", 300.0), ("c", 300.0)]), None);
         // Its row gone (another session): the end.
         let mut p = Spot::back_to(&left);
         assert_eq!(lay(&mut p, &[("x", 300.0)]), Some(Go::End));
+    }
+
+    #[test]
+    fn a_place_in_a_long_reply_is_in_a_piece_of_it() {
+        let mut p = Spot::default();
+        lay(&mut p, &[("a", 100.0), ("b", 1000.0)]);
+        for (n, top) in [(1, 400.0), (0, 0.0), (2, 700.0)] {
+            p.piece_at("b", n, top, 300.0);
+        }
+        p.scrolled(530.0, 100.0, 1100.0);
+        let left = p.left().unwrap();
+        assert_eq!(left.at, At { row: "b".into(), piece: 1, under: 30.0, of: None });
+        // Made again, what is over that piece guessed another height.
+        let mut p = Spot::back_to(&left);
+        p.piece_at("b", 0, 0.0, 340.0);
+        p.piece_at("b", 1, 340.0, 300.0);
+        assert_eq!(lay(&mut p, &[("a", 100.0), ("b", 940.0)]), Some(Go::To(470.0)));
     }
 
     #[test]
@@ -331,5 +395,19 @@ mod tests {
         p.scrolled(20.0, 100.0, 600.0);
         p.hold();
         assert_eq!(lay(&mut p, &[("a", 400.0), ("b", 300.0), ("c", 300.0)]), Some(Go::To(420.0)));
+    }
+
+    #[test]
+    fn larger_words_leave_what_is_read_where_it_is() {
+        let mut p = Spot::default();
+        lay(&mut p, &[("a", 100.0), ("b", 1000.0)]);
+        // Halfway down the second; twice as tall, still halfway.
+        p.scrolled(600.0, 100.0, 1100.0);
+        p.hold_resized();
+        assert_eq!(lay(&mut p, &[("a", 200.0), ("b", 2000.0)]), Some(Go::To(1200.0)));
+        // At the end: still at the end.
+        p.scrolled(2100.0, 100.0, 2200.0);
+        p.hold_resized();
+        assert_eq!(lay(&mut p, &[("a", 100.0), ("b", 1000.0)]), Some(Go::End));
     }
 }

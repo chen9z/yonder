@@ -309,6 +309,7 @@ fn machine_heading(live: Live, g: ReadSignal<Group>, folded: Signal<Vec<String>>
     ui::group_heading(move || !is_folded.get(), move || g.with(|g| g.name.clone()), || theme::now(theme::DIM), move || g.with(|g| g.spaces.len()))
         .label(move || g.with(|g| t!("Fold or unfold {}", g.name)))
         .on_long_press(move || {
+            ui::felt(ui::Felt::Held);
             let live = rename.clone();
             let machine = g.with_untracked(|g| g.machine.clone());
             if !machine.is_empty() { spawn(async move { prefs.rename_machine(&live, &machine).await; }); }
@@ -385,6 +386,7 @@ fn space_row(live: Live, s: ReadSignal<SpaceView>, g: ReadSignal<Group>, drag: S
             nav::workspace();
         })
         .on_long_press(move || {
+            ui::felt(ui::Felt::Held);
             let (live, space) = (hold.clone(), s.get_untracked());
             let (id, place) = (space.id.clone(), Place { on: space.machine.clone(), folder: space.place() });
             spawn(async move {

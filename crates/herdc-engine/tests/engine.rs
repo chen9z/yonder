@@ -420,6 +420,12 @@ async fn the_cores_templates_are_in_the_view() {
     std::fs::create_dir_all(&templates).unwrap();
     std::fs::write(templates.join("ops.md"), "---\nname: ops\ndescription: homelab ops\ncommand: exec /tmp/example/yonder bot exec ops\n---\n").unwrap();
     let phone = screen(&session);
-    let view = until(&phone, "the templates", |v| !v.templates.is_empty()).await;
+    // Reached before it has said them: known not to be said yet.
+    let view = until(&phone, "the templates", |v| {
+        assert!(!v.templates_told || !v.templates.is_empty(), "said, and none");
+        !v.templates.is_empty()
+    })
+    .await;
+    assert!(view.templates_told);
     assert_eq!(view.templates, [herdc_engine::Template { name: "ops".into(), description: "homelab ops".into(), command: "exec /tmp/example/yonder bot exec ops".into() }]);
 }

@@ -74,6 +74,17 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
                 .child(ui::card_footer(t!("Fitted, the terminal you look at takes the phone's rows and columns; else it keeps the desktop's size, drawn smaller.")))
                 .child(ui::card_heading(t!("GENERAL")))
                 .child(ui::card(vec![
+                    setting("type", || t!("Conversation text").into(), move || format!("{}%", crate::zoom::percent(prefs.text.get()))).child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .h(px(34.0))
+                            .rounded(px(10.0))
+                            .bg(theme::HOVER)
+                            .child(step("minus", t!("Smaller conversation text"), move || prefs.text.update(|s| *s = crate::zoom::step(*s, false))))
+                            .child(view().w(px(1.0)).h(px(16.0)).bg(theme::BORDER))
+                            .child(step("plus", t!("Larger conversation text"), move || prefs.text.update(|s| *s = crate::zoom::step(*s, true)))),
+                    ),
                     leads(
                         setting("languages", || t!("Language").into(), move || match prefs.language.get() {
                             Language::System => t!("System").into(),

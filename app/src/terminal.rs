@@ -384,6 +384,7 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                 .on_long_press(move || {
                     if swiped.get() == 0 && axis.get() == Axis::Open && !pinching.get() {
                         held.replace(true);
+                        crate::ui::felt(crate::ui::Felt::Held);
                         select();
                     }
                 })

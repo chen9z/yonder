@@ -25,6 +25,10 @@ pub struct View {
     /// The core's templates (`hc templates`), asked with its machines.
     #[serde(default)]
     pub templates: Vec<Template>,
+    /// Whether the core has answered that since it was last reached: until
+    /// then, none in `templates` says nothing.
+    #[serde(skip)]
+    pub templates_told: bool,
 }
 
 /// What a terminal can be started from: `hc run <name>` runs `command`

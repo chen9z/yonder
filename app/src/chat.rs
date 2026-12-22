@@ -11,6 +11,7 @@
 use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
+use crate::prefs::Prefs;
 use crate::spot::{self, Go, Newest, Spot};
 use crate::{reminders, theme, ui};
 use herdc_engine::tools::There;
@@ -19,7 +20,7 @@ use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, Said};
 use herdc_engine::{Note, Viewer};
 use herdc_term::{Key, Mods};
 use nsh_base::text_view;
-use nsh_core::element::NavPage;
+use nsh_core::element::{NavPage, TextSelectionEvent};
 use nsh_core::prelude::*;
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -30,6 +31,10 @@ use std::time::{Duration, Instant};
 /// How often the session is read again: while the agent works, else.
 const WORKING: Duration = Duration::from_secs(2);
 const RESTING: Duration = Duration::from_secs(10);
+
+/// A computer just reached says how Yonder runs there within this, or
+/// Yonder isn't there.
+const TELLS: Duration = Duration::from_secs(10);
 
 /// Lines further apart than this (ms) have the time said between them.
 const APART: u64 = 30 * 60 * 1000;
@@ -333,6 +338,11 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         computed(move || world.with(|v| v.terminal(&address).and_then(harness_of)).is_none_or(|h| h == Harness::Pi))
     };
     let list = element_ref();
+    let scale = use_context::<Prefs>().expect("prefs").text;
+    provide_context(crate::zoom::parts(scale));
+    let picked = signal(None::<Part>);
+    provide_context(Picked(picked));
+    let quoting = computed(move || picked.with(Option::is_some));
     // Where it is read ([`crate::spot`]): not at the end (`away`), more
     // under it may be unseen. Kept as the page goes, or the app.
     let spot = {
@@ -375,6 +385,19 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             }
         }
     };
+    provide_context(PieceLaid({
+        let (spot, settle) = (spot.clone(), settle.clone());
+        Rc::new(move |row: &str, n, b: &Bounds<Points>| {
+            let goes = {
+                let mut s = spot.borrow_mut();
+                s.piece_at(row, n, b.origin.y.0, b.size.height.0);
+                s.goes_by(row)
+            };
+            if goes {
+                settle();
+            }
+        })
+    }));
     // The message sent last, which its answer is read from: the row it
     // waits in, its words, and yours there before ([`Sent::known`]); in
     // the session, the row it is in there.
@@ -446,6 +469,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             // Waiting for an answer: what is written answers it there.
             if status.get_untracked() == "blocked" && let Some(viewer) = answering.get() {
                 viewer.paste(&text);
+                ui::felt(ui::Felt::Sent);
                 owner.run(|| set_timeout(crate::terminal::ENTER_AFTER, move || viewer.key(Key::Enter, Mods::NONE)));
                 return;
             }
@@ -490,6 +514,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             sent.update(|s| s.push(Sent { n, text: text.clone(), went: false, at: Instant::now(), back: back.is_some(), command: command.is_some(), known }));
             let (live, address) = (live.clone(), address.clone());
             crate::away::wrote(&live, &address);
+            ui::felt(ui::Felt::Sent);
             owner.run(|| spawn(async move {
                 let (words, going) = (text.clone(), back.clone());
                 let went = match live.there(machine_of(&live, &address)) {
@@ -526,6 +551,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                     }
                     // Not sent: back in the field, and why.
                     Err(not) => {
+                        ui::felt(ui::Felt::Failed);
                         sent.update(|s| s.retain(|m| m.n != n));
                         crate::terminal::unsent(&text);
                         again.update(|a| *a += 1);
@@ -567,12 +593,16 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     let stop: crate::terminal::Act = {
         let (live, address) = (live.clone(), address.clone());
         Rc::new(move || {
+            ui::felt(ui::Felt::Stopped);
             let (live, address) = (live.clone(), address.clone());
             owner.run(|| spawn(async move {
                 let Ok(there) = live.there(machine_of(&live, &address)) else { return };
                 match off(async move { transcript::interrupt(&there, &address).await }).await {
                     Some(Ok(outcome)) if outcome == "still_working" => live.say(Note::info(t!("Still working"), t!("It didn't stop yet; its terminal shows why."))),
-                    Some(Err(e)) => live.say(Note::error(t!("Couldn't stop it"), e)),
+                    Some(Err(e)) => {
+                        ui::felt(ui::Felt::Failed);
+                        live.say(Note::error(t!("Couldn't stop it"), e));
+                    }
                     _ => {}
                 }
                 again.update(|a| *a += 1);
@@ -648,7 +678,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                         view().on_layout(move |b: &Bounds<Points>| {
                             let goes = {
                                 let mut p = spot.borrow_mut();
-                                p.row_at(&key, b.origin.y.0);
+                                p.row_at(&key, b.origin.y.0, b.size.height.0);
                                 p.goes_by(&key)
                             };
                             if goes {
@@ -695,7 +725,9 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                     settle();
                                 }
                             })
-                            .child(
+                            .child(crate::zoom::pinched(
+                                scale,
+                                spot.clone(),
                                 view()
                                     .on_layout({
                                         let (spot, settle) = (spot.clone(), settle.clone());
@@ -746,7 +778,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                         )
                                     })
                                     .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, computed(move || shows.with(|p| p.going.clone())), asked.2.clone(), answering, depth)),
-                            ),
+                            )),
                     )
                     .child(when(move || away.get(), move || {
                         let spot = to_end.clone();
@@ -763,9 +795,15 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         .child(when(move || !offered.with(Vec::is_empty), move || commands(offered)))
         .child(when(move || editing.with(Option::is_some), move || edited(editing)))
         // Not while typing: the room above the keyboard is small.
-        .child(when(move || keyboard_height().0 <= 0.0 && (shows.with(|p| p.footer.is_some()) || context.with(Option::is_some)), move || status_line(shows, context)))
+        .child(when(move || quoting.get(), move || quote_part(picked)))
+        .child(when(move || !quoting.get() && keyboard_height().0 <= 0.0 && (shows.with(|p| p.footer.is_some()) || context.with(Option::is_some)), move || status_line(shows, context)))
         .child(crate::terminal::talk_bar(placeholder, send, offers))
 }
+
+/// Told where a piece of a reply is in its row.
+#[derive(Clone)]
+#[allow(clippy::type_complexity)]
+struct PieceLaid(Rc<dyn Fn(&str, usize, &Bounds<Points>)>);
 
 /// The row a message sent waits in.
 fn sent_row(n: u64) -> String {
@@ -1080,7 +1118,9 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
         shows.set(PiScreen { footer: held.footer.clone(), going: Vec::new() });
         found.set(Found::Read);
     }
-    let mut seen = (u64::MAX, String::new(), 0u32);
+    let mut seen = (u64::MAX, String::new(), 0u32, None);
+    // Reached, the computer not saying yet how Yonder runs there: since when.
+    let mut untold = None::<Instant>;
     let mut earlier_seen = 0u32;
     let mut last = Instant::now() - RESTING;
     // Why it isn't reading, logged as that changes ("": reading): a page
@@ -1089,12 +1129,12 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
     // Kept on the phone last: again while it changes, at most this often.
     let mut kept_at = Instant::now();
     loop {
-        let (pid, turn, word, harness, yonder) = world.with_untracked(|v| {
+        let (pid, turn, word, harness, yonder, all_told) = world.with_untracked(|v| {
             let (pid, turn, word, harness) = v
                 .terminal(&address)
                 .map(|t| (t["pid"].as_u64(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned(), harness_of(t)))
                 .unwrap_or_default();
-            (pid, turn, word, harness, reminders::yonder_any(&v.templates))
+            (pid, turn, word, harness, reminders::yonder_any(&v.templates), v.templates_told)
         });
         // Another harness in its terminal now: its session read afresh
         // (not known for a moment: as it was).
@@ -1105,7 +1145,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
         }
         let harness = held.harness;
         let on = machine_of(&live, &address);
-        let now = (turn, word.clone(), again.get_untracked());
+        let now = (turn, word.clone(), again.get_untracked(), yonder.clone());
         let every = if word == "working" { WORKING } else { RESTING };
         let due = now != seen || last.elapsed() >= every;
         // Read only while looked at: the app in front, nothing over it.
@@ -1130,6 +1170,14 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
         let mut args = vec!["--harness".to_owned(), harness.name().to_owned(), "--terminal".to_owned(), address.clone(), "--turn".to_owned(), turn.to_string()];
         if let Some(pid) = pid {
             args.extend(["--pid".to_owned(), pid.to_string()]);
+        }
+        // Just reached, it has not said all: that Yonder isn't there is not
+        // known yet, and what was kept stays shown.
+        if there.is_err() || yonder.is_some() {
+            untold = None;
+        } else if !all_told && untold.get_or_insert_with(Instant::now).elapsed() < TELLS {
+            off(tokio::time::sleep(Duration::from_millis(300))).await;
+            continue;
         }
         if due && let Ok((there, computer)) = there {
             seen = now;
@@ -1510,6 +1558,7 @@ fn told(from: String, on: Option<String>, words: impl Fn() -> String + Clone + '
         .unwrap_or(address);
     let program = record.map(|r| r["program"].clone()).unwrap_or_default();
     let open = signal(false);
+    let scale = use_context::<Prefs>().expect("prefs").text;
     let long = {
         let words = words.clone();
         move || words().chars().count() > TOLD_SHOWN || words().lines().count() > TOLD_LINES
@@ -1543,6 +1592,7 @@ fn told(from: String, on: Option<String>, words: impl Fn() -> String + Clone + '
                 move || format!("{}: {}", t!("From {}", name), words())
             })
             .on_long_press(move || {
+                ui::felt(ui::Felt::Held);
                 drop(set_clipboard_text(held()));
                 if let Some(live) = crate::live::live() {
                     live.say(Note::info(t!("Copied"), t!("The message is on the clipboard.")));
@@ -1558,8 +1608,8 @@ fn told(from: String, on: Option<String>, words: impl Fn() -> String + Clone + '
                 text_view()
                     .markdown(move || Some(SharedString::from(shown())))
                     .on_link_press(crate::files::press_link(on.clone(), None))
-                    .text_size(theme::ROW)
-                    .line_height(px(22.0))
+                    .text_size(crate::zoom::of(theme::ROW, scale))
+                    .line_height(crate::zoom::of(px(22.0), scale))
                     .text_color(theme::FOREGROUND),
             )
             .child(when(long, move || {
@@ -1680,17 +1730,47 @@ fn said(l: Memo<Line>, edit: Edit, on: Option<String>) -> impl IntoElement {
 /// under them the presses that copy them whole, as written, and that
 /// quote them in what is written.
 fn reply(l: Memo<Line>, on: Option<String>) -> impl IntoElement {
+    let scale = use_context::<Prefs>().expect("prefs").text;
+    let picked = use_context::<Picked>().expect("a conversation").0;
+    // Gone with its words selected, nothing says they no longer are.
+    cleanup(move || {
+        let row = l.with_untracked(|l| l.id.clone());
+        if picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.row == row)) {
+            picked.set(None);
+        }
+    });
     let words = move || l.with(|l| match &l.said { Said::Reply(words) => words.clone(), _ => String::new() });
+    let pieces = computed(move || l.with(|l| match &l.said { Said::Reply(words) => crate::pieces::of(words), _ => Vec::new() }));
+    let laid = use_context::<PieceLaid>();
+    let piece = move |i: usize| {
+        let (on, laid) = (on.clone(), laid.clone());
+        let this = computed(move || pieces.with(|p| p.get(i).cloned()));
+        view()
+            .mt(move || px(if i == 0 { 0.0 } else { this.with(|p| p.as_ref().map_or(0.0, crate::pieces::Piece::over)) * scale.get() }))
+            .on_layout(move |b: &Bounds<Points>| if let Some(laid) = &laid {
+                (laid.0)(&l.with_untracked(|l| l.id.clone()), i, b);
+            })
+            .child(
+                text_view()
+                    .markdown(move || this.with(|p| p.as_ref().and_then(crate::pieces::Piece::markdown)))
+                    .document(move || this.with(|p| p.as_ref().and_then(crate::pieces::Piece::document)))
+                    .on_link_press(crate::files::press_link(on, None))
+                    .text_size(crate::zoom::of(theme::ROW, scale))
+                    .line_height(crate::zoom::of(px(23.0), scale))
+                    .text_color(theme::FOREGROUND),
+            )
+    };
     view()
         .gap(px(2.0))
         .child(
-            text_view()
-                .markdown(move || Some(SharedString::from(words())))
+            view()
+                .gap(px(crate::pieces::GAP))
                 .selectable(true)
-                .on_link_press(crate::files::press_link(on, None))
-                .text_size(theme::ROW)
-                .line_height(px(23.0))
-                .text_color(theme::FOREGROUND),
+                .on_text_selection_change(move |e: &TextSelectionEvent| {
+                    let (row, at) = l.with_untracked(|l| (l.id.clone(), l.at));
+                    pick(picked, row, at, &e.text);
+                })
+                .child(each(move || (0..pieces.with(Vec::len)).collect::<Vec<_>>(), |i| *i, move |i, _| piece(i.get_untracked()))),
         )
         .child(
             view()
@@ -1706,7 +1786,12 @@ fn reply(l: Memo<Line>, on: Option<String>) -> impl IntoElement {
                 }))
                 .child(under_reply(t!("Quote the reply"), "quote-reply", "text-quote", move || {
                     let at = l.with_untracked(|l| l.at);
-                    crate::terminal::quote(&quoted(&words(), (at > 0).then(|| time_of(at))));
+                    let row = l.with_untracked(|l| l.id.clone());
+                    if picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.row == row)) {
+                        quote_picked(picked);
+                    } else {
+                        crate::terminal::quote(&quoted(&words(), (at > 0).then(|| time_of(at))));
+                    }
                 })),
         )
 }
@@ -1731,13 +1816,92 @@ fn under_reply(label: &str, id: &str, glyph: &str, act: impl Fn() + 'static) -> 
 /// A reply's first sentence, as plain words, this long at most.
 const QUOTED: usize = 40;
 
+/// What was selected in it, chosen by hand: longer.
+const PART: usize = 200;
+
+/// A tap puts a selection out, the one that quotes it too, before it is
+/// a press: it counts as selected this long after.
+const PUT_OUT: Duration = Duration::from_millis(400);
+
+/// The words selected in a reply: in which row, said when.
+#[derive(Clone, Debug, PartialEq)]
+struct Part {
+    row: String,
+    at: u64,
+    words: String,
+    /// Put out: gone in a moment.
+    out: bool,
+}
+
+/// What is selected in the conversation, one part at most.
+#[derive(Clone, Copy)]
+struct Picked(Signal<Option<Part>>);
+
+/// `words` are selected in `row` now; none, no longer.
+fn pick(picked: Signal<Option<Part>>, row: String, at: u64, words: &str) {
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !words.is_empty() {
+        picked.set(Some(Part { row, at, words, out: false }));
+        return;
+    }
+    // Another reply's, selected since, stays.
+    if !picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.row == row)) {
+        return;
+    }
+    picked.update(|p| if let Some(p) = p { p.out = true });
+    set_timeout(PUT_OUT, move || {
+        if picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.out)) {
+            picked.set(None);
+        }
+    });
+}
+
+/// Quotes what is selected in what is written.
+fn quote_picked(picked: Signal<Option<Part>>) {
+    if let Some(p) = picked.get_untracked() {
+        crate::terminal::quote(&re(&cut(&p.words.replace('"', "'"), PART), (p.at > 0).then(|| time_of(p.at))));
+        picked.set(None);
+    }
+}
+
+/// Over the field instead of the status line while words are selected:
+/// quotes them. Not by them, where the phone's handles take the touch,
+/// and a long reply's own press is off the screen.
+fn quote_part(picked: Signal<Option<Part>>) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .gap(px(6.0))
+        .h(px(20.0))
+        .hit_slop(ui::reach(20.0))
+        .active(|s| s.opacity(0.6))
+        .role(AccessibilityRole::Button)
+        .label(t!("Quote the selected words"))
+        .test_id("quote-part")
+        .on_press(move || quote_picked(picked))
+        .child(ui::glyph("text-quote", 14.0, theme::ACCENT))
+        .child(text(t!("Quote the selected words")).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT))
+}
+
 /// What says which reply the person's words are about: when it was said
 /// and its first sentence (`Re [14:05] "…"`), as Loomr quotes.
 fn quoted(words: &str, when: Option<String>) -> String {
-    let first = first_sentence(words);
+    re(&first_sentence(words), when)
+}
+
+fn re(said: &str, when: Option<String>) -> String {
     match when {
-        Some(when) => format!("Re [{when}] \"{first}\""),
-        None => format!("Re \"{first}\""),
+        Some(when) => format!("Re [{when}] \"{said}\""),
+        None => format!("Re \"{said}\""),
+    }
+}
+
+/// `words`, at most `most` characters.
+fn cut(words: &str, most: usize) -> String {
+    match words.char_indices().nth(most - 1) {
+        Some((at, _)) if words.chars().count() > most => format!("{}…", words[..at].trim_end_matches([' ', ',', '，', '、', ';', '；', ':', '：', '-'])),
+        _ => words.to_owned(),
     }
 }
 
@@ -1765,10 +1929,7 @@ fn first_sentence(words: &str) -> String {
             _ => plain.as_str(),
         };
         let sentence = sentence.replace('"', "'");
-        return match sentence.char_indices().nth(QUOTED - 1) {
-            Some((cut, _)) => format!("{}…", sentence[..cut].trim_end_matches([' ', ',', '，', '、', ';', '；', ':', '：', '-'])),
-            None => sentence,
-        };
+        return cut(&sentence, QUOTED);
     }
     String::new()
 }
@@ -1822,6 +1983,7 @@ fn you(words: impl Fn() -> String + Clone + 'static, images: impl Fn() -> usize 
             .active(|s| s.opacity(0.8))
             .role(AccessibilityRole::Button)
             .on_long_press(move || {
+                ui::felt(ui::Felt::Held);
                 let (words, edit) = (held(), edit.clone());
                 spawn(async move {
                     use crate::pick::{self, Item};
@@ -1850,6 +2012,7 @@ fn you(words: impl Fn() -> String + Clone + 'static, images: impl Fn() -> usize 
 }
 
 fn bubble(words: impl Fn() -> String + 'static, images: impl Fn() -> usize + 'static) -> View {
+    let scale = use_context::<Prefs>().expect("prefs").text;
     view()
         .flex_shrink(1.0)
         .gap(px(4.0))
@@ -1867,7 +2030,7 @@ fn bubble(words: impl Fn() -> String + 'static, images: impl Fn() -> usize + 'st
                 .child(text(t!("{} images", n)).text_size(theme::CAPTION).text_color(theme::MUTED))
                 .into_element(),
         }))
-        .child(text(words).text_size(theme::ROW).line_height(px(21.0)).text_color(theme::FOREGROUND))
+        .child(text(words).text_size(crate::zoom::of(theme::ROW, scale)).line_height(crate::zoom::of(px(21.0), scale)).text_color(theme::FOREGROUND))
 }
 
 /// A message sent, not in the session yet: quieter, saying how it goes.

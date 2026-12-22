@@ -138,6 +138,7 @@ pub(crate) struct State {
     link: Link,
     machines: Vec<Machine>,
     templates: Vec<crate::view::Template>,
+    templates_told: bool,
     ticks: u64,
     store: Option<PathBuf>,
     written_view: String,
@@ -197,6 +198,7 @@ impl State {
             link: Link::Connecting,
             machines: Vec::new(),
             templates: Vec::new(),
+            templates_told: false,
             ticks: 0,
             store,
             written_view: String::new(),
@@ -289,6 +291,7 @@ impl State {
         self.documents.entry(String::new()).or_default().connection(true, None, None);
         self.flush_documents(true);
         self.events_changed();
+        self.templates_told = false;
         self.ask_machines();
     }
 
@@ -355,6 +358,7 @@ impl State {
         (self.machines_asking, self.machines_asked) = (true, Some(Instant::now()));
         self.later(async move { (core.call("machine.list", json!({})).await, core.call("templates.list", json!({})).await) }, |s, (machines, templates)| {
             s.machines_asking = false;
+            s.templates_told = true;
             match templates.map(|mut t| serde_json::from_value(t["templates"].take())) {
                 Ok(Ok(templates)) => s.templates = templates,
                 Ok(Err(e)) => tracing::warn!("templates.list: {e}"),

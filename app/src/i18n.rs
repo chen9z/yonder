@@ -479,6 +479,10 @@ fn zh(en: &str) -> Option<&'static str> {
         // Settings.
         "TERMINAL" => "终端",
         "Font size" => "字号",
+        "Quote the selected words" => "引用选中的文字",
+        "Conversation text" => "对话文字",
+        "Smaller conversation text" => "缩小对话文字",
+        "Larger conversation text" => "放大对话文字",
         "{} pt" => "{} 磅",
         "Smaller text" => "缩小字号",
         "Larger text" => "放大字号",

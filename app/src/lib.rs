@@ -23,6 +23,7 @@ mod new_menu;
 mod notes;
 mod phrases;
 mod pick;
+mod pieces;
 mod prefs;
 mod quiet;
 mod reminders;
@@ -43,6 +44,7 @@ pub fn opened_for_tests(kept: &str) -> Option<String> {
 }
 mod workspace;
 mod worktrees;
+mod zoom;
 
 /// Where the headless tests' app keeps conversations (on a phone, its
 /// cache): from now on, for every app in the test process.

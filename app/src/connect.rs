@@ -154,6 +154,7 @@ fn computer_row(c: ReadSignal<Computer>, status: Option<&'static str>, then: imp
         .on_press(move || live::open(c.get_untracked(), None))
         .label(move || c.with(|c| c.name.clone()))
         .on_long_press(move || {
+            ui::felt(ui::Felt::Held);
             let computer = c.get_untracked();
             spawn(async move {
                 let items = vec![

@@ -60,6 +60,29 @@ pub fn smoothly() {
     animate_layout(LayoutAnimation::all(LayoutTransition::new(LayoutCurve::EaseInEaseOut, SETTLE)));
 }
 
+/// What a finger feels: a message gone, something stopped, a menu that
+/// came up under it, another one chosen by a swipe, what didn't work. As
+/// the phone's own touch feedback is set.
+#[derive(Clone, Copy)]
+pub enum Felt {
+    Sent,
+    Stopped,
+    Held,
+    Turned,
+    Failed,
+}
+
+pub fn felt(what: Felt) {
+    use nsh_core::{Haptic, HapticImpact, HapticNotification};
+    haptic(match what {
+        Felt::Sent => Haptic::Impact(HapticImpact::Light),
+        Felt::Stopped => Haptic::Impact(HapticImpact::Medium),
+        Felt::Held => Haptic::Impact(HapticImpact::Heavy),
+        Felt::Turned => Haptic::Selection,
+        Felt::Failed => Haptic::Notification(HapticNotification::Error),
+    });
+}
+
 /// A fold's chevron: down while open, turned right while folded.
 pub fn chevron(open: impl Fn() -> bool + 'static, size: f32) -> impl IntoElement {
     glyph("chevron-down", size, theme::DIM).rotate(move || deg(if open() { 0.0 } else { -90.0 })).transition_transform().duration(SETTLE)

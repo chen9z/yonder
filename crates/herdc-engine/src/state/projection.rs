@@ -172,6 +172,6 @@ impl State {
                 r
             })
             .collect();
-        View { link: self.link.clone(), home: self.home.clone(), machines, spaces, agents, terminals, focused, templates: self.templates.clone() }
+        View { link: self.link.clone(), home: self.home.clone(), machines, spaces, agents, terminals, focused, templates: self.templates.clone(), templates_told: self.templates_told }
     }
 }

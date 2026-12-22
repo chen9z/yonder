@@ -12,6 +12,8 @@ const PREFS: &str = "prefs";
 pub struct Prefs {
     /// The terminal's font size, in points.
     pub font: Signal<f32>,
+    /// Times their usual size, a conversation's words ([`crate::zoom`]).
+    pub text: Signal<f32>,
     /// Terminals shown are taken at the phone's grid (else they keep the
     /// desktop's, and typing does too).
     pub fit: Signal<bool>,
@@ -53,6 +55,7 @@ pub struct Place {
 #[serde(default)]
 struct Kept {
     font: f32,
+    text: f32,
     fit: bool,
     language: Language,
     look: crate::theme::Look,
@@ -86,7 +89,7 @@ pub struct Lead {
 
 impl Default for Kept {
     fn default() -> Self {
-        Kept { font: 12.0, fit: true, language: Language::System, look: Default::default(), notify: Default::default(), keys: crate::keybar::at_first(), bar: !try_os().is_some_and(|os| os.is_desktop()), folded: Vec::new(), colors: Default::default(), grouped: false, leads: Default::default(), bots: Default::default(), aliases: Default::default(), places: Default::default() }
+        Kept { font: 12.0, text: 1.0, fit: true, language: Language::System, look: Default::default(), notify: Default::default(), keys: crate::keybar::at_first(), bar: !try_os().is_some_and(|os| os.is_desktop()), folded: Vec::new(), colors: Default::default(), grouped: false, leads: Default::default(), bots: Default::default(), aliases: Default::default(), places: Default::default() }
     }
 }
 
@@ -191,9 +194,9 @@ impl Prefs {
         let kept = Storage::get_item(PREFS).map(|t| loaded(&t)).unwrap_or_default();
         let language = i18n::chosen();
         language.set(kept.language);
-        let prefs = Prefs { font: signal(kept.font), fit: signal(kept.fit), language, look: signal(kept.look), notify: signal(kept.notify), keys: signal(kept.keys), bar: signal(kept.bar), folded: signal(kept.folded), colors: signal(kept.colors), grouped: signal(kept.grouped), leads: signal(kept.leads), bots: signal(kept.bots), aliases: signal(kept.aliases), places: signal(kept.places) };
+        let prefs = Prefs { font: signal(kept.font), text: signal(crate::zoom::nearest(kept.text)), fit: signal(kept.fit), language, look: signal(kept.look), notify: signal(kept.notify), keys: signal(kept.keys), bar: signal(kept.bar), folded: signal(kept.folded), colors: signal(kept.colors), grouped: signal(kept.grouped), leads: signal(kept.leads), bots: signal(kept.bots), aliases: signal(kept.aliases), places: signal(kept.places) };
         effect(move || {
-            let kept = Kept { font: prefs.font.get(), fit: prefs.fit.get(), language: prefs.language.get(), look: prefs.look.get(), notify: prefs.notify.get(), keys: prefs.keys.get(), bar: prefs.bar.get(), folded: prefs.folded.get(), colors: prefs.colors.get(), grouped: prefs.grouped.get(), leads: prefs.leads.get(), bots: prefs.bots.get(), aliases: prefs.aliases.get(), places: prefs.places.get() };
+            let kept = Kept { font: prefs.font.get(), text: prefs.text.get(), fit: prefs.fit.get(), language: prefs.language.get(), look: prefs.look.get(), notify: prefs.notify.get(), keys: prefs.keys.get(), bar: prefs.bar.get(), folded: prefs.folded.get(), colors: prefs.colors.get(), grouped: prefs.grouped.get(), leads: prefs.leads.get(), bots: prefs.bots.get(), aliases: prefs.aliases.get(), places: prefs.places.get() };
             let _ = Storage::set_item(PREFS, serde_json::to_string(&kept).unwrap_or_default());
         });
         effect(move || prefs.look.get().apply());

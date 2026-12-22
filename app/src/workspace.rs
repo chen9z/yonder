@@ -165,6 +165,7 @@ fn waiting_elsewhere(v: &herdc_engine::View) -> (usize, &'static str) {
 
 /// A tab's menu, as the desktop's tab bar offers it.
 fn tab_menu(live: Live, id: String) {
+    ui::felt(ui::Felt::Held);
     spawn(async move {
         use crate::pick::{self, Item};
         let items = vec![Item::glyph("rename", t!("Rename"), "pencil"), Item::glyph("settle", t!("Put away"), "archive"), Item::glyph("close", t!("Close"), "x").danger()];
