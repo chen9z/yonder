@@ -17,7 +17,7 @@ use crate::spot::{self, Go, Newest, Spot};
 use crate::{reminders, theme, ui};
 use herdc_engine::tools::There;
 use herdc_engine::tools::transcript::feed::{Out, Shown};
-use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, NotSent, Said};
+use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, NotSent, Question, Said};
 use herdc_engine::{Note, Viewer};
 use herdc_term::{Key, Mods};
 use nsh_base::text_view;
@@ -136,8 +136,9 @@ enum Failed {
     Unchanged(String),
     /// It went back, then the words didn't go.
     Moved,
-    /// Surely not in: the line was down.
+    /// Surely not in: the line was down, or it asks something.
     NoLine,
+    Blocked,
     Refused(String),
     /// It may be in.
     Unsure,
@@ -525,9 +526,8 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             }
             // Waiting for an answer: what is written answers it there.
             if status.get_untracked() == "blocked" && let Some(viewer) = answering.get() {
-                viewer.paste(&text);
-                ui::felt(ui::Felt::Sent);
-                owner.run(|| set_timeout(crate::terminal::ENTER_AFTER, move || viewer.key(Key::Enter, Mods::NONE)));
+                let asks = lines.with_untracked(|l| crate::asked::asks(l));
+                owner.run(|| crate::terminal::answer(viewer, address.clone(), asks, text));
                 return;
             }
             let busy = status.get_untracked() == "working";
@@ -590,7 +590,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                         }
                         transcript::send(&there, &address, &words).await.map_err(|why| match why {
                             NotSent::NoLine => Failed::NoLine,
-                            NotSent::Blocked => Failed::Refused(t!("It is waiting for an answer in its terminal.").to_owned()),
+                            NotSent::Blocked => Failed::Blocked,
                             NotSent::Refused(why) => Failed::Refused(why),
                             NotSent::Unsure(_) => Failed::Unsure,
                         })
@@ -641,8 +641,9 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                             // Gone back: the words, sent now, go on from there.
                             Failed::Moved => live.say(Note::error(t!("Not sent"), t!("It went back to before that message, but your words didn't go: send them again."))),
                             Failed::Refused(why) => live.say(Note::error(t!("Not sent"), why)),
+                            Failed::Blocked => live.say(Note::error(t!("Not sent"), t!("It is waiting for an answer in its terminal."))),
                             Failed::NoLine => live.say(Note::error(t!("Not sent"), t!("Not connected"))),
-                            Failed::Unsure => live.say(Note::error(t!("It may have got there"), t!("The line went as it was sent: look before sending it again."))),
+                            Failed::Unsure => live.say(Note::error(t!("It may have got there"), t!("No word of it came back: look before sending it again."))),
                         }
                     }
                 }
@@ -738,9 +739,10 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     });
     let offers = crate::terminal::Offers { stop: Some((working, stop)), attach: Some(attach(address.clone())), phrases: true };
     let asked = (live.clone(), address.clone(), name.clone());
-    // Nothing read of it yet, what waits to go to it shows.
+    // Nothing read of it, what it asks shows, and what waits to go to it.
     let page = computed(move || match found.get() {
         Found::Looking | Found::Unwritten if waits.with(|w| !w.is_empty()) => Found::Read,
+        _ if status.get() == "blocked" => Found::Read,
         found => found,
     });
     view()
@@ -859,7 +861,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                         )
                                     })
                                     .child(each(move || waits.get(), |m| m.n, move |m, _| for_later(m, world, status)))
-                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, computed(move || shows.with(|p| p.going.clone())), asked.2.clone(), answering, depth)),
+                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, computed(move || shows.with(|p| p.going.clone())), computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, depth)),
                             )),
                     )
                     .child(when(move || away.get(), move || {
@@ -2380,7 +2382,7 @@ fn shown_going(going: Memo<Vec<String>>) -> impl IntoElement {
 /// A page over it, nothing: no clock ticking, no terminal attached for
 /// a question nobody sees.
 #[allow(clippy::too_many_arguments)]
-fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Option<String>>, began: Memo<u64>, going: Memo<Vec<String>>, name: String, answering: Stored<Option<Rc<Viewer>>>, depth: usize) -> impl IntoElement {
+fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Option<String>>, began: Memo<u64>, going: Memo<Vec<String>>, asks: Memo<Vec<Question>>, name: String, answering: Stored<Option<Rc<Viewer>>>, depth: usize) -> impl IntoElement {
     let covered = computed(move || nav::routes().with(|r| r.0.len() > depth));
     dynamic(move || match if covered.get() { "" } else { status.get() } {
         "working" => {
@@ -2406,10 +2408,13 @@ fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Op
             view().gap(px(8.0)).child(row).child(when(move || going.with(|g| !g.is_empty()), move || shown_going(going))).into_element()
         }
         "blocked" => {
-            let (asked, viewer) = crate::terminal::question(live.engine.clone(), &address);
+            let (asked, viewer, screen) = crate::terminal::question(live.engine.clone(), &address);
+            let at = computed(move || asks.with(|a| screen.with(|s| crate::asked::now(s, a))));
             answering.replace(Some(viewer.clone()));
             let keys = [("↑", t!("Up"), Key::Up), ("↓", t!("Down"), Key::Down), ("←", t!("Left"), Key::Left), ("→", t!("Right"), Key::Right), ("␣", t!("Space bar"), Key::Char(' ')), ("Tab", t!("Tab key"), Key::Tab), ("Esc", "Esc", Key::Escape), ("⏎", t!("Enter"), Key::Enter)];
-            let row = keys.into_iter().fold(view().flex_row().gap(px(6.0)), |row, (face, said, key)| {
+            let pressed = viewer;
+            let row = move || keys.iter().copied().fold(view().flex_row().gap(px(6.0)), |row, (face, said, key)| {
+                let viewer = &pressed;
                 let viewer = viewer.clone();
                 row.child(
                     view()
@@ -2459,9 +2464,18 @@ fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Op
                                 .child(text(t!("Open the terminal")).text_size(theme::FOOTNOTE).text_color(theme::ACCENT)),
                         ),
                 )
-                .child(asked)
-                .child(row)
-                .child(text(t!("The keys go to its terminal; what you write below answers there too.")).text_size(theme::CAPTION).text_color(theme::MUTED))
+                .child({
+                    let (live, address) = (live.clone(), address.clone());
+                    dynamic(move || match at.get().and_then(|at| asks.with(|a| a.get(at).map(|q| (at, a.len(), q.clone())))) {
+                        Some((at, of, q)) => options(live.clone(), address.clone(), asks, (at, of), q).into_element(),
+                        None => view()
+                            .gap(px(10.0))
+                            .child(asked())
+                            .child(row())
+                            .child(text(t!("The keys go to its terminal; what you write below answers there too.")).text_size(theme::CAPTION).text_color(theme::MUTED))
+                            .into_element(),
+                    })
+                })
                 .into_element()
         }
         _ => {
@@ -2469,6 +2483,60 @@ fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Op
             view().into_element()
         }
     })
+}
+
+/// Question `at` of `of`, its answers to press; the one pressed says so
+/// until the next question, or the end of them.
+fn options(live: Live, address: String, asks: Memo<Vec<Question>>, (at, of): (usize, usize), q: Question) -> impl IntoElement {
+    let going = signal(None::<usize>);
+    let choose = Rc::new(move |n: usize| {
+        if going.get_untracked().is_some() {
+            return;
+        }
+        going.set(Some(n));
+        ui::felt(ui::Felt::Sent);
+        let (live, address, asks) = (live.clone(), address.clone(), asks.get_untracked());
+        spawn(async move {
+            let took = match live.there(machine_of(&live, &address)) {
+                Ok(there) => off(async move { crate::asked::choose(&there, &address, &asks, at, n).await }).await.unwrap_or(Ok(false)),
+                Err(e) => Err(e),
+            };
+            if took != Ok(true) {
+                going.set(None);
+                ui::felt(ui::Felt::Failed);
+                live.say(Note::error(t!("Not answered"), took.err().unwrap_or_else(|| t!("Its terminal shows something else now: look there.").into())));
+            }
+        });
+    });
+    let head = if of > 1 { format!("{}/{of} · {}", at + 1, q.question) } else { q.question.clone() };
+    q.options
+        .iter()
+        .enumerate()
+        .fold(view().gap(px(8.0)).test_id("options").child(text(head).text_size(theme::ROW).text_color(theme::FOREGROUND)), |all, (i, o)| {
+            let (n, choose) = (i + 1, choose.clone());
+            let about = o.about.clone();
+            all.child(
+                view()
+                    .min_h(px(44.0))
+                    .px(px(12.0))
+                    .py(px(9.0))
+                    .gap(px(2.0))
+                    .rounded(px(10.0))
+                    .justify_center()
+                    .bg(theme::RAISED)
+                    .border_1()
+                    .border_color(move || if going.get() == Some(n) { theme::now(theme::ACCENT) } else { theme::now(theme::BORDER) })
+                    .opacity(move || if going.get().is_some_and(|g| g != n) { 0.5_f32 } else { 1.0 })
+                    .active(|s| s.bg(theme::HOVER))
+                    .role(AccessibilityRole::Button)
+                    .label(o.label.clone())
+                    .test_id(&format!("option:{n}"))
+                    .on_press(move || choose(n))
+                    .child(text(o.label.clone()).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND))
+                    .child(if about.is_empty() { view().into_element() } else { text(about).text_size(theme::CAPTION).text_color(theme::MUTED).into_element() }),
+            )
+        })
+        .child(text(t!("Or write your own answer below.")).text_size(theme::CAPTION).text_color(theme::MUTED))
 }
 
 /// When something was said, in the phone's time: the time today,
@@ -2591,7 +2659,7 @@ mod tests {
     }
 
     fn step(id: &str) -> Said {
-        Said::Tools(vec![Call { id: id.into(), name: "bash".into(), said: "ls".into(), input: String::new(), diff: false, result: Some(String::new()), error: false }])
+        Said::Tools(vec![Call { id: id.into(), name: "bash".into(), said: "ls".into(), input: String::new(), diff: false, asks: Vec::new(), result: Some(String::new()), error: false }])
     }
 
     #[test]

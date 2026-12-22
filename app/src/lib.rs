@@ -6,6 +6,7 @@
 mod i18n;
 mod keybar;
 mod agents;
+mod asked;
 mod away;
 mod bots;
 mod changes;

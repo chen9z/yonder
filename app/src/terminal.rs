@@ -12,7 +12,8 @@ use crate::prefs::Prefs;
 use crate::nav::{self, Route};
 use crate::keybar::{self, Does};
 use crate::{link, theme, ui};
-use herdc_engine::{Engine, Info, Mode, Viewer};
+use herdc_engine::tools::transcript::Question;
+use herdc_engine::{Engine, Info, Mode, Note, Viewer};
 use herdc_term::{CursorKind, Key, Mods, Snapshot};
 use nsh_core::canvas::CanvasTextBaseline;
 use nsh_base::input;
@@ -440,6 +441,11 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                         if let Some(live) = crate::live::live() {
                             crate::away::wrote(&live, &to);
                         }
+                        let asks = crate::live::live().is_some_and(|l| l.view.with_untracked(|v| blocked(v, &to)));
+                        if asks {
+                            owner.run(|| answer(viewer.clone(), to.clone(), Vec::new(), words));
+                            return;
+                        }
                         viewer.paste(&words);
                         let viewer = viewer.clone();
                         owner.run(|| set_timeout(ENTER_AFTER, move || viewer.key(Key::Enter, Mods::NONE)));
@@ -753,26 +759,54 @@ fn field_height(words: f32, most: f32) -> f32 {
     (words + 2.0 * 9.0 + 2.0).clamp(40.0, most.max(40.0))
 }
 
+fn blocked(v: &herdc_engine::View, address: &str) -> bool {
+    v.terminal(address).and_then(crate::agents::status_of) == Some("blocked")
+}
+
+/// Answers what the agent at `address` asks with `words` ([`crate::asked`]);
+/// back in the field if it takes none.
+pub fn answer(viewer: Rc<Viewer>, address: String, asks: Vec<Question>, words: String) {
+    crate::ui::felt(crate::ui::Felt::Sent);
+    spawn(async move {
+        let Some(live) = crate::live::live() else { return unsent(&words) };
+        if !asks.is_empty() && let Ok(there) = live.there(crate::chat::machine_of(&live, &address)) {
+            let to = address.clone();
+            let _ = crate::live::off(async move { crate::asked::own(&there, &to, &asks).await }).await;
+        }
+        if !crate::asked::write(&viewer, &words, || live.view.with_untracked(|v| blocked(v, &address))).await {
+            crate::ui::felt(crate::ui::Felt::Failed);
+            unsent(&words);
+            live.say(Note::error(t!("Not answered"), t!("Your words don't show in its terminal, so Enter wasn't pressed: choose with the keys.")));
+        }
+    });
+}
+
 /// How many rows a question shows at most.
 const ASKED_ROWS: usize = 14;
 
 /// What a program waiting for an answer asks: the bottom of its terminal
 /// with something on it, drawn as the terminal draws it, watched as it is
 /// (nothing resized; too wide, it scrolls across). Keys go to it through
-/// the viewer given back, at once.
-pub fn question(engine: Engine, address: &str) -> (View, Rc<Viewer>) {
+/// the viewer given back, at once; its whole screen as text, followed.
+pub fn question(engine: Engine, address: &str) -> (Rc<dyn Fn() -> View>, Rc<Viewer>, Signal<String>) {
     let viewer = {
         let _entered = link::runtime().enter();
         Rc::new(engine.viewer(address, Mode::Watch, untracked(theme::palette)))
     };
     let shown = signal(Arc::new(asked(&viewer.snapshot())));
+    let screen = signal(viewer.snapshot().text());
     {
         let (viewer, mut changes) = (viewer.clone(), viewer.changes());
         spawn(async move {
             while changes.changed().await.is_ok() {
                 next_frame().await;
                 changes.borrow_and_update();
-                shown.set(Arc::new(asked(&viewer.snapshot())));
+                let now = viewer.snapshot();
+                shown.set(Arc::new(asked(&now)));
+                let now = now.text();
+                if screen.with_untracked(|s| *s != now) {
+                    screen.set(now);
+                }
             }
         });
     }
@@ -785,7 +819,7 @@ pub fn question(engine: Engine, address: &str) -> (View, Rc<Viewer>) {
         if w <= 0.0 || cols <= 0.0 { 1.0 } else { (w / (cols * cell.get().width)).clamp(0.6, 1.0) }
     });
     let background = computed(move || shown.with(|s| theme::rgb_of(s.background)));
-    let drawn = view()
+    let drawn = move || view()
         .w_full()
         .rounded(px(10.0))
         .overflow_hidden()
@@ -798,7 +832,7 @@ pub fn question(engine: Engine, address: &str) -> (View, Rc<Viewer>) {
                 .scrollbar(false)
                 .child(view().p(px(8.0)).child(terminal_rows(shown, cell, scale).pointer_events(PointerEvents::None))),
         );
-    (drawn, viewer)
+    (Rc::new(drawn), viewer, screen)
 }
 
 /// The rows of `s` a question shows: up to [`ASKED_ROWS`] ending at the

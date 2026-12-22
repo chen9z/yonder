@@ -949,6 +949,25 @@ tree() {
   done
   stty icanon isig echo icrnl
 }
+# A choice as Pi's question extension asks it: a digit chooses, or goes to
+# the last line, for words; elsewhere they are passed over; Enter takes
+# the line it is on.
+pick() {
+  q=$n
+  add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"q'"$n"'","name":"ask_user_question","arguments":{"questions":[{"question":"Which fruit?","header":"Fruit","options":[{"label":"Apple","description":"A red one"},{"label":"Banana","description":"A long one"}],"multiSelect":false}]}}]}'
+  say blocked; stty -icanon -echo -icrnl min 1 time 0; at=1; own=""; chosen=""
+  while [ -z "$chosen" ]; do
+    m1=' '; m2=' '; m3=' '; eval "m$at='❯'"
+    printf '\033[2J\033[H Which fruit?\n%s 1. Apple\n     A red one\n%s 2. Banana\n     A long one\n%s 3. %s\n' "$m1" "$m2" "$m3" "${own:-Type something.}"
+    k=$(key)
+    case "$at$k" in
+      "3$(printf '\r')") chosen=$own;; 3*) own="$own$k";;
+      "1$(printf '\r')"|[12]1) chosen=Apple;; "2$(printf '\r')"|[12]2) chosen=Banana;; [12]3) at=3;;
+    esac
+  done
+  stty icanon echo icrnl
+  add "{\"role\":\"toolResult\",\"toolCallId\":\"q$q\",\"content\":[{\"type\":\"text\",\"text\":\"$chosen\"}]}"; reply "You chose $chosen"; say idle
+}
 reply() { add "{\"role\":\"assistant\",\"stopReason\":\"${2:-stop}\",\"usage\":{\"totalTokens\":$((50000+n))},\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
 say idle
 field
@@ -956,6 +975,8 @@ while IFS= read -r m; do
   case "$m" in today*) ts=$(date -u +%Y-%m-%dT%H:%M:%S.000Z);; *) ts="";; esac
   case "$m" in
     ask) you ask; reply "Which one?"; say blocked; printf 'Pick one:\n> yes\n  no\n'; IFS= read -r a; reply Answered; say idle;;
+    pick) you pick; pick;;
+    allow) you allow; say blocked; printf 'Allow it?\n> 1. Yes\n  2. No\n'; stty -icanon -echo -icrnl min 1 time 0; while [ "$(key)" != "$(printf '\r')" ]; do :; done; stty icanon echo icrnl; reply Allowed; say idle;;
     going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply Planned; say idle;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
@@ -1101,6 +1122,37 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Answered", SLOW).unwrap();
     app.wait_until("not asking", SLOW, |s| s.count("id:asked") == Ok(0)).unwrap();
+
+    // One it offers answers for: they are pressed; words of one's own go
+    // where they are written, not to the answer its marker is on.
+    for (own, chose) in [(false, "text:You chose Banana"), (true, "text:You chose mango")] {
+        app.type_text("id:talk", "pick").unwrap();
+        app.press("label:Send").unwrap();
+        app.wait_for_within("id:options", SLOW).unwrap();
+        app.wait_for("text:Which fruit?").unwrap();
+        app.wait_for("text:A long one").unwrap();
+        assert_eq!(app.screen().count("id:question"), Ok(0));
+        if own {
+            app.type_text("id:talk", "mango").unwrap();
+            app.press("label:Send").unwrap();
+        } else {
+            app.press("id:option:2").unwrap();
+        }
+        app.wait_for_within(chose, SLOW).unwrap();
+        app.wait_until("not asking", SLOW, |s| s.count("id:asked") == Ok(0)).unwrap();
+    }
+
+    // One that takes no words: Enter, which would say yes, isn't pressed.
+    app.type_text("id:talk", "allow").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("id:question", SLOW).unwrap();
+    app.type_text("id:talk", "not now").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("back in the field", SLOW, |s| s.input_text("id:talk").ok().flatten() == Some("not now")).unwrap();
+    assert_eq!((app.screen().count("id:question"), app.screen().count("text:Allowed")), (Ok(1), Ok(0)));
+    app.clear("id:talk").unwrap();
+    app.press("label:Enter").unwrap();
+    app.wait_for_within("text:Allowed", SLOW).unwrap();
 
     // Working, what its screen shows of the turn, not written down yet,
     // shows under it; done, its words, and that goes.
@@ -2086,7 +2138,7 @@ fn what_is_written_with_the_line_down_goes_once_it_is_back_each_once() {
     say(&mut app, "today, fifth");
     app.wait_until("it got there", SLOW, |_| told("today, fifth") == 1).unwrap();
     between.cut.send_replace(());
-    app.wait_until("not sure", SLOW, |s| later(1)(s) && s.count("text:It may have got there: the line went as it was sent.") == Ok(1)).unwrap();
+    app.wait_until("not sure", SLOW, |s| later(1)(s) && s.count("text:It may have got there: no word of it came back.") == Ok(1)).unwrap();
     between.mute.store(false, SeqCst);
     between.held.store(false, SeqCst);
     app.wait_for_within("text:Done with today, fifth", Duration::from_secs(45)).unwrap();
@@ -2225,6 +2277,27 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     // Over the field: its model and the tokens its context holds.
     app.wait_for_within("text:131,419 tokens", SLOW).unwrap();
     app.wait_for("text:model-z").unwrap();
+}
+
+/// Asking something before its conversation can be read: that shows, and
+/// what is written answers it, or is given back.
+#[test]
+fn an_agent_not_read_yet_that_asks_shows_what_it_asks() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=blocked:app=codex\033\\Trust this folder?\n> 1. Yes\n  2. No\n'; stty -echo; exec sleep 100000");
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:question", SLOW).unwrap();
+    app.type_text("id:talk", "no").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Not answered", SLOW).unwrap();
+    app.wait_until("back in the field", SLOW, |s| s.input_text("id:talk").ok().flatten() == Some("no")).unwrap();
+    assert_eq!(app.screen().count("id:later"), Ok(0));
 }
 
 /// Claude Code as far as the conversation sees it (C1): its session

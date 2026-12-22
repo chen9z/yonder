@@ -207,7 +207,7 @@ fn hold(live: &Live, n: u64, why: Why) {
 /// Why a message is held.
 pub fn said(why: &Why) -> String {
     match why {
-        Why::Unsure => t!("It may have got there: the line went as it was sent.").into(),
+        Why::Unsure => t!("It may have got there: no word of it came back.").into(),
         Why::Old => t!("Not sent: it waited more than a day.").into(),
         Why::Refused(why) => format!("{}: {why}", t!("Not sent")),
     }

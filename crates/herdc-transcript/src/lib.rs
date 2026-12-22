@@ -124,6 +124,48 @@ pub struct Call {
     pub diff: bool,
     pub result: Option<String>,
     pub error: bool,
+    /// What it asks the person, until answered.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asks: Vec<Question>,
+}
+
+/// A question an agent's tool asks, with the answers it offers.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Question {
+    pub question: String,
+    /// Several may be chosen.
+    pub multi: bool,
+    pub options: Vec<Choice>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Choice {
+    pub label: String,
+    /// What it means, if said.
+    pub about: String,
+}
+
+/// What a tool asks the person: Pi's `ask_user_question` (the
+/// `rpiv-ask-user-question` extension's) and agy's `ask_question`, its
+/// questions JSON in a string (as seen in their files, 2026-12-22).
+fn asks(name: &str, args: &Value) -> Vec<Question> {
+    if !matches!(name, "ask_user_question" | "ask_question") {
+        return Vec::new();
+    }
+    let said = args["questions"].as_str().and_then(|s| serde_json::from_str(&s.replace(|c: char| c.is_control(), " ")).ok());
+    let all: &Value = said.as_ref().unwrap_or(&args["questions"]);
+    let words = |v: &Value| v.as_str().unwrap_or_default().trim().to_owned();
+    all.as_array()
+        .into_iter()
+        .flatten()
+        .map(|q| Question {
+            question: words(&q["question"]),
+            multi: q["multiSelect"] == true || q["is_multi_select"] == true,
+            options: q["options"].as_array().into_iter().flatten().map(|o| if o.is_string() { Choice { label: words(o), ..Choice::default() } } else { Choice { label: words(&o["label"]), about: words(&o["description"]) } }).collect(),
+        })
+        .collect()
 }
 
 /// A piece of the conversation, keyed to stay the same row as it grows;
@@ -449,7 +491,8 @@ impl Transcript {
                             Part::Words(words) => out.push(Line { id: format!("{id}:{i}"), said: Said::Reply(words.clone()), at }),
                             Part::Call(call) => {
                                 let result = results.get(call.id.as_str());
-                                tool(&mut out, Call { result: result.map(|r| r.0.to_owned()), error: result.is_some_and(|r| r.1), ..call.clone() }, at);
+                                let asks = if result.is_none() { call.asks.clone() } else { Vec::new() };
+                                tool(&mut out, Call { result: result.map(|r| r.0.to_owned()), error: result.is_some_and(|r| r.1), asks, ..call.clone() }, at);
                             }
                         }
                     }
@@ -618,7 +661,9 @@ fn tool_name(name: &str) -> String {
 fn call(id: &str, name: &str, args: &Value) -> Call {
     let name = tool_name(name);
     let (input, diff) = input(&name, args);
-    Call { id: id.to_owned(), said: given(&name, args), name, input, diff, ..Call::default() }
+    let asks = asks(&name, args);
+    let said = asks.first().map_or_else(|| given(&name, args), |q| cut(&q.question, 160));
+    Call { id: id.to_owned(), said, asks, name, input, diff, ..Call::default() }
 }
 
 /// Claude Code's session file: an entry a line, chained by `uuid` and
@@ -906,9 +951,10 @@ pub mod agy {
     }
 
     /// What a tool gave back, without the times agy puts first
-    /// (`Created At:`, `Completed At:`), and a command's exit code.
+    /// (`Created At:`, `Completed At:`, `Duration:`), and a command's exit
+    /// code.
     fn result(text: &str) -> (String, Option<i64>) {
-        let body: Vec<&str> = text.lines().skip_while(|l| l.starts_with("Created At:") || l.starts_with("Completed At:") || l.trim().is_empty()).collect();
+        let body: Vec<&str> = text.lines().skip_while(|l| l.starts_with("Created At:") || l.starts_with("Completed At:") || l.starts_with("Duration: ") || l.trim().is_empty()).collect();
         let code = body.iter().find_map(|l| l.strip_prefix("Command exited with code ")?.trim_end_matches('.').parse().ok());
         (body.join("\n").trim_end().to_owned(), code)
     }
@@ -1049,7 +1095,7 @@ mod tests {
             Said::Reply("Looking.".into()),
             Said::Tools(vec![
                 Call { id: "tu1".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("90% used".into()), ..Call::default() },
-                Call { id: "tu2".into(), name: "edit".into(), said: "/etc/x".into(), input: "/etc/x\n\n- a\n+ b".into(), diff: true, result: Some("denied".into()), error: true },
+                Call { id: "tu2".into(), name: "edit".into(), said: "/etc/x".into(), input: "/etc/x\n\n- a\n+ b".into(), diff: true, result: Some("denied".into()), error: true, asks: Vec::new() },
             ]),
             Said::Stopped,
             Said::You { text: "/compact keep it short".into(), images: 0 },
@@ -1106,6 +1152,31 @@ mod tests {
         ]);
         assert_eq!(t.lines()[0].at, epoch_ms("2026-12-04T14:02:02Z").unwrap());
         assert_eq!((Harness::of("antigravity"), Harness::of("agy")), (Some(Harness::Agy), Some(Harness::Agy)));
+    }
+
+    /// As Pi's question extension and agy write them (2026-12-22), till
+    /// answered.
+    #[test]
+    fn what_a_tool_asks_is_told_until_it_is_answered() {
+        let asked = |t: &Transcript| t.lines().into_iter().find_map(|l| if let Said::Tools(c) = l.said { Some((c[0].said.clone(), c[0].asks.clone())) } else { None }).unwrap();
+        let fruit = |about: &str| Question { question: "Which fruit?".into(), multi: false, options: ["Apple", "Banana"].map(|l| Choice { label: l.into(), about: about.into() }).into() };
+
+        let mut pi = Transcript::new(Harness::Pi);
+        let entry = |id: &str, parent: &str, message: Value| json!({"type": "message", "id": id, "parentId": parent, "timestamp": "2026-12-22T18:53:29.670Z", "message": message});
+        let mut lines = vec![entry("e1", "", json!({"role": "user", "content": "ask me"})), entry("e2", "e1", json!({"role": "assistant", "stopReason": "toolUse", "content": [{"type": "toolCall", "id": "c1", "name": "ask_user_question", "arguments": {"questions": [
+            {"question": "Which fruit?", "header": "Fruit", "multiSelect": false, "options": [{"label": "Apple", "description": "Good"}, {"label": "Banana", "description": "Good"}]}]}}]}))];
+        pi.take(&read(&lines, 1));
+        assert_eq!(asked(&pi), ("Which fruit?".into(), vec![fruit("Good")]));
+        lines.push(entry("e3", "e2", json!({"role": "toolResult", "toolCallId": "c1", "content": [{"type": "text", "text": "Banana"}]})));
+        let mut pi = Transcript::new(Harness::Pi);
+        pi.take(&read(&lines, 1));
+        assert_eq!(asked(&pi).1, []);
+
+        // Its questions are JSON in a string, a line end in one as it is.
+        let mut agy = Transcript::new(Harness::Agy);
+        let step = json!({"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-22T18:53:26Z", "tool_calls": [{"name": "ask_question", "args": {"questions": "[{\"is_multi_select\":true,\"options\":[\"Apple\",\"Banana\"],\"question\":\"Which\nfruit?\"}]"}}]});
+        agy.take(&read(&[step], 1));
+        assert_eq!(asked(&agy).1, vec![Question { multi: true, ..fruit("") }]);
     }
 
     /// Shaped as codex 0.172 writes them (seen in real sessions; the

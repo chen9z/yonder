@@ -210,7 +210,7 @@ async fn choose(there: &There, terminal: &str, said: &str, later: usize) -> Resu
     Ok(())
 }
 
-async fn keys(there: &There, terminal: &str, keys: &[&str]) -> Result<(), String> {
+pub async fn keys(there: &There, terminal: &str, keys: &[&str]) -> Result<(), String> {
     there.core.call_timeout("terminal.keys", json!({ "terminal": terminal, "keys": keys }), Duration::from_secs(30)).await.map(|_| ()).map_err(|e| e.to_string())
 }
 
@@ -221,7 +221,7 @@ pub async fn screen(there: &There, terminal: &str) -> Result<String, String> {
 }
 
 /// The screen once it shows `what`, read again until [`SHOWN`] passed.
-async fn until(there: &There, terminal: &str, what: impl Fn(&str) -> bool) -> Result<Option<String>, String> {
+pub async fn until(there: &There, terminal: &str, what: impl Fn(&str) -> bool) -> Result<Option<String>, String> {
     let end = Instant::now() + SHOWN;
     loop {
         let s = screen(there, terminal).await?;
