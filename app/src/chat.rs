@@ -8,6 +8,7 @@
 //! Pi's own commands are offered as `/` is written; a message of yours
 //! is edited by going back to before it ([`transcript::rewind`]).
 
+use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
 use crate::{reminders, theme, ui};
@@ -17,7 +18,7 @@ use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, Said};
 use herdc_engine::{Note, Viewer};
 use herdc_term::{Key, Mods};
 use nsh_base::text_view;
-use nsh_core::element::Screen;
+use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -441,6 +442,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             let known = Rc::new(lines.with_untracked(|l| l.iter().filter(|l| matches!(l.said, Said::You { .. })).map(|l| l.id.clone()).collect()));
             sent.update(|s| s.push(Sent { n, text: text.clone(), went: false, at: Instant::now(), back: back.is_some(), command: command.is_some(), known }));
             let (live, address) = (live.clone(), address.clone());
+            crate::away::wrote(&live, &address);
             owner.run(|| spawn(async move {
                 let (words, going) = (text.clone(), back.clone());
                 let went = match live.there(machine_of(&live, &address)) {
@@ -1426,7 +1428,7 @@ fn told(from: String, on: Option<String>, words: impl Fn() -> String + Clone + '
                 move || format!("{}: {}", t!("From {}", name), words())
             })
             .on_long_press(move || {
-                set_clipboard(held());
+                drop(set_clipboard_text(held()));
                 if let Some(live) = crate::live::live() {
                     live.say(Note::info(t!("Copied"), t!("The message is on the clipboard.")));
                 }
@@ -1582,7 +1584,7 @@ fn reply(l: Memo<Line>, on: Option<String>) -> impl IntoElement {
                 .gap(px(10.0))
                 .ml(px(-6.0))
                 .child(under_reply(t!("Copy the reply"), "copy-reply", "copy", move || {
-                    set_clipboard(words());
+                    drop(set_clipboard_text(words()));
                     if let Some(live) = crate::live::live() {
                         live.say(Note::info(t!("Copied"), t!("The reply is on the clipboard.")));
                     }
@@ -1718,7 +1720,7 @@ fn you(words: impl Fn() -> String + Clone + 'static, images: impl Fn() -> usize 
                     match pick::one(t!("Your message"), items).await.as_deref() {
                         Some("edit") => edit(words),
                         Some("copy") => {
-                            set_clipboard(words);
+                            drop(set_clipboard_text(words));
                             if let Some(live) = crate::live::live() {
                                 live.say(Note::info(t!("Copied"), t!("The message is on the clipboard.")));
                             }
@@ -1880,7 +1882,7 @@ fn step(c: &Call) {
 /// given (an edit as its lines out and in), and what it gave back; the
 /// conversation has neither (they are most of a session), so they are
 /// asked for (`whole`).
-pub fn step_page(live: Live, call: Arc<Call>, whole: Option<Arc<Vec<String>>>) -> Screen {
+pub fn step_page(live: Live, call: Arc<Call>, whole: Option<Arc<Vec<String>>>) -> NavPage {
     let shown = signal((*call).clone());
     if let Some(argv) = whole {
         let live = live.clone();
@@ -1912,7 +1914,7 @@ pub fn step_page(live: Live, call: Arc<Call>, whole: Option<Arc<Vec<String>>>) -
                 .label(t!("Copy"))
                 .on_press(move || {
                     let copied = copied.get_untracked();
-                    set_clipboard(format!("{}\n\n{}", copied.input, copied.result.clone().unwrap_or_default()));
+                    drop(set_clipboard_text(format!("{}\n\n{}", copied.input, copied.result.clone().unwrap_or_default())));
                     live.say(Note::info(t!("Copied"), t!("What it was given and gave back is on the clipboard.")));
                 })
                 .child(text(t!("Copy")).text_size(theme::BODY).text_color(theme::ACCENT)),

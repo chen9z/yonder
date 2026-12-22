@@ -1,6 +1,7 @@
 #!/bin/sh
 # Explicit release signing; use --debug for a debug-signed package.
 # Increment build-number for each distributed release, independently of Git.
+# NSH: the nsh to package with, of the version Cargo.toml asks for (default: PATH's).
 set -eu
 export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 # Panic messages name their source files: this machine's paths stay out.
@@ -32,7 +33,7 @@ if $check; then
   exit 0
 fi
 if $debug; then
-  nsh package --target android --abi arm64-v8a --build "$build"
+  "${NSH:-nsh}" package --target android --abi arm64-v8a --build "$build"
 else
   keystore=${HERDC_KEYSTORE:-"$HOME/.config/herdc/release.jks"}
   [ -f "$keystore" ] || { echo 'Release keystore is missing; use --debug only for a debug package' >&2; exit 1; }
@@ -41,7 +42,7 @@ else
     exit 1
   fi
   export NSH_KEYSTORE_PASSWORD
-  nsh package --target android --abi arm64-v8a --build "$build" --keystore "$keystore" --key-alias herdr
+  "${NSH:-nsh}" package --target android --abi arm64-v8a --build "$build" --keystore "$keystore" --key-alias herdr
 fi
 if $install; then
   adb install -r .nsh/out/Yonder.apk

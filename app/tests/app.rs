@@ -57,9 +57,18 @@ fn connect(app: &mut Headless, served: &computer::Computer) {
     app.clear("id:port").unwrap();
     app.type_text("id:port", &served.port.to_string()).unwrap();
     app.type_text("id:password", "open sesame").unwrap();
-    let fingerprint = Box::leak(served.fingerprint.clone().into_boxed_str());
-    answer(app, "Trust", fingerprint);
+    connect_answering(app, "Trust", &served.fingerprint);
+}
+
+/// Presses `text:Connect` and answers the dialog that comes once the
+/// computer said its key, pressing `button`, checking it says `says`:
+/// [`answer`] hears only what a step itself shows, not what a wait does.
+fn connect_answering(app: &mut Headless, button: &str, says: &str) {
+    let before = app.screen().dialogs().len();
+    app.answer_dialogs_myself();
     app.press("text:Connect").unwrap();
+    app.wait_until(&format!("a dialog saying {says:?}"), SLOW, |s| s.dialogs().get(before).is_some_and(|d| format!("{:?} {:?} {:?}", d.title, d.message, d.buttons).contains(says))).unwrap();
+    app.answer_dialog(DialogAnswer::Press(button.to_owned())).unwrap();
 }
 
 /// A new app, nothing kept, connecting to `served`.
@@ -188,7 +197,7 @@ fn adds_a_computer_then_works_there() {
     })
     .unwrap();
     // 60 points are 3 lines; flung, it goes several times as far.
-    app.drag("id:terminal", point(px(0.0), px(60.0))).unwrap();
+    app.drag("id:terminal", point(px(0.0), px(60.0)), Default::default()).unwrap();
     app.wait_until("a fling", SLOW, |s| {
         s.texts().iter().find_map(|t| t.strip_suffix(" lines back")?.parse::<u32>().ok()).is_some_and(|n| n >= 9)
     })
@@ -236,6 +245,10 @@ fn adds_a_computer_then_works_there() {
 
     // A swipe across goes between tabs: right to the one before, left to the next.
     // (`+` offers a terminal, the agents installed, a space or a worktree.)
+    // What it said of the copies, put away: it is over the bar.
+    while app.screen().count("label:Not now") != Ok(0) {
+        app.press("label:Not now").unwrap();
+    }
     app.press("label:New").unwrap();
     pick(&mut app, "terminal");
     shows_tab(&mut app, 2);
@@ -254,9 +267,9 @@ fn adds_a_computer_then_works_there() {
     app.press("label:2").unwrap();
     shows_tab(&mut app, 2);
     app.wait_for_within("role:tab[1]", SLOW).unwrap();
-    app.drag("id:terminal", point(px(200.0), px(0.0))).unwrap();
+    app.drag("id:terminal", point(px(200.0), px(0.0)), Default::default()).unwrap();
     shows_tab(&mut app, 1);
-    app.drag("id:terminal", point(px(-200.0), px(0.0))).unwrap();
+    app.drag("id:terminal", point(px(-200.0), px(0.0)), Default::default()).unwrap();
     shows_tab(&mut app, 2);
 
     // Files shows the folder the shell is in (written first: the page
@@ -334,7 +347,7 @@ fn adds_a_computer_then_works_there() {
         seen(app.screen())
     };
     let before = cols(&mut app, "half");
-    app.drag("label:Pane size", point(px(-200.0), px(0.0))).unwrap();
+    app.drag("label:Pane size", point(px(-200.0), px(0.0)), Default::default()).unwrap();
     let mut after = 0;
     for round in 0..20 {
         after = cols(&mut app, &format!("wider{round}"));
@@ -644,16 +657,14 @@ fn another_session_is_a_computer_of_its_own() {
 
     app.clear("id:session").unwrap();
     app.type_text("id:session", "two").unwrap();
-    let fingerprint = Box::leak(served.fingerprint.clone().into_boxed_str());
-    answer(&mut app, "Trust", fingerprint);
 
     // A wrong password is said so, at once.
-    app.press("text:Connect").unwrap();
+    connect_answering(&mut app, "Trust", &served.fingerprint);
     app.wait_for_within("text:Wrong user name or password.", SLOW).unwrap();
 
     app.clear("id:password").unwrap();
     app.type_text("id:password", "open sesame").unwrap();
-    app.press("text:Connect").unwrap();
+    connect_answering(&mut app, "Trust", &served.fingerprint);
     app.wait_for_within("label:Spaces", SLOW).unwrap();
     app.press("label:Spaces").unwrap();
     app.wait_for_within("text:No spaces yet", SLOW).unwrap();
@@ -688,7 +699,7 @@ fn another_session_is_a_computer_of_its_own() {
     app.long_press("text:first space").unwrap();
     pick(&mut app, "reorder");
     app.wait_for("label:Done").unwrap();
-    app.drag("label:Move first space", point(px(0.0), px(80.0))).unwrap();
+    app.drag("label:Move first space", point(px(0.0), px(80.0)), Default::default()).unwrap();
     app.wait_until("the first space below the second", SLOW, |s| matches!(order(s), (Some(a), Some(b)) if a > b)).unwrap();
     app.press("label:Done").unwrap();
     app.wait_for("label:New space").unwrap();
@@ -860,11 +871,11 @@ fn an_agent_s_row_pulled_left_shows_its_buttons_and_stopping_is_asked() {
     app.wait_for_within("text:Fix the build", SLOW).unwrap();
 
     // A little to the left: back, closed.
-    app.drag("text:Fix the build", point(px(-30.0), px(0.0))).unwrap();
+    app.drag("text:Fix the build", point(px(-30.0), px(0.0)), Default::default()).unwrap();
     app.wait(Duration::from_millis(500)).unwrap();
     assert_eq!(app.screen().count("id:swipe-stop"), Ok(0));
     // Far enough: open on its buttons, and it stays so; nothing asked yet.
-    app.drag("text:Fix the build", point(px(-160.0), px(0.0))).unwrap();
+    app.drag("text:Fix the build", point(px(-160.0), px(0.0)), Default::default()).unwrap();
     app.wait(Duration::from_millis(500)).unwrap();
     app.wait_for("id:swipe-stop").unwrap();
     app.wait_for("id:swipe-pin").unwrap();
@@ -876,7 +887,7 @@ fn an_agent_s_row_pulled_left_shows_its_buttons_and_stopping_is_asked() {
     app.wait_until("closed again", SLOW, |s| s.count("id:swipe-stop") == Ok(0)).unwrap();
     app.wait_for("text:Fix the build").unwrap();
     // Opened again, a tap on the row closes it (and shows nothing).
-    app.drag("text:Fix the build", point(px(-160.0), px(0.0))).unwrap();
+    app.drag("text:Fix the build", point(px(-160.0), px(0.0)), Default::default()).unwrap();
     app.wait_for("id:swipe-stop").unwrap();
     app.press("text:Fix the build").unwrap();
     app.wait_until("closed by a tap", SLOW, |s| s.count("id:swipe-stop") == Ok(0)).unwrap();
@@ -994,21 +1005,33 @@ fn agent_in_a_space(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<
 
 /// A shell in a new tab of space `space`.
 fn tab_in(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<Session>, space: &str) {
-    use herdc_engine::{Engine, Options as Screen};
-    runtime.block_on(async {
-        let made = session.clone();
-        let screen = Engine::start(std::sync::Arc::new(move || {
-            let session = made.clone();
-            Box::pin(async move { Ok(session.connect().await) })
-        }), Screen { size: Some((80, 30)), ..Default::default() });
+    use herdc_engine::{Engine, Options as Screen, View};
+    async fn sees(screen: &Engine, what: &str, is: impl Fn(&View) -> bool) {
         let mut watch = screen.watch();
         tokio::time::timeout(SLOW, async {
-            while !watch.borrow_and_update().spaces.iter().any(|s| s.id == space) {
+            while !is(&watch.borrow_and_update()) {
                 watch.changed().await.unwrap();
             }
-        }).await.unwrap_or_else(|_| panic!("{space} not in {:?}", screen.watch().borrow().spaces.iter().map(|s| s.id.clone()).collect::<Vec<_>>()));
-        screen.run("tab.new", serde_json::json!({"space": space, "argv": ["sh", "-c", "sleep 600"]})).await.unwrap();
+        }).await.unwrap_or_else(|_| panic!("{what} not in {:?}", screen.watch().borrow().spaces));
+    }
+    runtime.block_on(async {
+        let start = || {
+            let made = session.clone();
+            Engine::start(std::sync::Arc::new(move || {
+                let session = made.clone();
+                Box::pin(async move { Ok(session.connect().await) })
+            }), Screen { size: Some((80, 30)), ..Default::default() })
+        };
+        let screen = start();
+        sees(&screen, space, |v| v.spaces.iter().any(|s| s.id == space)).await;
+        let made = screen.run("tab.new", serde_json::json!({"space": space, "argv": ["sh", "-c", "sleep 600"]})).await.unwrap();
+        // Closed before it is kept, the space would go with its other tab,
+        // until the terminal left over is found: seen by another, it is kept.
+        let other = start();
+        let tab = made["tab"].as_str().unwrap();
+        sees(&other, tab, |v| v.spaces.iter().any(|s| s.id == space && s.tabs.iter().any(|t| t.id == tab))).await;
         screen.close();
+        other.close();
     })
 }
 
@@ -1548,6 +1571,133 @@ fn a_reply_is_quoted_and_phrases_go_into_what_is_written() {
     app.wait_until("one put away", SLOW, |_| kept() == ["hello"]).unwrap();
 }
 
+/// The app talking to nova, a bot, on a phone that shows notifications,
+/// with Notes set to `notify`.
+struct Away {
+    runtime: tokio::runtime::Runtime,
+    session: std::sync::Arc<Session>,
+    _served: computer::Computer,
+    nova: String,
+    id: String,
+}
+
+fn away_from_nova(notify: &str) -> (Headless, Away) {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let nova = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let id = format!("me@127.0.0.1:{}", served.port);
+    let storage = MemoryStorage::new(vec![
+        ("computers".to_owned(), serde_json::json!([{ "name": "Studio", "host": "127.0.0.1", "port": served.port, "user": "me", "fingerprint": served.fingerprint, "password": "open sesame" }]).to_string()),
+        ("open".to_owned(), id.clone()),
+        ("prefs".to_owned(), serde_json::json!({ "leads": { id.clone(): { "bot": "nova" } }, "notify": notify }).to_string()),
+    ]);
+    let out = Away { runtime, session, _served: served, nova, id };
+    out.core("terminal.label", serde_json::json!({ "terminal": out.nova, "labels": { "yonder.bot": "nova" } }));
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(storage);
+    let mut app = Headless::start(config).unwrap();
+    app.set_environment("a phone that tells", |e| e.notifications = true).unwrap();
+    app.wait_for_within("id:conversation", Duration::from_secs(45)).unwrap();
+    (app, out)
+}
+
+impl Away {
+    fn core(&self, method: &str, params: serde_json::Value) {
+        self.runtime.block_on(async { self.session.connect().await.call(method, params).await.unwrap() });
+    }
+
+    /// Nova's status is `is`, as its core says.
+    fn status(&self, is: &str) -> bool {
+        hc_terminals(&self.session).iter().any(|t| t["address"] == self.nova.as_str() && t["status"] == is)
+    }
+
+    /// Nova, sent `going`, finishes.
+    fn finish(&self, app: &mut Headless) {
+        app.wait_until("it works", SLOW, |_| self.status("working")).unwrap();
+        std::fs::write(self.session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.done"), "").unwrap();
+        app.wait_until("it is done", SLOW, |_| !self.status("working")).unwrap();
+    }
+}
+
+/// The notifications shown so far.
+fn told(s: &nsh_testing::Screen) -> Vec<nsh_core::notifications::Notification> {
+    use nsh_core::{notifications::NotificationCommand, Command};
+    s.commands().iter().filter_map(|(_, c)| if let Command::Notification(NotificationCommand::Show { notification, .. }) = c { Some(notification.clone()) } else { None }).collect()
+}
+
+/// Out of sight, the phone tells the answer to what was written from it,
+/// and an agent that waits; not a turn nobody here asked for (Notes:
+/// Important only), and nothing in front. Pressed, the agent's page opens;
+/// in front again, they go.
+#[test]
+fn out_of_sight_the_phone_tells_an_answer_and_a_question() {
+    use nsh_core::notifications::{NotificationCommand as N, NotificationEvent};
+    use nsh_core::platform::Lifecycle;
+    use nsh_core::{Command, EventKind, EventPayload, PayloadValue, ROOT_ID};
+    let (mut app, out) = away_from_nova("Important");
+
+    // Written from the phone, answered once it is out of sight.
+    app.type_text("id:talk", "going").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("it works", SLOW, |_| out.status("working")).unwrap();
+    app.set_environment("away", |e| e.lifecycle = Lifecycle::Background).unwrap();
+    out.finish(&mut app);
+    app.wait_until("the answer told", SLOW, |s| told(s).len() == 1).unwrap();
+    let first = told(app.screen()).remove(0);
+    assert_eq!((first.title.as_str(), first.body.as_str()), ("nova finished", "Studio"));
+    assert!(first.id.starts_with(&out.id) && first.id.ends_with(&out.nova), "{first:?}");
+
+    // A turn another screen asked for: not told. One that waits: told, in
+    // the same one's place.
+    out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+    out.finish(&mut app);
+    let _ = app.wait_until("nothing", Duration::from_secs(2), |s| told(s).len() > 1);
+    assert_eq!(told(app.screen()).len(), 1, "{:?}", told(app.screen()));
+    out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "ask" }));
+    app.wait_until("the question told", SLOW, |s| told(s).len() == 2).unwrap();
+    let second = told(app.screen()).remove(1);
+    assert_eq!((second.title.as_str(), &second.id), ("nova needs you", &first.id));
+
+    // In front, they go; pressed, its page.
+    app.set_environment("back", |e| e.lifecycle = Lifecycle::Active).unwrap();
+    app.wait_until("they go", SLOW, |s| s.sent(&Command::Notification(N::CloseAll))).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:talk"), Ok(0));
+    app.engine().control().dispatch_event(ROOT_ID, EventKind::Notification, EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(second.id.as_str().into()))]));
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+}
+
+/// Notes set to Off, nothing is told; to All, a turn nobody here asked for
+/// too, and an answer once.
+#[test]
+fn out_of_sight_the_phone_tells_what_notes_is_set_to() {
+    use nsh_core::platform::Lifecycle;
+    for (notify, counts) in [("Off", [0, 0]), ("All", [1, 2])] {
+        let (mut app, out) = away_from_nova(notify);
+        app.type_text("id:talk", "going").unwrap();
+        app.press("label:Send").unwrap();
+        // Seen working in the app too: its engine says it is done, besides.
+        app.wait_for_within("id:stop", SLOW).unwrap();
+        app.set_environment("away", |e| e.lifecycle = Lifecycle::Background).unwrap();
+        for (at, count) in counts.into_iter().enumerate() {
+            if at > 0 {
+                // Past the time the engine's word is of the answer told.
+                std::thread::sleep(Duration::from_secs(6));
+                out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+                // The app has to see this one working.
+                app.wait_until("it works", SLOW, |_| out.status("working")).unwrap();
+                let _ = app.wait_until("nothing", Duration::from_secs(2), |_| false);
+            }
+            out.finish(&mut app);
+            let _ = app.wait_until("nothing more", Duration::from_secs(3), |s| told(s).len() > count);
+            assert_eq!(told(app.screen()).len(), count, "{notify}, turn {at}: {:?}", told(app.screen()));
+        }
+    }
+}
+
 /// What is written to each bot is its own: another's page, then back,
 /// and it is there again. It and the conversation outlive the app: out of
 /// sight, then started again with the computer not answering (as on a
@@ -1595,6 +1745,8 @@ fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
     app.press("id:copy-reply").unwrap();
     app.wait_until("the reply copied", SLOW, |s| s.clipboard() == Some("Done with hello")).unwrap();
     app.type_text("id:talk", "half a thought for nova").unwrap();
+    // What it said of the copy, put away: it is over the title.
+    app.press("label:Not now").unwrap();
     // Another bot, chosen from the title: its page instead of nova's (back
     // is the Bots tab). Its field has none of it; written to, its own.
     app.press("id:bot-switch").unwrap();

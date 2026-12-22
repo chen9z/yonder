@@ -18,7 +18,10 @@ case "$cmd" in
   key) adb shell input keyevent "$@" ;;
   shot) adb exec-out screencap -p > "$shots/$1.png"; sips -Z 1000 "$shots/$1.png" >/dev/null; echo "$shots/$1.png" ;;
   dump|find|nodes)
-    adb shell uiautomator dump /sdcard/ui.xml >/dev/null; adb pull -q /sdcard/ui.xml "$shots/ui.xml"
+    # The last dump goes first: a screen that never idles makes none, and what
+    # was there before is not what a tap may go by.
+    adb shell rm -f /sdcard/ui.xml; rm -f "$shots/ui.xml"
+    adb shell uiautomator dump /sdcard/ui.xml >/dev/null; adb pull -q /sdcard/ui.xml "$shots/ui.xml" >/dev/null 2>&1 || { echo "the screen could not be read" >&2; exit 1; }
     python3 -I - "$cmd" "$1" "$shots/ui.xml" <<'PY'
 import re,sys
 s=open(sys.argv[3]).read()

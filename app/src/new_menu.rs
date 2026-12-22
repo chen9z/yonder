@@ -1,6 +1,7 @@
 //! The new-menu (the header's `+`): a terminal, an agent the space's
 //! machine has, a space, or a worktree.
 
+use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::nav;
 use crate::pick::{self, Icon, Item, Section};

@@ -2,6 +2,7 @@
 //! you first, found by typing its space, what it does, its program, tab,
 //! folder or machine. A tap shows it in its pane, or peeks at one without.
 
+use crate::i18n::t;
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::{theme, ui};
@@ -91,7 +92,7 @@ fn matches(f: &Found, query: &str) -> bool {
     query.to_lowercase().split_whitespace().all(|w| f.hay.contains(w))
 }
 
-pub fn search_page(live: Live) -> nsh_core::element::Screen {
+pub fn search_page(live: Live) -> nsh_core::element::NavPage {
     let query = signal(String::new());
     let computer = live.computer.name.clone();
     let prefs = use_context::<crate::prefs::Prefs>().expect("prefs");

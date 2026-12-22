@@ -3,6 +3,7 @@
 //! `remind ls --json` through the core (ADR 0028). A chip each, soonest
 //! first; a tap shows the whole of it.
 
+use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::{theme, ui};
 use herdc_engine::Template;

@@ -3,6 +3,7 @@
 //! phone, sealed; a computer that has the phone's key (put there by hand,
 //! Settings shows it) is signed in to with that.
 
+use crate::i18n::t;
 use herdc_engine::{Connector, Engine, Options, View};
 use herdc_ssh::{Credential, Pipe, Remote, Session, Target};
 use nsh_core::storage::Storage;

@@ -1,0 +1,171 @@
+//! The phone's own notifications, while the app is out of sight: an agent
+//! that needs the person (or, asked for all, one that finished), and the
+//! answer to what the person wrote. In front, the notes over the page say
+//! it ([`crate::notes`]). They come for as long as Android lets the app
+//! run and the line stand; nothing outside the app sends them.
+
+use crate::i18n::t;
+use crate::live::{known, Live};
+use crate::notes::Notify;
+use crate::prefs::Prefs;
+use herdc_engine::Note;
+use nsh_core::notifications::Notification;
+use nsh_core::platform::Lifecycle;
+use nsh_core::prelude::*;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+/// Pressed as the app starts, the computer may take this long to say what
+/// runs; then the app stays where it is.
+const REACHED: Duration = Duration::from_secs(30);
+
+/// The engine's word of an answer just told comes about when the view
+/// that told it does: within this, it is the same news.
+const SAME: Duration = Duration::from_secs(5);
+
+/// By agent ([`id`]).
+#[derive(Clone, Default, PartialEq)]
+struct Wrote {
+    /// Those the person wrote to, not answered since: the turn it was at.
+    asked: BTreeMap<String, u64>,
+    /// When each one's answer came.
+    answered: BTreeMap<String, Instant>,
+}
+
+/// An agent's notification: a newer one takes its place.
+fn id(computer: &str, address: &str) -> String {
+    format!("{computer}\0{address}")
+}
+
+fn turn(t: &Value) -> u64 {
+    t["turn"].as_u64().unwrap_or(0)
+}
+
+/// Whether `t`, written to at turn `asked`, has answered. Told by its turn,
+/// not by seeing it work: a quick answer, or one that came while the line
+/// was down, is never seen working.
+fn has_answered(t: &Value, asked: u64) -> bool {
+    turn(t) > asked && !matches!(t["status"].as_str(), Some("working" | "blocked"))
+}
+
+/// The person wrote to the agent at `address`: its answer is told. The
+/// phone is asked to let the app tell it, once ever (Android 13 on).
+pub fn wrote(live: &Live, address: &str) {
+    let at = live.view.with_untracked(|v| v.terminals.iter().find(|t| t["address"] == address).map(turn)).unwrap_or(0);
+    global::<Wrote>().update(|w| {
+        w.asked.insert(id(&live.computer.id(), address), at);
+    });
+    if notify() != Notify::Off {
+        spawn(async {
+            request_notification_permission().await;
+        });
+    }
+}
+
+/// The setting of which news the person wants (Settings, Notes): the
+/// connection's tasks, which tell it, are outside the app's context.
+#[derive(Clone, Default, PartialEq)]
+struct Wanted(Option<Signal<Notify>>);
+
+fn notify() -> Notify {
+    global::<Wanted>().with_untracked(|w| w.0.map(|n| n.get_untracked())).unwrap_or_default()
+}
+
+/// Tells the answers to what the person wrote, as they come.
+pub fn follow_answers(live: &Live) {
+    let (live, wrote) = (live.clone(), global::<Wrote>());
+    let computer = live.computer.id();
+    effect(move || {
+        let answers: Vec<String> = live.view.with(|v| {
+            wrote.with_untracked(|w| {
+                v.terminals.iter().filter_map(|t| {
+                    let address = t["address"].as_str()?;
+                    has_answered(t, *w.asked.get(&id(&computer, address))?).then(|| address.to_owned())
+                }).collect()
+            })
+        });
+        for address in answers {
+            // Out of sight or not, it is answered.
+            let id = id(&computer, &address);
+            wrote.update(|w| {
+                w.asked.remove(&id);
+                w.answered.insert(id, Instant::now());
+            });
+            untracked(|| if notify() != Notify::Off { show(&live, &address, "done") });
+        }
+    });
+}
+
+/// Tells the engine's `note` about an agent, if it is one to tell.
+pub fn tell(live: &Live, note: &Note) {
+    let (Some(address), Some(alert)) = (crate::notes::about(note), note.alert) else { return };
+    let id = id(&live.computer.id(), &address);
+    // An answer: [`follow_answers`] tells it.
+    let answer = alert == "done" && global::<Wrote>().with_untracked(|w| w.asked.contains_key(&id) || w.answered.get(&id).is_some_and(|at| at.elapsed() < SAME));
+    if !answer && notify().shows(note) {
+        show(live, &address, alert);
+    }
+}
+
+/// The phone's notification that the agent at `address` is `alert`, if the
+/// app is out of sight: a bot by its name, and where it is.
+fn show(live: &Live, address: &str, alert: &str) {
+    if lifecycle() != Lifecycle::Background {
+        return;
+    }
+    let (name, place) = live.view.with_untracked(|v| {
+        let bot = v.terminals.iter().find(|t| t["address"] == address).and_then(|t| crate::bots::bot_of(t)).map(str::to_owned);
+        let agent = v.agents.iter().find(|a| a.address == address);
+        (bot.or_else(|| agent.map(|a| a.title.clone()).filter(|t| !t.is_empty())).unwrap_or_else(|| t!("An agent").to_owned()), live.computer.name.clone())
+    });
+    let title = if alert == "blocked" { t!("{} needs you", name) } else { t!("{} finished", name) };
+    let shown = show_notification(Notification::new(id(&live.computer.id(), address), title, place));
+    spawn(async move {
+        if !shown.await {
+            log::info!("a notification was not shown: not let, or not here");
+        }
+    });
+}
+
+/// Starts with the app: which news `prefs` wants, and the notifications
+/// pressed, for as long as it runs: each opens its agent.
+pub fn start(prefs: Prefs) {
+    global::<Wanted>().set(Wanted(Some(prefs.notify)));
+    spawn(async {
+        loop {
+            let pressed = next_notification_press().await;
+            let Some((computer, address)) = pressed.split_once('\0') else { continue };
+            let since = Instant::now();
+            // The press may have started the app: once it knows what runs.
+            while since.elapsed() < REACHED {
+                let live = crate::live::live().filter(|l| l.computer.id() == computer);
+                if let Some(live) = live
+                    && live.view.with_untracked(|v| known(v))
+                {
+                    if live.view.with_untracked(|v| v.agents.iter().any(|a| a.address == address)) {
+                        crate::notes::show(&live, address);
+                    } else {
+                        live.say(Note::info(t!("It is gone"), t!("The agent this was about has stopped.")));
+                    }
+                    break;
+                }
+                crate::live::off(tokio::time::sleep(Duration::from_millis(200))).await;
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::has_answered;
+    use serde_json::json;
+
+    #[test]
+    fn an_answer_is_a_later_turn_no_longer_worked_on() {
+        assert!(has_answered(&json!({ "turn": 4, "status": "idle" }), 3), "never seen working");
+        assert!(!has_answered(&json!({ "turn": 3, "status": "idle" }), 3), "not begun");
+        assert!(!has_answered(&json!({ "turn": 4, "status": "working" }), 3));
+        assert!(!has_answered(&json!({ "turn": 4, "status": "blocked" }), 3), "it asks: told as that");
+    }
+}

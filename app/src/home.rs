@@ -1,6 +1,7 @@
 //! Home navigation between the agents and the spaces grouped by
 //! machine.
 
+use crate::i18n::t;
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::pick::{self, Item};

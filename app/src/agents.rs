@@ -4,6 +4,7 @@
 //! without a pane is peeked at, as the desktop's peek overlay does.
 //! A waiting agent is marked Needs you; tap its row to open its terminal.
 
+use crate::i18n::t;
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::i18n::tr;
@@ -875,7 +876,7 @@ fn name_of(world: Signal<std::sync::Arc<herdc_engine::View>>, address: String) -
 /// An agent as a conversation ([`crate::chat`]): what it said and did,
 /// and a field to write to it; the header's one button turns it to its
 /// terminal (still written to under it) and back.
-pub fn talk_page(live: Live, address: String) -> nsh_core::element::Screen {
+pub fn talk_page(live: Live, address: String) -> nsh_core::element::NavPage {
     let name = name_of(live.view, address.clone());
     let talking = computed(|| crate::chat::talking().get().0);
     let shown = name.clone();
@@ -890,7 +891,7 @@ pub fn talk_page(live: Live, address: String) -> nsh_core::element::Screen {
 
 /// A terminal without a pane, shown as it is: keep it (a pane of its own,
 /// in a new tab) or go to the pane that shows it.
-pub fn peek_page(live: Live, address: String) -> nsh_core::element::Screen {
+pub fn peek_page(live: Live, address: String) -> nsh_core::element::NavPage {
     let world = live.view;
     let name = name_of(world, address.clone());
     let in_pane = {

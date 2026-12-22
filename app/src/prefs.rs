@@ -1,5 +1,6 @@
 //! The person's choices on this phone, kept in the app's storage.
 
+use crate::i18n::t;
 use crate::i18n::{self, Language};
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;

@@ -3,6 +3,7 @@
 //! app's language, light or dark, how agents are sorted, this phone's
 //! key.
 
+use crate::i18n::t;
 use crate::i18n::Language;
 use crate::notes::Notify;
 use crate::theme::Look;
@@ -14,7 +15,7 @@ use crate::ui::Act;
 use herdc_engine::Link;
 use nsh_core::prelude::*;
 
-pub fn settings_page(live: Live) -> nsh_core::element::Screen {
+pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
     let prefs = use_context::<Prefs>().expect("prefs");
     let world = live.view;
     let public = link::phone_key().map(|(_, public)| public).unwrap_or_else(|error| t!("Cannot load the phone's key: {}", error));
@@ -185,7 +186,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                     [
                         ui::card_heading(t!("THIS PHONE'S KEY")),
                         ui::card(vec![action_saying("copy", t!("Copy the public key"), short, Act::Do, move || {
-                            set_clipboard(public.clone());
+                            drop(set_clipboard_text(public.clone()));
                             copied.say(herdc_engine::Note::info(t!("Copied"), t!("Add it to ~/.ssh/authorized_keys on the computer.")));
                         })]),
                         ui::card_footer(t!("On a computer, in ~/.ssh/authorized_keys, it logs the phone in without the password.")),
@@ -195,7 +196,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::Screen {
                 .child(ui::card(vec![
                     setting("info", || "Yonder".into(), version),
                     action("stethoscope", t!("Copy diagnostics"), Act::Do, move || {
-                        set_clipboard(diagnostics(&about, prefs));
+                        drop(set_clipboard_text(diagnostics(&about, prefs)));
                         about.say(herdc_engine::Note::info(t!("Copied"), t!("Paste it where you tell what went wrong.")));
                     }),
                 ]))

@@ -3,10 +3,10 @@
 //! the desktop app does, and shows the same spaces, tabs, panes and agents
 //! in a phone's own way.
 
-#[macro_use]
 mod i18n;
 mod keybar;
 mod agents;
+mod away;
 mod bots;
 mod changes;
 mod chat;
@@ -55,7 +55,7 @@ pub fn keep_conversations_for_tests(dir: std::path::PathBuf) {
 use live::Live;
 use nav::Route;
 use nsh_base::{nav_page, nav_stack};
-use nsh_core::element::Screen;
+use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
 
 /// A folder of the app's own on the phone, `under` its data folder:
@@ -87,8 +87,9 @@ fn native(registry: &mut Registry) {
 /// pages pushed over it. It opens again on the computer it was on.
 #[component]
 pub fn App() -> impl IntoElement {
-    prefs::Prefs::provide();
+    let prefs = prefs::Prefs::provide();
     terminal::keep_drafts();
+    away::start(prefs);
     let current = live::current();
     if current.with_untracked(|c| c.0.is_none())
         && let Some(computer) = link::reopen()
@@ -108,6 +109,10 @@ pub fn App() -> impl IntoElement {
         }
         if let Some(live) = current.with(|c| c.0.clone()) {
             live.engine.set_active(active);
+            // In front, the app says it itself.
+            if active {
+                close_all_notifications();
+            }
             live.engine.set_shown(now != nsh_core::platform::Lifecycle::Background);
             if now == nsh_core::platform::Lifecycle::Background {
                 live.keep();
@@ -158,7 +163,7 @@ fn connected(live: Live) -> impl IntoElement {
         }))
 }
 
-fn page(live: Live, route: Route) -> Screen {
+fn page(live: Live, route: Route) -> NavPage {
     match route {
         Route::Workspace => nav_page().title(live.computer.name.clone()).header_visible(false).status_bar(theme::status_bar).child(workspace::workspace_page(live)),
         Route::EditConnection => connect::edit_current_page(live),

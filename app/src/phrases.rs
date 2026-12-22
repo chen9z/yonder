@@ -2,6 +2,7 @@
 //! from a sheet into what is written (not sent: they read it first),
 //! saved from the field or from a message of theirs, put away there.
 
+use crate::i18n::t;
 use crate::pick::{self, Item, Section};
 use herdc_engine::Note;
 use nsh_core::prelude::*;

@@ -4,6 +4,7 @@
 //! puts it away. A waiting agent's stays until it is shown or no longer
 //! blocked.
 
+use crate::i18n::t;
 use crate::live::{waits_on, Live};
 use crate::prefs::Prefs;
 use crate::{nav, theme, ui};
@@ -117,7 +118,7 @@ pub fn notes(live: Live) -> impl IntoElement {
 }
 
 /// The agent a note is about: the one a tap shows.
-fn about(note: &Note) -> Option<String> {
+pub fn about(note: &Note) -> Option<String> {
     note.action.as_ref().and_then(|a| about_action(&a.name, &a.args))
 }
 
@@ -133,16 +134,21 @@ fn put_away(live: &Live, id: u64) {
 fn go(live: &Live, note: Note) {
     let Some(action) = note.action else { return };
     match about_action(&action.name, &action.args) {
-        Some(address) if crate::agents::readable(live, &address) => {
-            ui::smoothly();
-            nav::truncate(0);
-            nav::push(nav::Route::Talk(address));
-        }
-        Some(_) => {
-            live.run(&action.name, action.args);
-            nav::workspace();
-        }
+        Some(address) => show(live, &address),
         None => live.run(&action.name, action.args),
+    }
+}
+
+/// Shows the agent at `address`: read as a conversation, that; else its
+/// terminal in the workspace.
+pub fn show(live: &Live, address: &str) {
+    if crate::agents::readable(live, address) {
+        ui::smoothly();
+        nav::truncate(0);
+        nav::push(nav::Route::Talk(address.to_owned()));
+    } else {
+        live.run("agent.focus", serde_json::json!({ "terminal": address }));
+        nav::workspace();
     }
 }
 

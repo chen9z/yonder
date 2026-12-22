@@ -2,6 +2,7 @@
 //! menus offer, grouped, from the bottom of the screen where a thumb is.
 //! Closing the pane sits apart, in red.
 
+use crate::i18n::t;
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::i18n::tr;

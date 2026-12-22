@@ -2,6 +2,7 @@
 //! file's diff a tap away, and a commit of all of it, as the desktop's
 //! changes mod.
 
+use crate::i18n::t;
 use crate::files::{code_line, mark_color};
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
@@ -9,14 +10,14 @@ use crate::{theme, ui};
 use herdc_engine::tools::changes::{self, Changes, Kind, Line, FILES};
 use herdc_engine::tools::Place;
 use nsh_base::input;
-use nsh_core::element::Screen;
+use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
 use std::sync::Arc;
 use std::time::Duration;
 
 const EVERY: Duration = Duration::from_secs(10);
 
-pub fn changes_page(live: Live, place: Place) -> Screen {
+pub fn changes_page(live: Live, place: Place) -> NavPage {
     let found = signal(None::<Arc<Changes>>);
     let error = signal(None::<String>);
     let message = signal(String::new());
@@ -110,7 +111,7 @@ pub fn changes_page(live: Live, place: Place) -> Screen {
                 .flex_1()
                 .bg(theme::CANVAS)
                 .child(
-                    virtual_list(move || files.get(), move |at| {
+                    list(move || files.get(), move |at| {
                         let place = place.clone();
                         let file = move || found.with(|c| c.as_ref().and_then(|c| c.files.get(at.index()).cloned()));
                         let (dir, name) = (
@@ -238,7 +239,7 @@ fn commit_bar(message: Signal<String>, busy: Signal<bool>, commit: impl Fn() + C
 }
 
 /// A changed file's diff; the file before or after it a tap away.
-pub fn diff_page(live: Live, place: Place, changes: Arc<Changes>, at: usize) -> Screen {
+pub fn diff_page(live: Live, place: Place, changes: Arc<Changes>, at: usize) -> NavPage {
     let lines = signal(None::<Vec<Line>>);
     // Why it can't be read (not connected), else it is on its way.
     let failed = signal(None::<String>);
@@ -277,7 +278,7 @@ pub fn diff_page(live: Live, place: Place, changes: Arc<Changes>, at: usize) -> 
     let count = computed(move || lines.with(|l| l.as_ref().map_or(0, Vec::len)));
     ui::page(title).header_right(header).child(
         view().flex_1().bg(theme::BACKGROUND).child(
-            virtual_list(move || count.get(), move |at| {
+            list(move || count.get(), move |at| {
                 let line = move || lines.with(|l| l.as_ref().and_then(|l| l.get(at.index()).cloned()));
                 let kind = move || line().map_or(Kind::Other, |l| l.kind);
                 code_line(

@@ -5,6 +5,7 @@
 //! Each computer lists the spaces it showed last, with how they were then:
 //! a tap on one opens the computer there.
 
+use crate::i18n::t;
 use crate::link::{self, Computer, Lost};
 use crate::pick::{self, Item};
 use crate::{live, theme, ui};
@@ -210,7 +211,7 @@ enum Step {
     Failed(String),
 }
 
-pub fn edit_current_page(live: live::Live) -> nsh_core::element::Screen {
+pub fn edit_current_page(live: live::Live) -> nsh_core::element::NavPage {
     let id = live.computer.id();
     let original = link::computers().into_iter().find(|c| c.id() == id).unwrap_or(live.computer);
     // Its choices move in `switch_connection`, before its page is made.

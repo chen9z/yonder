@@ -1,6 +1,7 @@
 //! The key bar's keys: which, in what order (Settings, Key bar). The
 //! terminal shows them as chosen, between Enter and Hide keyboard.
 
+use crate::i18n::t;
 use crate::prefs::Prefs;
 use crate::{theme, ui};
 use herdc_term::keys::Key;
@@ -135,7 +136,7 @@ pub fn spoken(shows: &str) -> String {
 
 /// Settings, Key bar: whether it shows, the keys on it, to move or take
 /// off, and the others to put on.
-pub fn keybar_page() -> nsh_core::element::Screen {
+pub fn keybar_page() -> nsh_core::element::NavPage {
     let prefs = use_context::<Prefs>().expect("prefs");
     let keys = prefs.keys;
     let others = computed(move || keys.with(|on| KEYS.iter().map(|(id, ..)| *id).filter(|id| !on.iter().any(|k| k == id)).collect::<Vec<_>>()));

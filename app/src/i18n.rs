@@ -103,6 +103,7 @@ macro_rules! t {
         $crate::i18n::fill($crate::i18n::tr($en), &[$(&$arg as &dyn ::std::fmt::Display),+])
     };
 }
+pub(crate) use t;
 
 /// The Chinese for the app's English.
 fn zh(en: &str) -> Option<&'static str> {
@@ -165,6 +166,9 @@ fn zh(en: &str) -> Option<&'static str> {
         "The computer didn't answer in time" => "电脑太久没有回应",
         "Type a branch name." => "输入一个分支名。",
         "Notes" => "提醒",
+        "An agent" => "一个 agent",
+        "It is gone" => "它不在了",
+        "The agent this was about has stopped." => "这条通知说的 agent 已经停了。",
         "Important only" => "只提醒要紧的",
         "All" => "全部",
         "Off" => "不弹出",

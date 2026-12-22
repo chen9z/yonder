@@ -10,6 +10,7 @@
 //! runs and the templates are the core's, the rest the phone's own (ADR
 //! 0026).
 
+use crate::i18n::t;
 use crate::agents;
 use crate::live::Live;
 use crate::nav::{self, Route};
@@ -23,7 +24,7 @@ use serde_json::{json, Value};
 /// The label a bot's terminal has (`yonder bot exec` puts it on).
 pub const LABEL: &str = "yonder.bot";
 
-fn bot_of(t: &Value) -> Option<&str> {
+pub fn bot_of(t: &Value) -> Option<&str> {
     t["labels"][LABEL].as_str().filter(|b| !b.is_empty())
 }
 
@@ -295,7 +296,7 @@ fn row(computer: String, r: ReadSignal<Row>) -> impl IntoElement {
 /// Bot `bot`'s page: the agents working for it, the conversation (or its
 /// terminal) and a field to write to it; not running, the button that
 /// starts it as it last ran, and one that forgets it.
-pub fn bot_page(live: Live, bot: String) -> nsh_core::element::Screen {
+pub fn bot_page(live: Live, bot: String) -> nsh_core::element::NavPage {
     let world = live.view;
     let found = {
         let bot = bot.clone();

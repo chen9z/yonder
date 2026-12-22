@@ -2,6 +2,7 @@
 //! has to open, and removing one with what it would lose said first, as
 //! the desktop's worktree mod.
 
+use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::nav;
 use crate::ui::{self, Prompt};
@@ -11,7 +12,7 @@ use herdc_engine::tools::worktree::{self, Checkout, Repo};
 use herdc_engine::tools::{Place, There};
 use herdc_engine::Note;
 use nsh_base::input;
-use nsh_core::element::Screen;
+use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
 use serde_json::json;
 
@@ -38,7 +39,7 @@ pub fn tilde(path: &str, home: &str) -> String {
     }
 }
 
-pub fn worktrees_page(live: Live, place: Place) -> Screen {
+pub fn worktrees_page(live: Live, place: Place) -> NavPage {
     let found = signal(None::<Result<Read, String>>);
     let filter = signal(String::new());
     {
@@ -97,7 +98,7 @@ pub fn worktrees_page(live: Live, place: Place) -> Screen {
                     )
                 }))
                 .child(
-                    virtual_list(move || shown.with(Vec::len), move |at| {
+                    list(move || shown.with(Vec::len), move |at| {
                         let (live, place) = (live.clone(), place.clone());
                         let checkout = move || shown.with(|s| s.get(at.index()).cloned());
                         let home = move || found.with(|r| r.as_ref().and_then(|r| r.as_ref().ok()).map(|r| r.home.clone()).unwrap_or_default());

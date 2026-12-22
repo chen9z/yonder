@@ -4,6 +4,7 @@
 //! the computer is reached; and the last of it seen (the bot's
 //! conversation on screen), so what came since is unread.
 
+use crate::i18n::t;
 use crate::live::{off, Live};
 use herdc_engine::tools::transcript::feed::{last_said, shortened, Shown};
 use herdc_engine::tools::transcript::{Line, Said};

@@ -9,8 +9,8 @@ publish = false
 [workspace]
 
 [dependencies]
-nsh-core = "0.4.0"
-nsh-base = "0.4.0"
+nsh-core = { version = "0.10.1", features = ["svg"] }
+nsh-base = "0.10.1"
 log = "0.4"
 herdc-engine = { path = "../crates/herdc-engine" }
 herdc-model = { path = "../crates/herdc-model" }
@@ -39,8 +39,8 @@ jni = "0.21"
 [dev-dependencies]
 herdc-app = { path = ".", features = ["test-vault"] }
 herdc-testkit = { path = "../crates/herdc-testkit" }
-nsh-engine = "0.4.0"
-nsh-testing = { version = "0.4.0", default-features = false }
+nsh-engine = "0.10.1"
+nsh-testing = { version = "0.10.1", default-features = false }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"

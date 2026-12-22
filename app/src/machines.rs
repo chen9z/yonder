@@ -5,6 +5,7 @@
 //! in a terminal, and shows as added once that is done. As the desktop's
 //! machine-add mod.
 
+use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::{theme, ui};
 use herdc_engine::tools::machines::{self, Added, Host};
@@ -38,7 +39,7 @@ impl Page {
     }
 }
 
-pub fn add_machine_page(live: Live) -> nsh_core::element::Screen {
+pub fn add_machine_page(live: Live) -> nsh_core::element::NavPage {
     let page = Page { hosts: signal(None), added: signal(Vec::new()), doing: signal(BTreeMap::new()), macs: signal(BTreeMap::new()) };
     let typed = signal(String::new());
     {

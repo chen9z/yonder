@@ -7,6 +7,7 @@
 //! from the latest output. Keys a phone keyboard lacks are on a bar above it.
 //! What a program copies (OSC 52) goes to the phone's clipboard.
 
+use crate::i18n::t;
 use crate::prefs::Prefs;
 use crate::nav::{self, Route};
 use crate::keybar::{self, Does};
@@ -184,7 +185,7 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                 snapshot.set(Arc::new(viewer.snapshot()));
                 let now = viewer.info();
                 if now.copied.is_some() && now.copied != info.with_untracked(|i| i.copied.clone()) {
-                    set_clipboard(now.copied.clone().unwrap_or_default());
+                    drop(set_clipboard_text(now.copied.clone().unwrap_or_default()));
                     if let Some(live) = crate::live::live() {
                         live.say(herdc_engine::Note::info(t!("Copied"), t!("What the program copied is on the clipboard.")));
                     }
@@ -294,7 +295,7 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                         nav::push(Route::Text(Arc::new(text)));
                     }
                     Some("paste") => {
-                        let text = clipboard_string().await;
+                        let text = clipboard_text().await;
                         if !text.is_empty() {
                             viewer.paste(&text);
                         }
@@ -433,7 +434,11 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                 when(move || !focused.get(), move || {
                     let viewer = viewer.clone();
                     let placeholder = t!("Message {}", name.clone());
+                    let to = talked_to.clone();
                     talk_bar(move || placeholder.clone(), move |words: String| {
+                        if let Some(live) = crate::live::live() {
+                            crate::away::wrote(&live, &to);
+                        }
                         viewer.paste(&words);
                         let viewer = viewer.clone();
                         owner.run(|| set_timeout(ENTER_AFTER, move || viewer.key(Key::Enter, Mods::NONE)));
@@ -868,7 +873,7 @@ fn compose(viewer: Rc<Viewer>, writing: Signal<bool>, draft: Signal<String>) -> 
                                     .label(t!("Paste"))
                                     .on_press(move || {
                                         spawn(async move {
-                                            let pasted = clipboard_string().await;
+                                            let pasted = clipboard_text().await;
                                             if !pasted.is_empty() {
                                                 draft.update(|d| d.push_str(&pasted));
                                             }
@@ -1089,7 +1094,7 @@ fn hardware_keys(viewer: Rc<Viewer>) {
     for n in (1..=12).filter(|n| *n != 11) {
         keys.push((format!("f{n}"), Key::F(n), Mods::NONE));
     }
-    let options = KeyOptions { when: nsh_core::keymap::When::Always, repeat: true };
+    let options = KeyOptions { when: nsh_core::keymap::When::Always, repeat: true, ..Default::default() };
     for (stroke, key, mods) in keys {
         let viewer = viewer.clone();
         on_key_with(&stroke, options, move |_| viewer.key(key, mods));
@@ -1250,7 +1255,7 @@ fn keyboard_field(viewer: Rc<Viewer>, field: ElementRef, focused: Signal<bool>, 
 
 /// A terminal's text, its history too, to select with the system's own
 /// handles; or all of it copied at once. Opens at the end, as the screen.
-pub fn text_page(live: crate::live::Live, words: Arc<String>) -> nsh_core::element::Screen {
+pub fn text_page(live: crate::live::Live, words: Arc<String>) -> nsh_core::element::NavPage {
     let all = words.clone();
     let cell = Cell::at(use_context::<Prefs>().expect("prefs").font.get_untracked());
     let list = element_ref();
@@ -1264,7 +1269,7 @@ pub fn text_page(live: crate::live::Live, words: Arc<String>) -> nsh_core::eleme
                 .role(AccessibilityRole::Button)
                 .label(t!("Copy all"))
                 .on_press(move || {
-                    set_clipboard(all.as_str());
+                    drop(set_clipboard_text(all.as_str()));
                     live.say(herdc_engine::Note::info(t!("Copied"), t!("The terminal's text is on the clipboard.")));
                     nav::back();
                 })
@@ -1359,7 +1364,7 @@ fn bar_item(id: &str, viewer: Rc<Viewer>, latch: Latch) -> View {
         Does::Paste => bar_key(t!("Paste"), move || {
             let viewer = viewer.clone();
             spawn(async move {
-                let text = clipboard_string().await;
+                let text = clipboard_text().await;
                 if !text.is_empty() {
                     viewer.paste(&text);
                 }

@@ -1,6 +1,7 @@
 //! The app's small parts: bars, buttons, rows, dots and the dialogs that
 //! ask for a word or a yes.
 
+use crate::i18n::t;
 use crate::theme;
 use nsh_base::{alert_dialog, dialog};
 use nsh_base::input;
@@ -443,7 +444,7 @@ pub fn heading(title: impl Fn() -> String + 'static) -> View {
 
 /// A page pushed over the workspace, its header in the app's colors (the
 /// system's own is light whatever the app is).
-pub fn page(title: impl IntoReactive<SharedString>) -> nsh_core::element::Screen {
+pub fn page(title: impl IntoReactive<SharedString>) -> nsh_core::element::NavPage {
     nsh_base::nav_page()
         .title(title)
         .status_bar(theme::status_bar)

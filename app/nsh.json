@@ -6,5 +6,6 @@
   "appearance": "system",
   "rust": ".",
   "root": "App",
-  "icon": "icon.png"
+  "icon": "icon.png",
+  "android": { "minSdk": 28 }
 }

@@ -27,7 +27,7 @@ yonder wechat link nova           # 可选：扫码绑定个人微信
 
 ## 手机 app
 
-需要 [NSH](https://crates.io/crates/nsh-core) 0.4、Android SDK/NDK 和 JDK 21（路径在 `env.sh`）。只支持 Android（arm64，Android 9 及以上），界面有中文和英文。
+需要 [NSH](https://crates.io/crates/nsh-core) 0.10.1（PATH 里的 `nsh` 不是这个版本时，用环境变量 `NSH` 指定）、Android SDK/NDK 和 JDK 21（路径在 `env.sh`）。只支持 Android（arm64，Android 9 及以上），界面有中文和英文。
 
 ```sh
 sh app/apk.sh --debug             # 调试签名：app/.nsh/out/Yonder.apk

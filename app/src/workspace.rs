@@ -3,6 +3,7 @@
 //! away; on a tablet (or a phone turned sideways) the split as the desktop
 //! lays it out. Spaces and agents are on the home page, back from here.
 
+use crate::i18n::t;
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::terminal::{terminal, Swipes};

@@ -2,13 +2,14 @@
 //! git's marks on the files; a file's text a tap away, highlighted as its
 //! name says. Read only, as the desktop's files mod is.
 
+use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
 use crate::{theme, ui};
 use herdc_engine::tools::files::{self, Listing, Preview, PER_FOLDER, TOTAL};
 use herdc_engine::tools::Place;
 use nsh_base::{editor, text_view, EditorScrollBeyond, TextViewLinkPressEvent};
-use nsh_core::element::Screen;
+use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
@@ -73,7 +74,7 @@ fn walk(folders: &HashMap<String, Listing>, open: &BTreeSet<String>, marks: &Has
     }
 }
 
-pub fn files_page(live: Live, place: Place) -> Screen {
+pub fn files_page(live: Live, place: Place) -> NavPage {
     let tree = Tree { folders: signal(HashMap::new()), open: signal(BTreeSet::from([String::new()])), marks: signal(HashMap::new()), error: signal(None), read: signal(false) };
     let root = place.folder.clone();
     let rows = {
@@ -109,7 +110,7 @@ pub fn files_page(live: Live, place: Place) -> Screen {
             // if shown, reaches under it).
             .pb(move || px(if tree.limited() { 0.0 } else { safe_area().bottom.0 }))
             .child(
-                virtual_list(move || rows.with(Vec::len), move |at| {
+                list(move || rows.with(Vec::len), move |at| {
                     let (live, place) = (live.clone(), place.clone());
                     let row = move || rows.with(|r| r.get(at.index()).cloned());
                     view()
@@ -338,7 +339,7 @@ pub fn press_link(on: Option<String>, base: Option<String>) -> impl Fn(&TextView
 
 /// One file's text; Markdown is shown as it reads (its source a press away).
 /// At `line`, its source opens there, the line marked.
-pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> Screen {
+pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> NavPage {
     let shown = signal(None::<Preview>);
     let full = format!("{}/{path}", place.folder);
     let (on, base) = (place.on.clone(), full.rsplit_once('/').map(|(folder, _)| folder.to_owned()));

@@ -2,6 +2,7 @@
 //! a signal, the notes it raises, and commands run with their questions
 //! asked here.
 
+use crate::i18n::t;
 use crate::link::{self, Computer};
 use crate::i18n::tr_string;
 use crate::ui::{self, Prompt};
@@ -66,7 +67,7 @@ pub fn live() -> Option<Live> {
 
 /// Whether `view` is the computer's, read in full: until then, what it
 /// showed last is drawn ([`link::Seen`]).
-fn known(view: &View) -> bool {
+pub fn known(view: &View) -> bool {
     view.connected() && !view.machines.is_empty() && view.machines.iter().all(|m| m.layout != "loading")
 }
 
@@ -204,15 +205,21 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
                 }
             }
         });
+        crate::away::follow_answers(&live);
         let mut said = engine.notes();
         let shown = live.clone();
         spawn(async move {
             loop {
                 match said.recv().await {
                     // Agents' news while the app is away isn't kept for
-                    // later: the badges say it then.
-                    Ok(note) if note.toast && (note.alert.is_none() || lifecycle() == nsh_core::platform::Lifecycle::Active) => shown.say(note),
-                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    // later: the phone tells it, the badges after.
+                    Ok(note) => {
+                        crate::away::tell(&shown, &note);
+                        if note.toast && (note.alert.is_none() || lifecycle() == nsh_core::platform::Lifecycle::Active) {
+                            shown.say(note);
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(_) => break,
                 }
             }
