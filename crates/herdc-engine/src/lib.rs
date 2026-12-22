@@ -33,7 +33,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
 
 pub type Connecting = Pin<Box<dyn Future<Output = Result<Client, String>> + Send>>;
@@ -247,8 +247,13 @@ impl Engine {
     }
 }
 
+/// A line that lasted this long worked: what ended it was the phone put
+/// away or the network changing, not a computer to leave alone a while.
+const STOOD: Duration = Duration::from_secs(5);
+
 /// Keeps a line to the core: dials, subscribes, forwards events, and after
-/// a loss dials again (0.5 s, doubling to 10 s, till a subscription takes).
+/// a loss dials again: at once if the line had stood, else after a wait
+/// (0.5 s, doubling to 10 s, till a subscription takes).
 /// A redial asked for while it dials or looks around dials again then: no
 /// permit is left to end the next line that works.
 async fn line(jobs: mpsc::WeakUnboundedSender<Job>, connect: Connector, redial: Arc<Notify>) {
@@ -289,6 +294,7 @@ async fn line(jobs: mpsc::WeakUnboundedSender<Job>, connect: Connector, redial: 
         // Events until the line goes; a stream that ends alone is asked
         // again, after a moment.
         let mut first = true;
+        let since = Instant::now();
         let error = loop {
             if !first {
                 tokio::select! {
@@ -337,6 +343,9 @@ async fn line(jobs: mpsc::WeakUnboundedSender<Job>, connect: Connector, redial: 
         drop(client);
         if !send(Box::new(move |s| s.lost(error))) {
             return;
+        }
+        if since.elapsed() >= STOOD {
+            continue;
         }
         tokio::select! {
             _ = tokio::time::sleep(backoff) => {}

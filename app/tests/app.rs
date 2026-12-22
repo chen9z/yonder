@@ -1627,6 +1627,76 @@ fn told(s: &nsh_testing::Screen) -> Vec<nsh_core::notifications::Notification> {
     s.commands().iter().filter_map(|(_, c)| if let Command::Notification(NotificationCommand::Show { notification, .. }) = c { Some(notification.clone()) } else { None }).collect()
 }
 
+/// Stands between the app and a computer: its lines can be cut, as a phone
+/// does an app's put away, and new ones turned away.
+struct Between {
+    port: u16,
+    cut: tokio::sync::watch::Sender<()>,
+    closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// When each line was asked for.
+    asked: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+}
+
+async fn between(to: u16) -> Between {
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    let made = Between { port, cut: tokio::sync::watch::Sender::new(()), closed: Default::default(), asked: Default::default() };
+    let (cut, closed, asked) = (made.cut.clone(), made.closed.clone(), made.asked.clone());
+    tokio::spawn(async move {
+        while let Ok((mut near, _)) = socket.accept().await {
+            if closed.load(std::sync::atomic::Ordering::SeqCst) {
+                continue;
+            }
+            asked.lock().unwrap().push(std::time::Instant::now());
+            let mut cut = cut.subscribe();
+            tokio::spawn(async move {
+                let mut far = tokio::net::TcpStream::connect(("127.0.0.1", to)).await.unwrap();
+                tokio::select! {
+                    _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+                    _ = cut.changed() => {}
+                }
+            });
+        }
+    });
+    made
+}
+
+/// A line lost and back in a moment (the app put away a while) moves
+/// nothing on the page, and is dialed at once; one that stays down is said.
+#[test]
+fn a_line_back_in_a_moment_is_not_said() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    agent_in_a_space(&runtime, &session, FAKE_PI);
+    let between = runtime.block_on(between(served.port));
+    let mut app = connected(&computer::Computer { port: between.port, fingerprint: served.fingerprint.clone() });
+    app.wait_for_within("id:agent:t1", Duration::from_secs(45)).unwrap();
+    let down = |s: &nsh_testing::Screen| s.count("id:link-banner") == Ok(1);
+    // The line has stood a while.
+    let _ = app.wait_until("nothing", Duration::from_secs(6), |_| false);
+
+    let (before, at) = (between.asked.lock().unwrap().len(), std::time::Instant::now());
+    between.cut.send_replace(());
+    // Not waited on the app: nothing on its page changes.
+    while between.asked.lock().unwrap().len() == before && at.elapsed() < SLOW {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let took = *between.asked.lock().unwrap().get(before).expect("dialed again") - at;
+    assert!(took < Duration::from_millis(400), "{took:?}");
+    assert!(app.wait_until("said", Duration::from_secs(4), down).is_err(), "said, though back in a moment");
+    // It works again: what changes there shows.
+    let other = agent_in_a_space(&runtime, &session, FAKE_PI);
+    app.wait_for_within(&format!("id:agent:{other}"), SLOW).unwrap();
+
+    between.closed.store(true, SeqCst);
+    between.cut.send_replace(());
+    app.wait_until("said once it stays down", Duration::from_secs(8), down).unwrap();
+    between.closed.store(false, SeqCst);
+    app.wait_until("no longer said", SLOW, |s| !down(s)).unwrap();
+}
+
 /// Out of sight, the phone tells the answer to what was written from it,
 /// and an agent that waits; not a turn nobody here asked for (Notes:
 /// Important only), and nothing in front. Pressed, the agent's page opens;
