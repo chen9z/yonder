@@ -960,6 +960,7 @@ while IFS= read -r m; do
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
     link) printf '# Linked here\n' > "$HOME/linked notes.md"; reply "See [the notes](file://$HOME/linked%20notes.md#L1).";;
     told) t='<hc from=\"t9 ivy\">all done</hc>'; printf 'e%s|%s|%s\n' "$((n+1))" "$p" "ivy" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$t\"}]}"; reply "Thanks ivy";;
+    long) you long; say working; t="It begins here"; i=0; while [ $i -lt 60 ]; do i=$((i+1)); t="$t\\n\\nLine $i of it"; done; reply "$t"; say idle;;
     /name\ *) printf '{"type":"session_info","id":"i%s","parentId":"%s","name":"%s"}\n' "$n" "$p" "${m#/name }" >> "$f";;
     *) you "$m"; say working
        add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"c1","name":"bash","arguments":{"command":"echo hi"}}]}'
@@ -1569,6 +1570,64 @@ fn a_reply_is_quoted_and_phrases_go_into_what_is_written() {
     pick(&mut app, "remove");
     pick(&mut app, "0");
     app.wait_until("one put away", SLOW, |_| kept() == ["hello"]).unwrap();
+}
+
+/// A long answer is read from its start: the message sent stays at the
+/// top, the rest a press away. Left there for another page, it is opened
+/// there again; at its end, at its end; a note of it pressed, at its end.
+#[test]
+fn a_long_answer_is_read_from_its_start_and_opened_where_it_was_left() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    // How far down the page `what` is.
+    let top = |s: &nsh_testing::Screen, what: &str| s.layout(what).unwrap().unwrap_or_else(|| panic!("no {what}")).bounds.origin.y.0;
+    for words in ["hello", "one", "two", "three"] {
+        app.type_text("id:talk", words).unwrap();
+        app.press("label:Send").unwrap();
+        app.wait_for_within(&format!("text:Done with {words}"), SLOW).unwrap();
+    }
+    assert_eq!(app.screen().count("id:jump"), Ok(0), "at the end");
+    app.type_text("id:talk", "long").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("the answer from its start", SLOW, |s| s.count("text:Line 60 of it") == Ok(1) && s.count("id:jump") == Ok(1) && (0.0..100.0).contains(&top(s, "text:long"))).unwrap();
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert!((0.0..100.0).contains(&top(app.screen(), "text:long")), "and it stays there");
+
+    // Read on, and left: opened again there.
+    app.scroll("text:Line 5 of it", px(400.0)).unwrap();
+    let read = top(app.screen(), "text:Line 20 of it");
+    app.back().unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
+    app.press(&row).unwrap();
+    app.wait_until("where it was left", SLOW, |s| s.count("text:Line 20 of it") == Ok(1) && (top(s, "text:Line 20 of it") - read).abs() < 2.0).unwrap();
+    assert_eq!(app.screen().count("label:New messages"), Ok(0), "nothing new");
+
+    // It asks, and its note is pressed: the question, not where it was left.
+    app.back().unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
+    app.wait(Duration::from_millis(800)).unwrap();
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "ask" })).await.unwrap();
+    });
+    app.wait_for_within("label:Pi needs you, home / 1", SLOW).unwrap();
+    app.press("label:Pi needs you, home / 1").unwrap();
+    app.wait_for_within("id:asked", SLOW).unwrap();
+    app.wait_until("at the question", SLOW, |s| s.count("id:jump") == Ok(0)).unwrap();
+    // Left at the end: opened at the end.
+    app.back().unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:asked", SLOW).unwrap();
+    app.wait_until("at the end again", SLOW, |s| s.count("id:jump") == Ok(0)).unwrap();
 }
 
 /// The app talking to nova, a bot, on a phone that shows notifications,

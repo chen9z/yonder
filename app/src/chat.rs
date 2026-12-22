@@ -11,6 +11,7 @@
 use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
+use crate::spot::{self, Go, Newest, Spot};
 use crate::{reminders, theme, ui};
 use herdc_engine::tools::There;
 use herdc_engine::tools::transcript::feed::{Out, Shown};
@@ -20,6 +21,7 @@ use herdc_term::{Key, Mods};
 use nsh_base::text_view;
 use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
+use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -28,10 +30,6 @@ use std::time::{Duration, Instant};
 /// How often the session is read again: while the agent works, else.
 const WORKING: Duration = Duration::from_secs(2);
 const RESTING: Duration = Duration::from_secs(10);
-
-/// Within this of the end, the list is at the end and stays there as
-/// the conversation grows.
-const NEAR_END: f32 = 48.0;
 
 /// Lines further apart than this (ms) have the time said between them.
 const APART: u64 = 30 * 60 * 1000;
@@ -335,18 +333,63 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         computed(move || world.with(|v| v.terminal(&address).and_then(harness_of)).is_none_or(|h| h == Harness::Pi))
     };
     let list = element_ref();
-    // At the end, following it; else where it was left (`away`), with
-    // more under it unseen. Earlier lines put in above keep the place:
-    // the height and offset before.
-    let stuck = stored(true);
+    // Where it is read ([`crate::spot`]): not at the end (`away`), more
+    // under it may be unseen. Kept as the page goes, or the app.
+    let spot = {
+        let who = crate::terminal::draft_key(&address);
+        let spot = Rc::new(RefCell::new(spot::left(&who).as_ref().map(Spot::back_to).unwrap_or_default()));
+        opened.set(spot.borrow().open.iter().cloned().collect());
+        let keep = {
+            let spot = spot.clone();
+            move || spot::keep(&who, spot.borrow().left())
+        };
+        let kept = keep.clone();
+        effect(move || if lifecycle() != nsh_core::platform::Lifecycle::Active { untracked(&kept) });
+        cleanup(keep);
+        spot
+    };
     let away = signal(false);
     let unseen = signal(false);
-    let offset = stored(0.0f32);
-    let height = stored(0.0f32);
-    // The lines at the last growth: grown with them the same (a turn
-    // or a card opened), nothing new is unseen.
-    let grown = stored((0usize, None::<Line>));
-    let keep = stored(None::<(f32, f32)>);
+    // The last line at the last growth: grown with it the same (a turn or
+    // a card opened, earlier lines), nothing new is unseen.
+    let grown = stored(None::<Line>);
+    let settle = {
+        let spot = spot.clone();
+        move || {
+            let (go, more, since) = {
+                let mut p = spot.borrow_mut();
+                (p.settle(), p.away(), p.more_since())
+            };
+            match go {
+                Some(Go::End) => list.scroll_to_end(false),
+                Some(Go::To(y)) => list.scroll_to(point(px(0.0), px(y)), false),
+                None => {}
+            }
+            if away.get_untracked() != more {
+                away.set(more);
+            }
+            if unseen.get_untracked() && !more {
+                unseen.set(false);
+            } else if since && !unseen.get_untracked() {
+                unseen.set(true);
+            }
+        }
+    };
+    // The message sent last, which its answer is read from: the row it
+    // waits in, its words, and yours there before ([`Sent::known`]); in
+    // the session, the row it is in there.
+    let last_sent = stored(None::<(u64, String, Rc<HashSet<String>>)>);
+    let find_sent = {
+        let spot = spot.clone();
+        move |lines: &[Line], waits: &[Sent]| {
+            let Some((n, words, known)) = last_sent.get() else { return };
+            let row = lines.iter().find(|l| matches!(&l.said, Said::You { text, .. } if *text == words) && !known.contains(&l.id)).map(|l| l.id.clone());
+            if row.is_some() || !waits.iter().any(|m| m.n == n) {
+                last_sent.replace(None);
+                spot.borrow_mut().sent_is(&sent_row(n), row);
+            }
+        }
+    };
     // Read before (the page made again, its tab come back to): shown by
     // `follow` at once, read on from there. Taken here, not in `follow`:
     // a task ended before it ran still gives it back.
@@ -362,7 +405,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         let computer = live.computer.id();
         effect(move || lines.with(|l| untracked(|| crate::lasts::seen(&computer, &bot, l))));
     }
-    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows, context }, held));
+    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, shows, context }, spot.clone(), held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -386,10 +429,10 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
     // becomes Stop as the field empties while it works).
     let owner = Owner::current();
     let send = {
-        let (live, address) = (live.clone(), address.clone());
+        let (live, address, spot) = (live.clone(), address.clone(), spot.clone());
         let wait = wait.clone();
         move |text: String| {
-            stuck.replace(true);
+            spot.borrow_mut().follow_end();
             if going_back() {
                 wait(&text);
                 return;
@@ -439,7 +482,11 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             }
             let n = sent.with_untracked(|s| s.last().map_or(0, |m| m.n + 1));
             ui::smoothly();
-            let known = Rc::new(lines.with_untracked(|l| l.iter().filter(|l| matches!(l.said, Said::You { .. })).map(|l| l.id.clone()).collect()));
+            let known: Rc<HashSet<String>> = Rc::new(lines.with_untracked(|l| l.iter().filter(|l| matches!(l.said, Said::You { .. })).map(|l| l.id.clone()).collect()));
+            if command.is_none() {
+                last_sent.replace(Some((n, text.trim().to_owned(), Rc::clone(&known))));
+                spot.borrow_mut().sent(sent_row(n));
+            }
             sent.update(|s| s.push(Sent { n, text: text.clone(), went: false, at: Instant::now(), back: back.is_some(), command: command.is_some(), known }));
             let (live, address) = (live.clone(), address.clone());
             crate::away::wrote(&live, &address);
@@ -500,6 +547,22 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             }));
         }
     };
+    // It asks: that shows, not the message it is about. A note of it
+    // pressed: its newest words, wherever this was left.
+    {
+        let (spot, settle, address, newest) = (spot.clone(), settle.clone(), address.clone(), global::<Newest>());
+        effect(move || {
+            let noted = newest.with(|n| n.0.as_ref() == Some(&address));
+            let asks = status.get() == "blocked" && spot.borrow().stops_at_sent();
+            if noted {
+                newest.set(Newest(None));
+            }
+            if noted || asks {
+                spot.borrow_mut().follow_end();
+                untracked(&settle);
+            }
+        });
+    }
     let working = computed(move || status.get() == "working");
     let stop: crate::terminal::Act = {
         let (live, address) = (live.clone(), address.clone());
@@ -577,6 +640,24 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
             Found::Unwritten => missing(t!("Nothing said yet").into(), t!("Its conversation shows here once it's sent a message.").into()).into_element(),
             Found::Read => {
                 let asked = asked.clone();
+                // A row, its top told to `place`.
+                let row = {
+                    let (spot, settle) = (spot.clone(), settle.clone());
+                    move |key: String| {
+                        let (spot, settle) = (spot.clone(), settle.clone());
+                        view().on_layout(move |b: &Bounds<Points>| {
+                            let goes = {
+                                let mut p = spot.borrow_mut();
+                                p.row_at(&key, b.origin.y.0);
+                                p.goes_by(&key)
+                            };
+                            if goes {
+                                settle();
+                            }
+                        })
+                    }
+                };
+                let to_end = spot.clone();
                 view()
                     .flex_1()
                     .test_id("conversation")
@@ -586,37 +667,47 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                             .flex_1()
                             .element_ref(&list)
                             .keyboard_dismiss_mode(KeyboardDismissMode::OnDrag)
-                            .on_scroll(move |e: &ScrollEvent| {
-                                offset.replace(e.offset.y.0);
-                                let end = e.offset.y.0 + e.size.height.0 >= e.content_size.height.0 - NEAR_END;
-                                stuck.replace(end);
-                                if away.get_untracked() == end {
-                                    away.set(!end);
-                                }
-                                if end && unseen.get_untracked() {
-                                    unseen.set(false);
+                            .on_scroll({
+                                let spot = spot.clone();
+                                move |e: &ScrollEvent| {
+                                    let more = {
+                                        let mut p = spot.borrow_mut();
+                                        p.scrolled(e.offset.y.0, e.size.height.0, e.content_size.height.0);
+                                        p.away()
+                                    };
+                                    if away.get_untracked() != more {
+                                        away.set(more);
+                                    }
+                                    if !more && unseen.get_untracked() {
+                                        unseen.set(false);
+                                    }
                                 }
                             })
+                            .on_scroll_drag_start({
+                                let spot = spot.clone();
+                                move |_: &Point<Points>| spot.borrow_mut().taken()
+                            })
                             // The keyboard up, the list shorter: still at the end.
-                            .on_layout(move |_: &Bounds<Points>| if stuck.get() { list.scroll_to_end(false) })
+                            .on_layout({
+                                let (spot, settle) = (spot.clone(), settle.clone());
+                                move |b: &Bounds<Points>| {
+                                    spot.borrow_mut().window(b.size.height.0);
+                                    settle();
+                                }
+                            })
                             .child(
                                 view()
-                                    // Grown: at the end, if it was; else more is unseen. Grown
-                                    // above (earlier lines), where it was.
-                                    .on_layout(move |b: &Bounds<Points>| {
-                                        let now = b.size.height.0;
-                                        let was = height.replace(now);
-                                        if let Some((h, y)) = keep.replace(None) {
-                                            list.scroll_to(point(px(0.0), px(y + now - h)), false);
-                                        } else if stuck.get() {
-                                            list.scroll_to_end(false);
-                                        } else if now > was + 1.0 {
-                                            let these = lines.with_untracked(|l| (l.len(), l.last().cloned()));
-                                            if grown.get() != these {
+                                    .on_layout({
+                                        let (spot, settle) = (spot.clone(), settle.clone());
+                                        move |b: &Bounds<Points>| {
+                                            let grew = spot.borrow_mut().grew(b.size.height.0);
+                                            settle();
+                                            let last = lines.with_untracked(|l| l.last().cloned());
+                                            let was = grown.replace(last.clone());
+                                            if grew && was.is_some() && was != last && away.get_untracked() {
                                                 unseen.set(true);
                                             }
                                         }
-                                        grown.replace(lines.with_untracked(|l| (l.len(), l.last().cloned())));
                                     })
                                     .px(px(16.0))
                                     .pt(px(8.0))
@@ -626,19 +717,41 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                     .child({
                                         let (edit, on) = (edit.clone(), machine_of(&live, &address));
                                         let going = computed(move || matches!(status.get(), "working" | "blocked"));
+                                        let (spot, find_sent, row) = (spot.clone(), find_sent.clone(), row.clone());
                                         each(
-                                            move || opened.with(|o| lines.with(|l| items(l, o, going.get()))),
+                                            move || {
+                                                let rows = opened.with(|o| lines.with(|l| items(l, o, going.get())));
+                                                {
+                                                    let mut p = spot.borrow_mut();
+                                                    p.open = opened.with(|o| o.iter().cloned().collect());
+                                                    p.rows(rows.iter().map(Item::key).collect());
+                                                }
+                                                lines.with(|l| sent.with_untracked(|s| find_sent(l, s)));
+                                                rows
+                                            },
                                             Item::key,
-                                            move |i, _| item(i, edit.clone(), on.clone(), opened),
+                                            move |i, _| row(i.with_untracked(Item::key)).child(item(i, edit.clone(), on.clone(), opened)),
                                         )
                                     })
-                                    .child(each(move || sent.get(), |m| m.n, move |m, _| waiting(m, working)))
+                                    .child({
+                                        let (find_sent, row) = (find_sent.clone(), row.clone());
+                                        each(
+                                            move || {
+                                                let waits = sent.get();
+                                                lines.with_untracked(|l| find_sent(l, &waits));
+                                                waits
+                                            },
+                                            |m| m.n,
+                                            move |m, _| row(sent_row(m.with_untracked(|m| m.n))).child(waiting(m, working)),
+                                        )
+                                    })
                                     .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, computed(move || shows.with(|p| p.going.clone())), asked.2.clone(), answering, depth)),
                             ),
                     )
                     .child(when(move || away.get(), move || {
+                        let spot = to_end.clone();
                         jump(unseen, move || {
-                            stuck.replace(true);
+                            spot.borrow_mut().follow_end();
                             away.set(false);
                             unseen.set(false);
                             list.scroll_to_end(true);
@@ -652,6 +765,11 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         // Not while typing: the room above the keyboard is small.
         .child(when(move || keyboard_height().0 <= 0.0 && (shows.with(|p| p.footer.is_some()) || context.with(Option::is_some)), move || status_line(shows, context)))
         .child(crate::terminal::talk_bar(placeholder, send, offers))
+}
+
+/// The row a message sent waits in.
+fn sent_row(n: u64) -> String {
+    format!("sent:{n}")
 }
 
 /// Edits a message of yours: its line, its words.
@@ -673,9 +791,6 @@ struct Reading {
     again: Signal<u32>,
     earlier: Signal<u32>,
     loading: Signal<bool>,
-    keep: Stored<Option<(f32, f32)>>,
-    height: Stored<f32>,
-    offset: Stored<f32>,
     shows: Signal<PiScreen>,
     context: Signal<Option<transcript::Context>>,
 }
@@ -939,8 +1054,8 @@ async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> 
 /// Reads `address`'s conversation as it goes, told on the computer
 /// (`yonder feed`, [`herdc_transcript::feed`]): what changed since, earlier
 /// lines when asked, and the messages sent let go of once they show.
-async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held: Held) {
-    let Reading { lines, cut, guessed, found, sent, again, earlier, loading, keep, height, offset, shows, context } = r;
+async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<RefCell<Spot>>, mut held: Held) {
+    let Reading { lines, cut, guessed, found, sent, again, earlier, loading, shows, context } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
     let mut fresh = false;
@@ -1103,7 +1218,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, mut held:
                 if let Some(Ok(text)) = got
                     && held.shown.take(&text).is_ok()
                 {
-                    keep.replace(Some((height.get(), offset.get())));
+                    spot.borrow_mut().hold();
                     lines.set(held.shown.rows.clone());
                     cut.set(held.shown.cut);
                     context.set(held.shown.context.clone());

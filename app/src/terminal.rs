@@ -475,7 +475,7 @@ pub fn draft_for(address: &str) -> bool {
 
 /// Whom the field writes to: a bot by its name (a new terminal of it is
 /// still it), else the terminal; on the computer open.
-fn draft_key(address: &str) -> String {
+pub fn draft_key(address: &str) -> String {
     let Some(live) = crate::live::live() else { return format!("\0{address}") };
     let bot = live.view.with_untracked(|v| v.terminal(address).and_then(|t| t["labels"][crate::bots::LABEL].as_str().filter(|b| !b.is_empty()).map(|b| format!("bot:{b}"))));
     format!("{}\0{}", live.computer.id(), bot.unwrap_or_else(|| address.to_owned()))

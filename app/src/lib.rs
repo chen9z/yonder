@@ -28,6 +28,7 @@ mod quiet;
 mod reminders;
 mod search;
 mod settings;
+mod spot;
 mod terminal;
 mod theme;
 mod ui;

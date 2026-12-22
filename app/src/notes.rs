@@ -143,6 +143,7 @@ fn go(live: &Live, note: Note) {
 /// terminal in the workspace.
 pub fn show(live: &Live, address: &str) {
     if crate::agents::readable(live, address) {
+        global::<crate::spot::Newest>().set(crate::spot::Newest(Some(address.to_owned())));
         ui::smoothly();
         nav::truncate(0);
         nav::push(nav::Route::Talk(address.to_owned()));
