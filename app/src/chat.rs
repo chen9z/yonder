@@ -72,20 +72,34 @@ pub fn turn_button() -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .label(move || if talking.get() { t!("Show the terminal") } else { t!("Show the conversation") })
         .test_id("turn")
-        .on_press(move || {
-            ui::smoothly();
-            crate::chat::talking().update(|t| t.0 = !t.0);
-        })
+        .on_press(move || crate::chat::talking().update(|t| t.0 = !t.0))
         .child(text(move || if talking.get() { t!("Terminal") } else { t!("Conversation") }).text_size(theme::BODY).text_color(theme::ACCENT))
 }
 
 /// The agent at `address` as a conversation (`talks`), else its terminal.
-pub fn talk_or_terminal(live: Live, address: String, name: String, talks: bool) -> AnyElement {
-    if talks {
-        chat(live, address, name).into_element()
-    } else {
-        crate::terminal::talk(live.engine.clone(), address, name).into_element()
-    }
+/// The conversation, once made, stays under its terminal, laid out and not
+/// shown: turned back to, it is there at once, where it was read.
+pub fn talk_or_terminal(live: Live, address: String, name: String, talks: Memo<bool>) -> impl IntoElement {
+    let was = stored(false);
+    let made = computed(move || {
+        if talks.get() {
+            was.replace(true);
+        }
+        was.get()
+    });
+    let terminal = {
+        let (engine, address, name) = (live.engine.clone(), address.clone(), name.clone());
+        move || crate::terminal::talk(engine.clone(), address.clone(), name.clone())
+    };
+    view()
+        .flex_1()
+        .child(when(move || made.get(), move || {
+            view()
+                .flex_1()
+                .style_when(move || !talks.get(), |s| s.absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0)).invisible())
+                .child(chat(live.clone(), address.clone(), name.clone(), talks))
+        }))
+        .child(when(move || !talks.get(), terminal))
 }
 
 /// Whether a terminal's agent can be shown as a conversation, from the
@@ -309,8 +323,9 @@ pub(crate) fn machine_of(live: &Live, address: &str) -> Option<String> {
 
 /// The conversation with the agent at `address` (its session file found
 /// by its terminal's label, else by asking what runs in it: `yonder
-/// feed`); `name` says whose it is.
-pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
+/// feed`); `name` says whose it is. Not `faced` (its terminal shows
+/// instead), it isn't read on.
+fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl IntoElement {
     let world = live.view;
     // The pages it is under (the one it is on counted): more, and one is
     // over it.
@@ -434,7 +449,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
         let computer = live.computer.id();
         effect(move || lines.with(|l| untracked(|| crate::lasts::seen(&computer, &bot, l))));
     }
-    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, shows, context }, spot.clone(), held));
+    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, shows, context, faced }, spot.clone(), held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -611,7 +626,6 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                         // in the conversation as it changes; the line goes.
                         if let Some(there) = command {
                             if there {
-                                ui::smoothly();
                                 talking().set(Talking(false));
                             }
                             off(tokio::time::sleep(COMMAND_SHOWN)).await;
@@ -861,7 +875,7 @@ pub fn chat(live: Live, address: String, name: String) -> impl IntoElement {
                                         )
                                     })
                                     .child(each(move || waits.get(), |m| m.n, move |m, _| for_later(m, world, status)))
-                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, computed(move || shows.with(|p| p.going.clone())), computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, depth)),
+                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, computed(move || shows.with(|p| p.going.clone())), computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || nav::routes().with(|r| r.0.len() > depth)))),
                             )),
                     )
                     .child(when(move || away.get(), move || {
@@ -915,6 +929,7 @@ struct Reading {
     loading: Signal<bool>,
     shows: Signal<PiScreen>,
     context: Signal<Option<transcript::Context>>,
+    faced: Memo<bool>,
 }
 
 /// What Pi's screen shows, as last read: its status line and, while it
@@ -1177,7 +1192,7 @@ async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> 
 /// (`yonder feed`, [`herdc_transcript::feed`]): what changed since, earlier
 /// lines when asked, and the messages sent let go of once they show.
 async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<RefCell<Spot>>, mut held: Held) {
-    let Reading { lines, cut, guessed, found, sent, again, earlier, loading, shows, context } = r;
+    let Reading { lines, cut, guessed, found, sent, again, earlier, loading, shows, context, faced } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
     let mut fresh = false;
@@ -1231,12 +1246,14 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
         let on = machine_of(&live, &address);
         let now = (turn, word.clone(), again.get_untracked(), yonder.clone());
         let every = if word == "working" { WORKING } else { RESTING };
-        let due = now != seen || last.elapsed() >= every;
+        let mut due = now != seen || last.elapsed() >= every;
         // Read only while looked at: the app in front, nothing over it.
         let there = if lifecycle() != nsh_core::platform::Lifecycle::Active {
             Err("in the background".to_owned())
         } else if nav::routes().with_untracked(|r| r.0.len() != depth) {
             Err("covered".to_owned())
+        } else if !faced.get_untracked() {
+            Err("its terminal shows".to_owned())
         } else {
             live.there(on.clone()).and_then(|t| Ok((t, live.there(None)?)))
         };
@@ -1249,6 +1266,8 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
         }
         if why != not_reading {
             log::info!("conversation {address}: {}", if why.is_empty() { "reading" } else { &why });
+            // Looked at again: what came meanwhile, now.
+            due |= why.is_empty();
             not_reading = why;
         }
         let mut args = vec!["--harness".to_owned(), harness.name().to_owned(), "--terminal".to_owned(), address.clone(), "--turn".to_owned(), turn.to_string()];
@@ -2379,11 +2398,10 @@ fn shown_going(going: Memo<Vec<String>>) -> impl IntoElement {
 /// asking something in its terminal: the question, as it shows there,
 /// with the keys to answer it.
 ///
-/// A page over it, nothing: no clock ticking, no terminal attached for
+/// A page over it (`covered`), nothing: no clock ticking, no terminal attached for
 /// a question nobody sees.
 #[allow(clippy::too_many_arguments)]
-fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Option<String>>, began: Memo<u64>, going: Memo<Vec<String>>, asks: Memo<Vec<Question>>, name: String, answering: Stored<Option<Rc<Viewer>>>, depth: usize) -> impl IntoElement {
-    let covered = computed(move || nav::routes().with(|r| r.0.len() > depth));
+fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Option<String>>, began: Memo<u64>, going: Memo<Vec<String>>, asks: Memo<Vec<Question>>, name: String, answering: Stored<Option<Rc<Viewer>>>, covered: Memo<bool>) -> impl IntoElement {
     dynamic(move || match if covered.get() { "" } else { status.get() } {
         "working" => {
             answering.replace(None);

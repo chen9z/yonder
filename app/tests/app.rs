@@ -1096,9 +1096,13 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.wait_for_within("text:50,003 tokens", SLOW).unwrap();
     assert_eq!(app.screen().count("text:Context 13%"), Ok(0));
     // Its terminal, a press away, and back.
+    // The conversation stays under it, not shown, and is not made again.
+    let said = app.screen().id("text:Done with hello").unwrap();
     app.press("label:Show the terminal").unwrap();
     app.wait_for_within("id:terminal", SLOW).unwrap();
+    assert_eq!(app.screen().count("text:Done with hello"), Ok(0));
     app.press("label:Show the conversation").unwrap();
+    assert_eq!(app.screen().id("text:Done with hello"), Ok(said));
     app.wait_until("the conversation again", SLOW, |s| s.count("id:terminal") == Ok(0)).unwrap();
     // The turn done: its last words, the way there folded; opened, its
     // step, whole, on a page of its own.

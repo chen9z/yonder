@@ -11,6 +11,7 @@ use crate::i18n::t;
 use crate::prefs::Prefs;
 use crate::nav::{self, Route};
 use crate::keybar::{self, Does};
+use crate::redraw::{self, Redraw};
 use crate::{link, theme, ui};
 use herdc_engine::tools::transcript::Question;
 use herdc_engine::{Engine, Info, Mode, Note, Viewer};
@@ -162,9 +163,56 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
         }
         Rc::new(viewer)
     };
-    let snapshot = signal(Arc::new(viewer.snapshot()));
+    // An agent's, turned to: as it was left, until it has drawn itself
+    // again at this grid ([`redraw`]).
+    let whose = talk.is_some().then(|| draft_key(&address));
+    let left = whose.as_deref().and_then(redraw::left);
+    let area = signal((0.0f32, 0.0f32));
+    let cell = computed(move || Cell::at(prefs.font.get()));
+    let held_back = signal(whose.is_some());
+    // The last size reported: the grid is the one a frame ends with.
+    let measured = Rc::new(std::cell::Cell::new((0.0f32, 0.0f32)));
+    let room_left = left.as_ref().map_or((0.0, 0.0), |l| l.room);
+    let snapshot = signal(left.as_ref().map_or_else(|| Arc::new(viewer.snapshot()), |l| l.shown.clone()));
     let typing = signal(viewer.mode() != Mode::Watch);
     let info = signal(viewer.info());
+    if let Some(who) = whose {
+        let had = crate::live::live().and_then(|l| l.view.with_untracked(|v| v.terminal(&address).and_then(|t| Some((t["cols"].as_u64()? as u16, t["rows"].as_u64()? as u16)))));
+        let grid = move |s: &Snapshot| (s.cols, s.rows);
+        let mut drawing = Redraw::new(std::time::Instant::now(), had.is_none_or(|g| g != grid(&viewer.snapshot())), left.as_ref().map(|l| &*l.shown));
+        let (leaving, drawn, room) = (viewer.clone(), Rc::new(std::cell::Cell::new(false)), measured.clone());
+        let (viewer, mut changes, done) = (viewer.clone(), viewer.changes(), drawn.clone());
+        spawn(async move {
+            let mut before = grid(&viewer.snapshot());
+            loop {
+                next_frame().await;
+                let changed = changes.has_changed().unwrap_or(false);
+                changes.borrow_and_update();
+                let (now, on) = (viewer.snapshot(), viewer.info());
+                if grid(&now) != before {
+                    before = grid(&now);
+                    drawing.resized();
+                }
+                let room = area.get_untracked();
+                let sized = room.0 > 0.0 && (!prefs.fit.get_untracked() || cell.get_untracked().fit(room) == before);
+                let seen = redraw::Now { attached: on.attached, sized, changed, rows: redraw::rows(&now) };
+                // Typed in or scrolled: what that did shows.
+                if drawing.over(std::time::Instant::now(), &seen) || on.ended.is_some() || viewer.idle() <= ANSWERING {
+                    done.set(true);
+                    held_back.set(false);
+                    snapshot.set(Arc::new(now));
+                    return;
+                }
+            }
+        });
+        // The page's signals are gone by then: asked of the viewer.
+        cleanup(move || {
+            let last = leaving.snapshot();
+            if drawn.get() && last.scrolled == 0 && redraw::rows(&last) > 0 {
+                redraw::leave(who.clone(), redraw::Left { shown: Arc::new(last), room: room.get() });
+            }
+        });
+    }
     {
         let (viewer, mut changes) = (viewer.clone(), viewer.changes());
         spawn(async move {
@@ -183,7 +231,9 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                 }
                 painted = std::time::Instant::now();
                 changes.borrow_and_update();
-                snapshot.set(Arc::new(viewer.snapshot()));
+                if !held_back.get_untracked() {
+                    snapshot.set(Arc::new(viewer.snapshot()));
+                }
                 let now = viewer.info();
                 if now.copied.is_some() && now.copied != info.with_untracked(|i| i.copied.clone()) {
                     drop(set_clipboard_text(now.copied.clone().unwrap_or_default()));
@@ -202,14 +252,12 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
         effect(move || {
             let palette = theme::palette();
             viewer.with_screen(|s| s.set_palette(palette));
-            snapshot.set(Arc::new(viewer.snapshot()));
+            if !held_back.get_untracked() {
+                snapshot.set(Arc::new(viewer.snapshot()));
+            }
         });
     }
 
-    let area = signal((0.0f32, 0.0f32));
-    // The last size reported: the grid is the one a frame ends with.
-    let measured = stored((0.0f32, 0.0f32));
-    let cell = computed(move || Cell::at(prefs.font.get()));
     // Typing takes the terminal at the phone's grid (or as it is), and new
     // terminals start at that grid too.
     {
@@ -233,7 +281,7 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
     }
     // The drawing's scale: the whole grid in the pane, never larger.
     let scale = computed(move || {
-        let (w, h) = area.get();
+        let (w, h) = Some(area.get()).filter(|a| a.0 > 0.0).unwrap_or(room_left);
         let c = cell.get();
         let (cols, rows) = snapshot.with(|s| (s.cols as f32, s.rows as f32));
         (w / (cols * c.width)).min(h / (rows * c.height)).clamp(0.05, 1.0)
@@ -353,7 +401,8 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                     // before the first is answered, reads as another
                     // screen's. Taken once a frame has passed on it.
                     let size = (b.size.width.0, b.size.height.0);
-                    measured.replace(size);
+                    measured.set(size);
+                    let measured = measured.clone();
                     spawn(async move {
                         next_frame().await;
                         if measured.get() == size {

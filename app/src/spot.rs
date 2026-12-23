@@ -60,6 +60,9 @@ pub struct Spot {
     held: Option<At>,
     /// Where it was last asked to scroll, and, once there, how tall it was.
     asked: Option<(f32, Option<f32>)>,
+    /// Where it was before it was asked to scroll, until it is there: the
+    /// list may still say so late.
+    before: Vec<f32>,
     /// The last row when it was left.
     last: Option<String>,
     /// The folded turns open now.
@@ -68,7 +71,7 @@ pub struct Spot {
 
 impl Default for Spot {
     fn default() -> Self {
-        Spot { tops: HashMap::new(), pieces: HashMap::new(), rows: Vec::new(), offset: 0.0, height: 0.0, window: 0.0, follows: true, sent: None, held: None, asked: None, last: None, open: Vec::new() }
+        Spot { tops: HashMap::new(), pieces: HashMap::new(), rows: Vec::new(), offset: 0.0, height: 0.0, window: 0.0, follows: true, sent: None, held: None, asked: None, before: Vec::new(), last: None, open: Vec::new() }
     }
 }
 
@@ -121,6 +124,11 @@ impl Spot {
 
     /// Scrolled, by a finger or as asked.
     pub fn scrolled(&mut self, offset: f32, window: f32, height: f32) {
+        let near = |to: f32| (offset - to).abs() <= 1.0;
+        if self.asked.is_some_and(|(to, _)| !near(to)) && self.before.iter().any(|was| near(*was)) {
+            return;
+        }
+        self.before.clear();
         (self.offset, self.window, self.height) = (offset, window, height);
         if let Some((to, there)) = &mut self.asked {
             // Scrolled as tall as it was, the person did; else its rows
@@ -157,6 +165,7 @@ impl Spot {
         };
         if self.asked.is_none_or(|(was, _)| (was - to).abs() > 1.0) {
             self.asked = Some((to, None));
+            self.before.push(self.offset);
         }
         self.offset = to;
         Some(if to >= end { Go::End } else { Go::To(to) })
@@ -175,6 +184,7 @@ impl Spot {
     /// A finger scrolls it: no longer held.
     pub fn taken(&mut self) {
         self.held = None;
+        self.before.clear();
     }
 
     /// To the end, and on with it.
@@ -321,6 +331,32 @@ mod tests {
         p.scrolled(1140.0, 100.0, 1240.0);
         assert_eq!(lay(&mut p, &[("a", 300.0), ("m", 40.0), ("b", 950.0)]), Some(Go::End));
         assert!(!p.away());
+    }
+
+    #[test]
+    fn where_it_was_told_late_is_no_scroll() {
+        // Opened, laid out empty, then with its rows: asked to the end,
+        // the list says only now that it was at the top.
+        let mut p = Spot::default();
+        p.window(100.0);
+        p.settle();
+        p.rows(vec!["a".into()]);
+        p.grew(900.0);
+        assert_eq!(p.settle(), Some(Go::End));
+        p.scrolled(0.0, 100.0, 900.0);
+        p.grew(1000.0);
+        assert_eq!(p.settle(), Some(Go::End));
+        p.scrolled(800.0, 100.0, 1000.0);
+        p.scrolled(900.0, 100.0, 1000.0);
+        assert!(!p.away());
+        // There, or a finger on it: back at the top is the person's.
+        p.scrolled(0.0, 100.0, 1000.0);
+        assert!(p.away() && p.settle().is_none());
+        p.follow_end();
+        p.settle();
+        p.taken();
+        p.scrolled(0.0, 100.0, 1000.0);
+        assert!(p.away() && p.settle().is_none());
     }
 
     #[test]

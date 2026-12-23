@@ -28,6 +28,7 @@ mod pick;
 mod pieces;
 mod prefs;
 mod quiet;
+mod redraw;
 mod reminders;
 mod search;
 mod settings;

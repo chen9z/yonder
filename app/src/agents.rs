@@ -885,8 +885,7 @@ pub fn talk_page(live: Live, address: String) -> nsh_core::element::NavPage {
         .header_right(crate::chat::turn_button())
         // Above the keyboard, as the workspace's terminal is.
         .child(view().flex_1().pb(ui::bottom_inset).child(
-            // Made again only when turned: its name read once, not followed.
-            dynamic(move || crate::chat::talk_or_terminal(live.clone(), address.clone(), untracked(&shown), talking.get())),
+            crate::chat::talk_or_terminal(live, address, untracked(&shown), talking),
         ))
 }
 
