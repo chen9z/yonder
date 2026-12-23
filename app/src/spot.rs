@@ -182,6 +182,16 @@ impl Spot {
         Some(self.pieces.get(row).and_then(|p| p.get(n)).filter(|p| p.0.is_finite()).map_or((top, tall), |p| (top + p.0, p.1)))
     }
 
+    /// About where `row` is, not laid out yet: a long list makes its rows
+    /// only near the screen, those between two made all as tall till then.
+    fn about(&self, row: &str) -> Option<f32> {
+        let at = self.rows.iter().position(|r| r == row)?;
+        let laid = |i: usize| self.tops.get(&self.rows[i]).map(|t| (i, *t));
+        let (from, over) = (0..at).rev().find_map(laid).map_or((0, 0.0), |(i, (top, tall))| (i + 1, top + tall));
+        let (to, under) = (at + 1..self.rows.len()).find_map(laid).map_or((self.rows.len(), self.height), |(i, (top, _))| (i, top));
+        Some(over + (under - over) * (at - from) as f32 / (to - from) as f32)
+    }
+
     /// As tall as `height` now; whether it grew.
     pub fn grew(&mut self, height: f32) -> bool {
         height > std::mem::replace(&mut self.height, height) + 1.0
@@ -224,9 +234,11 @@ impl Spot {
         let end = self.end();
         let to = match &self.held {
             Some(at) => {
-                let (top, tall) = self.of(&at.row, at.piece)?;
-                let by = at.of.filter(|was| *was > 0.0).map_or(1.0, |was| tall / was);
-                (top + at.under * by).clamp(0.0, end)
+                let to = match self.of(&at.row, at.piece) {
+                    Some((top, tall)) => top + at.under * at.of.filter(|was| *was > 0.0).map_or(1.0, |was| tall / was),
+                    None => self.about(&at.row)?,
+                };
+                to.clamp(0.0, end)
             }
             None if !self.follows => return None,
             None if self.sent.is_none() => end,
@@ -275,9 +287,10 @@ impl Spot {
         }
     }
 
-    /// Whether where `row` is says where to be.
+    /// Whether where `row` is says where to be: any does, of a row not laid
+    /// out yet.
     pub fn goes_by(&self, row: &str) -> bool {
-        self.sent.as_deref() == Some(row) || self.held.as_ref().is_some_and(|at| at.row == row)
+        self.sent.as_deref() == Some(row) || self.held.as_ref().is_some_and(|at| at.row == row || !self.tops.contains_key(&at.row))
     }
 
     /// Whether it stops short of the end for the message sent.
@@ -474,6 +487,31 @@ mod tests {
         // Its row gone (another session): the end.
         let mut p = Spot::back_to(&left);
         assert_eq!(lay(&mut p, &[("x", 300.0)]), Some(Go::End));
+    }
+
+    #[test]
+    fn a_row_not_made_yet_is_gone_to_about_where_it_is() {
+        let left = Left { at: At { row: "r60".into(), under: 30.0, ..At::default() }, last: "r99".into(), on: vec!["r60".into()], ..Left::default() };
+        let mut p = Spot::back_to(&left);
+        p.rows((0..100).map(|n| format!("r{n}")).collect(), |_| None);
+        p.window(100.0);
+        for n in 0..32 {
+            p.row_at(&format!("r{n}"), n as f32 * 50.0, 50.0);
+        }
+        p.grew(5000.0);
+        assert!(p.goes_by("r3"));
+        assert_eq!(p.settle(), Some(Go::To(3000.0)));
+        p.scrolled(3000.0, 100.0, 5000.0);
+        assert_eq!(p.left(), Some(left), "gone before it was made");
+        // Those near made, taller: between them, then right there.
+        p.row_at("r58", 2900.0, 200.0);
+        p.row_at("r62", 3400.0, 200.0);
+        p.grew(5300.0);
+        assert_eq!(p.settle(), Some(Go::To(3200.0)));
+        p.scrolled(3200.0, 100.0, 5300.0);
+        p.row_at("r60", 3250.0, 80.0);
+        assert_eq!(p.settle(), Some(Go::To(3280.0)));
+        assert!(!p.goes_by("r3"));
     }
 
     #[test]

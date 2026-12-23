@@ -1818,6 +1818,56 @@ fn what_is_read_stays_as_its_turn_ends_and_much_is_said_after_it() {
     stays(&mut app, step, was, "opened again after much was said");
 }
 
+/// A phone makes a long conversation's rows only near the screen: one far
+/// down is come back to all the same.
+#[test]
+fn a_long_conversation_opens_where_it_was_left_on_a_phone() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    let send = |text: &str| runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap() });
+    let file = session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl");
+    let said = |what: &str| std::fs::read_to_string(&file).unwrap_or_default().matches(what).count();
+    let idle = || hc_terminals(&session).iter().any(|t| t["address"] == address.as_str() && t["status"] == "idle");
+    let at = |s: &nsh_testing::Screen, what: &str| s.layout(what).ok().flatten().map(|l| l.bounds.origin.y.0);
+
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    // (The first 32 rows are made wherever they are.)
+    for n in 1..=10 {
+        send("long");
+        app.wait_until("long said", SLOW, |_| said("Line 60 of it") == n && idle()).unwrap();
+    }
+    send("steps");
+    let step = "text:Step 36 of it";
+    app.wait_for_within("text:Step 40 of it", SLOW).unwrap();
+    app.wait(Duration::from_millis(800)).unwrap();
+    app.scroll(step, px(-300.0)).unwrap();
+    app.wait_for_within("id:jump", SLOW).unwrap();
+    std::fs::write(file.with_extension("jsonl.done"), "").unwrap();
+    app.wait_until("steps taken", SLOW, |_| said("All steps taken") == 1 && idle()).unwrap();
+    send("long");
+    app.wait_until("long said again", SLOW, |_| said("Line 60 of it") == 11 && idle()).unwrap();
+    app.wait(Duration::from_millis(1500)).unwrap();
+    let was = at(app.screen(), step).expect("still read");
+    for again in ["once", "twice"] {
+        app.back().unwrap();
+        app.wait_for_within(&row, SLOW).unwrap();
+        // (As on a phone; the driver makes them all.)
+        app.engine().control().set_content_culling(true);
+        app.press(&row).unwrap();
+        let there = |s: &nsh_testing::Screen| at(s, step).is_some_and(|y| (y - was).abs() < 2.0);
+        let came = app.wait_until("there", Duration::from_secs(10), there).is_ok();
+        app.wait(Duration::from_millis(1500)).unwrap();
+        assert!(came && there(app.screen()), "opened again {again}: was at {was}, came {came}, now {:?}: {:?}", at(app.screen(), step), app.screen().texts());
+    }
+}
+
 /// The app talking to nova, a bot, on a phone that shows notifications,
 /// with Notes set to `notify`.
 struct Away {
