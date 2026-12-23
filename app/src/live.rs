@@ -211,6 +211,7 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         });
         crate::away::follow_answers(&live);
         crate::later::follow(&live);
+        crate::matters::follow(&live);
         let mut said = engine.notes();
         let shown = live.clone();
         spawn(async move {
@@ -346,6 +347,12 @@ impl Live {
     /// A machine (None: the core's own) through the core, while connected.
     pub fn there(&self, on: Option<String>) -> Result<There, String> {
         self.engine.client().map(|core| There::new(core, on)).ok_or_else(|| "Not connected".to_owned())
+    }
+
+    /// Does `work` for as long as the connection lasts, whatever becomes of
+    /// the row or sheet that asked for it.
+    pub fn outlive(&self, work: impl std::future::Future<Output = ()> + 'static) {
+        self.owner.run(|| spawn(work));
     }
 
     /// Runs a command; questions are asked, failures said. It is the

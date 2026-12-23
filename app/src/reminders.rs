@@ -62,7 +62,7 @@ pub fn of(listed: &[u8], bot: &str) -> Result<Vec<Reminder>, String> {
 }
 
 /// A UTC time as Yonder writes it (`2026-01-05T09:00:00Z`), in ms.
-fn ms_of(at: &str) -> Option<u64> {
+pub(crate) fn ms_of(at: &str) -> Option<u64> {
     let b = at.as_bytes();
     if b.len() < 20 || b[4] != b'-' || b[10] != b'T' || !at.ends_with('Z') {
         return None;
@@ -133,7 +133,7 @@ pub fn strip(live: Live, bot: String) -> impl IntoElement {
 /// When it goes off, said shortly: `daily@08:00 · in 9h`. How long till,
 /// not the time: the phone may be in another time zone than the computer,
 /// whose time `every` is in.
-fn when_said(r: &Reminder) -> String {
+pub(crate) fn when_said(r: &Reminder) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     let due = r.due().map(|at| match till(at, now) {
         Some(secs) => t!("in {}", herdc_engine::tools::worktree::ago(secs)),

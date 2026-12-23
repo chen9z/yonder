@@ -32,6 +32,10 @@ CREATE TABLE deliveries (
     reply_turn      INTEGER,                   -- the terminal's turn when the message was typed in
     reply_error     TEXT,
     replied_at      TEXT,
+    run             TEXT CHECK (run IN ('open', 'done', 'nothing', 'failed', 'silent')),  -- what came of a reminder; NULL: not one, not sent, or from before ADR 0060
+    run_said        TEXT,                      -- in its bot's words
+    run_file        TEXT,
+    run_at          TEXT,
 
     CHECK ((reminder_id IS NULL) = (trigger_kind = 'message')),
     CHECK ((message_id IS NULL) = (trigger_kind <> 'message')),
@@ -67,6 +71,22 @@ CREATE TABLE held (
     updated_at      TEXT NOT NULL
 );
 
+CREATE TABLE asks (
+    id              TEXT PRIMARY KEY,          -- Q-0001
+    bot             TEXT NOT NULL,
+    question        TEXT NOT NULL,
+    why             TEXT,
+    options         TEXT NOT NULL,             -- a JSON array of strings, the bot's pick first
+    file            TEXT,
+    state           TEXT NOT NULL CHECK (state IN ('open', 'answered', 'dismissed', 'withdrawn', 'expired')),
+    answer          TEXT,                      -- the owner's words; why, if withdrawn
+    told            INTEGER NOT NULL DEFAULT 0,  -- the owner said so in chat, as the bot tells it
+    came            TEXT,                      -- what came of it after, as the bot says
+    asked_at        TEXT NOT NULL,
+    closed_at       TEXT,
+    delivery        INTEGER REFERENCES deliveries(id)  -- what told the bot
+);
+
 CREATE TABLE meta (
     key             TEXT PRIMARY KEY,
     value           TEXT NOT NULL
@@ -75,4 +95,6 @@ CREATE TABLE meta (
 CREATE INDEX idx_rem_active ON reminders(state, next_fire_at);
 CREATE INDEX idx_deliveries_state ON deliveries(state, bot, id);
 CREATE INDEX idx_deliveries_reply ON deliveries(reply) WHERE reply IS NOT NULL;
+CREATE INDEX idx_deliveries_run ON deliveries(run) WHERE run IS NOT NULL;
+CREATE INDEX idx_asks_state ON asks(state, asked_at);
 CREATE INDEX idx_held_state ON held(state, bot, id);

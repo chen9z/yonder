@@ -250,6 +250,51 @@ fn yonderd_moves_repeats_on() {
     assert!(when::parse_utc(r["next_fire_at"].as_str().unwrap()).unwrap() > now + 360);
 }
 
+/// What came of a reminder and what a bot asks, from its terminal to the
+/// page the phone reads, and the owner's answer back to it.
+#[test]
+fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
+    let l = Ledger::new("the_owner_follows_what_bots_do_and_answers_what_they_ask");
+    let now = when::now();
+    let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
+    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": []}));
+    l.ok(&["remind", "set", "news", "--in", "1m"]);
+    assert_eq!(matters()["reminders"][0]["id"], "R-0001");
+    let early = l.run(&["remind", "done", "R-0001", "x"]);
+    assert!(stderr(&early).starts_with("wrong_state: R-0001 is not given to its bot, not open; "), "{}", stderr(&early));
+    l.round(now + 120, "t9");
+    assert_eq!(matters()["runs"][0]["state"], "open");
+    let report = l.0.join("news.md");
+    std::fs::write(&report, "news").unwrap();
+    assert!(stderr(&l.run(&["remind", "done", "R-0001", "x", "--file", "/tmp/example/none.md"])).starts_with("bad_input: "));
+    assert!(stderr(&l.run(&["remind", "done", "R-0001"])).starts_with("usage: "));
+    l.ok(&["remind", "done", "R-0001", "3 stories", "--file", report.to_str().unwrap()]);
+    let run = &matters()["runs"][0];
+    assert_eq!((&run["state"], &run["said"], &run["content"]), (&"done".into(), &"3 stories".into(), &"news".into()));
+    assert!(run["file"].as_str().unwrap().ends_with("/news.md"));
+    assert!(stderr(&l.run(&["remind", "done", "R-0001", "--nothing-new"])).contains("told of once"));
+
+    let set = l.ok(&["ask", "set", "Stop gpu-box?", "--why", "idle", "--option", "Stop it", "--option", "Keep it"]);
+    assert!(set.starts_with("Q-0001 asked; the answer comes to nova"), "{set}");
+    let ask = &matters()["asks"][0];
+    assert_eq!((&ask["state"], &ask["bot"], &ask["options"]), (&"open".into(), &"nova".into(), &serde_json::json!(["Stop it", "Keep it"])));
+    let worker = l.cmd(&["ask", "set", "x", "--to", "nova"]).env("YONDER_WORKER", "scout").output().unwrap();
+    assert!(stderr(&worker).starts_with("worker: "), "{}", stderr(&worker));
+    // What the phone runs: any words, one starting with a dash too.
+    l.ok(&["ask", "answer", "Q-0001", "--", "-1 it's fine\nstop"]);
+    assert!(stderr(&l.run(&["ask", "answer", "Q-0001", "--", "Keep it"])).starts_with("wrong_state: Q-0001 is answered, not open; see yonder matters"));
+    l.round(now + 135, "t9");
+    assert!(l.sent().contains("[yonder kind=answer id=Q-0001 ") && l.sent().contains("]\n-1 it's fine\nstop\n"), "{}", l.sent());
+    l.ok(&["ask", "note", "Q-0001", "stopped"]);
+    let ask = &matters()["asks"][0];
+    assert_eq!((&ask["state"], &ask["sent"], &ask["came"]), (&"answered".into(), &"sent".into(), &"stopped".into()));
+    l.ok(&["ask", "set", "b"]);
+    l.ok(&["ask", "withdraw", "Q-0002", "found out"]);
+    assert!(stderr(&l.run(&["ask", "dismiss", "Q-0009"])).starts_with("not_found: no ask Q-0009; see yonder matters"));
+    let said = l.ok(&["matters"]);
+    assert!(said.contains("Q-0002  withdrawn") && said.contains("R-0001  done"), "{said}");
+}
+
 /// A reminder is for a bot: set in its terminal (`$YONDER_BOT`) or
 /// `--to` it; one for nobody, or a bot not defined, is not kept. Each
 /// goes to its own bot's terminal (found by `yonder.bot=<name>`); one for

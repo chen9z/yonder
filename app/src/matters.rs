@@ -1,0 +1,658 @@
+//! The Matters tab (`docs/adr/0060`): what waits for the person (what
+//! bots ask of them, and bots stopped at a choice in their terminals),
+//! what came of each reminder, and what they handled. Read from Yonder on
+//! the computer (`yonder matters --json`) each time a bot stops working,
+//! kept on the phone, and what is new in it told ([`crate::away`]). An
+//! answer goes back with `yonder ask answer`: Yonder keeps the first, so
+//! one sent twice is one.
+
+use crate::bots::Row;
+use crate::chat::time_of;
+use crate::i18n::t;
+use crate::live::{off, Live};
+use crate::nav::{self, Route};
+use crate::reminders::{ms_of, when_said, yonder_any, Reminder};
+use crate::ui::{self, Prompt};
+use crate::theme;
+use herdc_engine::tools::Place;
+use herdc_engine::Note;
+use nsh_core::prelude::*;
+use nsh_core::storage::Storage;
+use serde::Deserialize;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Where the last answer of each computer is kept, as it came.
+const KEPT: &str = "matters";
+/// In front, read again this often even with nothing seen to change.
+const EVERY: Duration = Duration::from_secs(60);
+/// The line failed though it stands: tried again after.
+const AGAIN: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct Ask {
+    id: String,
+    bot: String,
+    question: String,
+    why: Option<String>,
+    #[serde(default)]
+    options: Vec<String>,
+    file: Option<String>,
+    state: String,
+    answer: Option<String>,
+    #[serde(default)]
+    told: bool,
+    came: Option<String>,
+    asked_at: String,
+    closed_at: Option<String>,
+    sent: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct Run {
+    id: i64,
+    reminder: String,
+    bot: String,
+    content: String,
+    due_at: String,
+    state: String,
+    said: Option<String>,
+    file: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct Matters {
+    asks: Vec<Ask>,
+    /// Last first.
+    runs: Vec<Run>,
+    #[serde(default)]
+    reminders: Vec<Reminder>,
+}
+
+/// By computer.
+#[derive(Clone, Default, PartialEq)]
+struct All {
+    loaded: bool,
+    raw: BTreeMap<String, String>,
+    read: BTreeMap<String, Matters>,
+    /// The asks being answered now.
+    going: BTreeSet<String>,
+}
+
+fn all() -> Signal<All> {
+    let all = global::<All>();
+    if !all.with_untracked(|a| a.loaded) {
+        let raw: BTreeMap<String, String> = Storage::get_item(KEPT).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let read = raw.iter().filter_map(|(k, t)| Some((k.clone(), serde_json::from_str(t).ok()?))).collect();
+        all.set(All { loaded: true, raw, read, going: BTreeSet::new() });
+    }
+    all
+}
+
+thread_local! {
+    /// The reads begun, and the last of them shown: a slow one never
+    /// takes the place of one begun after it.
+    static READS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+enum Read {
+    Done,
+    /// This Yonder keeps none, or it isn't there.
+    None,
+    Failed,
+}
+
+/// Runs `yonder <words>` (shell words) on the computer: what it printed.
+async fn yonder(live: &Live, words: &str) -> Result<Result<String, String>, String> {
+    let there = live.there(None)?;
+    let Some(yonder) = live.view.with_untracked(|v| yonder_any(&v.templates)) else { return Ok(Err(String::new())) };
+    let line = format!("{yonder} {words}");
+    match off(async move { there.run(&["sh", "-c", &line], None, TIMEOUT).await }).await {
+        Some(Ok(ran)) if ran.ok() => Ok(Ok(ran.out())),
+        Some(Ok(ran)) => Ok(Err(String::from_utf8_lossy(&ran.stderr).lines().next().unwrap_or_default().to_owned())),
+        Some(Err(e)) => Err(e),
+        None => Err(String::new()),
+    }
+}
+
+async fn read(live: &Live) -> Read {
+    let n = READS.with(|r| {
+        let (begun, shown) = r.get();
+        r.set((begun + 1, shown));
+        begun + 1
+    });
+    let text = match yonder(live, "matters --json").await {
+        Ok(Ok(text)) => text,
+        Ok(Err(why)) => {
+            log::info!("yonder matters: {why}");
+            return Read::None;
+        }
+        Err(e) => {
+            log::warn!("yonder matters: {e}");
+            return Read::Failed;
+        }
+    };
+    let now: Matters = match serde_json::from_str(&text) {
+        Ok(now) => now,
+        Err(e) => {
+            log::warn!("yonder matters: {e}");
+            return Read::None;
+        }
+    };
+    let (begun, shown) = READS.with(Cell::get);
+    if n < shown {
+        return Read::Done;
+    }
+    READS.with(|r| r.set((begun, n)));
+    let (all, computer) = (all(), live.computer.id());
+    let was = all.with_untracked(|a| a.read.get(&computer).cloned());
+    if was.as_ref() == Some(&now) {
+        return Read::Done;
+    }
+    // The first ever read has nothing new in it: all of it is.
+    let news = was.map(|was| told(news(&was, &now))).unwrap_or_default();
+    all.update(|a| {
+        a.raw.insert(computer.clone(), text);
+        a.read.insert(computer, now);
+    });
+    if let Err(full) = Storage::set_item(KEPT, all.with_untracked(|a| serde_json::to_string(&a.raw).unwrap_or_default())) {
+        log::warn!("{KEPT} not kept: {full:?}");
+    }
+    let alone = news.len() == 1;
+    for (which, title, body) in news {
+        crate::away::matter(live, &which, title, body, alone);
+    }
+    Read::Done
+}
+
+/// What `now` has to tell that `was` had not: asks, and what came of
+/// reminders. What had nothing new isn't told.
+fn news<'a>(was: &Matters, now: &'a Matters) -> (Vec<&'a Ask>, Vec<&'a Run>) {
+    let asks = now.asks.iter().filter(|a| a.state == "open" && !was.asks.iter().any(|w| w.id == a.id)).collect();
+    let runs = now.runs.iter().filter(|r| matches!(r.state.as_str(), "done" | "failed") && !was.runs.iter().any(|w| w.id == r.id && w.state == r.state)).collect();
+    (asks, runs)
+}
+
+/// Each of the [`news`], as it is told: its id, a title, what it says.
+fn told((asks, runs): (Vec<&Ask>, Vec<&Run>)) -> Vec<(String, String, String)> {
+    let asks = asks.into_iter().map(|a| (a.id.clone(), t!("{} needs you", a.bot), a.question.clone()));
+    let runs = runs.into_iter().map(|r| {
+        let first: String = r.content.lines().next().unwrap_or_default().chars().take(30).collect();
+        (format!("run-{}", r.id), format!("{} · {first}", r.bot), said(r))
+    });
+    asks.chain(runs).collect()
+}
+
+/// Keeps what is known up to date: read as a bot stops working (what it
+/// had to say of anything, it said by then), as the computer is reached
+/// and as the app comes back in front.
+pub fn follow(live: &Live) {
+    let again = Arc::new(tokio::sync::Notify::new());
+    let view = live.view;
+    let changed = computed(move || {
+        let front = lifecycle() == nsh_core::platform::Lifecycle::Active;
+        view.with(|v| {
+            let stopped: Vec<(String, u64, String)> = v
+                .terminals
+                .iter()
+                .filter(|t| t["labels"][crate::bots::LABEL].as_str().is_some_and(|b| !b.is_empty()) && t["status"] != "working")
+                .map(|t| (t["address"].as_str().unwrap_or_default().to_owned(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned()))
+                .collect();
+            (front, v.connected(), yonder_any(&v.templates), stopped)
+        })
+    });
+    {
+        let again = again.clone();
+        effect(move || {
+            changed.get();
+            again.notify_one();
+        });
+    }
+    let live = live.clone();
+    spawn(async move {
+        loop {
+            let waits = again.clone();
+            let Some(told) = off(async move { tokio::time::timeout(EVERY, waits.notified()).await.is_ok() }).await else { break };
+            let front = lifecycle() == nsh_core::platform::Lifecycle::Active;
+            let ready = live.view.with_untracked(|v| v.connected() && yonder_any(&v.templates).is_some());
+            if !ready || !(told || front) {
+                continue;
+            }
+            if let Read::Failed = read(&live).await {
+                off(tokio::time::sleep(AGAIN)).await;
+                again.notify_one();
+            }
+        }
+    });
+}
+
+/// Whether the computer's Yonder keeps any of this (followed).
+pub fn any(live: &Live) -> Memo<bool> {
+    let (all, computer) = (all(), live.computer.id());
+    computed(move || all.with(|a| a.read.contains_key(&computer)))
+}
+
+/// How much waits for the person, as the tab's badge says.
+pub fn waiting(live: &Live, rows: Memo<Vec<Row>>) -> Memo<(usize, &'static str)> {
+    let (all, computer) = (all(), live.computer.id());
+    computed(move || {
+        let asks = all.with(|a| a.read.get(&computer).map_or(0, |m| m.asks.iter().filter(|a| a.state == "open").count()));
+        (asks + blocked(&rows.get()).len(), "blocked")
+    })
+}
+
+/// The bots stopped at a choice.
+fn blocked(rows: &[Row]) -> Vec<String> {
+    rows.iter().filter(|r| r.found.as_ref().is_some_and(|f| f.status == "blocked")).map(|r| r.name.clone()).collect()
+}
+
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Closes ask `id` with `words` (`answer …`, `dismiss …`).
+fn close(live: &Live, id: &str, words: String) {
+    let all = all();
+    if !all.with_untracked(|a| !a.going.contains(id)) {
+        return;
+    }
+    ui::felt(ui::Felt::Sent);
+    all.update(|a| {
+        a.going.insert(id.to_owned());
+    });
+    let (l, id) = (live.clone(), id.to_owned());
+    live.outlive(async move {
+        let did = yonder(&l, &format!("ask {words}")).await;
+        // What is so now, whether or not it was heard to be done.
+        read(&l).await;
+        all.update(|a| {
+            a.going.remove(&id);
+        });
+        if let Err(why) | Ok(Err(why)) = did {
+            ui::felt(ui::Felt::Failed);
+            l.say(Note::error(t!("Not answered"), why));
+        }
+    });
+}
+
+fn answer(live: &Live, id: &str, text: &str) {
+    close(live, id, format!("answer {} -- {}", quoted(id), quoted(text)));
+}
+
+/// What came of a run, in words.
+fn said(r: &Run) -> String {
+    let told = r.said.clone().unwrap_or_default();
+    match r.state.as_str() {
+        "waiting" => t!("Waits for its bot").into(),
+        "lost" => t!("May not have arrived").into(),
+        "open" => t!("Given to its bot").into(),
+        "quiet" => t!("No result told yet").into(),
+        "silent" => t!("Never said what came of it").into(),
+        "failed" => t!("Failed: {}", told),
+        "nothing" if told.is_empty() => t!("Nothing new").into(),
+        "nothing" => format!("{} · {told}", t!("Nothing new")),
+        _ => told,
+    }
+}
+
+fn color(state: &str) -> AdaptiveColor {
+    match state {
+        "failed" => theme::BLOCKED,
+        "quiet" | "silent" | "lost" => theme::WORKING,
+        "done" => theme::FOREGROUND,
+        _ => theme::MUTED,
+    }
+}
+
+/// How an ask ended, in words.
+fn ended(a: &Ask) -> String {
+    let words = a.answer.clone().unwrap_or_default();
+    match a.state.as_str() {
+        "answered" => t!("You: {}", words),
+        "dismissed" => t!("You put it away").into(),
+        "withdrawn" => t!("Taken back: {}", words),
+        _ => t!("Nobody answered in 30 days").into(),
+    }
+}
+
+fn at(utc: &str) -> String {
+    ms_of(utc).map(time_of).unwrap_or_default()
+}
+
+/// A reminder, with each time it went off, last first.
+#[derive(Clone, Debug, PartialEq)]
+struct Task {
+    id: String,
+    bot: String,
+    content: String,
+    /// When it goes off next, while it does.
+    next: Option<String>,
+    runs: Vec<Run>,
+}
+
+/// The reminders that went off, last first, then those that never have.
+fn tasks(m: &Matters) -> Vec<Task> {
+    let mut all: Vec<Task> = Vec::new();
+    for r in &m.runs {
+        match all.iter_mut().find(|t| t.id == r.reminder) {
+            Some(t) => t.runs.push(r.clone()),
+            None => all.push(Task { id: r.reminder.clone(), bot: r.bot.clone(), content: r.content.clone(), next: None, runs: vec![r.clone()] }),
+        }
+    }
+    for r in &m.reminders {
+        let next = Some(when_said(r));
+        match all.iter_mut().find(|t| t.id == r.id) {
+            Some(t) => t.next = next,
+            None => all.push(Task { id: r.id.clone(), bot: r.bot.clone().unwrap_or_default(), content: r.content.clone(), next, runs: Vec::new() }),
+        }
+    }
+    all
+}
+
+/// What a tap on a row shows the whole of, by its id.
+#[derive(Clone, PartialEq)]
+enum Open {
+    Ask(String),
+    Task(String),
+}
+
+pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
+    let (all, computer) = (all(), live.computer.id());
+    let known = computed(move || all.with(|a| a.read.get(&computer).cloned().unwrap_or_default()));
+    // One bot's only, if chosen.
+    let only = signal(None::<String>);
+    let bots = computed(move || {
+        let names: BTreeSet<String> = known.with(|m| m.asks.iter().map(|a| a.bot.clone()).chain(tasks(m).into_iter().map(|t| t.bot)).filter(|b| !b.is_empty()).collect());
+        names.into_iter().collect::<Vec<_>>()
+    });
+    let mine = move |bot: &str| only.with(|o| o.as_ref().is_none_or(|o| o == bot));
+    let stopped = computed(move || blocked(&rows.get()).into_iter().filter(|b| mine(b)).collect::<Vec<_>>());
+    let asks = computed(move || known.with(|m| m.asks.iter().filter(|a| mine(&a.bot)).cloned().collect::<Vec<_>>()));
+    let waits = computed(move || asks.with(|a| a.iter().filter(|a| a.state == "open").cloned().collect::<Vec<_>>()));
+    let handled = computed(move || asks.with(|a| a.iter().filter(|a| a.state != "open").cloned().collect::<Vec<_>>()));
+    let went = computed(move || known.with(|m| tasks(m).into_iter().filter(|t| mine(&t.bot)).collect::<Vec<_>>()));
+    let open = signal(None::<Open>);
+    view()
+        .pb(px(16.0))
+        .test_id("matters")
+        .child(when(move || bots.with(|b| b.len() > 1), move || {
+            scroll().horizontal().scrollbar(false).flex_grow(0.0).child(
+                view().flex_row().gap(px(8.0)).px(theme::INSET).pt(px(6.0)).child(chip(None, only)).child(each(move || bots.get(), |b| b.clone(), move |b, _| chip(Some(b.get_untracked()), only))),
+            )
+        }))
+        .child(ui::card_heading(t!("Waiting for you")))
+        .child(when(move || stopped.with(Vec::is_empty) && waits.with(Vec::is_empty), || {
+            text(t!("Nothing waits for you.")).px(px(32.0)).text_size(theme::FOOTNOTE).text_color(theme::MUTED).test_id("nothing-waits")
+        }))
+        .child(view().gap(px(10.0)).child(each(move || stopped.get(), |b| b.clone(), move |b, _| at_a_choice(b.get_untracked()))).child(each(move || waits.get(), |a| a.id.clone(), {
+            let live = live.clone();
+            move |a, _| ask_card(live.clone(), a.get_untracked())
+        })))
+        .child(when(move || went.with(|w| !w.is_empty()), move || {
+            view().child(ui::card_heading(t!("Reminders and their results"))).child(card(each(move || went.get(), |t| t.id.clone(), move |t, n| task_row(t, n, open))))
+        }))
+        .child(when(move || handled.with(|h| !h.is_empty()), move || {
+            view().child(ui::card_heading(t!("Handled"))).child(card(each(move || handled.get(), |a| a.id.clone(), move |a, n| handled_row(a, n, open))))
+        }))
+        .child(sheet(known, open))
+}
+
+fn card(rows: impl IntoElement) -> View {
+    view().mx(theme::INSET).rounded(theme::CARD_RADIUS).overflow_hidden().bg(theme::POPOVER).child(rows)
+}
+
+fn chip(bot: Option<String>, only: Signal<Option<String>>) -> impl IntoElement {
+    let name = bot.clone().unwrap_or_else(|| t!("All").into());
+    let mine = bot.clone();
+    let chosen = computed(move || only.with(|o| *o == mine));
+    view()
+        .h(px(32.0))
+        .hit_slop(ui::reach(32.0))
+        .px(px(14.0))
+        .rounded(px(16.0))
+        .justify_center()
+        .bg(move || theme::now(if chosen.get() { theme::SOLID } else { theme::RAISED }))
+        .role(AccessibilityRole::Button)
+        .accessibility_state(move || AccessibilityState { selected: chosen.get(), ..Default::default() })
+        .label(name.clone())
+        .test_id(&format!("only:{}", bot.as_deref().unwrap_or_default()))
+        .on_press(move || only.set(bot.clone()))
+        .child(text(name).text_size(theme::CALLOUT).text_color(move || theme::now(if chosen.get() { theme::SOLID_FOREGROUND } else { theme::FOREGROUND })))
+}
+
+/// Who, and when, over what they say.
+fn by(bot: String, when: String) -> View {
+    view()
+        .flex_row()
+        .gap(px(8.0))
+        .child(text(bot).flex_1().text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED).number_of_lines(1))
+        .child(text(when).text_size(theme::CAPTION).text_color(theme::DIM))
+}
+
+/// A bot stopped at a choice: its page has it.
+fn at_a_choice(bot: String) -> impl IntoElement {
+    let id = format!("at-a-choice:{bot}");
+    card(view().px(px(16.0)).py(px(12.0)).gap(px(4.0)).child(by(bot.clone(), String::new())).child(text(t!("It waits in its terminal for you to choose")).text_size(theme::ROW).text_color(theme::FOREGROUND)))
+        .active(|s| s.bg(theme::HOVER))
+        .role(AccessibilityRole::Button)
+        .test_id(&id)
+        .on_press(move || nav::push(Route::Bot(bot.clone())))
+}
+
+/// An ask, open: what it is, its answers to press, the person's own
+/// words, or none of it.
+fn ask_card(live: Live, a: Ask) -> impl IntoElement {
+    let (all, id, world) = (all(), a.id.clone(), live.view);
+    let going = computed(move || all.with(|a| a.going.contains(&id)));
+    let off = move || going.get() || !world.with(|v| v.connected());
+    let options = a.options.iter().enumerate().map(|(n, o)| {
+        let (live, id, said) = (live.clone(), a.id.clone(), o.clone());
+        view()
+            .min_h(px(44.0))
+            .px(px(12.0))
+            .py(px(9.0))
+            .rounded(px(10.0))
+            .justify_center()
+            .bg(theme::RAISED)
+            .border_1()
+            .border_color(theme::BORDER)
+            .active(|s| s.bg(theme::HOVER))
+            .role(AccessibilityRole::Button)
+            .label(o.clone())
+            .test_id(&format!("answer:{}:{}", a.id, n + 1))
+            .disabled(off)
+            .on_press(move || answer(&live, &id, &said))
+            .child(text(o.clone()).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND))
+    });
+    let (own, own_id, away, away_id) = (live.clone(), a.id.clone(), live.clone(), a.id.clone());
+    let write = move || {
+        let (live, id) = (own.clone(), own_id.clone());
+        own.outlive(async move {
+            let prompt = Prompt { title: t!("Your answer").into(), placeholder: t!("Your answer").into(), value: String::new(), done: t!("Send"), masked: false };
+            if let Some(words) = live.words(prompt).await.filter(|w| !w.trim().is_empty()) {
+                answer(&live, &id, &words);
+            }
+        });
+    };
+    card(
+        view()
+            .p(px(16.0))
+            .gap(px(10.0))
+            .test_id(&format!("ask:{}", a.id))
+            .child(by(a.bot.clone(), at(&a.asked_at)))
+            .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true))
+            .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true)))
+            .children(a.file.clone().map(|f| file_button(f, || {})))
+            .child(
+                view()
+                    .gap(px(8.0))
+                    .opacity(move || if off() { 0.5_f32 } else { 1.0 })
+                    .children(options)
+                    .child(
+                        view()
+                            .flex_row()
+                            .justify_between()
+                            .child(ui::ghost_button(t!("In your own words…"), write).disabled(off).test_id(&format!("own-words:{}", a.id)))
+                            .child(ui::ghost_button(t!("Never mind"), move || close(&away, &away_id, format!("dismiss {}", quoted(&away_id)))).disabled(off).test_id(&format!("put-away:{}", a.id))),
+                    ),
+            )
+            .child(when(move || going.get(), || text(t!("Sending…")).text_size(theme::CAPTION).text_color(theme::MUTED))),
+    )
+}
+
+/// A row of a card: `title`, `second` under it, `when` on its right.
+fn row(id: String, title: impl Fn() -> String + 'static, second: impl Fn() -> String + 'static, ink: impl Fn() -> AdaptiveColor + 'static, when_: impl Fn() -> String + 'static, below: impl Fn() -> bool + 'static, press: impl Fn() + 'static) -> View {
+    view()
+        .px(px(16.0))
+        .py(px(10.0))
+        .min_h(px(56.0))
+        .justify_center()
+        .gap(px(3.0))
+        .active(|s| s.bg(theme::HOVER))
+        .role(AccessibilityRole::Button)
+        .test_id(&id)
+        .on_press(press)
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(text(title).flex_1().text_size(theme::ROW).text_color(theme::FOREGROUND).number_of_lines(1))
+                .child(text(when_).text_size(theme::CAPTION).text_color(theme::DIM)),
+        )
+        .child(text(second).text_size(theme::FOOTNOTE).text_color(move || theme::now(ink())).number_of_lines(2))
+        .child(when(below, || view().absolute().top(px(0.0)).left(px(16.0)).right(px(0.0)).h(px(1.0)).bg(theme::BORDER)))
+}
+
+fn task_row(t: ReadSignal<Task>, n: ReadSignal<usize>, open: Signal<Option<Open>>) -> impl IntoElement {
+    let id = t.with_untracked(|t| t.id.clone());
+    row(
+        format!("task:{id}"),
+        move || t.with(|t| t.content.lines().next().unwrap_or_default().to_owned()),
+        move || t.with(|t| format!("{} · {}", t.bot, t.runs.first().map_or_else(|| t!("No result yet").into(), said))),
+        move || t.with(|t| t.runs.first().map_or(theme::MUTED, |r| color(&r.state))),
+        move || t.with(|t| t.runs.first().map(|r| at(&r.due_at)).or(t.next.clone()).unwrap_or_default()),
+        move || n.get() > 0,
+        move || open.set(Some(Open::Task(id.clone()))),
+    )
+}
+
+fn handled_row(a: ReadSignal<Ask>, n: ReadSignal<usize>, open: Signal<Option<Open>>) -> impl IntoElement {
+    let id = a.with_untracked(|a| a.id.clone());
+    row(
+        format!("handled:{id}"),
+        move || a.with(|a| a.question.lines().next().unwrap_or_default().to_owned()),
+        move || a.with(|a| format!("{} · {}", a.bot, a.came.as_ref().map_or_else(|| ended(a), |c| format!("{}\n{}", ended(a), t!("Then: {}", c))))),
+        || theme::MUTED,
+        move || a.with(|a| a.closed_at.as_deref().map(at).unwrap_or_default()),
+        move || n.get() > 0,
+        move || open.set(Some(Open::Ask(id.clone()))),
+    )
+}
+
+/// Opens `file` (whole path, on the computer itself).
+fn file_button(file: String, first: impl Fn() + 'static) -> View {
+    let name = file.rsplit('/').next().unwrap_or_default().to_owned();
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(36.0))
+        .hit_slop(ui::reach(36.0))
+        .role(AccessibilityRole::Button)
+        .label(format!("{}: {name}", t!("Open the file")))
+        .active(|s| s.opacity(0.6))
+        .on_press(move || {
+            first();
+            nav::push(crate::files::route(Place { on: None, folder: "/".into() }, file.clone(), None));
+        })
+        .child(ui::glyph("file", 14.0, theme::ACCENT))
+        .child(text(name).text_size(theme::FOOTNOTE).text_color(theme::ACCENT).number_of_lines(1))
+}
+
+/// The whole of an ask, or of a reminder: each time it went off.
+fn sheet(known: Memo<Matters>, open: Signal<Option<Open>>) -> impl IntoElement {
+    let close = move || open.set(None);
+    let body = move |s: String, ink: AdaptiveColor| text(s).text_size(theme::BODY).text_color(ink).selectable(true);
+    let small = move |s: String| text(s).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true);
+    let title = move |s: String| text(s).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true);
+    ui::bottom_sheet().open(move || Some(open.with(Option::is_some))).on_close(close).on_cancel(close).child(view().w_full().child(
+        ui::sheet_panel().pb(move || px(safe_area().bottom.0 + 16.0)).child(ui::grabber().mb(px(12.0))).child(
+            scroll().max_h(move || px(window().height.0 * 0.7)).child(dynamic(move || {
+                let all = view().px(px(20.0)).gap(px(10.0)).test_id("matter");
+                match open.get() {
+                    None => view().into_element(),
+                    Some(Open::Ask(id)) => {
+                        let Some(a) = known.with(|m| m.asks.iter().find(|a| a.id == id).cloned()) else { return view().into_element() };
+                        let reached = match (a.told, a.sent.as_deref()) {
+                            (true, _) => Some(t!("You told it in the conversation")),
+                            (_, Some("sent")) => Some(t!("Told to it")),
+                            (_, Some("lost")) => Some(t!("May not have arrived")),
+                            (_, Some(_)) => Some(t!("Waits till it is free")),
+                            _ => None,
+                        };
+                        all.child(by(a.bot.clone(), at(&a.asked_at)))
+                            .child(title(a.question.clone()))
+                            .children(a.why.clone().map(small))
+                            .child(body(ended(&a), theme::FOREGROUND))
+                            .child(small([a.closed_at.as_deref().map(at), reached.map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(" · ")))
+                            .children(a.came.clone().map(|c| body(t!("Then: {}", c), theme::FOREGROUND)))
+                            .children(a.file.clone().map(|f| file_button(f, close)))
+                            .into_element()
+                    }
+                    Some(Open::Task(id)) => {
+                        let Some(t) = known.with(|m| tasks(m).into_iter().find(|t| t.id == id)) else { return view().into_element() };
+                        let runs = t.runs.into_iter().map(|r| {
+                            view()
+                                .pt(px(10.0))
+                                .gap(px(3.0))
+                                .border_t_1()
+                                .border_color(theme::BORDER)
+                                .child(text(at(&r.due_at)).text_size(theme::CAPTION).text_color(theme::DIM))
+                                .child(body(said(&r), color(&r.state)))
+                                .children(r.file.clone().map(|f| file_button(f, close)))
+                        });
+                        all.child(by(t.bot, t.next.unwrap_or_default())).child(title(t.content)).children(runs).into_element()
+                    }
+                }
+            })),
+        ),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(id: i64, reminder: &str, state: &str) -> Run {
+        Run { id, reminder: reminder.into(), bot: "nova".into(), content: "news".into(), state: state.into(), said: Some("x".into()), ..Run::default() }
+    }
+
+    fn ask(id: &str, state: &str) -> Ask {
+        Ask { id: id.into(), bot: "nova".into(), question: "go on?".into(), state: state.into(), ..Ask::default() }
+    }
+
+    #[test]
+    fn what_is_new_is_told_once_and_nothing_new_is_not() {
+        let was = Matters { asks: vec![ask("Q-0001", "open")], runs: vec![run(1, "R-0001", "open"), run(2, "R-0002", "open"), run(3, "R-0003", "done")], reminders: vec![] };
+        let now = Matters {
+            asks: vec![ask("Q-0001", "open"), ask("Q-0002", "open"), ask("Q-0003", "answered")],
+            runs: vec![run(4, "R-0001", "open"), run(1, "R-0001", "done"), run(2, "R-0002", "nothing"), run(3, "R-0003", "done"), run(5, "R-0004", "failed")],
+            reminders: vec![],
+        };
+        let (asks, runs) = news(&was, &now);
+        assert_eq!((asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), runs.iter().map(|r| r.id).collect::<Vec<_>>()), (vec!["Q-0002"], vec![1, 5]));
+        assert_eq!(news(&now, &now), (vec![], vec![]));
+    }
+
+    #[test]
+    fn each_reminder_is_one_row_with_every_time_it_went_off() {
+        let r = |id: &str| serde_json::from_value::<Reminder>(serde_json::json!({"id": id, "content": "c", "bot": "ops", "every": "1d"})).unwrap();
+        let m = Matters { asks: vec![], runs: vec![run(3, "R-0002", "open"), run(2, "R-0001", "done"), run(1, "R-0002", "done")], reminders: vec![r("R-0009"), r("R-0002")] };
+        let all = tasks(&m);
+        assert_eq!(all.iter().map(|t| (t.id.as_str(), t.runs.len(), t.next.is_some())).collect::<Vec<_>>(), [("R-0002", 2, true), ("R-0001", 1, false), ("R-0009", 0, true)]);
+    }
+}

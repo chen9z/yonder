@@ -2,7 +2,7 @@
 
 agent 跑在 herdr-core（`hc`）的终端里，多台机器、多种 CLI、agent 之间互发消息（`hc send`）、起停和排查（`hc ls`、`hc read`、`hc interrupt`、`hc kill`）都是 herdr 的；人在桌面上直接用 Herdr。Yonder 只补它没有的：bot 的定义和 `SOUL.md` / `MEMORY.md`、提醒、个人微信、Android app。2026-11-29 定（S1）。
 
-明确不做：自己调模型或当 harness；bot 的起停、暂停、重置、运行状态；任务台账、交接、「总管」；桌面客户端和 Herdr 桌面 mod（网页可以有，见 0040）；记忆搜索、每天自动整理、改记忆要审批。手机首页对着哪个 bot 是手机自己的设置，不是 Yonder 的总管。
+明确不做：自己调模型或当 harness；bot 的起停、暂停、重置、运行状态；派活的任务台账、交接、「总管」（只记结果和请示，见 0060）；桌面客户端和 Herdr 桌面 mod（网页可以有，见 0040）；记忆搜索、每天自动整理、改记忆要审批。手机首页对着哪个 bot 是手机自己的设置，不是 Yonder 的总管。
 
 ## Considered Options
 

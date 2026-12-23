@@ -1,6 +1,6 @@
 //! `yonder`: reminders, kept in the ledger in Yonder's home
 //! `$YONDER_HOME` (default `~/.yonder`), each delivered to the bot it is
-//! for; the bots and workers defined there, started by hc from the
+//! for, with what came of it; what bots ask of the owner; the bots and workers defined there, started by hc from the
 //! templates `yonder bot templates` writes; and `yonder daemon`, which fires the
 //! reminders. On failure it
 //! exits non-zero with one line on stderr: a stable code, what went wrong
@@ -66,6 +66,7 @@ fn out(text: std::fmt::Arguments) {
 mod daemon_cmd;
 mod defs_cmd;
 mod exec_cmd;
+mod matters_cmd;
 mod wechat_cmd;
 
 /// hc calls from `yonder` are never stopped early, only timed out.
@@ -83,6 +84,18 @@ enum Cmd {
     /// Reminders: once or repeating.
     #[command(subcommand)]
     Remind(RemindCmd),
+    /// What a bot asks of the owner: something only they can decide or do.
+    #[command(subcommand)]
+    Ask(matters_cmd::AskCmd),
+    /// What waits for the owner, what they handled, and what came of the
+    /// reminders that went off.
+    Matters {
+        /// How far back.
+        #[arg(long, default_value_t = 14)]
+        days: u32,
+        #[arg(long)]
+        json: bool,
+    },
     /// The daemon's state, and a launchd plist that runs it.
     #[command(subcommand)]
     Ctl(CtlCmd),
@@ -317,6 +330,8 @@ enum RemindCmd {
     },
     /// Cancel a reminder.
     Cancel { id: String },
+    /// Say what came of a reminder that went off, once all of it is done.
+    Done(matters_cmd::DoneArgs),
     /// Show, give or take away the file saying how to do a reminder.
     How {
         id: String,
@@ -405,14 +420,18 @@ struct Fail {
 impl From<StoreError> for Fail {
     fn from(e: StoreError) -> Fail {
         let hint = match &e {
+            StoreError::NotFound("ask", _) => "see yonder matters",
             StoreError::NotFound(..) => "see yonder remind ls --all",
+            StoreError::WrongState { id, .. } if id.starts_with("Q-") => "see yonder matters",
+            StoreError::WrongState { want: "open", .. } => "each time it goes off is told of once; see yonder matters",
             StoreError::WrongState { .. } => "only active reminders change",
+            StoreError::TooMany(..) => "leave some out: the owner can always answer in their own words",
             StoreError::Empty(_) => "give it some text",
             StoreError::TooLong(..) => "say it in fewer words; details can go in a file it names",
             StoreError::Home(home::HomeError::Relative(_)) => home::ABSOLUTE,
             StoreError::Home(_) | StoreError::Dir(..) => "set YONDER_HOME to a writable directory",
             StoreError::TooNew(_) => "use a newer yonder",
-            StoreError::TooOld(_) => "bring it up to version 15 with a yonder from before version 16 first",
+            StoreError::TooOld(_) => "bring it up to version 16 with a yonder from before version 17 first",
             StoreError::Sql(_) => "try again; if it stays, look at ledger.db in Yonder's home",
         };
         Fail { code: e.code(), msg: e.to_string(), hint }
@@ -508,6 +527,9 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Remind(RemindCmd::Snooze { id, by }) => {
             print_reminder(&store.snooze(&id, later(now, &by)?, now)?);
         }
+        Cmd::Remind(RemindCmd::Done(args)) => matters_cmd::done(&mut store, args, now)?,
+        Cmd::Ask(cmd) => matters_cmd::ask(&mut store, cmd, now)?,
+        Cmd::Matters { days, json } => matters_cmd::matters(&store, days, json, now)?,
         Cmd::Remind(RemindCmd::Cancel { id }) => print_reminder(&store.cancel_reminder(&id, now)?),
         Cmd::Remind(RemindCmd::How { id, file, none }) => {
             let r = match (file, none) {

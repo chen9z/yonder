@@ -16,10 +16,11 @@ What your owner writes you in chat comes into your terminal:
 - Nothing you say here reaches them: answer each message yourself, once,
   with `yonder send`, in plain text, short.
 @@ send
-- To tell them something yourself when it matters (a long job done or
-  stuck, a decision only they can make): `yonder send '...'` (or text on
-  stdin), once; nothing when there is nothing to say. When it fails
-  with `uncertain`, it may have arrived: do not send it again.
+- `yonder send '...'` (or text on stdin) writes to them in chat: for
+  what they asked to get there, or asked you there and is done only in a
+  later turn. The rest goes on their phone's page (What the owner sees).
+  When it fails with `uncertain`, it may have arrived: do not send it
+  again.
 @@ wechat
 - A picture or file they send on WeChat is kept for you, and its line
   says where: `[picture, 85 KB: /path/to/7-1.jpg]`, `[file "a.pdf", 2 MB:

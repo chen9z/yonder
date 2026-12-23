@@ -1,6 +1,7 @@
 //! The phone's own notifications, while the app is out of sight: an agent
 //! that needs the person (or, asked for all, one that finished), and the
-//! answer to what the person wrote. In front, the notes over the page say
+//! answer to what the person wrote; and what is new on the Matters tab
+//! ([`crate::matters`]). In front, the notes over the page say
 //! it ([`crate::notes`]). They come for as long as Android lets the app
 //! run and the line stand; nothing outside the app sends them.
 
@@ -128,6 +129,28 @@ fn show(live: &Live, address: &str, alert: &str) {
     });
 }
 
+/// What starts the rest of a [`matter`]'s notification id: no terminal's
+/// address does.
+const MATTER: &str = "matter:";
+
+/// Tells something of the Matters tab (`which`: its own id), whether the
+/// app is out of sight or, `alone` (the only news), in front.
+pub fn matter(live: &Live, which: &str, title: String, body: String, alone: bool) {
+    if notify() == Notify::Off {
+        return;
+    }
+    if lifecycle() == Lifecycle::Background {
+        let shown = show_notification(Notification::new(id(&live.computer.id(), &format!("{MATTER}{which}")), title, body));
+        spawn(async move {
+            if !shown.await {
+                log::info!("a notification was not shown: not let, or not here");
+            }
+        });
+    } else if alone {
+        live.say(Note::info(title, body));
+    }
+}
+
 /// Starts with the app: which news `prefs` wants, and the notifications
 /// pressed, for as long as it runs: each opens its agent.
 pub fn start(prefs: Prefs) {
@@ -140,6 +163,11 @@ pub fn start(prefs: Prefs) {
             // The press may have started the app: once it knows what runs.
             while since.elapsed() < REACHED {
                 let live = crate::live::live().filter(|l| l.computer.id() == computer);
+                if live.is_some() && address.starts_with(MATTER) {
+                    crate::nav::home();
+                    crate::home::shown().set(crate::home::Home::Matters);
+                    break;
+                }
                 if let Some(live) = live
                     && live.view.with_untracked(|v| known(v))
                 {

@@ -76,7 +76,8 @@ A message from Yonder starts with a header line in square brackets:
     [yonder kind=remind id=R-0001 trigger=time due=2026-01-05T09:00:00Z]
     stand-up in five minutes
 
-- `kind` says what it is; `remind` is a reminder going off.
+- `kind` says what it is; `remind` is a reminder going off, `answer` the
+  owner's answer to what you asked them (below), `id` saying which.
 - `trigger` says why: `time`, the time it was set for came.
 - The lines under the header are the reminder, as it was set.
 
@@ -99,6 +100,27 @@ A message from Yonder starts with a header line in square brackets:
   owner's messages; if you are not running, it waits for you.
 - Its text and file are kept as written: no passwords, keys or tokens in
   either.
+
+## What the owner sees
+
+The owner's phone has a page of what waits for them, what they answered
+and what came of each reminder, and tells them what is new there. It is
+how you reach them when they are not talking to you:
+
+    yonder remind done R-0001 'three stories worth reading' --file /tmp/example/news.md
+    yonder ask set 'Stop gpu-box tonight?' --why 'nothing ran on it for 9 days' --option 'Stop it' --option 'Keep it'
+    yonder matters
+
+- Each time a reminder goes off, once all of it is done (a worker's part
+  too), `remind done` says what came of it, in one line that stands on
+  its own. `--nothing-new` when there is nothing new: it is kept, and the
+  owner is not told. `--failed` when it could not be done, saying why.
+- What only the owner can decide or do is an `ask set`, one matter each,
+  the answer you would pick first; a report is not one. Go on with what
+  does not need it, or end your turn: the answer comes as a message.
+  Once you have acted on it, `yonder ask note Q-0001 'stopped it'`.
+- They told you in chat instead: `yonder ask told Q-0001 '<their words>'`.
+  It needs no answer any more: `yonder ask withdraw Q-0001 '<why>'`.
 
 ## Other agents
 

@@ -1,9 +1,11 @@
-//! What Yonder sends out, as three state machines in the ledger: a
+//! The ledger's state machines. Three are of what Yonder sends out: a
 //! delivery to a bot's terminal (`deliveries.state`), the bot's answer to
 //! its owner (`deliveries.reply`), and what WeChat held for the owner
 //! (`held.state`). Each is taken to be sent (in flight), then goes, is
 //! refused before anything went (and waits again), or may have gone
-//! (never again, ADR 0005). Every change of state in the ledger is an
+//! (never again, ADR 0005). Two are of what the owner follows
+//! (`matters`): what came of a reminder (`deliveries.run`), and what a bot
+//! asks (`asks.state`). Every change of state in the ledger is an
 //! edge of these tables, found at compile time (`Machine::edge`); what
 //! AGENTS.md rule 2 asks of them is tested here.
 
@@ -27,6 +29,8 @@ pub enum Kind {
     Gone,
     /// Nothing is to be sent: the turn was stopped.
     Nothing,
+    /// The bot, or the owner, said so.
+    Said,
 }
 
 /// A change of state: a ledger row in `from` goes to `to`.
@@ -95,6 +99,32 @@ pub const HELD: Machine = Machine {
     ],
 };
 
+pub const RUN: Machine = Machine {
+    table: "deliveries",
+    column: "run",
+    start: "open",
+    ends: &["done", "nothing", "failed", "silent"],
+    edges: &[
+        ("open", "done", Said),
+        ("open", "nothing", Said),
+        ("open", "failed", Said),
+        ("open", "silent", Timeout),
+    ],
+};
+
+pub const ASK: Machine = Machine {
+    table: "asks",
+    column: "state",
+    start: "open",
+    ends: &["answered", "dismissed", "withdrawn", "expired"],
+    edges: &[
+        ("open", "answered", Said),
+        ("open", "dismissed", Said),
+        ("open", "withdrawn", Said),
+        ("open", "expired", Timeout),
+    ],
+};
+
 impl Machine {
     /// Its edge from `from` to `to` for `kind`. Used in a `const`, one
     /// not in the table does not compile.
@@ -142,11 +172,13 @@ const fn same(a: &str, b: &str) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) const MACHINES: [&Machine; 3] = [&DELIVERY, &ANSWER, &HELD];
+pub(crate) const SENDS: [&Machine; 3] = [&DELIVERY, &ANSWER, &HELD];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MACHINES: [&Machine; 5] = [&DELIVERY, &ANSWER, &HELD, &RUN, &ASK];
 
     /// The states the ledger's schema allows in `m`'s column.
     fn schema_states(m: &Machine) -> Vec<String> {
@@ -212,7 +244,7 @@ mod tests {
     /// sure refusal brings it back to wait.
     #[test]
     fn in_flight_a_restart_ends_it_unsure() {
-        for m in MACHINES {
+        for m in SENDS {
             let flying: Vec<&str> = m.edges.iter().filter(|e| e.2 == Take).map(|e| e.1).collect();
             assert_eq!(flying.len(), 1, "{}.{}", m.table, m.column);
             for s in states(m) {

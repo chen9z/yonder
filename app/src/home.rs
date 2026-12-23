@@ -5,7 +5,7 @@ use crate::i18n::t;
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::pick::{self, Item};
-use crate::{agents, bots, theme, ui, workspace, worktrees};
+use crate::{agents, bots, matters, theme, ui, workspace, worktrees};
 use herdc_engine::tools::Place;
 use herdc_engine::SpaceView;
 use nsh_core::prelude::*;
@@ -24,12 +24,14 @@ struct Group {
     spaces: Vec<SpaceView>,
 }
 
-/// The home page's tabs: the bots (when there are any), the agents,
-/// the spaces.
+/// The home page's tabs: the bots (when there are any), what waits for
+/// the person and what came of things (when Yonder there keeps it), the
+/// agents, the spaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Home {
     Bots,
+    Matters,
     #[default]
     Agents,
     Spaces,
@@ -49,11 +51,14 @@ pub fn home_page(live: Live) -> impl IntoElement {
     let any_bots = computed(move || rows.with(|r| !r.is_empty()));
     let bots_waiting = bots::waiting(rows);
     effect(move || if !any_bots.get() && tab.get() == Home::Bots { tab.set(Home::Agents) });
+    let any_matters = matters::any(&live);
+    let matters_waiting = matters::waiting(&live, rows);
+    effect(move || if !any_matters.get() && tab.get() == Home::Matters { tab.set(Home::Agents) });
     // Agents that need you, else that are done, in the color of what they
     // are, as the Agents list counts them.
     let waiting = computed(move || world.with(|v| agents::waiting(v, |_| false)));
     let spaces_live = live.clone();
-    let bots_live = live.clone();
+    let (bots_live, matters_live) = (live.clone(), live.clone());
     // Reordering the spaces: their handles show, and Done ends it.
     let reorder = signal(false);
     effect(move || if tab.get() != Home::Spaces { reorder.set(false) });
@@ -83,7 +88,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
         });
     }
     let bar = live.clone();
-    // The three lists share one scroll view, kept where the last was
+    // The lists share one scroll view, kept where the last was
     // scrolled: each is shown from its top.
     let list = element_ref();
     view()
@@ -95,6 +100,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
         .child(workspace::link_banner(live.clone()))
         .child(dynamic(move || match tab.get() {
             Home::Bots => bots::bots_page(bots_live.clone(), rows, &list).into_element(),
+            Home::Matters => scroll().flex_1().element_ref(&list).child(matters::page(matters_live.clone(), rows)).into_element(),
             Home::Spaces => scroll().flex_1().element_ref(&list).child(view().pb(px(8.0)).child(spaces(spaces_live.clone(), reorder))).into_element(),
             // Scrolled, a row swiped open closes.
             Home::Agents => scroll().flex_1().element_ref(&list).on_scroll(agents::on_scrolled()).child(view().pb(px(8.0)).child(agents::agents_section(live.clone(), false))).into_element(),
@@ -104,6 +110,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
                 view().flex_row().p(px(4.0)).rounded(px(32.0)).bg(theme::RAISED)
                     .border_1().border_color(theme::BORDER)
                     .child(when(move || any_bots.get(), move || home_tab(|| t!("Bots").into(), "lead", tab, Home::Bots, Some(bots_waiting), wide, list)))
+                    .child(when(move || any_matters.get(), move || home_tab(|| t!("Matters").into(), "check", tab, Home::Matters, Some(matters_waiting), wide, list)))
                     .child(home_tab(|| t!("Agents").into(), "inbox", tab, Home::Agents, Some(waiting), wide, list))
                     .child(home_tab(|| t!("Spaces").into(), "spaces", tab, Home::Spaces, None, wide, list)),
             )
@@ -115,7 +122,7 @@ fn home_tab(label: impl Fn() -> String + Clone + 'static, icon: &'static str, ta
     let ink = move || if active() { theme::ACCENT } else { theme::MUTED };
     let count = move || badge.map_or(0, |b| b.get().0);
     let color = move || badge.map_or(theme::BLOCKED, |b| theme::status(b.get().1));
-    view().w(px(88.0)).h(move || px(if wide.get() { 38.0 } else { 50.0 })).rounded(px(25.0))
+    view().w(px(82.0)).h(move || px(if wide.get() { 38.0 } else { 50.0 })).rounded(px(25.0))
         .items_center().justify_center().gap(px(2.0))
         .role(AccessibilityRole::Tab)
         .label({
@@ -133,9 +140,9 @@ fn home_tab(label: impl Fn() -> String + Clone + 'static, icon: &'static str, ta
             tab.set(mine);
         })
         .child(dynamic(move || ui::glyph(icon, 22.0, ink()).into_element()))
-        .child(when(move || !wide.get(), move || text(label.clone()).max_w(px(80.0)).text_size(theme::SMALL).font_weight(FontWeight::MEDIUM).text_color(move || theme::now(ink())).number_of_lines(1)))
+        .child(when(move || !wide.get(), move || text(label.clone()).max_w(px(76.0)).text_size(theme::SMALL).font_weight(FontWeight::MEDIUM).text_color(move || theme::now(ink())).number_of_lines(1)))
         .child(when(move || count() > 0, move || {
-            ui::badge(count, move || theme::now(color())).left(px(53.0)).top(px(1.0))
+            ui::badge(count, move || theme::now(color())).left(px(50.0)).top(px(1.0))
         }))
 }
 

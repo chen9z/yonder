@@ -1315,7 +1315,7 @@ fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
     let mut app = connected(&served);
     app.wait_for_within(&format!("id:agent:{address}"), Duration::from_secs(45)).unwrap();
     // A bot running: the Bots tab first, listing it.
-    app.wait_until("three tabs", SLOW, |s| s.count("role:tab") == Ok(3)).unwrap();
+    app.wait_until("four tabs", SLOW, |s| s.count("role:tab") == Ok(4)).unwrap();
     app.press("text:Bots").unwrap();
     app.wait_for_within("id:bot:nova", SLOW).unwrap();
     app.press("id:bot:nova").unwrap();
@@ -1369,7 +1369,7 @@ fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
     app.press("id:bot:nova").unwrap();
     app.wait_for_within("text:nova isn't running", SLOW).unwrap();
     app.press("id:bot-forget").unwrap();
-    app.wait_until("two tabs", SLOW, |s| s.count("role:tab") == Ok(2)).unwrap();
+    app.wait_until("three tabs", SLOW, |s| s.count("role:tab") == Ok(3)).unwrap();
 }
 
 /// A bot never run, with its template on the computer (as `yonder bot
@@ -1382,7 +1382,7 @@ fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     // `remind ls --json` lists a reminder of trainer's and one of ops'.
     let yonder = session.home().join("yonder");
     let listed = r#"[{"id":"R-0001","content":"check the gpu and every job still running on it before the night ends","bot":"trainer","every":"daily@09:00","next_fire_at":"2099-01-05T09:00:00Z"},{"id":"R-0002","content":"not mine","bot":"ops","next_fire_at":"2099-01-05T09:00:00Z"}]"#;
-    std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = remind ] && {{ echo '{listed}'; exit 0; }}\n'{}' label \"$HC_TERMINAL_ID\" \"yonder.bot=$3\"\nexec sleep 100000\n", herdc_testkit::core_binary().display())).unwrap();
+    std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = matters ] && exit 2\n[ \"$1\" = remind ] && {{ echo '{listed}'; exit 0; }}\n'{}' label \"$HC_TERMINAL_ID\" \"yonder.bot=$3\"\nexec sleep 100000\n", herdc_testkit::core_binary().display())).unwrap();
     std::fs::set_permissions(&yonder, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let templates = session.root.join("config/herdr-core/templates");
     std::fs::create_dir_all(&templates).unwrap();
@@ -1422,7 +1422,7 @@ fn a_bot_opened_as_the_app_starts_shows_its_reminders_once_reached() {
     let session = std::sync::Arc::new(Session::new());
     let yonder = session.home().join("yonder");
     let listed = r#"[{"id":"R-0001","content":"stretch","bot":"trainer","every":"daily@09:00","next_fire_at":"2099-01-05T09:00:00Z"}]"#;
-    std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = remind ] && {{ sleep 1; echo '{listed}'; exit 0; }}\nexec sleep 100000\n")).unwrap();
+    std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = matters ] && exit 2\n[ \"$1\" = remind ] && {{ sleep 1; echo '{listed}'; exit 0; }}\nexec sleep 100000\n")).unwrap();
     std::fs::set_permissions(&yonder, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let templates = session.root.join("config/herdr-core/templates");
     std::fs::create_dir_all(&templates).unwrap();
@@ -1923,6 +1923,90 @@ fn out_of_sight_the_phone_tells_an_answer_and_a_question() {
     assert_eq!(app.screen().count("id:talk"), Ok(0));
     app.engine().control().dispatch_event(ROOT_ID, EventKind::Notification, EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(second.id.as_str().into()))]));
     app.wait_for_within("id:conversation", SLOW).unwrap();
+}
+
+/// What a bot asks and what came of its reminder are told out of sight as
+/// it stops working, and are on the Matters tab: answered there, once, the
+/// answer reaches the bot; and what was handled stays to be read.
+#[test]
+fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
+    use nsh_core::notifications::NotificationEvent;
+    use nsh_core::platform::Lifecycle;
+    use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
+    let (mut app, out) = away_from_nova("Important");
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let yonder = |args: &[&str]| {
+        let ran = out.session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    let asks = || serde_json::from_str::<serde_json::Value>(&yonder(&["matters", "--json"])).unwrap()["asks"].clone();
+    // A turn of nova's from elsewhere, begun and ended.
+    let turn = |app: &mut Headless| {
+        out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+        out.finish(app);
+    };
+    yonder(&["bot", "new", "nova", "--harness", "pi"]);
+    yonder(&["remind", "set", "read the news", "--in", "1m", "--to", "nova"]);
+    app.back().unwrap();
+    app.wait_until("four tabs", SLOW, |s| s.count("role:tab") == Ok(4)).unwrap();
+    app.press("text:Matters").unwrap();
+    app.wait_for_within("id:nothing-waits", SLOW).unwrap();
+    turn(&mut app);
+    app.wait_for_within("id:task:R-0001", SLOW).unwrap();
+
+    // Out of sight: what came of the reminder, and what it asks.
+    app.set_environment("away", |e| e.lifecycle = Lifecycle::Background).unwrap();
+    yonder(&["daemon", "--once", "--now", "2099-01-01T00:00:00Z"]);
+    yonder(&["remind", "done", "R-0001", "three stories"]);
+    turn(&mut app);
+    app.wait_until("the result told", SLOW, |s| told(s).len() == 1).unwrap();
+    let result = told(app.screen()).remove(0);
+    assert_eq!((result.title.as_str(), result.body.as_str()), ("nova · read the news", "three stories"));
+    yonder(&["ask", "set", "Stop gpu-box?", "--why", "idle for 9 days", "--option", "Stop it", "--option", "Keep it", "--to", "nova"]);
+    turn(&mut app);
+    app.wait_until("the ask told", SLOW, |s| told(s).len() == 2).unwrap();
+    let ask = told(app.screen()).remove(1);
+    assert_eq!((ask.title.as_str(), ask.body.as_str()), ("nova needs you", "Stop gpu-box?"));
+
+    // Pressed, from another page: the tab, with it. An answer pressed is
+    // the answer.
+    app.set_environment("back", |e| e.lifecycle = Lifecycle::Active).unwrap();
+    app.press("text:Bots").unwrap();
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
+    app.press("id:bot:nova").unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.engine().control().dispatch_event(ROOT_ID, EventKind::Notification, EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(ask.id.as_str().into()))]));
+    app.wait_for_within("id:ask:Q-0001", SLOW).unwrap();
+    app.wait_for_within("text:idle for 9 days", SLOW).unwrap();
+    app.press("id:answer:Q-0001:2").unwrap();
+    app.wait_for_within("id:handled:Q-0001", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:ask:Q-0001"), Ok(0));
+    assert_eq!((&asks()[0]["answer"], &asks()[0]["sent"]), (&"Keep it".into(), &"pending".into()));
+    app.press("id:handled:Q-0001").unwrap();
+    app.wait_for_within("id:matter", SLOW).unwrap();
+    app.wait_until("not there yet", SLOW, |s| s.count("text:/Waits till it is free/") == Ok(1)).unwrap();
+    yonder(&["daemon", "--once"]);
+    assert_eq!(asks()[0]["sent"], "sent");
+    app.wait_until("told to it", SLOW, |s| s.count("text:/Told to it/") == Ok(1)).unwrap();
+    app.back().unwrap();
+
+    // The person's own words, as they are; and none of it.
+    for q in ["Which name?", "Anything else?"] {
+        yonder(&["ask", "set", q, "--to", "nova"]);
+    }
+    turn(&mut app);
+    app.wait_for_within("id:ask:Q-0002", SLOW).unwrap();
+    app.press("id:own-words:Q-0002").unwrap();
+    app.wait_for_within("id:prompt", SLOW).unwrap();
+    app.type_text("id:prompt", "-n it's $HOME").unwrap();
+    app.press("text:Send").unwrap();
+    app.wait_for_within("id:handled:Q-0002", SLOW).unwrap();
+    app.press("id:put-away:Q-0003").unwrap();
+    app.wait_for_within("id:nothing-waits", SLOW).unwrap();
+    let all = asks();
+    let of = |id: &str| all.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap().clone();
+    assert_eq!((&of("Q-0002")["answer"], &of("Q-0003")["state"]), (&"-n it's $HOME".into(), &"dismissed".into()));
 }
 
 /// Notes set to Off, nothing is told; to All, a turn nobody here asked for

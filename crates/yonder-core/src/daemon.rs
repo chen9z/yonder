@@ -204,6 +204,10 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         for bot in self.store.expire_held(now)? {
             (self.log)(&format!("a message held for {bot}'s owner on WeChat expired: they did not write in a day"));
         }
+        let (runs, asks) = (self.store.expire_runs(now)?, self.store.expire_asks(now)?);
+        if runs + asks > 0 {
+            (self.log)(&format!("{runs} reminders whose bot never said what came of them, and {asks} asks nobody answered, are over"));
+        }
         self.store.set_meta("last_tick_at", &format_utc(now))
     }
 
@@ -860,9 +864,10 @@ mod tests {
         let sent = hc.sent.borrow().clone();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, "t9");
-        let segments: Vec<_> = sent[0].1.split("\n\n").collect();
+        let segments: Vec<_> = sent[0].1.split("\n\n[yonder ").collect();
+        assert_eq!(segments.len(), 2);
         assert!(segments[0].starts_with("[yonder kind=remind id=R-0001 trigger=time due=2026-11-26T04:46:22Z]\ndrink water"));
-        assert!(segments[1].starts_with("[yonder kind=remind id=R-0002 trigger=time"));
+        assert!(segments[1].starts_with("kind=remind id=R-0002 trigger=time"));
         assert_eq!(*notes.0.borrow(), ["Yonder R-0001: drink water", "Yonder R-0002: stand-up"]);
         d.tick(T0 + 120).unwrap();
         assert_eq!(hc.sent.borrow().len(), 1);
@@ -911,10 +916,10 @@ mod tests {
     #[test]
     fn a_backlog_goes_in_rounds_each_once() {
         let (mut d, hc, _, dir) = daemon("a_backlog_goes_in_rounds_each_once");
-        d.batch_bytes = 460;
+        d.batch_bytes = 900;
         for i in 1..=7 {
             // R-0003 is too big for any message.
-            let content = if i == 3 { "y".repeat(500) } else { format!("{i}{}", "x".repeat(150)) };
+            let content = if i == 3 { "y".repeat(1000) } else { format!("{i}{}", "x".repeat(150)) };
             remind(&mut d, &content, None);
         }
         d.tick(T0 + 60).unwrap();
@@ -931,7 +936,7 @@ mod tests {
         // Nobody was there the first round.
         let sent = hc.sent.borrow();
         assert_eq!(sent.len(), 3);
-        assert!(sent.iter().all(|(_, t)| t.len() <= 460), "{sent:?}");
+        assert!(sent.iter().all(|(_, t)| t.len() <= 900), "{sent:?}");
         let all: String = sent.iter().map(|(_, t)| t.as_str()).collect();
         for i in [1, 2, 4, 5, 6, 7] {
             assert_eq!(all.matches(&format!("id=R-000{i} ")).count(), 1, "R-000{i}");

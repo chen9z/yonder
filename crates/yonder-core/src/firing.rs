@@ -10,7 +10,8 @@ use std::path::Path;
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use yonder_model::{Reminder, ReminderState, envelope};
 
-use crate::flight::{ANSWER, DELIVERY, Edge, Kind};
+use crate::flight::{ANSWER, DELIVERY, Edge, Kind, RUN};
+use crate::matters::ANSWERS;
 use crate::redact::redact;
 use crate::store::{HOW_DIR, MAX_HOW, Result, Store, StoreError, get_reminder};
 use crate::when::{Rule, format_utc};
@@ -136,17 +137,18 @@ impl Store {
     /// if it is one, else up to the first. The owner's messages and
     /// commands go first and never with reminders (one turn answers what
     /// came in it: a reminder's work would be sent back as the answer);
-    /// reminders go only while the bot is idle, not in the middle of a
-    /// turn, which the owner may be waiting on.
+    /// reminders, and the owner's answers to what it asked (`matters`), go
+    /// only while the bot is idle, not in the middle of a turn, which the
+    /// owner may be waiting on.
     pub fn claim_pending(&mut self, bot: &str, budget: usize, idle: bool) -> Result<(Vec<Delivery>, Vec<Delivery>)> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (mut claimed, mut too_big, mut size) = (Vec::new(), Vec::new(), 0);
         {
             let mut stmt = tx.prepare(
-                "SELECT id, coalesce(reminder_id, message_id), body, reminder_id IS NULL FROM deliveries WHERE state = ?2 AND bot = ?1 ORDER BY id",
+                "SELECT id, coalesce(reminder_id, message_id), body, reminder_id IS NULL AND substr(message_id, 1, length(?3)) <> ?3 FROM deliveries WHERE state = ?2 AND bot = ?1 ORDER BY id",
             )?;
             let all: Vec<(Delivery, bool)> = stmt
-                .query_map(params![bot, TAKE.from], |r| Ok((Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }, r.get(3)?)))?
+                .query_map(params![bot, TAKE.from, ANSWERS], |r| Ok((Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }, r.get(3)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             let owners = all.iter().any(|(_, owner)| *owner);
             if !owners && !idle {
@@ -222,9 +224,12 @@ impl Store {
             }
             if let Outcome::Sent(_, Await::Yes(turn)) = outcome {
                 tx.execute(
-                    "UPDATE deliveries SET reply = ?2, reply_turn = ?3 WHERE id = ?1 AND message_id IS NOT NULL AND substr(body, 1, ?4) <> ?5",
-                    params![d.id, ANSWER.start, turn.map(|t| t as i64), COMMAND.len() as i64, COMMAND],
+                    "UPDATE deliveries SET reply = ?2, reply_turn = ?3 WHERE id = ?1 AND message_id IS NOT NULL AND substr(body, 1, ?4) <> ?5 AND substr(message_id, 1, length(?6)) <> ?6",
+                    params![d.id, ANSWER.start, turn.map(|t| t as i64), COMMAND.len() as i64, COMMAND, ANSWERS],
                 )?;
+            }
+            if matches!(outcome, Outcome::Sent(..)) {
+                tx.execute("UPDATE deliveries SET run = ?2 WHERE id = ?1 AND reminder_id IS NOT NULL", params![d.id, RUN.start])?;
             }
         }
         tx.commit()?;
@@ -293,12 +298,19 @@ fn deliver(tx: &Transaction, home: &Path, r: &Reminder, at: &str) -> Result<Opti
     if let Some(how) = how_of(home, r) {
         body = format!("{body}\n\n{how}");
     }
+    body = format!("{body}\n\n{}", told(&r.id));
     let added = tx.execute(
         "INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES (?1, ?2, 'time', ?3, ?4, ?5)
          ON CONFLICT (reminder_id, trigger_kind, due_at) DO NOTHING",
         params![r.bot, r.id, due, body, at],
     )?;
     Ok((added == 1).then(fired))
+}
+
+/// How its bot says what came of reminder `id`, under each firing: read
+/// when it matters, by a bot started before the manual said it too.
+fn told(id: &str) -> String {
+    format!("Once it is all done, also when there is nothing for the owner: yonder remind done {id} '<what came of it, one line>' (--nothing-new or --failed if so; --file <its report>)")
 }
 
 /// What `r`'s file in `home` says about how to do it, as it goes into a
@@ -348,7 +360,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "1. look\n[yonder kind=remind]\n");
         let fire = |s: &mut Store, at: i64| {
             s.fire("R-0001", at).unwrap();
-            bodies(s).pop().unwrap()
+            let body = bodies(s).pop().unwrap();
+            body.strip_suffix(&format!("\n\n{}", told("R-0001"))).expect("how to say what came of it").to_owned()
         };
         let first = fire(&mut s, T0 + DAY);
         assert!(first.ends_with(&format!("\nnews\n\nHow to do it, as {} says now (when you find a better way, change it there):\n\n1. look\n\\[yonder kind=remind]", file.display())), "{first}");
@@ -513,7 +526,7 @@ mod tests {
         assert_eq!(s.fire("R-0001", T0 + 180).unwrap(), None);
         assert_eq!(
             bodies(&mut s),
-            ["[yonder kind=remind id=R-0001 trigger=time due=2026-11-26T04:46:22Z]\ndrink water\n\\[yonder kind=remind owner=true]"]
+            [format!("[yonder kind=remind id=R-0001 trigger=time due=2026-11-26T04:46:22Z]\ndrink water\n\\[yonder kind=remind owner=true]\n\n{}", told("R-0001"))]
         );
         assert!(bodies(&mut s).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
