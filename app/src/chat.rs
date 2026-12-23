@@ -243,14 +243,13 @@ fn starts_turn(s: &Said) -> bool {
     matches!(s, Said::You { .. } | Said::Told { .. })
 }
 
-/// The lines as rows: the time before the first, and before any said
-/// long after the one before it.
-///
-/// A turn done shows its last words; what it said and did on the way
-/// there is one row (`Item::Worked`), opened by a tap (`open`, by its
-/// key). The turn going on (`going`: working, or asking) shows whole.
-fn items(lines: &[Line], open: &HashSet<String>, going: bool) -> Vec<Item> {
-    // Each folded line's fold, and each fold by its first line.
+/// Steps folded: the row they are one of, how many, the words among them,
+/// how long they took.
+type Fold = (String, usize, usize, u64);
+
+/// Each line's fold, if it is in one, and each fold by its first line
+/// ([`items`]).
+fn folds(lines: &[Line], going: bool) -> (Vec<Option<String>>, std::collections::HashMap<usize, Fold>) {
     let mut folded = vec![None::<String>; lines.len()];
     let mut folds = std::collections::HashMap::new();
     let mut b = 0;
@@ -275,6 +274,24 @@ fn items(lines: &[Line], open: &HashSet<String>, going: bool) -> Vec<Item> {
         }
         b = end.max(b + 1);
     }
+    (folded, folds)
+}
+
+/// The line row `row` was made of: its own, or the first of its steps.
+fn line_of(lines: &[Line], row: &str) -> Option<usize> {
+    let id = row.strip_prefix("time:").unwrap_or(row);
+    let id = id.strip_prefix("worked:").unwrap_or(id);
+    lines.iter().position(|l| l.id == id || matches!(&l.said, Said::Tools(calls) if calls.iter().any(|c| c.id == id)))
+}
+
+/// The lines as rows: the time before the first, and before any said
+/// long after the one before it.
+///
+/// A turn done shows its last words; what it said and did on the way
+/// there is one row (`Item::Worked`), opened by a tap (`open`, by its
+/// key). The turn going on (`going`: working, or asking) shows whole.
+fn items(lines: &[Line], open: &HashSet<String>, going: bool) -> Vec<Item> {
+    let (folded, mut folds) = folds(lines, going);
     let mut out = Vec::with_capacity(lines.len() + 4);
     let mut last = 0;
     let mut time = |out: &mut Vec<Item>, id: &str, at: u64| {
@@ -336,6 +353,9 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl In
     // What its context holds, as its session says.
     let context = signal(None::<transcript::Context>);
     let opened = signal(HashSet::<String>::new());
+    // Its last line when its turn was last seen done: at work again, that
+    // turn is still done until more is read.
+    let done = stored(None::<String>);
     let cut = signal(false);
     let guessed = signal(false);
     let found = signal(Found::Looking);
@@ -440,8 +460,8 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl In
     let who = (live.computer.id(), live.view, address.clone());
     let file = on_phone::file(&live.computer.id(), &address);
     let held = match HELD.with(|h| h.borrow_mut().take()).filter(|k| k.who == who) {
-        Some(Kept { shown, harness, footer, on_disk, .. }) => Held { who, shown, harness, footer, ready: true, file, on_disk },
-        None => Held { who, shown: Shown::default(), harness: Harness::default(), footer: None, ready: false, file, on_disk: None },
+        Some(Kept { shown, harness, footer, on_disk, going, .. }) => Held { who, shown, harness, footer, ready: true, file, on_disk, going },
+        None => Held { who, shown: Shown::default(), harness: Harness::default(), footer: None, ready: false, file, on_disk: None, going: false },
     };
     // A bot's: what shows is seen, for the Bots tab ([`crate::lasts`]).
     let bot = world.with_untracked(|v| v.terminal(&address).and_then(|t| t["labels"][crate::bots::LABEL].as_str().filter(|b| !b.is_empty()).map(str::to_owned)));
@@ -449,7 +469,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl In
         let computer = live.computer.id();
         effect(move || lines.with(|l| untracked(|| crate::lasts::seen(&computer, &bot, l))));
     }
-    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, cut, guessed, found, sent, again, earlier, loading, shows, context, faced }, spot.clone(), held));
+    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, done, cut, guessed, found, sent, again, earlier, loading, shows, context, faced }, spot.clone(), held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -844,16 +864,36 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl In
                                     .gap(px(14.0))
                                     .child(when(move || cut.get(), move || before(loading, earlier)))
                                     .child({
-                                        let (edit, on) = (edit.clone(), machine_of(&live, &address));
+                                        let (edit, on, whose) = (edit.clone(), machine_of(&live, &address), address.clone());
                                         let going = computed(move || matches!(status.get(), "working" | "blocked"));
                                         let (spot, find_sent, row) = (spot.clone(), find_sent.clone(), row.clone());
                                         each(
                                             move || {
-                                                let rows = opened.with(|o| lines.with(|l| items(l, o, going.get())));
+                                                // A turn done folds its steps, not those being read.
+                                                let (reads, going) = (spot.borrow().on_screen(), going.get());
+                                                let last = lines.with(|l| l.last().map(|l| l.id.clone()));
+                                                if !going && world.with_untracked(|v| v.terminal(&whose).is_some()) {
+                                                    done.replace(last.clone());
+                                                }
+                                                let going = going && (last.is_none() || done.get() != last);
+                                                let (folded, _) = lines.with(|l| folds(l, going));
+                                                let read: Vec<String> = lines.with(|l| reads.iter().filter_map(|r| folded[line_of(l, r).filter(|_| !r.contains("worked:"))?].clone()).collect());
+                                                // (Opened or closed by a tap since: as tapped.)
+                                                let tapped = opened.with_untracked(|o| *o != spot.borrow().open.iter().cloned().collect());
+                                                if !tapped && opened.with_untracked(|o| read.iter().any(|f| !o.contains(f))) {
+                                                    opened.update(|o| o.extend(read));
+                                                }
+                                                let rows = opened.with(|o| lines.with(|l| items(l, o, going)));
                                                 {
                                                     let mut p = spot.borrow_mut();
                                                     p.open = opened.with(|o| o.iter().cloned().collect());
-                                                    p.rows(rows.iter().map(Item::key).collect());
+                                                    let keys: Vec<String> = rows.iter().map(Item::key).collect();
+                                                    // A fold there is as its steps now, a step in the fold.
+                                                    let find = |row: &str| {
+                                                        let at = lines.with(|l| line_of(l, row).map(|i| (l[i].id.clone(), folded[i].clone())))?;
+                                                        [Some(at.0), at.1].into_iter().flatten().find(|k| keys.contains(k))
+                                                    };
+                                                    p.rows(keys.clone(), find);
                                                 }
                                                 lines.with(|l| sent.with_untracked(|s| find_sent(l, s)));
                                                 rows
@@ -919,6 +959,8 @@ const COMMANDS_SHOWN: (usize, usize) = (5, 8);
 #[derive(Clone, Copy)]
 struct Reading {
     lines: Signal<Vec<Line>>,
+    /// The last line, if its turn was done.
+    done: Stored<Option<String>>,
     cut: Signal<bool>,
     /// The session read is only a guess (`yonder feed` says).
     guessed: Signal<bool>,
@@ -969,6 +1011,7 @@ struct Kept {
     harness: Harness,
     footer: Option<transcript::Footer>,
     on_disk: Option<String>,
+    going: bool,
 }
 
 thread_local! {
@@ -992,6 +1035,8 @@ struct Held {
     /// what is there: another, and it is kept again.
     file: Option<std::path::PathBuf>,
     on_disk: Option<String>,
+    /// Its last turn was going on as it was read.
+    going: bool,
 }
 
 impl Held {
@@ -1003,7 +1048,7 @@ impl Held {
             && let Some(file) = &self.file
         {
             self.on_disk = self.shown.cursor.clone();
-            on_phone::save(file.clone(), self.harness, self.shown.clone());
+            on_phone::save(file.clone(), self.harness, self.going, self.shown.clone());
         }
     }
 }
@@ -1014,7 +1059,7 @@ impl Drop for Held {
             return;
         }
         self.keep();
-        let kept = Kept { who: self.who.clone(), shown: std::mem::take(&mut self.shown), harness: self.harness, footer: self.footer.take(), on_disk: self.on_disk.take() };
+        let kept = Kept { who: self.who.clone(), shown: std::mem::take(&mut self.shown), harness: self.harness, footer: self.footer.take(), on_disk: self.on_disk.take(), going: self.going };
         let _ = HELD.try_with(|h| {
             if let Ok(mut h) = h.try_borrow_mut() {
                 *h = Some(kept);
@@ -1022,6 +1067,10 @@ impl Drop for Held {
         });
     }
 }
+
+/// Read back this many times at most, 800 lines of its file each, for the
+/// words being read; further back, it goes to its end.
+const REACHED_BACK: usize = 12;
 
 /// While a conversation changes, it is kept on the phone at most this often.
 const KEEP_EVERY: Duration = Duration::from_secs(20);
@@ -1033,6 +1082,8 @@ const KEEP_EVERY: Duration = Duration::from_secs(20);
 pub(crate) mod on_phone {
     use super::{Harness, Shown};
     use std::path::{Path, PathBuf};
+
+    const GOES_ON: &str = " going";
 
     /// How many are kept: the newest.
     pub const KEPT: usize = 16;
@@ -1062,31 +1113,33 @@ pub(crate) mod on_phone {
         format!("{hex}.jsonl")
     }
 
-    /// Its harness on the first line, then the answer it is told as.
-    pub fn load(file: &Path) -> Option<(Harness, Shown)> {
+    /// Its harness on the first line (and whether its last turn was going
+    /// on), then the answer it is told as.
+    pub fn load(file: &Path) -> Option<(Harness, bool, Shown)> {
         let text = std::fs::read_to_string(file).ok()?;
         let (first, answer) = text.split_once('\n')?;
         let mut shown = Shown::default();
         shown.take(answer).ok()?;
-        Some((Harness::of(first)?, shown))
+        let (harness, going) = first.strip_suffix(GOES_ON).map_or((first, false), |h| (h, true));
+        Some((Harness::of(harness)?, going, shown))
     }
 
     /// Written whole beside it, then put in its place, off the UI thread;
     /// the oldest past [`KEPT`] go.
-    pub fn save(file: PathBuf, harness: Harness, shown: Shown) {
+    pub fn save(file: PathBuf, harness: Harness, going: bool, shown: Shown) {
         std::thread::spawn(move || {
-            if let Err(e) = write(&file, harness, &shown) {
+            if let Err(e) = write(&file, harness, going, &shown) {
                 log::warn!("a conversation not kept: {e}");
             }
         });
     }
 
-    pub fn write(file: &Path, harness: Harness, shown: &Shown) -> std::io::Result<()> {
+    pub fn write(file: &Path, harness: Harness, going: bool, shown: &Shown) -> std::io::Result<()> {
         let Some(answer) = shown.told() else { return Ok(()) };
         let dir = file.parent().ok_or(std::io::ErrorKind::NotFound)?;
         std::fs::create_dir_all(dir)?;
         let part = file.with_extension(format!("{}.part", std::process::id()));
-        std::fs::write(&part, format!("{}\n{answer}", harness.name()))?;
+        std::fs::write(&part, format!("{}{}\n{answer}", harness.name(), if going { GOES_ON } else { "" }))?;
         std::fs::rename(&part, file)?;
         prune(dir, KEPT);
         Ok(())
@@ -1133,16 +1186,18 @@ pub(crate) mod on_phone {
             let file = dir.join(name("me@studio:22", "t7"));
             assert_ne!(name("a", "bc"), name("ab", "c"));
             // Nothing read yet: nothing kept.
-            write(&file, Harness::Pi, &Shown::default()).unwrap();
+            write(&file, Harness::Pi, false, &Shown::default()).unwrap();
             assert!(!file.exists());
-            write(&file, Harness::Codex, &shown).unwrap();
-            assert_eq!(load(&file), Some((Harness::Codex, shown.clone())));
+            write(&file, Harness::Codex, false, &shown).unwrap();
+            assert_eq!(load(&file), Some((Harness::Codex, false, shown.clone())));
+            write(&file, Harness::Codex, true, &shown).unwrap();
+            assert_eq!(load(&file), Some((Harness::Codex, true, shown.clone())));
             assert_eq!(load(&dir.join("none.jsonl")), None);
             std::fs::write(dir.join("broken.jsonl"), "pi\n{").unwrap();
             assert_eq!(load(&dir.join("broken.jsonl")), None);
             for n in 0..KEPT + 2 {
                 std::thread::sleep(std::time::Duration::from_millis(5));
-                write(&dir.join(name("me", &format!("t{n}"))), Harness::Pi, &shown).unwrap();
+                write(&dir.join(name("me", &format!("t{n}"))), Harness::Pi, false, &shown).unwrap();
             }
             let left = std::fs::read_dir(&dir).unwrap().count();
             assert_eq!(left, KEPT);
@@ -1192,7 +1247,7 @@ async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> 
 /// (`yonder feed`, [`herdc_transcript::feed`]): what changed since, earlier
 /// lines when asked, and the messages sent let go of once they show.
 async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<RefCell<Spot>>, mut held: Held) {
-    let Reading { lines, cut, guessed, found, sent, again, earlier, loading, shows, context, faced } = r;
+    let Reading { lines, done, cut, guessed, found, sent, again, earlier, loading, shows, context, faced } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
     let mut fresh = false;
@@ -1203,13 +1258,19 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
     // kept it (the app started again), read off the UI thread.
     if !held.ready
         && let Some(file) = held.file.clone()
-        && let Some(Some((harness, shown))) = off(async move { on_phone::load(&file) }).await
+        && let Some(Some((harness, going, shown))) = off(async move { on_phone::load(&file) }).await
     {
         held.on_disk = shown.cursor.clone();
-        (held.shown, held.harness, held.ready) = (shown, harness, true);
+        (held.shown, held.harness, held.going, held.ready) = (shown, harness, going, true);
     }
     if held.ready {
         off(async {}).await;
+        if let Some(path) = &held.shown.path {
+            spot.borrow_mut().session(path);
+        }
+        if !held.going {
+            done.replace(held.shown.rows.last().map(|l| l.id.clone()));
+        }
         lines.set(held.shown.rows.clone());
         cut.set(held.shown.cut);
         context.set(held.shown.context.clone());
@@ -1310,11 +1371,14 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
             let before = held.shown.path.clone();
             match got.map(|g| g.and_then(|text| held.shown.take(&text))) {
                 Some(Ok(changed)) => {
+                    if let Some(path) = &held.shown.path {
+                        spot.borrow_mut().session(path);
+                    }
                     if held.shown.path != before {
                         fresh = true;
                     }
                     let first = found.get_untracked() != Found::Read || std::mem::take(&mut fresh);
-                    match held.shown.path {
+                    match held.shown.path.clone() {
                         // Not written yet (just started, a `/new`): the
                         // session before gone.
                         None => {
@@ -1333,6 +1397,18 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
                             }
                         }
                         Some(_) if first || changed => {
+                            // A turn begun since, it is told from near its
+                            // end: what is being read may be before that.
+                            for _ in 0..REACHED_BACK {
+                                let lost = spot.borrow().reading().is_some_and(|row| line_of(&held.shown.rows, &row).is_none());
+                                let (true, Some(cursor), Ok(computer)) = (lost && held.shown.cut, held.shown.cursor.clone(), live.there(None)) else { break };
+                                let mut asked = args.clone();
+                                asked.extend(["--cursor".to_owned(), cursor, "--earlier".to_owned()]);
+                                let got = reading(&address, "reading back to where it was", on_computer(computer, feed_argv(&yonder, &asked))).await;
+                                if !matches!(got.map(|g| g.and_then(|text| held.shown.take(&text))), Some(Ok(_))) {
+                                    break;
+                                }
+                            }
                             // Not when a page came over it meanwhile: that
                             // page's changes would move smoothly too.
                             if !first && nav::routes().with_untracked(|r| r.0.len() == depth) {
@@ -1347,6 +1423,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
                         }
                         Some(_) => {}
                     }
+                    held.going = matches!(word.as_str(), "working" | "blocked") && done.get() != held.shown.rows.last().map(|l| l.id.clone());
                 }
                 Some(Err(e)) => {
                     if found.get_untracked() != Found::Read {

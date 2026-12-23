@@ -978,6 +978,8 @@ while IFS= read -r m; do
     pick) you pick; pick;;
     allow) you allow; say blocked; printf 'Allow it?\n> 1. Yes\n  2. No\n'; stty -icanon -echo -icrnl min 1 time 0; while [ "$(key)" != "$(printf '\r')" ]; do :; done; stty icanon echo icrnl; reply Allowed; say idle;;
     going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply Planned; say idle;;
+    steps) you steps; say working; i=0; while [ $i -lt 40 ]; do i=$((i+1)); reply "Step $i of it" toolUse; done; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "All steps taken"; say idle;;
+    much) you much; say working; i=0; while [ $i -lt 900 ]; do i=$((i+1)); printf '{"type":"custom","id":"x%s"}\n' "$i"; done >> "$f"; reply "That was much"; say idle;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
@@ -1739,6 +1741,81 @@ fn a_long_answer_is_read_from_its_start_and_opened_where_it_was_left() {
     assert_eq!(sizes(app.screen()), [18.0, 18.0, 15.5]);
     app.touch(&[finger(1, &[-100.0, -75.0, -50.0]), finger(2, &[100.0, 75.0, 50.0])]).unwrap();
     app.wait_until("smaller", SLOW, |s| sizes(s) == [12.0, 12.0, 10.5]).unwrap();
+}
+
+/// What was read stays where it was, on the page or left and opened
+/// again: a step of a turn since done (its steps folded away), and words
+/// so far back that what the computer tells of a new turn begins after
+/// them.
+#[test]
+fn what_is_read_stays_as_its_turn_ends_and_much_is_said_after_it() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    let send = |text: &str| runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap() });
+    let is = |status: &str| hc_terminals(&session).iter().any(|t| t["address"] == address.as_str() && t["status"] == status);
+    let finish = |app: &mut Headless| {
+        std::fs::write(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.done"), "").unwrap();
+        app.wait_until("it is done", SLOW, |_| !is("working")).unwrap();
+    };
+    let at = |s: &nsh_testing::Screen, what: &str| s.layout(what).ok().flatten().map(|l| l.bounds.origin.y.0);
+    let stays = |app: &mut Headless, what: &str, was: f32, when: &str| {
+        let there = |s: &nsh_testing::Screen| s.count(what) == Ok(1) && at(s, what).is_some_and(|y| (y - was).abs() < 2.0);
+        if app.wait_until(when, Duration::from_secs(10), there).is_err() {
+            panic!("{when}: {what} was at {was}, now {:?}", at(app.screen(), what));
+        }
+        app.wait(Duration::from_millis(1500)).unwrap();
+        assert!(there(app.screen()), "{when}, a while later: {what} was at {was}, now {:?}", at(app.screen(), what));
+    };
+
+    // A step of a turn, left while it goes on; opened once it is done.
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    send("steps");
+    app.wait_for_within("text:Step 40 of it", SLOW).unwrap();
+    app.wait(Duration::from_millis(800)).unwrap();
+    let step = "text:Step 20 of it";
+    app.scroll(step, px(-800.0)).unwrap();
+    app.wait_for_within("id:jump", SLOW).unwrap();
+    let was = at(app.screen(), step).unwrap();
+    app.back().unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
+    finish(&mut app);
+    app.press(&row).unwrap();
+    stays(&mut app, step, was, "opened again, its turn done");
+    app.wait_for_within("text:All steps taken", SLOW).unwrap();
+    // Its steps are put away by a tap all the same, and stay so.
+    app.press("label:/40 messages/").unwrap();
+    app.wait_until("put away", SLOW, |s| s.count(step) == Ok(0)).unwrap();
+    assert!(app.wait_until("back", Duration::from_secs(3), |s| s.count(step) != Ok(0)).is_err());
+
+    // The same, looked at as it ends.
+    app.wait_until("at the end", SLOW, |s| s.count("id:jump") == Ok(0)).unwrap();
+    send("steps");
+    app.wait_until("its steps", SLOW, |s| s.count("text:Step 40 of it") == Ok(1)).unwrap();
+    app.wait(Duration::from_millis(800)).unwrap();
+    assert_eq!(app.screen().count("id:jump"), Ok(0), "still at the end");
+    app.scroll(step, px(-800.0)).unwrap();
+    app.wait_for_within("id:jump", SLOW).unwrap();
+    let was = at(app.screen(), step).unwrap();
+    finish(&mut app);
+    stays(&mut app, step, was, "looked at as its turn ends");
+
+    // Much said after it, looked at, then left and opened again.
+    send("much");
+    app.wait_for_within("text:That was much", SLOW).unwrap();
+    stays(&mut app, step, was, "looked at as much is said");
+    app.back().unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
+    send("much");
+    app.wait_until("it is done", SLOW, |_| std::fs::read_to_string(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl")).unwrap().matches("That was much").count() == 2 && !is("working")).unwrap();
+    app.press(&row).unwrap();
+    stays(&mut app, step, was, "opened again after much was said");
 }
 
 /// The app talking to nova, a bot, on a phone that shows notifications,

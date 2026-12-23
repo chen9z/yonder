@@ -34,6 +34,14 @@ pub struct Left {
     last: String,
     /// The folded turns that were open.
     pub open: Vec<String>,
+    /// The rows on screen, if the person scrolled there: a turn's steps
+    /// among them aren't folded away.
+    #[serde(default)]
+    on: Vec<String>,
+    /// Whose rows they are: a session's file (codex's and agy's rows are
+    /// numbered in it, the same in each).
+    #[serde(default)]
+    session: Option<String>,
 }
 
 /// Where to scroll.
@@ -58,6 +66,9 @@ pub struct Spot {
     sent: Option<String>,
     /// Held there while the rows change, until the person scrolls.
     held: Option<At>,
+    /// Held only for a change of the rows (not till it is back where it was
+    /// left): at the end after it, the end is followed.
+    passing: bool,
     /// Where it was last asked to scroll, and, once there, how tall it was.
     asked: Option<(f32, Option<f32>)>,
     /// Where it was before it was asked to scroll, until it is there: the
@@ -67,23 +78,81 @@ pub struct Spot {
     last: Option<String>,
     /// The folded turns open now.
     pub open: Vec<String>,
+    /// As [`Left`]'s, until it is back there.
+    on: Vec<String>,
+    session: Option<String>,
 }
 
 impl Default for Spot {
     fn default() -> Self {
-        Spot { tops: HashMap::new(), pieces: HashMap::new(), rows: Vec::new(), offset: 0.0, height: 0.0, window: 0.0, follows: true, sent: None, held: None, asked: None, before: Vec::new(), last: None, open: Vec::new() }
+        Spot { tops: HashMap::new(), pieces: HashMap::new(), rows: Vec::new(), offset: 0.0, height: 0.0, window: 0.0, follows: true, sent: None, held: None, passing: false, asked: None, before: Vec::new(), last: None, open: Vec::new(), on: Vec::new(), session: None }
     }
 }
 
 impl Spot {
     /// Opened where it was `left`.
     pub fn back_to(left: &Left) -> Spot {
-        Spot { follows: false, held: Some(left.at.clone()), last: Some(left.last.clone()), open: left.open.clone(), ..Spot::default() }
+        Spot { follows: false, held: Some(left.at.clone()), last: Some(left.last.clone()), open: left.open.clone(), on: left.on.clone(), session: left.session.clone(), ..Spot::default() }
     }
 
-    /// The rows it has now.
-    pub fn rows(&mut self, rows: Vec<String>) {
+    /// The rows to come are of the session in `file`: a place in another
+    /// is none in it.
+    pub fn session(&mut self, file: &str) {
+        if self.session.as_ref().is_some_and(|was| was != file) {
+            (self.held, self.last, self.follows) = (None, None, true);
+            self.on.clear();
+        }
+        self.session = Some(file.to_owned());
+    }
+
+    /// The row what is read begins in; none while it goes by the end.
+    pub fn reading(&self) -> Option<String> {
+        match &self.held {
+            Some(at) => Some(at.row.clone()),
+            None if self.follows => None,
+            None => self.here().map(|at| at.row),
+        }
+    }
+
+    /// The rows the person reads: those on screen; none while it goes by
+    /// the end.
+    pub fn on_screen(&self) -> Vec<String> {
+        match &self.held {
+            Some(at) if !self.tops.contains_key(&at.row) => {
+                let row = Some(&at.row).filter(|row| !self.on.contains(row));
+                return self.on.iter().chain(row).cloned().collect();
+            }
+            None if self.follows => return Vec::new(),
+            _ => {}
+        }
+        let (from, to) = (self.offset, self.offset + self.window);
+        self.rows.iter().filter(|r| self.tops.get(*r).is_some_and(|(top, tall)| *top < to && top + tall > from)).cloned().collect()
+    }
+
+    /// The rows it has now. What is read stays where it is when those over
+    /// it change; its row gone, `find` says which one has it now, else it
+    /// is the nearest left over it.
+    pub fn rows(&mut self, rows: Vec<String>, find: impl Fn(&str) -> Option<String>) {
         let now: HashSet<&String> = rows.iter().collect();
+        if self.held.is_some() && self.passing && !self.away() {
+            (self.held, self.follows) = (None, true);
+        }
+        // Back where it was left, or never away from it.
+        let live = self.held.as_ref().is_none_or(|at| self.tops.contains_key(&at.row));
+        if let Some(row) = self.reading().filter(|_| !rows.is_empty()) {
+            let over = |rows: &[String]| rows.iter().position(|r| *r == row).map(|i| rows[..i].to_vec());
+            if self.held.is_none() && over(&self.rows) != over(&rows) {
+                self.hold();
+            }
+            if !now.contains(&row) {
+                let near = || over(&self.rows)?.into_iter().rev().find(|r| now.contains(r));
+                if let Some(to) = find(&row).filter(|r| now.contains(r)).or_else(near) {
+                    self.held = Some(At { row: to, ..At::default() });
+                    self.asked = None;
+                }
+            }
+            self.passing |= live;
+        }
         self.tops.retain(|row, _| now.contains(row) || self.sent.as_ref() == Some(row));
         self.pieces.retain(|row, _| now.contains(row));
         // Left at a row no longer there: at the end, as one never left.
@@ -237,7 +306,7 @@ impl Spot {
         // Gone before it got back there: still there.
         let at = if self.held.as_ref().is_some_and(|at| !self.tops.contains_key(&at.row)) { self.held.clone() } else { self.here().filter(|_| self.away()) }?;
         let last = self.last.clone().filter(|_| self.more_since() || self.rows.is_empty()).or_else(|| self.rows.last().cloned())?;
-        Some(Left { at, last, open: self.open.clone() })
+        Some(Left { at, last, open: self.open.clone(), on: self.on_screen(), session: self.session.clone() })
     }
 
     fn here(&self) -> Option<At> {
@@ -296,7 +365,7 @@ mod tests {
 
     /// Rows of these heights, laid out in a window of 100: where it goes.
     fn lay(p: &mut Spot, rows: &[(&str, f32)]) -> Option<Go> {
-        p.rows(rows.iter().map(|(r, _)| (*r).to_owned()).collect());
+        p.rows(rows.iter().map(|(r, _)| (*r).to_owned()).collect(), |_| None);
         p.window(100.0);
         let mut y = 0.0;
         for (row, tall) in rows {
@@ -340,7 +409,7 @@ mod tests {
         let mut p = Spot::default();
         p.window(100.0);
         p.settle();
-        p.rows(vec!["a".into()]);
+        p.rows(vec!["a".into()], |_| None);
         p.grew(900.0);
         assert_eq!(p.settle(), Some(Go::End));
         p.scrolled(0.0, 100.0, 900.0);
@@ -368,7 +437,7 @@ mod tests {
         // In its session with a long answer at once: its row isn't laid
         // out yet as the whole is.
         p.sent_is("sent:0", Some("m".into()));
-        p.rows(vec!["a".into(), "m".into(), "b".into()]);
+        p.rows(vec!["a".into(), "m".into(), "b".into()], |_| None);
         p.grew(1000.0);
         assert_eq!(p.settle(), None);
         p.row_at("m", 300.0, 40.0);
@@ -385,7 +454,7 @@ mod tests {
         assert_eq!(lay(&mut p, &[("a", 300.0), ("b", 300.0), ("c", 600.0)]), None);
         p.open = vec!["f".into()];
         let left = p.left().unwrap();
-        assert_eq!(left, Left { at: At { row: "b".into(), piece: 0, under: 50.0, of: None }, last: "c".into(), open: vec!["f".into()] });
+        assert_eq!(left, Left { at: At { row: "b".into(), piece: 0, under: 50.0, of: None }, last: "c".into(), open: vec!["f".into()], on: vec!["b".into()], session: None });
         // Opened again, more before it: there, and held as rows change.
         let mut p = Spot::back_to(&left);
         assert_eq!(p.left(), Some(left.clone()), "gone before it was laid out");
@@ -431,6 +500,46 @@ mod tests {
         p.scrolled(20.0, 100.0, 600.0);
         p.hold();
         assert_eq!(lay(&mut p, &[("a", 400.0), ("b", 300.0), ("c", 300.0)]), Some(Go::To(420.0)));
+    }
+
+    #[test]
+    fn what_is_read_stays_as_rows_over_it_go_and_come() {
+        let rows = [("a", 300.0), ("b", 300.0), ("c", 300.0)];
+        let read = || {
+            let mut p = Spot::default();
+            p.session("one");
+            lay(&mut p, &rows);
+            p.scrolled(350.0, 100.0, 900.0);
+            p
+        };
+        // Said after it: nothing moves (a finger may be on it).
+        let mut p = read();
+        assert_eq!(lay(&mut p, &[rows[0], rows[1], rows[2], ("d", 300.0)]), None);
+        // Those over it gone, or more there.
+        assert_eq!(lay(&mut p, &[("b", 300.0), ("c", 300.0)]), Some(Go::To(50.0)));
+        assert_eq!(lay(&mut p, &[("z", 40.0), ("b", 300.0), ("c", 300.0)]), Some(Go::To(90.0)));
+        // Its own gone: where it is now, else the nearest left over it.
+        let mut p = read();
+        p.rows(vec!["a".into(), "f".into()], |r| (r == "b").then(|| "f".into()));
+        assert_eq!(p.reading().as_deref(), Some("f"));
+        let mut p = read();
+        p.rows(vec!["a".into(), "c".into()], |_| None);
+        assert_eq!(p.reading().as_deref(), Some("a"));
+        // So little left that it is all on screen: the end, followed on.
+        let mut p = read();
+        lay(&mut p, &[("a", 60.0)]);
+        assert_eq!(lay(&mut p, &[("a", 60.0), ("d", 300.0)]), Some(Go::End));
+        // On screen, only what the person scrolled to.
+        assert_eq!(read().on_screen(), ["b"]);
+        assert!(Spot::default().on_screen().is_empty());
+        // Another session, its rows named the same: at its end.
+        let left = read().left().unwrap();
+        let mut p = Spot::back_to(&left);
+        p.session("two");
+        assert_eq!(lay(&mut p, &rows), Some(Go::End));
+        let mut p = Spot::back_to(&left);
+        p.session("one");
+        assert_eq!(lay(&mut p, &rows), Some(Go::To(350.0)));
     }
 
     #[test]
