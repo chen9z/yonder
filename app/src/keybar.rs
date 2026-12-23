@@ -21,17 +21,18 @@ pub enum Does {
 }
 
 /// Every key the bar can have: its id (as kept), what it shows, what it
-/// does. The first [`AT_FIRST`] are on it until chosen otherwise.
+/// does. The first [`AT_FIRST`] are on it until chosen otherwise; a phone
+/// shows six or seven without a scroll: the arrows are among them.
 pub const KEYS: &[(&str, &str, Does)] = &[
     ("esc", "Esc", Does::Key(Key::Escape)),
-    ("tab", "Tab", Does::Key(Key::Tab)),
-    ("ctrl", "Ctrl", Does::Ctrl),
-    ("alt", "Alt", Does::Alt),
-    ("paste", "Paste", Does::Paste),
     ("left", "←", Does::Key(Key::Left)),
     ("down", "↓", Does::Key(Key::Down)),
     ("up", "↑", Does::Key(Key::Up)),
     ("right", "→", Does::Key(Key::Right)),
+    ("tab", "Tab", Does::Key(Key::Tab)),
+    ("ctrl", "Ctrl", Does::Ctrl),
+    ("alt", "Alt", Does::Alt),
+    ("paste", "Paste", Does::Paste),
     ("|", "|", Does::Text),
     ("~", "~", Does::Text),
     ("/", "/", Does::Text),
@@ -77,6 +78,14 @@ pub const AT_FIRST: usize = 17;
 /// The bar as it is at first.
 pub fn at_first() -> Vec<String> {
     KEYS[..AT_FIRST].iter().map(|(id, ..)| (*id).to_owned()).collect()
+}
+
+/// The bar at first up to build 152, the arrows out of sight.
+const BEFORE: [&str; AT_FIRST] = ["esc", "tab", "ctrl", "alt", "paste", "left", "down", "up", "right", "|", "~", "/", "-", "home", "end", "pgup", "pgdn"];
+
+/// The bar as `kept`: one never changed is as it is at first now.
+pub fn kept(kept: Vec<String>) -> Vec<String> {
+    if kept == BEFORE { at_first() } else { kept }
 }
 
 /// What key `id` shows and does.
@@ -325,6 +334,18 @@ fn on_bar(keys: Signal<Vec<String>>, id: ReadSignal<String>) -> View {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_arrows_are_in_sight_on_a_bar_never_changed() {
+        let old: Vec<String> = super::BEFORE.map(str::to_owned).to_vec();
+        let now = super::kept(old.clone());
+        assert_eq!(now[..6], ["esc", "left", "down", "up", "right", "tab"]);
+        let sorted = |mut k: Vec<String>| { k.sort(); k };
+        assert_eq!(sorted(now), sorted(old.clone()), "the same keys");
+        // The person's own: as they made it.
+        let own = old[1..].to_vec();
+        assert_eq!(super::kept(own.clone()), own);
+    }
+
     #[test]
     fn own_keys_show_their_words_and_enter() {
         assert_eq!(super::face("say:/compact\n").as_deref(), Some("/compact ↵"));

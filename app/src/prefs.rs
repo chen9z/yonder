@@ -245,6 +245,7 @@ fn rekey(kept: &mut Kept, from: &str, to: Option<&str>) {
 /// lead was started, kept with it before every bot's was, goes to `bots`.
 fn loaded(saved: &str) -> Kept {
     let mut kept: Kept = serde_json::from_str(saved).unwrap_or_default();
+    kept.keys = crate::keybar::kept(kept.keys);
     kept.leads.retain(|_, l| !l.bot.is_empty());
     for (id, lead) in &mut kept.leads {
         let seen = Lead { bot: lead.bot.clone(), command: std::mem::take(&mut lead.command), space: lead.space.take() };
@@ -263,6 +264,9 @@ mod tests {
     fn a_main_agent_kept_by_0_1_0_is_no_lead() {
         let kept = loaded(r#"{"font":14.0,"leads":{"a":{"address":"t5","space":"s1","space_name":"Home","app":"pi"},"b":{"bot":"nova","command":["yonder","bot","exec","nova"],"space":"s2"}}}"#);
         assert_eq!(kept.font, 14.0, "the rest kept");
+        // The key bar of before, never changed: the arrows come earlier.
+        let bar = loaded(r#"{"keys":["esc","tab","ctrl","alt","paste","left","down","up","right","|","~","/","-","home","end","pgup","pgdn"]}"#);
+        assert_eq!(bar.keys, crate::keybar::at_first());
         assert_eq!(kept.leads.keys().collect::<Vec<_>>(), ["b"]);
         assert_eq!(kept.leads["b"], Lead { bot: "nova".into(), ..Lead::default() });
         // How it was started is kept as every bot's is.
