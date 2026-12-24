@@ -720,6 +720,12 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl In
             }));
         })
     };
+    // What it writes, not in the session yet: none of what shows already.
+    let going_on = computed(move || {
+        let mut said = lines.with(|l| said_last(l));
+        sent.with(|s| said.extend(s.iter().map(|m| m.text.clone())));
+        shows.with(|p| transcript::going(&p.above, &said, GOING))
+    });
     // What it is doing now: the step it took last, not done yet.
     let doing = computed(move || {
         lines.with(|l| match l.last().map(|l| &l.said) {
@@ -915,7 +921,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl In
                                         )
                                     })
                                     .child(each(move || waits.get(), |m| m.n, move |m, _| for_later(m, world, status)))
-                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, computed(move || shows.with(|p| p.going.clone())), computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || nav::routes().with(|r| r.0.len() > depth)))),
+                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, going_on, computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || nav::routes().with(|r| r.0.len() > depth)))),
                             )),
                     )
                     .child(when(move || away.get(), move || {
@@ -975,12 +981,39 @@ struct Reading {
 }
 
 /// What Pi's screen shows, as last read: its status line and, while it
-/// works, the turn going on, before its session file has it (Pi writes a
-/// message there once it is whole). Not Pi: nothing (its screen isn't read).
+/// works, what is above its field ([`transcript::going`] of it is the turn
+/// going on). Not Pi: nothing (its screen isn't read).
 #[derive(Clone, Debug, Default, PartialEq)]
 struct PiScreen {
     footer: Option<transcript::Footer>,
-    going: Vec<String>,
+    above: Vec<String>,
+}
+
+/// The words of the last turn, as its terminal has them, and of the reply
+/// before it.
+fn said_last(lines: &[Line]) -> Vec<String> {
+    let mut said = Vec::new();
+    let mut asked = false;
+    for line in lines.iter().rev() {
+        match &line.said {
+            Said::Reply(text) => {
+                said.push(text.clone());
+                if asked {
+                    break;
+                }
+            }
+            Said::You { text, .. } => {
+                said.push(text.clone());
+                asked = true;
+            }
+            Said::Told { from, text } => {
+                said.push(format!("<hc from={}>{text}</hc>", from.as_deref().unwrap_or_default()));
+                asked = true;
+            }
+            _ => {}
+        }
+    }
+    said
 }
 
 /// How many lines of the turn going on are shown.
@@ -996,7 +1029,7 @@ impl PiScreen {
             }
             f
         });
-        PiScreen { footer, going: if working { transcript::going(screen, GOING) } else { Vec::new() } }
+        PiScreen { footer, above: if working { transcript::above(screen) } else { Vec::new() } }
     }
 }
 
@@ -1275,7 +1308,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
         cut.set(held.shown.cut);
         context.set(held.shown.context.clone());
         guessed.set(held.shown.guessed);
-        shows.set(PiScreen { footer: held.footer.clone(), going: Vec::new() });
+        shows.set(PiScreen { footer: held.footer.clone(), above: Vec::new() });
         found.set(Found::Read);
     }
     let mut seen = (u64::MAX, String::new(), 0u32, None);

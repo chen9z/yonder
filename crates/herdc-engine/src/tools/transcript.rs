@@ -47,13 +47,11 @@ pub fn footer(screen: &str) -> Option<Footer> {
     })
 }
 
-/// The turn going on as Pi's screen shows it, before its session file
-/// does (Pi writes a message there once it is whole): the last lines
-/// above its field, at most `most` (the words it is writing, its
-/// thinking, a command's output). Empty when the field isn't found: its
-/// bottom the last rule (`────`), its top the line starting with one
-/// above it (working, `── ⠼ Working ──`, the rule with its word in it).
-pub fn going(screen: &str, most: usize) -> Vec<String> {
+/// What Pi's screen shows above its field. Empty when the field isn't
+/// found: its bottom the last rule (`────`), its top the line starting
+/// with one above it (working, `── ⠼ Working ──`, the rule with its word
+/// in it).
+pub fn above(screen: &str) -> Vec<String> {
     let lines: Vec<&str> = screen.lines().collect();
     let rule = |l: &str| l.starts_with('─') && l.trim_end().chars().all(|c| c == '─');
     let Some(bottom) = (0..lines.len()).rev().find(|&i| rule(lines[i])) else { return Vec::new() };
@@ -63,8 +61,38 @@ pub fn going(screen: &str, most: usize) -> Vec<String> {
     while end > 0 && (lines[end - 1].trim().is_empty() || lines[end - 1].starts_with('─')) {
         end -= 1;
     }
-    let shown: Vec<String> = lines[end.saturating_sub(most)..end].iter().map(|l| l.trim_end().to_owned()).collect();
-    shown.into_iter().skip_while(|l| l.is_empty()).collect()
+    lines[..end].iter().map(|l| l.trim_end().to_owned()).collect()
+}
+
+/// The turn going on as the lines [`above`] Pi's field show it, before its
+/// session file does (Pi writes a message there once it is whole): the last
+/// of them, at most `most` (the words it is writing, its thinking, a
+/// command's output), under all that was `said` already.
+pub fn going(above: &[String], said: &[String], most: usize) -> Vec<String> {
+    let from = said.iter().filter_map(|s| ends_at(above, s)).max().map_or(0, |i| i + 1);
+    above[from.max(above.len().saturating_sub(most))..].iter().skip_while(|l| l.is_empty()).cloned().collect()
+}
+
+/// The lowest of `lines` that `said` ends at: its last line, there in as
+/// many as it was wrapped to (its beginning maybe gone over the top).
+/// Letters and digits only: Markdown is drawn without its marks.
+fn ends_at(lines: &[String], said: &str) -> Option<usize> {
+    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+    // Enough to know a line by, its beginning not there.
+    const KNOWN_BY: usize = 8;
+    let last = said.lines().rev().map(bare).find(|l| !l.is_empty())?;
+    let lines: Vec<String> = lines.iter().map(|l| bare(l)).collect();
+    (0..lines.len()).rev().filter(|&i| !lines[i].is_empty()).find(|&i| {
+        let mut left = last.as_str();
+        for line in lines[..=i].iter().rev() {
+            match left.strip_suffix(line.as_str()) {
+                Some("") => return true,
+                Some(rest) => left = rest,
+                None => return false,
+            }
+        }
+        last[left.len()..].chars().count() >= KNOWN_BY
+    })
 }
 
 /// Stops the agent at `terminal` (Esc, as the core's interrupt presses
@@ -314,13 +342,33 @@ mod tests {
     fn pi_s_turn_going_on_is_the_last_lines_above_its_field() {
         // As a working Pi's screen is (its field's top the Working rule).
         let screen = "\n you\n\n Let me look at the logs first.\n\n $ tail -3 /tmp/example/log\n\n one\n two\n\n Elapsed 1.2s\n\n\n── ⠼ Working ──────────\n\n──────────────────────\n~/workspace/nova (main)\n↑2.6k ↓1.1M 12.0%/400k (auto)\n";
-        assert_eq!(going(screen, 8), [" Let me look at the logs first.", "", " $ tail -3 /tmp/example/log", "", " one", " two", "", " Elapsed 1.2s"]);
-        assert_eq!(going(screen, 3), [" two", "", " Elapsed 1.2s"]);
+        assert_eq!(going(&above(screen), &[], 8), [" Let me look at the logs first.", "", " $ tail -3 /tmp/example/log", "", " one", " two", "", " Elapsed 1.2s"]);
+        assert_eq!(going(&above(screen), &[], 3), [" two", "", " Elapsed 1.2s"]);
         // A draft in the field: still above it.
         let draft = " Thinking it over\n──────\n half a message\n──────\n~/x\n";
-        assert_eq!(going(draft, 8), [" Thinking it over"]);
+        assert_eq!(going(&above(draft), &[], 8), [" Thinking it over"]);
         // No field: nothing.
-        assert!(going("$ ls\nREADME.md\n", 8).is_empty());
+        assert!(above("$ ls\nREADME.md\n").is_empty());
+    }
+
+    #[test]
+    fn what_was_said_already_is_not_going_on() {
+        let on = |screen: &str, said: &[&str]| going(&screen.lines().map(str::to_owned).collect::<Vec<_>>(), &said.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), 8);
+        // Just sent: the answer before it (wrapped, its marks not drawn)
+        // and the message are all there is.
+        let before = "Two things:\n\n- **One** is `done`.\n- The other waits for the\n  first, see [notes](http://x/n)";
+        let before = before.replace("the\n  first", "the first");
+        let screen = " Two things:\n\n - One is done.\n - The other waits for\n   the first, see notes (http://x/n)\n\n\n push it";
+        assert!(on(screen, &[&before, "push it"]).is_empty());
+        // Not in the session yet: the answer isn't shown again all the same.
+        assert_eq!(on(screen, &[&before]), [" push it"]);
+        // What it writes since; the words of the message in it are its own.
+        assert_eq!(on(&format!("{screen}\n\n I push it now"), &[&before, "push it"]), [" I push it now"]);
+        // Its beginning over the top of the screen.
+        assert_eq!(on("   the first, see notes (http://x/n)\n\n Next", &[&before]), [" Next"]);
+        assert_eq!(on(" n\n\n Next", &[&before]), [" n", "", " Next"], "too little to tell");
+        // Long gone from the screen: all of it is since.
+        assert_eq!(on(" one\n two", &[&before, "push it"]), [" one", " two"]);
     }
 
     #[test]

@@ -978,6 +978,7 @@ while IFS= read -r m; do
     pick) you pick; pick;;
     allow) you allow; say blocked; printf 'Allow it?\n> 1. Yes\n  2. No\n'; stty -icanon -echo -icrnl min 1 time 0; while [ "$(key)" != "$(printf '\r')" ]; do :; done; stty icanon echo icrnl; reply Allowed; say idle;;
     going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply Planned; say idle;;
+    plan) printf '\033[2J\033[H Planned\n\n\n plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; you plan; say working; while [ ! -e "$f.more" ]; do sleep 0.1; done; rm "$f.more"; printf '\033[2J\033[H Planned\n\n\n plan\n\n A second plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "Planned again"; say idle;;
     steps) you steps; say working; i=0; while [ $i -lt 40 ]; do i=$((i+1)); reply "Step $i of it" toolUse; done; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "All steps taken"; say idle;;
     much) you much; say working; i=0; while [ $i -lt 900 ]; do i=$((i+1)); printf '{"type":"custom","id":"x%s"}\n' "$i"; done >> "$f"; reply "That was much"; say idle;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
@@ -1170,6 +1171,19 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     std::fs::write(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.done"), "").unwrap();
     app.wait_for_within("text:Planned", SLOW).unwrap();
     app.wait_until("no longer going", SLOW, |s| s.count("id:going") == Ok(0)).unwrap();
+
+    // Nothing written yet: its screen has only the answer before and the
+    // message, which show above already.
+    app.type_text("id:talk", "plan").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:/Working/", SLOW).unwrap();
+    let again = app.wait_until("said twice", Duration::from_secs(4), |s| s.count("id:going") != Ok(0));
+    assert!(again.is_err(), "{:?}", app.screen().texts());
+    std::fs::write(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.more"), "").unwrap();
+    app.wait_for_within("text:/A second plan/", SLOW).unwrap();
+    assert_eq!((app.screen().count("text:/^ ?Planned$/"), app.screen().count("text:/^ ?plan$/")), (Ok(1), Ok(1)));
+    std::fs::write(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.done"), "").unwrap();
+    app.wait_for_within("text:Planned again", SLOW).unwrap();
 
     // Working, it is stopped from here.
     app.type_text("id:talk", "slow").unwrap();
