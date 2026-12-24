@@ -11,7 +11,7 @@ use crate::chat::time_of;
 use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
-use crate::reminders::{ms_of, when_said, yonder_any, Reminder};
+use crate::reminders::{due_said, ms_of, often, yonder_any, Reminder};
 use crate::ui::{self, Prompt};
 use crate::theme;
 use herdc_engine::tools::Place;
@@ -180,7 +180,7 @@ fn news<'a>(was: &Matters, now: &'a Matters) -> (Vec<&'a Ask>, Vec<&'a Run>) {
 fn told((asks, runs): (Vec<&Ask>, Vec<&Run>)) -> Vec<(String, String, String)> {
     let asks = asks.into_iter().map(|a| (a.id.clone(), t!("{} needs you", a.bot), a.question.clone()));
     let runs = runs.into_iter().map(|r| {
-        let first: String = r.content.lines().next().unwrap_or_default().chars().take(30).collect();
+        let first: String = named(&r.content).chars().take(30).collect();
         (format!("run-{}", r.id), format!("{} · {first}", r.bot), said(r))
     });
     asks.chain(runs).collect()
@@ -286,25 +286,43 @@ fn answer(live: &Live, id: &str, text: &str) {
 fn said(r: &Run) -> String {
     let told = r.said.clone().unwrap_or_default();
     match r.state.as_str() {
-        "waiting" => t!("Waits for its bot").into(),
-        "lost" => t!("May not have arrived").into(),
-        "open" => t!("Given to its bot").into(),
-        "quiet" => t!("No result told yet").into(),
-        "silent" => t!("Never said what came of it").into(),
         "failed" => t!("Failed: {}", told),
-        "nothing" if told.is_empty() => t!("Nothing new").into(),
-        "nothing" => format!("{} · {told}", t!("Nothing new")),
-        _ => told,
+        "done" => told,
+        state if told.is_empty() => how(state).into(),
+        state => format!("{} · {told}", how(state)),
     }
 }
 
-fn color(state: &str) -> AdaptiveColor {
+/// How a run is, in a word or two.
+fn how(state: &str) -> &'static str {
     match state {
-        "failed" => theme::BLOCKED,
-        "quiet" | "silent" | "lost" => theme::WORKING,
-        "done" => theme::FOREGROUND,
-        _ => theme::MUTED,
+        "waiting" => t!("Waits for its bot"),
+        "lost" => t!("May not have arrived"),
+        "open" => t!("Given to its bot"),
+        "quiet" => t!("No result told yet"),
+        "silent" => t!("Never said what came of it"),
+        "failed" => t!("Didn't work"),
+        "nothing" => t!("Nothing new"),
+        "done" => t!("Has a result"),
+        _ => t!("No result yet"),
     }
+}
+
+/// The glyph and color a run's state goes by ("": never went off).
+fn look(state: &str) -> (&'static str, AdaptiveColor) {
+    match state {
+        "done" | "answered" => ("check", theme::ADDED),
+        "failed" => ("x", theme::BLOCKED),
+        "quiet" | "silent" | "lost" => ("info", theme::WORKING),
+        "open" | "waiting" => ("clock", theme::ACCENT),
+        "nothing" | "dismissed" | "withdrawn" | "expired" => ("minus", theme::IDLE),
+        _ => ("clock", theme::IDLE),
+    }
+}
+
+/// Whether what came of it is something to read, or to look into.
+fn tells(state: &str) -> bool {
+    matches!(state, "done" | "failed" | "quiet" | "silent" | "lost")
 }
 
 /// How an ask ended, in words.
@@ -322,15 +340,40 @@ fn at(utc: &str) -> String {
     ms_of(utc).map(time_of).unwrap_or_default()
 }
 
+/// A reminder's name: the first words of what it says, up to where it
+/// goes into how (`Daily news: pick three …`, `整理记忆（每周一次）：…`).
+fn named(content: &str) -> String {
+    /// Shorter says too little.
+    const LEAST: usize = 4;
+    let first = content.lines().next().unwrap_or_default().trim();
+    let end = first.char_indices().enumerate().find(|(n, (at, c))| {
+        let ends = matches!(c, '：' | '（' | '，' | '。' | '；') || matches!(c, ':' | ',' | ';') && first[at + 1..].starts_with(' ') || *c == ' ' && first[at + 1..].starts_with('(');
+        ends && *n >= LEAST
+    });
+    end.map_or(first, |(_, (at, _))| &first[..at]).to_owned()
+}
+
 /// A reminder, with each time it went off, last first.
 #[derive(Clone, Debug, PartialEq)]
 struct Task {
     id: String,
     bot: String,
+    /// [`named`]; its whole first line if another has the same name.
+    name: String,
     content: String,
-    /// When it goes off next, while it does.
-    next: Option<String>,
+    /// As it is set now, while it is.
+    next: Option<Reminder>,
     runs: Vec<Run>,
+}
+
+impl Task {
+    fn state(&self) -> &str {
+        self.runs.first().map_or("", |r| &r.state)
+    }
+
+    fn due(&self) -> Option<String> {
+        self.next.as_ref().and_then(due_said)
+    }
 }
 
 /// The reminders that went off, last first, then those that never have.
@@ -339,14 +382,20 @@ fn tasks(m: &Matters) -> Vec<Task> {
     for r in &m.runs {
         match all.iter_mut().find(|t| t.id == r.reminder) {
             Some(t) => t.runs.push(r.clone()),
-            None => all.push(Task { id: r.reminder.clone(), bot: r.bot.clone(), content: r.content.clone(), next: None, runs: vec![r.clone()] }),
+            None => all.push(Task { id: r.reminder.clone(), bot: r.bot.clone(), name: named(&r.content), content: r.content.clone(), next: None, runs: vec![r.clone()] }),
         }
     }
     for r in &m.reminders {
-        let next = Some(when_said(r));
+        let next = Some(r.clone());
         match all.iter_mut().find(|t| t.id == r.id) {
             Some(t) => t.next = next,
-            None => all.push(Task { id: r.id.clone(), bot: r.bot.clone().unwrap_or_default(), content: r.content.clone(), next, runs: Vec::new() }),
+            None => all.push(Task { id: r.id.clone(), bot: r.bot.clone().unwrap_or_default(), name: named(&r.content), content: r.content.clone(), next, runs: Vec::new() }),
+        }
+    }
+    let names: Vec<String> = all.iter().map(|t| t.name.clone()).collect();
+    for t in &mut all {
+        if names.iter().filter(|n| **n == t.name).count() > 1 {
+            t.name = t.content.lines().next().unwrap_or_default().trim().to_owned();
         }
     }
     all
@@ -373,29 +422,48 @@ pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
     let asks = computed(move || known.with(|m| m.asks.iter().filter(|a| mine(&a.bot)).cloned().collect::<Vec<_>>()));
     let waits = computed(move || asks.with(|a| a.iter().filter(|a| a.state == "open").cloned().collect::<Vec<_>>()));
     let handled = computed(move || asks.with(|a| a.iter().filter(|a| a.state != "open").cloned().collect::<Vec<_>>()));
-    let went = computed(move || known.with(|m| tasks(m).into_iter().filter(|t| mine(&t.bot)).collect::<Vec<_>>()));
+    let of = move |telling: bool| computed(move || known.with(|m| tasks(m).into_iter().filter(|t| mine(&t.bot) && tells(t.state()) == telling).collect::<Vec<_>>()));
+    let (results, others) = (of(true), of(false));
+    // Whose it is, said where there is more than one.
+    let several = computed(move || bots.with(|b| b.len() > 1));
+    let free = computed(move || stopped.with(Vec::is_empty) && waits.with(Vec::is_empty));
     let open = signal(None::<Open>);
     view()
         .pb(px(16.0))
         .test_id("matters")
-        .child(when(move || bots.with(|b| b.len() > 1), move || {
+        .child(when(move || several.get(), move || {
             scroll().horizontal().scrollbar(false).flex_grow(0.0).child(
                 view().flex_row().gap(px(8.0)).px(theme::INSET).pt(px(6.0)).child(chip(None, only)).child(each(move || bots.get(), |b| b.clone(), move |b, _| chip(Some(b.get_untracked()), only))),
             )
         }))
-        .child(ui::card_heading(t!("Waiting for you")))
-        .child(when(move || stopped.with(Vec::is_empty) && waits.with(Vec::is_empty), || {
-            text(t!("Nothing waits for you.")).px(px(32.0)).text_size(theme::FOOTNOTE).text_color(theme::MUTED).test_id("nothing-waits")
-        }))
+        .child(when(move || free.get(), || {
+            card(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .child(mark(|| "answered".into()))
+                    .child(text(t!("Nothing waits for you")).flex_1().text_size(theme::ROW).text_color(theme::MUTED)),
+            )
+            .mt(px(12.0))
+            .test_id("nothing-waits")
+        })
+        .otherwise(|| ui::card_heading(t!("Waiting for you"))))
         .child(view().gap(px(10.0)).child(each(move || stopped.get(), |b| b.clone(), move |b, _| at_a_choice(b.get_untracked()))).child(each(move || waits.get(), |a| a.id.clone(), {
             let live = live.clone();
             move |a, _| ask_card(live.clone(), a.get_untracked())
         })))
-        .child(when(move || went.with(|w| !w.is_empty()), move || {
-            view().child(ui::card_heading(t!("Reminders and their results"))).child(card(each(move || went.get(), |t| t.id.clone(), move |t, n| task_row(t, n, open))))
+        .child(when(move || results.with(|w| !w.is_empty()), move || {
+            view().child(ui::card_heading(t!("Latest results"))).child(view().gap(px(10.0)).child(each(move || results.get(), |t| t.id.clone(), move |t, _| result_card(t, several, open))))
+        }))
+        .child(when(move || others.with(|w| !w.is_empty()), move || {
+            let heading = dynamic(move || ui::card_heading(if results.with(Vec::is_empty) { t!("Reminders") } else { t!("Other reminders") }));
+            view().child(heading).child(card(each(move || others.get(), |t| t.id.clone(), move |t, n| task_row(t, n, several, open))))
         }))
         .child(when(move || handled.with(|h| !h.is_empty()), move || {
-            view().child(ui::card_heading(t!("Handled"))).child(card(each(move || handled.get(), |a| a.id.clone(), move |a, n| handled_row(a, n, open))))
+            view().child(ui::card_heading(t!("Handled"))).child(card(each(move || handled.get(), |a| a.id.clone(), move |a, n| handled_row(a, n, several, open))))
         }))
         .child(sheet(known, open))
 }
@@ -423,11 +491,22 @@ fn chip(bot: Option<String>, only: Signal<Option<String>>) -> impl IntoElement {
         .child(text(name).text_size(theme::CALLOUT).text_color(move || theme::now(if chosen.get() { theme::SOLID_FOREGROUND } else { theme::FOREGROUND })))
 }
 
+/// How it is, at a glance ([`look`]).
+fn mark(state: impl Fn() -> String + 'static) -> impl IntoElement {
+    let looks = computed(move || look(&state()));
+    dynamic(move || {
+        let (icon, ink) = looks.get();
+        view().w(px(28.0)).h(px(28.0)).flex_shrink(0.0).rounded(px(14.0)).bg(ui::faint(ink)).items_center().justify_center().child(ui::glyph(icon, 15.0, ink))
+    })
+}
+
 /// Who, and when, over what they say.
 fn by(bot: String, when: String) -> View {
     view()
         .flex_row()
+        .items_center()
         .gap(px(8.0))
+        .child(ui::status_mark(|| Some("blocked"), || true))
         .child(text(bot).flex_1().text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED).number_of_lines(1))
         .child(text(when).text_size(theme::CAPTION).text_color(theme::DIM))
 }
@@ -485,7 +564,7 @@ fn ask_card(live: Live, a: Ask) -> impl IntoElement {
             .child(by(a.bot.clone(), at(&a.asked_at)))
             .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true))
             .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true)))
-            .children(a.file.clone().map(|f| file_button(f, || {})))
+            .children(a.file.clone().map(|f| file_button(f, None, || {})))
             .child(
                 view()
                     .gap(px(8.0))
@@ -494,74 +573,121 @@ fn ask_card(live: Live, a: Ask) -> impl IntoElement {
                     .child(
                         view()
                             .flex_row()
-                            .justify_between()
-                            .child(ui::ghost_button(t!("In your own words…"), write).disabled(off).test_id(&format!("own-words:{}", a.id)))
-                            .child(ui::ghost_button(t!("Never mind"), move || close(&away, &away_id, format!("dismiss {}", quoted(&away_id)))).disabled(off).test_id(&format!("put-away:{}", a.id))),
+                            .gap(px(8.0))
+                            .child(ui::ghost_button(t!("In your own words…"), write).flex_1().border_color(theme::POPOVER).disabled(off).test_id(&format!("own-words:{}", a.id)))
+                            .child(ui::ghost_button(t!("Never mind"), move || close(&away, &away_id, format!("dismiss {}", quoted(&away_id)))).flex_1().border_color(theme::POPOVER).disabled(off).test_id(&format!("put-away:{}", a.id))),
                     ),
             )
             .child(when(move || going.get(), || text(t!("Sending…")).text_size(theme::CAPTION).text_color(theme::MUTED))),
     )
 }
 
-/// A row of a card: `title`, `second` under it, `when` on its right.
-fn row(id: String, title: impl Fn() -> String + 'static, second: impl Fn() -> String + 'static, ink: impl Fn() -> AdaptiveColor + 'static, when_: impl Fn() -> String + 'static, below: impl Fn() -> bool + 'static, press: impl Fn() + 'static) -> View {
+/// A row of a card: how it is, `title`, `second` under it, `side` on its
+/// right.
+fn row(id: String, state: impl Fn() -> String + 'static, title: impl Fn() -> String + 'static, second: impl Fn() -> String + 'static, side: impl Fn() -> String + 'static, below: impl Fn() -> bool + 'static, press: impl Fn() + 'static) -> View {
     view()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
         .px(px(16.0))
         .py(px(10.0))
-        .min_h(px(56.0))
-        .justify_center()
-        .gap(px(3.0))
+        .min_h(px(60.0))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .test_id(&id)
         .on_press(press)
+        .child(mark(state))
         .child(
             view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(text(title).flex_1().text_size(theme::ROW).text_color(theme::FOREGROUND).number_of_lines(1))
-                .child(text(when_).text_size(theme::CAPTION).text_color(theme::DIM)),
+                .flex_1()
+                .gap(px(2.0))
+                .child(text(title).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND).number_of_lines(1))
+                .child(text(second).text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(1)),
         )
-        .child(text(second).text_size(theme::FOOTNOTE).text_color(move || theme::now(ink())).number_of_lines(2))
-        .child(when(below, || view().absolute().top(px(0.0)).left(px(16.0)).right(px(0.0)).h(px(1.0)).bg(theme::BORDER)))
+        .child(text(side).text_size(theme::CAPTION).text_color(theme::DIM))
+        .child(when(below, || view().absolute().top(px(0.0)).left(px(56.0)).right(px(0.0)).h(px(1.0)).bg(theme::BORDER)))
 }
 
-fn task_row(t: ReadSignal<Task>, n: ReadSignal<usize>, open: Signal<Option<Open>>) -> impl IntoElement {
+/// `bot` before `said`, if `several` have any.
+fn whose(several: Memo<bool>, bot: &str, said: String) -> String {
+    if several.get() { format!("{bot} · {said}") } else { said }
+}
+
+/// A reminder that came to something: what, and its file.
+fn result_card(t: ReadSignal<Task>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
+    let id = t.with_untracked(|t| t.id.clone());
+    let file = computed(move || t.with(|t| t.runs.first().and_then(|r| r.file.clone())));
+    let when_ = move || t.with(|t| whose(several, &t.bot, t.runs.first().map(|r| at(&r.due_at)).unwrap_or_default()));
+    let told = move || t.with(|t| t.runs.first().map(|r| if r.state == "failed" { r.said.clone().unwrap_or_default() } else { said(r) }).unwrap_or_default());
+    card(
+        view()
+            .p(px(16.0))
+            .gap(px(10.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .child(mark(move || t.with(|t| t.state().to_owned())))
+                    .child(
+                        view()
+                            .flex_1()
+                            .gap(px(1.0))
+                            .child(text(move || t.with(|t| t.name.clone())).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
+                            .child(text(when_).text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1)),
+                    ),
+            )
+            .child(text(told).text_size(theme::CALLOUT).line_height(px(21.0)).text_color(theme::FOREGROUND).number_of_lines(4))
+            .child(when(move || file.with(Option::is_some), move || file.get().map(|f| file_button(f, Some(t!("Open the file")), || {})))),
+    )
+    .active(|s| s.bg(theme::HOVER))
+    .role(AccessibilityRole::Button)
+    .test_id(&format!("task:{id}"))
+    .on_press(move || open.set(Some(Open::Task(id.clone()))))
+}
+
+/// A reminder with nothing to read: that, and when it goes off next.
+fn task_row(t: ReadSignal<Task>, n: ReadSignal<usize>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
     let id = t.with_untracked(|t| t.id.clone());
     row(
         format!("task:{id}"),
-        move || t.with(|t| t.content.lines().next().unwrap_or_default().to_owned()),
-        move || t.with(|t| format!("{} · {}", t.bot, t.runs.first().map_or_else(|| t!("No result yet").into(), said))),
-        move || t.with(|t| t.runs.first().map_or(theme::MUTED, |r| color(&r.state))),
-        move || t.with(|t| t.runs.first().map(|r| at(&r.due_at)).or(t.next.clone()).unwrap_or_default()),
+        move || t.with(|t| t.state().to_owned()),
+        move || t.with(|t| t.name.clone()),
+        move || t.with(|t| whose(several, &t.bot, [Some(how(t.state()).to_owned()), t.runs.first().map(|r| at(&r.due_at))].into_iter().flatten().collect::<Vec<_>>().join(" · "))),
+        move || t.with(|t| t.due().unwrap_or_default()),
         move || n.get() > 0,
         move || open.set(Some(Open::Task(id.clone()))),
     )
 }
 
-fn handled_row(a: ReadSignal<Ask>, n: ReadSignal<usize>, open: Signal<Option<Open>>) -> impl IntoElement {
+fn handled_row(a: ReadSignal<Ask>, n: ReadSignal<usize>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
     let id = a.with_untracked(|a| a.id.clone());
     row(
         format!("handled:{id}"),
+        move || a.with(|a| a.state.clone()),
         move || a.with(|a| a.question.lines().next().unwrap_or_default().to_owned()),
-        move || a.with(|a| format!("{} · {}", a.bot, a.came.as_ref().map_or_else(|| ended(a), |c| format!("{}\n{}", ended(a), t!("Then: {}", c))))),
-        || theme::MUTED,
+        move || a.with(|a| whose(several, &a.bot, a.came.as_ref().map_or_else(|| ended(a), |c| t!("Then: {}", c)))),
         move || a.with(|a| a.closed_at.as_deref().map(at).unwrap_or_default()),
         move || n.get() > 0,
         move || open.set(Some(Open::Ask(id.clone()))),
     )
 }
 
-/// Opens `file` (whole path, on the computer itself).
-fn file_button(file: String, first: impl Fn() + 'static) -> View {
+/// Opens `file` (whole path, on the computer itself), called `label`, else
+/// by its name.
+fn file_button(file: String, label: Option<&'static str>, first: impl Fn() + 'static) -> View {
     let name = file.rsplit('/').next().unwrap_or_default().to_owned();
+    let shown = label.map_or_else(|| name.clone(), str::to_owned);
     view()
         .flex_row()
         .items_center()
         .gap(px(6.0))
-        .h(px(36.0))
-        .hit_slop(ui::reach(36.0))
+        .self_start()
+        .h(px(32.0))
+        .px(px(12.0))
+        .rounded(px(16.0))
+        .bg(ui::faint(theme::ACCENT))
+        .hit_slop(ui::reach(32.0))
         .role(AccessibilityRole::Button)
         .label(format!("{}: {name}", t!("Open the file")))
         .active(|s| s.opacity(0.6))
@@ -570,7 +696,35 @@ fn file_button(file: String, first: impl Fn() + 'static) -> View {
             nav::push(crate::files::route(Place { on: None, folder: "/".into() }, file.clone(), None));
         })
         .child(ui::glyph("file", 14.0, theme::ACCENT))
-        .child(text(name).text_size(theme::FOOTNOTE).text_color(theme::ACCENT).number_of_lines(1))
+        .child(text(shown).flex_shrink(1.0).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT).number_of_lines(1))
+}
+
+/// A time a reminder went off, on the line of them all (down to the
+/// `last`): when, how it is, what came of it.
+fn went_off(r: Run, last: bool, close: impl Fn() + 'static) -> View {
+    let state = r.state.clone();
+    let (_, ink) = look(&r.state);
+    let words = if tells(&r.state) { theme::FOREGROUND } else { theme::MUTED };
+    view()
+        .flex_row()
+        .gap(px(12.0))
+        .child(view().items_center().child(mark(move || state.clone())).children((!last).then(|| view().flex_1().w(px(1.0)).my(px(4.0)).bg(theme::BORDER))))
+        .child(
+            view()
+                .flex_1()
+                .pt(px(5.0))
+                .pb(px(if last { 4.0 } else { 18.0 }))
+                .gap(px(4.0))
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .child(text(how(&r.state)).flex_1().text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(if tells(&r.state) { ink } else { theme::MUTED }))
+                        .child(text(at(&r.due_at)).text_size(theme::CAPTION).text_color(theme::DIM)),
+                )
+                .children(r.said.filter(|s| !s.is_empty()).map(|s| text(s).text_size(theme::CALLOUT).line_height(px(21.0)).text_color(words).selectable(true)))
+                .children(r.file.map(|f| file_button(f, None, close).mt(px(4.0)))),
+        )
 }
 
 /// The whole of an ask, or of a reminder: each time it went off.
@@ -594,28 +748,25 @@ fn sheet(known: Memo<Matters>, open: Signal<Option<Open>>) -> impl IntoElement {
                             (_, Some(_)) => Some(t!("Waits till it is free")),
                             _ => None,
                         };
-                        all.child(by(a.bot.clone(), at(&a.asked_at)))
+                        all.child(small(format!("{} · {}", a.bot, at(&a.asked_at))))
                             .child(title(a.question.clone()))
                             .children(a.why.clone().map(small))
                             .child(body(ended(&a), theme::FOREGROUND))
                             .child(small([a.closed_at.as_deref().map(at), reached.map(str::to_owned)].into_iter().flatten().collect::<Vec<_>>().join(" · ")))
                             .children(a.came.clone().map(|c| body(t!("Then: {}", c), theme::FOREGROUND)))
-                            .children(a.file.clone().map(|f| file_button(f, close)))
+                            .children(a.file.clone().map(|f| file_button(f, None, close)))
                             .into_element()
                     }
                     Some(Open::Task(id)) => {
                         let Some(t) = known.with(|m| tasks(m).into_iter().find(|t| t.id == id)) else { return view().into_element() };
-                        let runs = t.runs.into_iter().map(|r| {
-                            view()
-                                .pt(px(10.0))
-                                .gap(px(3.0))
-                                .border_t_1()
-                                .border_color(theme::BORDER)
-                                .child(text(at(&r.due_at)).text_size(theme::CAPTION).text_color(theme::DIM))
-                                .child(body(said(&r), color(&r.state)))
-                                .children(r.file.clone().map(|f| file_button(f, close)))
-                        });
-                        all.child(by(t.bot, t.next.unwrap_or_default())).child(title(t.content)).children(runs).into_element()
+                        let last = t.runs.len().saturating_sub(1);
+                        let often = t.next.as_ref().and_then(|r| r.every.as_deref()).map(often);
+                        let about = [Some(t.bot.clone()).filter(|b| !b.is_empty()), often, t.due().map(|due| t!("Next {}", due))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                        let runs: Vec<View> = t.runs.into_iter().enumerate().map(|(n, r)| went_off(r, n == last, close)).collect();
+                        all.child(view().gap(px(4.0)).child(title(t.name.clone())).child(small(about)))
+                            .children((t.content.trim() != t.name).then(|| small(t.content)))
+                            .child(view().pt(px(8.0)).children(runs))
+                            .into_element()
                     }
                 }
             })),
@@ -646,6 +797,24 @@ mod tests {
         let (asks, runs) = news(&was, &now);
         assert_eq!((asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), runs.iter().map(|r| r.id).collect::<Vec<_>>()), (vec!["Q-0002"], vec![1, 5]));
         assert_eq!(news(&now, &now), (vec![], vec![]));
+    }
+
+    #[test]
+    fn a_reminder_goes_by_its_first_words() {
+        for (content, name) in [
+            ("read the news", "read the news"),
+            ("Daily news: pick three, tell me", "Daily news"),
+            ("start at 22:45, and report", "start at 22:45"),
+            ("check gpu-box (it was down)", "check gpu-box"),
+            ("整理记忆（每周一次）：按手册", "整理记忆"),
+            ("提醒我：给证书续期，月底前", "提醒我：给证书续期"),
+        ] {
+            assert_eq!(named(content), name);
+        }
+        // Two of the same name: each by its whole line.
+        let of = |id: i64, content: &str| Run { reminder: format!("R-{id}"), content: content.into(), ..run(id, "", "done") };
+        let m = Matters { runs: vec![of(1, "Every morning: water\nhow"), of(2, "Every morning: pills"), of(3, "Backups: check")], ..Matters::default() };
+        assert_eq!(tasks(&m).into_iter().map(|t| t.name).collect::<Vec<_>>(), ["Every morning: water", "Every morning: pills", "Backups"]);
     }
 
     #[test]

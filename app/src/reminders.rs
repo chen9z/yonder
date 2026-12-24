@@ -134,12 +134,44 @@ pub fn strip(live: Live, bot: String) -> impl IntoElement {
 /// not the time: the phone may be in another time zone than the computer,
 /// whose time `every` is in.
 pub(crate) fn when_said(r: &Reminder) -> String {
+    [r.every.clone(), due_said(r)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// How long till it goes off.
+pub(crate) fn due_said(r: &Reminder) -> Option<String> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-    let due = r.due().map(|at| match till(at, now) {
-        Some(secs) => t!("in {}", herdc_engine::tools::worktree::ago(secs)),
+    r.due().map(|at| match till(at, now) {
+        Some(secs) => t!("in {}", span(&herdc_engine::tools::worktree::ago(secs))),
         None => t!("Due").to_owned(),
-    });
-    [r.every.clone(), due].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    })
+}
+
+/// How often it goes off, in words: not at what time, which `every` says
+/// in the computer's zone.
+pub(crate) fn often(every: &str) -> String {
+    match every {
+        e if e.starts_with("daily@") => t!("Every day").to_owned(),
+        e if e.starts_with("weekly:") => t!("Every week").to_owned(),
+        e => t!("Every {}", span(e)),
+    }
+}
+
+/// `1h30m` in words; what isn't one, as it is.
+fn span(short: &str) -> String {
+    let mut out = String::new();
+    let mut rest = short;
+    while let Some(at) = rest.find(|c: char| !c.is_ascii_digit()).filter(|at| *at > 0) {
+        let (n, unit) = rest.split_at(at);
+        let end = unit.find(|c: char| c.is_ascii_digit()).unwrap_or(unit.len());
+        out += &match &unit[..end] {
+            "m" => t!("{}m", n),
+            "h" => t!("{}h", n),
+            "d" => t!("{}d", n),
+            _ => return short.to_owned(),
+        };
+        rest = &unit[end..];
+    }
+    if rest.is_empty() { out } else { short.to_owned() }
 }
 
 /// Seconds from `now` till `at` (ms); None under a minute, or past.
