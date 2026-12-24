@@ -1,5 +1,6 @@
 //! The person's choices on this phone, kept in the app's storage.
 
+use crate::face::Face;
 use crate::i18n::t;
 use crate::i18n::{self, Language};
 use nsh_core::prelude::*;
@@ -38,6 +39,7 @@ pub struct Prefs {
     leads: Signal<std::collections::BTreeMap<String, Lead>>,
     /// Each bot seen running, by computer, NUL, bot: how it was started.
     bots: Signal<std::collections::BTreeMap<String, Lead>>,
+    faces: Signal<std::collections::BTreeMap<String, Face>>,
     aliases: Signal<std::collections::BTreeMap<String, String>>,
     /// Where each computer was left, by computer: opened again there.
     places: Signal<std::collections::BTreeMap<String, Place>>,
@@ -67,6 +69,7 @@ struct Kept {
     grouped: bool,
     leads: std::collections::BTreeMap<String, Lead>,
     bots: std::collections::BTreeMap<String, Lead>,
+    faces: std::collections::BTreeMap<String, Face>,
     aliases: std::collections::BTreeMap<String, String>,
     places: std::collections::BTreeMap<String, Place>,
 }
@@ -89,7 +92,7 @@ pub struct Lead {
 
 impl Default for Kept {
     fn default() -> Self {
-        Kept { font: 12.0, text: 1.0, fit: true, language: Language::System, look: Default::default(), notify: Default::default(), keys: crate::keybar::at_first(), bar: !try_os().is_some_and(|os| os.is_desktop()), folded: Vec::new(), colors: Default::default(), grouped: false, leads: Default::default(), bots: Default::default(), aliases: Default::default(), places: Default::default() }
+        Kept { font: 12.0, text: 1.0, fit: true, language: Language::System, look: Default::default(), notify: Default::default(), keys: crate::keybar::at_first(), bar: !try_os().is_some_and(|os| os.is_desktop()), folded: Vec::new(), colors: Default::default(), grouped: false, leads: Default::default(), bots: Default::default(), faces: Default::default(), aliases: Default::default(), places: Default::default() }
     }
 }
 
@@ -152,11 +155,36 @@ impl Prefs {
         }
     }
 
+    /// The face of computer `id`'s `bot` (followed).
+    pub fn face(self, id: &str, bot: &str) -> Face {
+        self.faces.with(|f| f.get(&format!("{id}\0{bot}")).copied()).unwrap_or_default()
+    }
+
+    pub fn set_face(self, id: &str, bot: &str, face: Face) {
+        self.faces.update(|f| { f.insert(format!("{id}\0{bot}"), face); });
+    }
+
+    /// Each of computer `id`'s `bots` without a face given one, unlike the
+    /// others'.
+    pub fn give_faces(self, id: &str, bots: &[String]) {
+        let under = format!("{id}\0");
+        if bots.iter().all(|b| self.faces.with_untracked(|f| f.contains_key(&format!("{under}{b}")))) {
+            return;
+        }
+        self.faces.update(|f| {
+            for bot in bots {
+                let taken: Vec<Face> = f.range(under.clone()..).take_while(|(k, _)| k.starts_with(&under)).map(|(_, v)| *v).collect();
+                f.entry(format!("{under}{bot}")).or_insert_with(|| Face::unlike(&taken));
+            }
+        });
+    }
+
     /// Computer `id`'s `bot` forgotten: not listed until seen running
     /// again, nor talked to first.
     pub fn forget_bot(self, id: &str, bot: &str) {
         batch(|| {
             self.bots.update(|b| { b.remove(&format!("{id}\0{bot}")); });
+            self.faces.update(|f| { f.remove(&format!("{id}\0{bot}")); });
             if self.leads.with_untracked(|l| l.get(id).is_some_and(|l| l.bot == bot)) {
                 self.leads.update(|l| { l.remove(id); });
             }
@@ -167,7 +195,7 @@ impl Prefs {
     /// its machines' names, spaces' colors and folds go with
     /// it; forgotten or another one (None), they go.
     pub fn carry(self, from: &str, to: Option<&str>) {
-        let mut kept = Kept { folded: self.folded.get_untracked(), colors: self.colors.get_untracked(), leads: self.leads.get_untracked(), bots: self.bots.get_untracked(), aliases: self.aliases.get_untracked(), places: self.places.get_untracked(), ..Kept::default() };
+        let mut kept = Kept { folded: self.folded.get_untracked(), colors: self.colors.get_untracked(), leads: self.leads.get_untracked(), bots: self.bots.get_untracked(), faces: self.faces.get_untracked(), aliases: self.aliases.get_untracked(), places: self.places.get_untracked(), ..Kept::default() };
         rekey(&mut kept, from, to);
         // At once: what reads one of them sees the others moved too.
         batch(|| {
@@ -175,6 +203,7 @@ impl Prefs {
             self.colors.set(kept.colors);
             self.leads.set(kept.leads);
             self.bots.set(kept.bots);
+            self.faces.set(kept.faces);
             self.aliases.set(kept.aliases);
             self.places.set(kept.places);
         });
@@ -194,9 +223,9 @@ impl Prefs {
         let kept = Storage::get_item(PREFS).map(|t| loaded(&t)).unwrap_or_default();
         let language = i18n::chosen();
         language.set(kept.language);
-        let prefs = Prefs { font: signal(kept.font), text: signal(crate::zoom::nearest(kept.text)), fit: signal(kept.fit), language, look: signal(kept.look), notify: signal(kept.notify), keys: signal(kept.keys), bar: signal(kept.bar), folded: signal(kept.folded), colors: signal(kept.colors), grouped: signal(kept.grouped), leads: signal(kept.leads), bots: signal(kept.bots), aliases: signal(kept.aliases), places: signal(kept.places) };
+        let prefs = Prefs { font: signal(kept.font), text: signal(crate::zoom::nearest(kept.text)), fit: signal(kept.fit), language, look: signal(kept.look), notify: signal(kept.notify), keys: signal(kept.keys), bar: signal(kept.bar), folded: signal(kept.folded), colors: signal(kept.colors), grouped: signal(kept.grouped), leads: signal(kept.leads), bots: signal(kept.bots), faces: signal(kept.faces), aliases: signal(kept.aliases), places: signal(kept.places) };
         effect(move || {
-            let kept = Kept { font: prefs.font.get(), text: prefs.text.get(), fit: prefs.fit.get(), language: prefs.language.get(), look: prefs.look.get(), notify: prefs.notify.get(), keys: prefs.keys.get(), bar: prefs.bar.get(), folded: prefs.folded.get(), colors: prefs.colors.get(), grouped: prefs.grouped.get(), leads: prefs.leads.get(), bots: prefs.bots.get(), aliases: prefs.aliases.get(), places: prefs.places.get() };
+            let kept = Kept { font: prefs.font.get(), text: prefs.text.get(), fit: prefs.fit.get(), language: prefs.language.get(), look: prefs.look.get(), notify: prefs.notify.get(), keys: prefs.keys.get(), bar: prefs.bar.get(), folded: prefs.folded.get(), colors: prefs.colors.get(), grouped: prefs.grouped.get(), leads: prefs.leads.get(), bots: prefs.bots.get(), faces: prefs.faces.get(), aliases: prefs.aliases.get(), places: prefs.places.get() };
             let _ = Storage::set_item(PREFS, serde_json::to_string(&kept).unwrap_or_default());
         });
         effect(move || prefs.look.get().apply());
@@ -206,7 +235,7 @@ impl Prefs {
 }
 
 /// `from`'s entries as `to`'s (not over those it has), or gone. Keys:
-/// `aliases`, `colors`, `bots` by computer, NUL, machine, space or bot;
+/// `aliases`, `colors`, `bots`, `faces` by computer, NUL, machine, space or bot;
 /// `leads` and `places` by computer; `folded` a JSON `[computer, machine]`.
 fn rekey(kept: &mut Kept, from: &str, to: Option<&str>) {
     if to == Some(from) {
@@ -225,6 +254,7 @@ fn rekey(kept: &mut Kept, from: &str, to: Option<&str>) {
     moved(&mut kept.aliases, under);
     moved(&mut kept.colors, under);
     moved(&mut kept.bots, under);
+    moved(&mut kept.faces, under);
     moved(&mut kept.leads, |k| (k == from).then(|| to.map(str::to_owned)));
     moved(&mut kept.places, |k| (k == from).then(|| to.map(str::to_owned)));
     let folds = std::mem::take(&mut kept.folded);
@@ -281,12 +311,13 @@ mod tests {
         kept.aliases.insert("ab\0vps".into(), "Other".into());
         kept.colors.insert("a\0s1".into(), 3);
         kept.bots.insert("a\0nova".into(), Lead { bot: "nova".into(), ..Lead::default() });
+        kept.faces.insert("a\0nova".into(), Face { shape: 2, color: 3 });
         kept.leads.insert("a".into(), Lead { bot: "nova".into(), ..Lead::default() });
         kept.leads.insert("ab".into(), Lead { bot: "ops".into(), ..Lead::default() });
         kept.places.insert("a".into(), Place { tab: crate::home::Home::Agents, pages: vec![crate::nav::Page::Talk("t5".into())] });
         kept.folded = vec![serde_json::to_string(&("a", Some("vps"))).unwrap(), serde_json::to_string(&("b", None::<String>)).unwrap()];
         // Saved again as `c`: all of `a`'s go with it, no other's.
-        let mut moved = Kept { aliases: kept.aliases.clone(), colors: kept.colors.clone(), folded: kept.folded.clone(), leads: kept.leads.clone(), bots: kept.bots.clone(), places: kept.places.clone(), ..Kept::default() };
+        let mut moved = Kept { aliases: kept.aliases.clone(), colors: kept.colors.clone(), folded: kept.folded.clone(), leads: kept.leads.clone(), bots: kept.bots.clone(), faces: kept.faces.clone(), places: kept.places.clone(), ..Kept::default() };
         rekey(&mut moved, "a", Some("c"));
         assert_eq!(moved.places.keys().collect::<Vec<_>>(), ["c"]);
         assert_eq!(serde_json::to_value(&moved.places["c"]).unwrap(), serde_json::json!({"tab": "agents", "pages": [{"talk": "t5"}]}));
@@ -294,6 +325,7 @@ mod tests {
         assert_eq!(moved.aliases.get("ab\0vps").map(String::as_str), Some("Other"));
         assert_eq!(moved.colors.get("c\0s1"), Some(&3));
         assert_eq!(moved.bots.keys().collect::<Vec<_>>(), ["c\0nova"]);
+        assert_eq!(moved.faces.get("c\0nova"), Some(&Face { shape: 2, color: 3 }));
         assert_eq!(moved.leads.keys().collect::<Vec<_>>(), ["ab", "c"]);
         assert_eq!(moved.leads["c"].bot, "nova");
         assert_eq!(moved.folded, [serde_json::to_string(&("c", Some("vps"))).unwrap(), serde_json::to_string(&("b", None::<String>)).unwrap()]);
@@ -305,7 +337,7 @@ mod tests {
         // Forgotten: `a`'s go, the rest stay.
         rekey(&mut kept, "a", None);
         assert_eq!(kept.aliases.keys().collect::<Vec<_>>(), ["ab\0vps"]);
-        assert!(kept.colors.is_empty() && kept.bots.is_empty() && kept.places.is_empty());
+        assert!(kept.colors.is_empty() && kept.bots.is_empty() && kept.faces.is_empty() && kept.places.is_empty());
         assert_eq!(kept.leads.keys().collect::<Vec<_>>(), ["ab"]);
         assert_eq!(kept.folded.len(), 1);
     }

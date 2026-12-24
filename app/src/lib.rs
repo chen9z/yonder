@@ -12,6 +12,7 @@ mod bots;
 mod changes;
 mod chat;
 mod connect;
+mod face;
 mod files;
 mod home;
 mod lasts;
@@ -145,6 +146,7 @@ pub fn App() -> impl IntoElement {
         }))
         // The sheet of choices, over every page (the computers' too).
         .child(pick::host())
+        .child(face::host())
 }
 
 /// A computer open: its home and the pages over it.

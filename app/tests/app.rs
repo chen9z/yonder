@@ -2447,6 +2447,21 @@ fn the_bots_tab_shows_what_each_said_last_newest_first_and_what_is_unread() {
     app.wait_for_within("id:bot:ops >> text:Done with check", SLOW).unwrap();
     app.wait_for_within("id:unread:ops", SLOW).unwrap();
     app.wait_until("ops first", SLOW, |s| first(s).as_deref() == Some("Done with check")).unwrap();
+    // Each has a face of its own; held, another is chosen, and kept.
+    let faces = || {
+        let prefs: serde_json::Value = serde_json::from_str(&storage.entries()["prefs"]).unwrap();
+        ["nova", "ops"].map(|b| prefs["faces"].as_object().unwrap().iter().find(|(k, _)| k.ends_with(&format!("\0{b}"))).unwrap().1.clone())
+    };
+    let [nova_s, ops_s] = faces();
+    assert!(nova_s["shape"] != ops_s["shape"] && nova_s["color"] != ops_s["color"], "{nova_s} {ops_s}");
+    app.long_press("id:bot:ops").unwrap();
+    app.wait_for_within("id:face", SLOW).unwrap();
+    app.press("id:face-shape:6").unwrap();
+    app.press("id:face-color:5").unwrap();
+    app.wait_until("the face kept", SLOW, |_| faces() == [nova_s.clone(), serde_json::json!({ "shape": 6, "color": 5 })]).unwrap();
+    app.back().unwrap();
+    app.wait_until("chosen", SLOW, |s| s.count("id:face") == Ok(0)).unwrap();
+    assert_eq!(app.screen().count("id:unread:ops"), Ok(1), "its page not opened");
     // Its conversation seen: read.
     app.press("id:bot:ops").unwrap();
     app.wait_for_within("text:Done with check", SLOW).unwrap();

@@ -2,6 +2,7 @@
 //! what they are drawn before them, in sections, the one shown checked.
 //! Asked from anywhere, one at a time; [`host`] draws it over every page.
 
+use crate::face::{self, Face};
 use crate::{theme, ui};
 use nsh_core::prelude::*;
 use serde_json::Value;
@@ -18,6 +19,8 @@ pub enum Icon {
     Program(Value),
     /// A space's mark: its name and color.
     Space(String, usize),
+    /// A bot's face, and how it is.
+    Bot(Face, Option<&'static str>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -150,6 +153,7 @@ fn row(item: Item, press: impl Fn() + 'static) -> impl IntoElement {
         Icon::None => view().into_element(),
         Icon::Glyph(name) => ui::glyph(name, 20.0, ink).into_element(),
         Icon::Program(program) => ui::program_icon(move || program.clone(), 20.0).into_element(),
+        Icon::Bot(face, status) => face::face(move || face, move || status, 24.0).into_element(),
         Icon::Space(name, color) => ui::space_mark(move || name.clone(), move || color).into_element(),
     };
     let status = item.status;
@@ -165,7 +169,7 @@ fn row(item: Item, press: impl Fn() + 'static) -> impl IntoElement {
         .label(item.label.clone())
         .accessibility_state(AccessibilityState { selected: item.checked, ..Default::default() })
         .on_press(press)
-        .children(has_icon.then(|| view().w(px(22.0)).items_center().child(icon)))
+        .children(has_icon.then(|| view().w(px(24.0)).items_center().child(icon)))
         .child(
             text(item.label)
                 .flex_shrink(1.0)

@@ -451,7 +451,10 @@ pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
             .test_id("nothing-waits")
         })
         .otherwise(|| ui::card_heading(t!("Waiting for you"))))
-        .child(view().gap(px(10.0)).child(each(move || stopped.get(), |b| b.clone(), move |b, _| at_a_choice(b.get_untracked()))).child(each(move || waits.get(), |a| a.id.clone(), {
+        .child(view().gap(px(10.0)).child(each(move || stopped.get(), |b| b.clone(), {
+            let computer = live.computer.id();
+            move |b, _| at_a_choice(computer.clone(), b.get_untracked())
+        })).child(each(move || waits.get(), |a| a.id.clone(), {
             let live = live.clone();
             move |a, _| ask_card(live.clone(), a.get_untracked())
         })))
@@ -500,21 +503,23 @@ fn mark(state: impl Fn() -> String + 'static) -> impl IntoElement {
     })
 }
 
-/// Who, and when, over what they say.
-fn by(bot: String, when: String) -> View {
+/// Who (needing an answer), and when, over what they say.
+fn by(computer: &str, bot: String, when: String) -> View {
+    let prefs = use_context::<crate::prefs::Prefs>().expect("prefs");
+    let (computer, whose) = (computer.to_owned(), bot.clone());
     view()
         .flex_row()
         .items_center()
         .gap(px(8.0))
-        .child(ui::status_mark(|| Some("blocked"), || true))
+        .child(crate::face::face(move || prefs.face(&computer, &whose), || Some("blocked"), 22.0))
         .child(text(bot).flex_1().text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED).number_of_lines(1))
         .child(text(when).text_size(theme::CAPTION).text_color(theme::DIM))
 }
 
 /// A bot stopped at a choice: its page has it.
-fn at_a_choice(bot: String) -> impl IntoElement {
+fn at_a_choice(computer: String, bot: String) -> impl IntoElement {
     let id = format!("at-a-choice:{bot}");
-    card(view().px(px(16.0)).py(px(12.0)).gap(px(4.0)).child(by(bot.clone(), String::new())).child(text(t!("It waits in its terminal for you to choose")).text_size(theme::ROW).text_color(theme::FOREGROUND)))
+    card(view().px(px(16.0)).py(px(12.0)).gap(px(4.0)).child(by(&computer, bot.clone(), String::new())).child(text(t!("It waits in its terminal for you to choose")).text_size(theme::ROW).text_color(theme::FOREGROUND)))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .test_id(&id)
@@ -561,7 +566,7 @@ fn ask_card(live: Live, a: Ask) -> impl IntoElement {
             .p(px(16.0))
             .gap(px(10.0))
             .test_id(&format!("ask:{}", a.id))
-            .child(by(a.bot.clone(), at(&a.asked_at)))
+            .child(by(&live.computer.id(), a.bot.clone(), at(&a.asked_at)))
             .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true))
             .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true)))
             .children(a.file.clone().map(|f| file_button(f, None, || {})))

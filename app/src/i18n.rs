@@ -246,6 +246,11 @@ fn zh(en: &str) -> Option<&'static str> {
         // The bots.
         "Bots" => "Bots",
         "First" => "首页",
+        "Change how it looks" => "换头像",
+        "Shape" => "形状",
+        "Shape {}" => "形状 {}",
+        "Color" => "颜色",
+        "Color {}" => "颜色 {}",
         "Not running" => "没在跑",
         "Forget {}" => "忘记 {}",
         "Started, it is a new session in the space it last ran in (else the one named after it); its SOUL.md and MEMORY.md go with it." => "起来后是一个新会话，开在它上次所在的空间里（没有就开在以它命名的空间里），SOUL.md 和 MEMORY.md 照样带上。",

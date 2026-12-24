@@ -15,7 +15,7 @@ use crate::agents;
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::prefs::{Lead, Prefs};
-use crate::{theme, ui};
+use crate::{face, theme, ui};
 use herdc_engine::{SpaceView, Template, View};
 use herdc_model::programs;
 use nsh_core::prelude::*;
@@ -171,6 +171,9 @@ pub fn rows(live: &Live) -> Memo<Vec<Row>> {
         })
     };
     effect(move || {
+        let mut names: Vec<String> = rows.with(|r| r.iter().map(|r| r.name.clone()).collect());
+        names.sort();
+        prefs.give_faces(&id, &names);
         for r in rows.get() {
             if let Some(f) = r.found.filter(|f| !f.command.is_empty()) {
                 prefs.saw_bot(&id, &r.name, f.command, f.space);
@@ -204,7 +207,11 @@ pub fn waiting(rows: Memo<Vec<Row>>) -> Memo<(usize, &'static str)> {
 pub fn bots_page(live: Live, rows: Memo<Vec<Row>>, list: &ElementRef) -> impl IntoElement {
     let computer = live.computer.id();
     crate::lasts::follow(live, || lifecycle() == nsh_core::platform::Lifecycle::Active && nav::routes().with_untracked(|r| r.0.is_empty()));
-    scroll().flex_1().element_ref(list).child(view().pt(px(6.0)).pb(px(8.0)).child(each(move || rows.get(), |r| r.name.clone(), move |r, _| row(computer.clone(), r))))
+    scroll().flex_1().element_ref(list).child(
+        view().pt(px(10.0)).pb(px(8.0)).child(
+            view().mx(theme::INSET).rounded(theme::CARD_RADIUS).overflow_hidden().bg(theme::POPOVER).child(each(move || rows.get(), |r| r.name.clone(), move |r, n| row(computer.clone(), r, n))),
+        ),
+    )
 }
 
 /// The words for a bot's status.
@@ -218,54 +225,84 @@ fn said(found: Option<&Found>) -> String {
     }
 }
 
-/// A bot's row: what runs (a bot's glyph while none does), its name, when
-/// it last said something and what (how it is, while it works or needs
-/// you, or nothing was said); what came since it was last seen stands out.
-/// A tap opens its page.
-fn row(computer: String, r: ReadSignal<Row>) -> impl IntoElement {
+/// A bot's face with what runs it on its corner.
+fn portrait(computer: String, bot: String, found: Memo<Option<Found>>, size: f32) -> nsh_core::element::View {
+    let prefs = use_context::<Prefs>().expect("prefs");
+    let program = computed(move || found.with(|f| f.as_ref().map(|f| f.program.clone()).filter(|p| p["icon"].is_string())));
+    face::face(move || prefs.face(&computer, &bot), move || found.with(|f| f.as_ref().map(|f| f.status)), size).child(when(move || program.with(Option::is_some), move || {
+        view()
+            .absolute()
+            .right(px(-5.0))
+            .bottom(px(-4.0))
+            .w(px(22.0))
+            .h(px(22.0))
+            .rounded(px(11.0))
+            .items_center()
+            .justify_center()
+            .bg(theme::RAISED)
+            .border_2()
+            .border_color(theme::POPOVER)
+            .child(ui::program_icon(move || program.get().unwrap_or_default(), 13.0))
+    }))
+}
+
+/// A bot's row: its face, its name, when it last said something and what
+/// (how it is, while it works or needs you, or nothing was said); what
+/// came since it was last seen stands out. A tap opens its page, a long
+/// press offers another face.
+fn row(computer: String, r: ReadSignal<Row>, n: ReadSignal<usize>) -> impl IntoElement {
     let name = move || r.with(|r| r.name.clone());
     let status = move || r.with(|r| said(r.found.as_ref()));
-    let program = computed(move || r.with(|r| r.found.as_ref().map(|f| f.program.clone())));
+    let found = computed(move || r.with(|r| r.found.clone()));
     let last = {
         let computer = computer.clone();
         computed(move || crate::lasts::last(&computer, &name()))
     };
-    let unread = computed(move || crate::lasts::unread(&computer, &name()));
-    let busy = computed(move || r.with(|r| r.found.as_ref().is_some_and(|f| matches!(f.status, "working" | "blocked"))));
+    let unread = {
+        let computer = computer.clone();
+        computed(move || crate::lasts::unread(&computer, &name()))
+    };
+    let how = computed(move || found.with(|f| f.as_ref().map(|f| f.status)));
+    let busy = computed(move || matches!(how.get(), Some("working" | "blocked")));
     let second = move || match last.get() {
         Some(l) if !busy.get() => crate::lasts::preview(&l),
         _ => status(),
     };
+    let ink = move || match how.get() {
+        Some(word @ ("working" | "blocked")) => theme::status(word),
+        _ if unread.get() => theme::FOREGROUND,
+        _ => theme::MUTED,
+    };
     let time = move || last.get().filter(|l| l.at > 0).map(|l| crate::chat::time_of(l.at)).unwrap_or_default();
     let bot = r.with_untracked(|r| r.name.clone());
+    let (whose, held) = (computer.clone(), bot.clone());
     view()
         .flex_row()
         .items_center()
-        .gap(px(12.0))
+        .gap(px(16.0))
         .px(px(16.0))
-        .min_h(px(60.0))
-        .py(px(8.0))
+        .min_h(px(84.0))
+        .py(px(12.0))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .label(move || format!("{}, {}", name(), status()))
         .test_id(&format!("bot:{bot}"))
         .on_press(move || nav::push(Route::Bot(r.with_untracked(|r| r.name.clone()))))
-        .child(
-            view().w(px(36.0)).h(px(36.0)).rounded(px(18.0)).bg(theme::RAISED).border_1().border_color(theme::BORDER).items_center().justify_center().child(dynamic(move || match program.get() {
-                Some(p) if p["icon"].is_string() => ui::program_icon(move || p.clone(), 20.0).into_element(),
-                found => ui::glyph("lead", 20.0, if found.is_some() { theme::FOREGROUND } else { theme::DIM }).into_element(),
-            })),
-        )
+        .on_long_press(move || {
+            ui::felt(ui::Felt::Held);
+            face::choose(&whose, &held);
+        })
+        .child(portrait(computer, bot.clone(), found, 46.0))
         .child(
             view()
                 .flex_1()
-                .gap(px(2.0))
+                .gap(px(3.0))
                 .child(
                     view()
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
-                        .child(view().flex_1().flex_row().items_center().gap(px(6.0)).child(text(name).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)).child(when(
+                        .child(view().flex_1().flex_row().items_center().gap(px(6.0)).child(text(name).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)).child(when(
                             move || r.with(|r| r.first),
                             || text(t!("First")).px(px(6.0)).rounded(px(5.0)).bg(ui::faint(theme::ACCENT)).text_size(theme::SMALL).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT),
                         )))
@@ -275,22 +312,25 @@ fn row(computer: String, r: ReadSignal<Row>) -> impl IntoElement {
                     view()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
                         .child(
                             text(second)
                                 .flex_1()
                                 .text_size(theme::FOOTNOTE)
-                                .text_color(move || if unread.get() { theme::now(theme::FOREGROUND) } else { theme::now(theme::MUTED) })
-                                .number_of_lines(1)
+                                .line_height(px(18.0))
+                                .text_color(move || theme::now(ink()))
+                                .number_of_lines(2)
                                 .test_id(&format!("bot-last:{bot}")),
                         )
-                        .child(when(move || unread.get(), {
+                        // One mark: at work or needing you, else unread.
+                        .child(when(move || unread.get() && !busy.get(), {
                             let bot = bot.clone();
                             move || view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(theme::ACCENT).role(AccessibilityRole::Text).label(t!("Unread")).test_id(&format!("unread:{bot}"))
-                        })),
+                        }))
+                        .child(when(move || busy.get() || how.get() == Some("done") && !unread.get(), move || ui::status_mark(move || how.get(), || true))),
                 ),
         )
-        .child(ui::status_mark(move || r.with(|r| r.found.as_ref().map(|f| f.status)), || true))
+        .child(when(move || n.get() > 0, || view().absolute().top(px(0.0)).left(px(78.0)).right(px(0.0)).h(px(1.0)).bg(theme::BORDER)))
 }
 
 /// Bot `bot`'s page: the agents working for it, the conversation (or its
@@ -330,6 +370,12 @@ fn switcher(live: Live, bot: String) -> impl IntoElement {
         computed(move || all.with(|rows| calling(rows, &bot)))
     };
     let (name, label) = (bot.clone(), t!("{}, switch bot", bot.clone()));
+    let computer = live.computer.id();
+    let mine = {
+        let (computer, bot, bot_too) = (computer.clone(), bot.clone(), bot.clone());
+        let status = computed(move || all.with(|rows| rows.iter().find(|r| r.name == bot_too).and_then(|r| r.found.as_ref()).map(|f| f.status)));
+        face::face(move || prefs.face(&computer, &bot), move || status.get(), 26.0)
+    };
     // Pulled aside, it follows some of the way; far enough, the next bot
     // running (to the left), or the one before.
     let pulled = signal(0.0f32);
@@ -363,7 +409,8 @@ fn switcher(live: Live, bot: String) -> impl IntoElement {
         .h(px(40.0))
         .px(px(6.0))
         .test_id("bot-title")
-        .child(ui::at_most(200.0, text(name).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
+        .child(mine)
+        .child(ui::at_most(180.0, text(name).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
         .child(ui::glyph("chevron-down", 14.0, theme::DIM))
         .child(when(move || calls.get().is_some(), move || ui::dot(move || calls.get())));
     view()
@@ -372,7 +419,7 @@ fn switcher(live: Live, bot: String) -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .label(label)
         .test_id("bot-switch")
-        .on_press(move || switch(all.get_untracked(), bot.clone()))
+        .on_press(move || switch(prefs, computer.clone(), all.get_untracked(), bot.clone()))
         .child(title)
 }
 
@@ -400,19 +447,24 @@ fn calling(rows: &[Row], bot: &str) -> Option<&'static str> {
     }
 }
 
-/// The bots to choose from, each with what runs and how it is; another
-/// chosen is the page instead of `bot`'s.
-fn switch(rows: Vec<Row>, bot: String) {
+/// The bots to choose from, each with how it is, another chosen being the
+/// page instead of `bot`'s; and another face for it.
+fn switch(prefs: Prefs, computer: String, rows: Vec<Row>, bot: String) {
     spawn(async move {
-        use crate::pick::{self, Icon, Item};
+        use crate::pick::{self, Icon, Item, Section};
         let items = rows
             .into_iter()
             .map(|r| {
-                let icon = r.found.as_ref().filter(|f| f.program["icon"].is_string()).map_or(Icon::Glyph("lead"), |f| Icon::Program(f.program.clone()));
-                Item { status: r.found.as_ref().map(|f| f.status), ..Item::new(format!("bot:{}", r.name), r.name.clone(), icon).checked(r.name == bot) }
+                let status = r.found.as_ref().map(|f| f.status);
+                let icon = Icon::Bot(untracked(|| prefs.face(&computer, &r.name)), status);
+                Item { status, ..Item::new(format!("bot:{}", r.name), r.name.clone(), icon).checked(r.name == bot) }
             })
             .collect();
-        let picked = pick::one(t!("Bots"), items).await;
+        let own = vec![Item::glyph("face", t!("Change how it looks"), "pencil")];
+        let picked = pick::menu(t!("Bots"), vec![Section { title: None, items }, Section { title: None, items: own }]).await;
+        if picked.as_deref() == Some("face") {
+            return face::choose(&computer, &bot);
+        }
         if let Some(other) = picked.as_deref().and_then(|p| p.strip_prefix("bot:")).filter(|p| *p != bot) {
             nav::replace(Route::Bot(other.to_owned()));
         }
@@ -435,6 +487,10 @@ fn asleep(live: Live, bot: String) -> impl IntoElement {
         let (live, bot) = (live.clone(), bot.clone());
         ui::button(t!("Start {}", bot.clone()), move || start(&live, &bot)).test_id("bot-start")
     });
+    let mine = {
+        let (id, bot) = (id.clone(), bot.clone());
+        face::face(move || prefs.face(&id, &bot), || None, 72.0)
+    };
     let forget = (!defined).then(|| {
         let (bot, label) = (bot.clone(), t!("Forget {}", bot.clone()));
         view()
@@ -456,7 +512,7 @@ fn asleep(live: Live, bot: String) -> impl IntoElement {
         .px(px(32.0))
         .gap(px(12.0))
         .test_id("bot-asleep")
-        .child(ui::glyph("lead", 40.0, theme::DIM))
+        .child(mine)
         .child(text(t!("{} isn't running", bot)).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).text_center())
         .child(text(said).text_size(theme::CALLOUT).line_height(px(20.0)).text_color(theme::MUTED).text_center())
         .children(act.map(|a| view().pt(px(8.0)).child(a)))
@@ -502,7 +558,7 @@ pub fn pick(live: &Live) {
         let seen: Vec<String> = untracked(|| prefs.bots(&id)).into_iter().map(|b| b.bot).collect();
         let bots: Vec<String> = live.view.with_untracked(|v| listed(v, &seen, now.as_deref())).into_iter().map(|r| r.name).collect();
         let mut items = vec![Item::new("none", t!("None"), Icon::None).checked(now.is_none())];
-        items.extend(bots.iter().map(|b| Item::new(format!("bot:{b}"), b.clone(), Icon::Glyph("lead")).checked(now.as_ref() == Some(b))));
+        items.extend(bots.iter().map(|b| Item::new(format!("bot:{b}"), b.clone(), Icon::Bot(untracked(|| prefs.face(&id, b)), Some("idle"))).checked(now.as_ref() == Some(b))));
         match pick::one(t!("Talk to first"), items).await.as_deref() {
             Some("none") => prefs.choose_lead(&id, None),
             Some(picked) => prefs.choose_lead(&id, picked.strip_prefix("bot:").map(str::to_owned)),
