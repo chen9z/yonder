@@ -78,8 +78,18 @@ pub fn turn_button() -> impl IntoElement {
 
 /// The agent at `address` as a conversation (`talks`), else its terminal.
 /// The conversation, once made, stays under its terminal, laid out and not
-/// shown: turned back to, it is there at once, where it was read.
-pub fn talk_or_terminal(live: Live, address: String, name: String, talks: Memo<bool>) -> impl IntoElement {
+/// shown: turned back to, it is there at once, where it was read. The field
+/// is its own whenever its page is `on_top`: another's was, over it.
+pub fn talk_or_terminal(live: Live, address: String, name: String, talks: Memo<bool>, on_top: Memo<bool>) -> impl IntoElement {
+    {
+        let address = address.clone();
+        effect(move || {
+            if on_top.get() && untracked(|| crate::terminal::draft_for(&address)) {
+                // What was gone back to goes with what was written.
+                global::<Option<Editing>>().set(None);
+            }
+        });
+    }
     let was = stored(false);
     let made = computed(move || {
         if talks.get() {
@@ -97,7 +107,7 @@ pub fn talk_or_terminal(live: Live, address: String, name: String, talks: Memo<b
             view()
                 .flex_1()
                 .style_when(move || !talks.get(), |s| s.absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0)).invisible())
-                .child(chat(live.clone(), address.clone(), name.clone(), talks))
+                .child(chat(live.clone(), address.clone(), name.clone(), talks, on_top))
         }))
         .child(when(move || !talks.get(), terminal))
 }
@@ -341,12 +351,9 @@ pub(crate) fn machine_of(live: &Live, address: &str) -> Option<String> {
 /// The conversation with the agent at `address` (its session file found
 /// by its terminal's label, else by asking what runs in it: `yonder
 /// feed`); `name` says whose it is. Not `faced` (its terminal shows
-/// instead), it isn't read on.
-fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl IntoElement {
+/// instead) or not `on_top`, it isn't read on.
+fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Memo<bool>) -> impl IntoElement {
     let world = live.view;
-    // The pages it is under (the one it is on counted): more, and one is
-    // over it.
-    let depth = nav::routes().with_untracked(|r| r.0.len());
     let lines = signal(Vec::<Line>::new());
     // Pi's status line, as last read; the folded turns opened.
     let shows = signal(PiScreen::default());
@@ -469,16 +476,13 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl In
         let computer = live.computer.id();
         effect(move || lines.with(|l| untracked(|| crate::lasts::seen(&computer, &bot, l))));
     }
-    spawn(follow(live.clone(), address.clone(), depth, Reading { lines, done, cut, guessed, found, sent, again, earlier, loading, shows, context, faced }, spot.clone(), held));
+    spawn(follow(live.clone(), address.clone(), on_top, Reading { lines, done, cut, guessed, found, sent, again, earlier, loading, shows, context, faced }, spot.clone(), held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
     // Kept with what is written (the page is made again as tabs change),
-    // and let go with it, for another agent.
+    // and let go with it, for another agent ([`talk_or_terminal`]).
     let editing = global::<Option<Editing>>();
-    if crate::terminal::draft_for(&address) {
-        editing.set(None);
-    }
     // Going back to before a message: nothing else goes to it meanwhile
     // (Pi's keys are pressed for it, its screen read).
     // Written while the computer is away: it goes later ([`crate::later`]).
@@ -921,7 +925,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>) -> impl In
                                         )
                                     })
                                     .child(each(move || waits.get(), |m| m.n, move |m, _| for_later(m, world, status)))
-                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, going_on, computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || nav::routes().with(|r| r.0.len() > depth)))),
+                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, going_on, computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || !on_top.get()))),
                             )),
                     )
                     .child(when(move || away.get(), move || {
@@ -1279,7 +1283,7 @@ async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> 
 /// Reads `address`'s conversation as it goes, told on the computer
 /// (`yonder feed`, [`herdc_transcript::feed`]): what changed since, earlier
 /// lines when asked, and the messages sent let go of once they show.
-async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<RefCell<Spot>>, mut held: Held) {
+async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spot: Rc<RefCell<Spot>>, mut held: Held) {
     let Reading { lines, done, cut, guessed, found, sent, again, earlier, loading, shows, context, faced } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
@@ -1344,7 +1348,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
         // Read only while looked at: the app in front, nothing over it.
         let there = if lifecycle() != nsh_core::platform::Lifecycle::Active {
             Err("in the background".to_owned())
-        } else if nav::routes().with_untracked(|r| r.0.len() != depth) {
+        } else if !on_top.get_untracked() {
             Err("covered".to_owned())
         } else if !faced.get_untracked() {
             Err("its terminal shows".to_owned())
@@ -1444,7 +1448,7 @@ async fn follow(live: Live, address: String, depth: usize, r: Reading, spot: Rc<
                             }
                             // Not when a page came over it meanwhile: that
                             // page's changes would move smoothly too.
-                            if !first && nav::routes().with_untracked(|r| r.0.len() == depth) {
+                            if !first && on_top.get_untracked() {
                                 ui::smoothly();
                             }
                             lines.set(held.shown.rows.clone());

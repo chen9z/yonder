@@ -2187,6 +2187,98 @@ fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
     app.wait_until("home", SLOW, |s| s.count("role:tab") == Ok(4) && s.count("id:bot-title") == Ok(0)).unwrap();
 }
 
+/// From what a bot asks to its conversation, at its newest words, and back;
+/// from what was handled, where it was left. Each bot's page is there once,
+/// and what is written in it is for that bot, whichever page was over it.
+#[test]
+fn from_what_a_bot_asks_to_its_conversation_and_back() {
+    let (mut app, out) = away_from_nova("Important");
+    let ops = agent_in_a_space(&out.runtime, &out.session, r"printf '\033]7501;state=idle:app=example-agent\033\\'; exec sleep 100000");
+    out.core("terminal.label", serde_json::json!({ "terminal": ops, "labels": { "yonder.bot": "ops" } }));
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let yonder = |args: &[&str]| {
+        let ran = out.session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    };
+    for (bot, asks) in [("nova", "Stop gpu-box?"), ("ops", "Which disk?")] {
+        yonder(&["bot", "new", bot, "--harness", "pi"]);
+        yonder(&["ask", "set", asks, "--to", bot]);
+    }
+    let written = |s: &nsh_testing::Screen| s.input_text("id:talk").ok().flatten().unwrap_or_default().to_owned();
+    let top = |s: &nsh_testing::Screen, what: &str| s.layout(what).unwrap().unwrap_or_else(|| panic!("no {what}")).bounds.origin.y.0;
+
+    // Its conversation left far from its end.
+    app.type_text("id:talk", "long").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("the answer from its start", SLOW, |s| s.count("text:Line 60 of it") == Ok(1) && s.count("id:jump") == Ok(1)).unwrap();
+    app.back().unwrap();
+    app.wait_until("the tab", SLOW, |s| s.count("role:tab") == Ok(4)).unwrap();
+    app.press("text:/^Matters/").unwrap();
+    app.wait_for_within("id:ask:Q-0001", SLOW).unwrap();
+    app.press("label:Open chat: nova").unwrap();
+    app.wait_until("at its newest words", SLOW, |s| s.count("id:conversation") == Ok(1) && s.count("text:Line 60 of it") == Ok(1) && s.count("id:jump") == Ok(0)).unwrap();
+    app.back().unwrap();
+    app.wait_until("the tab again", SLOW, |s| s.count("id:ask:Q-0001") == Ok(1) && s.count("id:bot-title") == Ok(0)).unwrap();
+
+    // Over nova's page, to ops's: its field is its own, and nova's is nova's
+    // again as its page is.
+    app.press("label:Open chat: nova").unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.type_text("id:talk", "for nova").unwrap();
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:ask:Q-0002", SLOW).unwrap();
+    app.press("id:see:ops").unwrap();
+    app.wait_until("ops's field, empty", SLOW, |s| s.count("id:terminal") == Ok(1) && s.count("id:talk") == Ok(1) && written(s).is_empty()).unwrap();
+    app.type_text("id:talk", "for ops").unwrap();
+    // The Matters under it, not another.
+    app.press("id:matters-over").unwrap();
+    app.wait_until("the matters", SLOW, |s| s.count("id:matters") == Ok(1) && s.count("id:terminal") == Ok(0)).unwrap();
+    app.back().unwrap();
+    app.wait_until("nova's words", SLOW, |s| s.count("id:conversation") == Ok(1) && written(s) == "for nova").unwrap();
+
+    // Another bot chosen from the title, its page under this one: that.
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:see:ops", SLOW).unwrap();
+    app.press("id:see:ops").unwrap();
+    app.wait_until("ops's words", SLOW, |s| written(s) == "for ops").unwrap();
+    app.press("id:bot-switch").unwrap();
+    pick(&mut app, "bot:nova");
+    app.wait_until("nova's words", SLOW, |s| s.count("id:conversation") == Ok(1) && written(s) == "for nova").unwrap();
+    app.back().unwrap();
+    app.wait_until("the tab, nothing under it", SLOW, |s| s.count("role:tab") == Ok(4) && s.count("id:bot-title") == Ok(0) && s.count("id:ask:Q-0001") == Ok(1)).unwrap();
+    app.press("id:see:nova").unwrap();
+    app.wait_until("at its newest words", SLOW, |s| s.count("id:conversation") == Ok(1) && s.count("id:jump") == Ok(0)).unwrap();
+
+    // Handled: from the whole of it, to where the conversation was left.
+    app.scroll("text:Line 60 of it", px(-600.0)).unwrap();
+    app.wait_for_within("id:jump", SLOW).unwrap();
+    let read = top(app.screen(), "text:Line 20 of it");
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:put-away:Q-0001", SLOW).unwrap();
+    app.press("id:put-away:Q-0001").unwrap();
+    app.wait_for_within("id:handled:Q-0001", SLOW).unwrap();
+    app.press("id:handled:Q-0001").unwrap();
+    app.wait_for_within("id:matter", SLOW).unwrap();
+    app.press("id:see:nova").unwrap();
+    app.wait_until("where it was left", SLOW, |s| s.count("id:matters") == Ok(0) && s.count("id:jump") == Ok(1) && (top(s, "text:Line 20 of it") - read).abs() < 2.0).unwrap();
+    assert_eq!(app.screen().count("id:matter"), Ok(0));
+
+    // Started again while the matters are over it: read on, and written to.
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:ask:Q-0002", SLOW).unwrap();
+    out.core("terminal.kill", serde_json::json!({ "terminal": out.nova }));
+    let nova = agent_in_a_space(&out.runtime, &out.session, FAKE_PI);
+    out.core("terminal.label", serde_json::json!({ "terminal": nova, "labels": { "yonder.bot": "nova" } }));
+    app.wait(Duration::from_secs(1)).unwrap();
+    app.back().unwrap();
+    app.wait_until("its words kept", SLOW, |s| s.count("id:conversation") == Ok(1) && written(s) == "for nova").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with for nova", SLOW).unwrap();
+    // It was there once.
+    app.back().unwrap();
+    app.wait_until("home", SLOW, |s| s.count("role:tab") == Ok(4) && s.count("id:bot-title") == Ok(0)).unwrap();
+}
+
 /// Notes set to Off, nothing is told; to All, a turn nobody here asked for
 /// too, and an answer once.
 #[test]

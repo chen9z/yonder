@@ -336,7 +336,7 @@ fn row(computer: String, r: ReadSignal<Row>, n: ReadSignal<usize>) -> impl IntoE
 /// Bot `bot`'s page: the agents working for it, the conversation (or its
 /// terminal) and a field to write to it; not running, the button that
 /// starts it as it last ran, and one that forgets it.
-pub fn bot_page(live: Live, bot: String) -> nsh_core::element::NavPage {
+pub fn bot_page(live: Live, bot: String, on_top: Memo<bool>) -> nsh_core::element::NavPage {
     let world = live.view;
     let found = {
         let bot = bot.clone();
@@ -351,7 +351,7 @@ pub fn bot_page(live: Live, bot: String) -> nsh_core::element::NavPage {
     let name = bot.clone();
     let reminders = crate::reminders::strip(live.clone(), bot.clone());
     ui::page(bot.clone()).header_title(switcher(live.clone(), bot.clone())).header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(when(move || turns.get(), crate::chat::turn_button))).child(view().flex_1().pb(ui::bottom_inset).child(reminders).child(dynamic(move || match page.get() {
-        Some(address) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks)).into_element(),
+        Some(address) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks, on_top)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))
 }

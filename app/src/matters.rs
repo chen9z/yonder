@@ -452,7 +452,7 @@ pub fn over_button(live: &Live) -> impl IntoElement {
     let waits = waiting(live, crate::bots::rows(live));
     let count = move || waits.get().0;
     when(move || any.get(), move || {
-        ui::icon_button("circle-check", t!("Matters"), || nav::push(Route::Matters))
+        ui::icon_button("circle-check", t!("Matters"), || nav::to(Route::Matters))
             .label(move || if count() == 0 { t!("Matters").to_owned() } else { format!("{} · {}", t!("Matters"), count()) })
             .test_id("matters-over")
             .child(when(move || count() > 0, move || ui::badge(count, move || theme::now(theme::status(waits.get().1))).left(px(25.0)).top(px(3.0))))
@@ -519,7 +519,7 @@ pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
         .child(when(move || handled.with(|h| !h.is_empty()), move || {
             view().child(ui::card_heading(t!("Handled"))).child(card(each(move || handled.get(), |a| a.id.clone(), move |a, n| handled_row(a, n, several, open))))
         }))
-        .child(sheet(known, open))
+        .child(sheet(live, known, open))
 }
 
 fn card(rows: impl IntoElement) -> View {
@@ -565,6 +565,40 @@ fn by(computer: &str, bot: String, when: String) -> View {
         .child(crate::face::face(move || prefs.face(&computer, &whose), || Some("blocked"), 22.0))
         .child(text(bot).flex_1().text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED).number_of_lines(1))
         .child(text(when).text_size(theme::CAPTION).text_color(theme::DIM))
+}
+
+/// Opens `bot`'s conversation: at its `newest` words, else where it was left.
+fn see(live: &Live, bot: &str, newest: bool) {
+    if let Some(found) = live.view.with_untracked(|v| crate::bots::find(v, bot)).filter(|f| f.talks) {
+        crate::chat::talking().set(crate::chat::Talking(true));
+        if newest {
+            global::<crate::spot::Newest>().set(crate::spot::Newest(Some(found.address)));
+        }
+    }
+    nav::to(Route::Bot(bot.to_owned()));
+}
+
+/// The press that does ([`see`]), `first` run before it.
+fn see_button(live: &Live, bot: &str, newest: bool, first: impl Fn() + 'static) -> View {
+    let (live, whose) = (live.clone(), bot.to_owned());
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .flex_shrink(0.0)
+        .h(px(32.0))
+        .pl(px(8.0))
+        .hit_slop(ui::reach(32.0))
+        .role(AccessibilityRole::Button)
+        .label(format!("{}: {bot}", t!("Open chat")))
+        .test_id(&format!("see:{bot}"))
+        .active(|s| s.opacity(0.6))
+        .on_press(move || {
+            first();
+            see(&live, &whose, newest);
+        })
+        .child(text(t!("Open chat")).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT))
+        .child(ui::glyph("chevron-right", 12.0, theme::ACCENT))
 }
 
 /// A bot stopped at a choice: its page has it.
@@ -617,7 +651,7 @@ fn ask_card(live: Live, a: Ask) -> impl IntoElement {
             .p(px(16.0))
             .gap(px(10.0))
             .test_id(&format!("ask:{}", a.id))
-            .child(by(&live.computer.id(), a.bot.clone(), at(&a.asked_at)))
+            .child(by(&live.computer.id(), a.bot.clone(), at(&a.asked_at)).child(see_button(&live, &a.bot, true, || {})))
             .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true))
             .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true)))
             .children(a.file.clone().map(|f| file_button(f, None, || {})))
@@ -784,10 +818,12 @@ fn went_off(r: Run, last: bool, close: impl Fn() + 'static) -> View {
 }
 
 /// The whole of an ask, or of a reminder: each time it went off.
-fn sheet(known: Memo<Matters>, open: Signal<Option<Open>>) -> impl IntoElement {
+fn sheet(live: Live, known: Memo<Matters>, open: Signal<Option<Open>>) -> impl IntoElement {
     let close = move || open.set(None);
     let body = move |s: String, ink: AdaptiveColor| text(s).text_size(theme::BODY).text_color(ink).selectable(true);
     let small = move |s: String| text(s).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true);
+    // Whose, with the way to its conversation.
+    let of = move |bot: &str, said: String| view().flex_row().items_center().child(small(said).flex_1()).children((!bot.is_empty()).then(|| see_button(&live, bot, false, close)));
     let title = move |s: String| text(s).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true);
     ui::bottom_sheet().open(move || Some(open.with(Option::is_some))).on_close(close).on_cancel(close).child(view().w_full().child(
         ui::sheet_panel().pb(move || px(safe_area().bottom.0 + 16.0)).child(ui::grabber().mb(px(12.0))).child(
@@ -804,7 +840,7 @@ fn sheet(known: Memo<Matters>, open: Signal<Option<Open>>) -> impl IntoElement {
                             (_, Some(_)) => Some(t!("Waits till it is free")),
                             _ => None,
                         };
-                        all.child(small(format!("{} · {}", a.bot, at(&a.asked_at))))
+                        all.child(of(&a.bot, format!("{} · {}", a.bot, at(&a.asked_at))))
                             .child(title(a.question.clone()))
                             .children(a.why.clone().map(small))
                             .child(body(ended(&a), theme::FOREGROUND))
@@ -819,7 +855,7 @@ fn sheet(known: Memo<Matters>, open: Signal<Option<Open>>) -> impl IntoElement {
                         let often = t.next.as_ref().and_then(|r| r.every.as_deref()).map(often);
                         let about = [Some(t.bot.clone()).filter(|b| !b.is_empty()), often, t.due().map(|due| t!("Next {}", due))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                         let runs: Vec<View> = t.runs.into_iter().enumerate().map(|(n, r)| went_off(r, n == last, close)).collect();
-                        all.child(view().gap(px(4.0)).child(title(t.name.clone())).child(small(about)))
+                        all.child(view().gap(px(4.0)).child(title(t.name.clone())).child(of(&t.bot, about)))
                             .children((t.content.trim() != t.name).then(|| small(t.content)))
                             .child(view().pt(px(8.0)).children(runs))
                             .into_element()

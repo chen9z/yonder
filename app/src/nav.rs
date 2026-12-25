@@ -117,11 +117,15 @@ pub fn truncate(depth: usize) {
     routes().update(|r| r.0.truncate(depth));
 }
 
-/// The page shown instead by another (the next file's diff).
+/// The page shown instead by another (the next file's diff): back to it, if
+/// it is under the ones shown.
 pub fn replace(route: Route) {
     routes().update(|r| {
         r.0.pop();
-        r.0.push(route);
+        match r.0.iter().position(|at| *at == route) {
+            Some(at) => r.0.truncate(at + 1),
+            None => r.0.push(route),
+        }
     });
 }
 

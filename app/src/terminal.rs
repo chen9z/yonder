@@ -147,7 +147,6 @@ pub fn terminal(engine: Engine, address: String, swipes: Swipes) -> impl IntoEle
 /// to it always under it, saying to whom (`name`); a tap on the terminal
 /// still types into it, key by key.
 pub fn talk(engine: Engine, address: String, name: String) -> impl IntoElement {
-    draft_for(&address);
     shown(engine, address, Swipes::Nothing, Some(name))
 }
 

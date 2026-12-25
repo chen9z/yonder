@@ -160,7 +160,10 @@ fn connected(live: Live) -> impl IntoElement {
         .child(each(
             move || routes.with(|r| r.0.clone()),
             Route::key,
-            move |route, depth| page(pages.clone(), route.get_untracked()).on_dismiss(move || nav::truncate(depth.get_untracked())),
+            move |route, depth| {
+                let on_top = computed(move || routes.with(|r| r.0.len()) == depth.get() + 1);
+                page(pages.clone(), route.get_untracked(), on_top).on_dismiss(move || nav::truncate(depth.get_untracked()))
+            },
         ));
     view()
         .flex_1()
@@ -173,7 +176,8 @@ fn connected(live: Live) -> impl IntoElement {
         }))
 }
 
-fn page(live: Live, route: Route) -> NavPage {
+/// `route`'s page; `on_top`, whether no other is over it.
+fn page(live: Live, route: Route, on_top: Memo<bool>) -> NavPage {
     match route {
         Route::Workspace => nav_page().title(live.computer.name.clone()).header_visible(false).status_bar(theme::status_bar).child(workspace::workspace_page(live)),
         Route::EditConnection => connect::edit_current_page(live),
@@ -185,8 +189,8 @@ fn page(live: Live, route: Route) -> NavPage {
         Route::Diff { place, changes, file } => changes::diff_page(live, place, changes, file),
         Route::Worktrees(place) => worktrees::worktrees_page(live, place),
         Route::Peek(address) => agents::peek_page(live, address),
-        Route::Talk(address) => agents::talk_page(live, address),
-        Route::Bot(bot) => bots::bot_page(live, bot),
+        Route::Talk(address) => agents::talk_page(live, address, on_top),
+        Route::Bot(bot) => bots::bot_page(live, bot, on_top),
         Route::Matters => matters::over_page(live),
         Route::Search => search::search_page(live),
         Route::AddMachine => machines::add_machine_page(live),

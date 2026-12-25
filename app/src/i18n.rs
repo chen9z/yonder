@@ -219,6 +219,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "Your answer" => "你的回答",
         "Never mind" => "不用管",
         "Open the file" => "打开文件",
+        "Open chat" => "看对话",
         "Latest results" => "最新结果",
         "Reminders" => "提醒",
         "Other reminders" => "其他提醒",
