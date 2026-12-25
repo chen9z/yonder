@@ -27,6 +27,9 @@ pub const MAX_OPTIONS: usize = 4;
 /// What starts the message id of an answer's delivery, or of a wait's: not from a chat
 /// app, so nothing said in its turn goes back there (`firing`).
 pub const ANSWERS: &str = "yonder/";
+/// One of those that goes while its bot works too: the owner's own words
+/// on a job (`jobs`).
+pub const AT_ONCE: &str = "yonder/now/";
 
 const DONE: Edge = RUN.edge("open", "done", Kind::Said);
 const NOTHING: Edge = RUN.edge("open", "nothing", Kind::Said);

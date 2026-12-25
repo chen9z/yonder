@@ -71,10 +71,11 @@ impl Running {
 
 /// Where yonderd sends envelopes to: each bot's own terminal.
 pub trait Deliver {
-    /// Whether `bot` is defined (has a `bot.toml`): what is waiting for
-    /// one that is not is never delivered.
+    /// Whether `bot` is defined (has a `bot.toml`), or is a terminal
+    /// (`@t5`, `terminal_of`): what is waiting for one that is not is
+    /// never delivered.
     fn known(&self, bot: &str) -> bool;
-    /// `bot`'s live terminal, if it has one.
+    /// `bot`'s live terminal, if it has one; `@t5`: that one, if live.
     fn find(&mut self, bot: &str) -> Result<Option<Running>, String>;
     /// Pastes `text` into terminal `to` and submits it; hc's turn of it
     /// when the text went in, if hc says.
@@ -92,6 +93,8 @@ pub trait Deliver {
     fn start(&mut self, bot: &str) -> Result<String, String>;
     /// Whether terminal `at` is live.
     fn alive(&mut self, at: &str) -> Result<bool, String>;
+    /// Ends terminal `at`.
+    fn end(&mut self, at: &str) -> Result<(), String>;
 }
 
 /// Why a send did not surely go through.
@@ -165,10 +168,15 @@ fn outcome(verb: &str, bin: &Path, run: Result<(ExitStatus, Vec<u8>), CheckError
 impl Deliver for Hc {
     fn known(&self, bot: &str) -> bool {
         let kind = crate::bot::Kind::Bot;
-        crate::bot::valid_name(bot) && kind.root(&self.home).join(bot).join(kind.file()).is_file()
+        terminal_of(bot).is_some() || crate::bot::valid_name(bot) && kind.root(&self.home).join(bot).join(kind.file()).is_file()
     }
 
     fn find(&mut self, bot: &str) -> Result<Option<Running>, String> {
+        if let Some(at) = terminal_of(bot) {
+            // `hc get` doesn't say what runs there (hc 0.1.23): a shell, maybe.
+            let out = self.call(&["ls", "--json"], LS_TIMEOUT).map_err(|e| e.to_string())?;
+            return Ok(all_running(&out).map_err(|e| format!("hc ls: {e}"))?.into_iter().find(|t| t.address == at));
+        }
         let label = crate::bot::Kind::Bot.label(bot);
         let out = self.call(&["ls", "--json", "--label", &label], LS_TIMEOUT).map_err(|e| e.to_string())?;
         first_running(&out).map_err(|e| format!("hc ls: {e}"))
@@ -211,6 +219,15 @@ impl Deliver for Hc {
             Err(e) => Err(e.to_string()),
         }
     }
+
+    fn end(&mut self, at: &str) -> Result<(), String> {
+        self.call(&["kill", "--json", at], LOOK_TIMEOUT).map(drop).map_err(|e| e.to_string())
+    }
+}
+
+/// The terminal a delivery is for, when it is for one and not a bot: `@t5`.
+pub fn terminal_of(target: &str) -> Option<&str> {
+    target.strip_prefix('@')
 }
 
 /// What went wrong with an hc call: hc's own error, or anything else.
@@ -377,6 +394,22 @@ impl HcBots {
         resume_words(&file, local, pid).map_err(HcFail::Other)
     }
 
+    /// Starts `worker` in `cwd` with `task`, labelled as at job `job`, a
+    /// terminal of its own that ends with nobody else's; its address, and
+    /// whether the task went in (hc doesn't type one into a harness that
+    /// never says it is ready).
+    pub fn start_worker(&self, worker: &str, job: &str, cwd: &str, task: &str) -> Result<(String, bool), HcFail> {
+        let label = format!("yonder.job={job}");
+        let out = self.call(&["run", "--json", "--bg", "--no-parent", "--cwd", cwd, "--label", &label, "--", worker, task], None, SEND_TIMEOUT)?;
+        let at = json_line(&out, "address").and_then(|a| a.as_str().map(String::from)).ok_or_else(|| HcFail::Other(format!("hc run: no address in {:?}", first_line(&out))))?;
+        Ok((at, json_line(&out, "first_message").is_none_or(|m| m["sent"] != false)))
+    }
+
+    /// Ends terminal `address`.
+    pub fn kill(&self, address: &str) -> Result<(), HcFail> {
+        self.call(&["kill", "--json", address], None, LOOK_TIMEOUT).map(drop)
+    }
+
     /// Sets `labels` (`key=value` each) on terminal `address`.
     pub fn label(&self, address: &str, labels: &[String]) -> Result<(), HcFail> {
         let mut args = vec!["label", address];
@@ -447,12 +480,9 @@ impl HcBots {
 /// whatever went to stderr. Back at its shell (the harness exited in a
 /// terminal it was typed into), an envelope would be typed as a command.
 fn all_running(out: &[u8]) -> Result<Vec<Running>, String> {
-    Ok(listed(out)?
-        .into_iter()
-        .filter(|t| t.state.as_deref().is_none_or(|s| s == "live") && !t.agent.as_deref().is_some_and(is_shell))
-        .map(|t| Running { address: t.address, agent: t.agent, status: t.status, turn: t.turn })
-        .collect())
+    Ok(listed(out)?.into_iter().filter_map(Listed::running).collect())
 }
+
 
 /// A terminal as `hc ls --json` lists it.
 struct Listed {
@@ -463,19 +493,24 @@ struct Listed {
     turn: Option<u64>,
 }
 
+impl Listed {
+    fn of(t: &serde_json::Value) -> Result<Listed, String> {
+        let text = |k: &str| t[k].as_str().map(String::from);
+        let address = text("address").filter(|a| !a.is_empty()).ok_or_else(|| format!("a terminal without an address: {t}"))?;
+        Ok(Listed { address, state: text("state"), agent: text("agent"), status: text("status"), turn: t["turn"].as_u64() })
+    }
+
+    fn running(self) -> Option<Running> {
+        let up = self.state.as_deref().is_none_or(|s| s == "live") && !self.agent.as_deref().is_some_and(is_shell);
+        up.then_some(Running { address: self.address, agent: self.agent, status: self.status, turn: self.turn })
+    }
+}
+
 /// Every terminal in `hc ls --json` output, read strictly: no list, or a
 /// terminal in it without an address, is an error, never one dropped.
 fn listed(out: &[u8]) -> Result<Vec<Listed>, String> {
     let list = json_line(out, "terminals").ok_or_else(|| format!("no terminal list in {:?}", first_line(out)))?;
-    let terminals = list.as_array().ok_or("no terminals list")?;
-    let text = |t: &serde_json::Value, k: &str| t[k].as_str().map(String::from);
-    terminals
-        .iter()
-        .map(|t| {
-            let address = t["address"].as_str().filter(|a| !a.is_empty()).ok_or_else(|| format!("a terminal without an address: {t}"))?;
-            Ok(Listed { address: address.to_owned(), state: text(t, "state"), agent: text(t, "agent"), status: text(t, "status"), turn: t["turn"].as_u64() })
-        })
-        .collect()
+    list.as_array().ok_or("no terminals list")?.iter().map(Listed::of).collect()
 }
 
 /// The first of [`all_running`]: a bot runs in one terminal (`yonder bot
@@ -626,6 +661,21 @@ mod tests {
     /// As the real hc lists them (2026-11-30): a bot's terminal whose pi
     /// exited says `"agent":"zsh"`; one running pi, `"pi"`; a script, its
     /// name.
+    /// A terminal by its address, from hc's list: gone, or back at its
+    /// shell, nobody is there.
+    #[test]
+    fn a_terminal_is_found_by_its_address() {
+        let dir = crate::test_dir("a_terminal_is_found_by_its_address");
+        let bin = dir.join("hc");
+        std::fs::write(&bin, "#!/bin/sh\n[ \"$*\" = 'ls --json' ] && echo '{\"terminals\":[{\"address\":\"t5\",\"agent\":\"pi\",\"status\":\"idle\",\"state\":\"live\"},{\"address\":\"t6\",\"agent\":\"-zsh\",\"state\":\"live\"}]}'\n").unwrap();
+        std::fs::set_permissions(&bin, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut hc = Hc { bin, home: dir.clone(), stop: &NEVER };
+        assert_eq!(hc.find("@t5").unwrap().map(|r| (r.address, r.agent)), Some(("t5".into(), Some("pi".into()))));
+        assert_eq!((hc.find("@t6").unwrap(), hc.find("@t7").unwrap()), (None, None));
+        assert!(hc.known("@t5") && !hc.known("nova"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_terminal_back_at_its_shell_is_not_its_bot_running() {
         let ls = br#"{"terminals":[{"address":"t6","agent":"zsh","state":"live"},{"address":"t7","agent":"-bash","state":"live"},{"address":"t8","agent":"pi","state":"live"}]}"#;

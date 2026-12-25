@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use yonder_model::{Reminder, ReminderState, envelope};
 
 use crate::flight::{ANSWER, DELIVERY, Edge, Kind, RUN};
-use crate::matters::ANSWERS;
+use crate::matters::{ANSWERS, AT_ONCE};
 use crate::redact::redact;
 use crate::store::{HOW_DIR, MAX_HOW, Result, Store, StoreError, get_reminder};
 use crate::when::{Rule, format_utc};
@@ -146,10 +146,10 @@ impl Store {
         let (mut claimed, mut too_big, mut size) = (Vec::new(), Vec::new(), 0);
         {
             let mut stmt = tx.prepare(
-                "SELECT id, coalesce(reminder_id, message_id), body, reminder_id IS NULL AND substr(message_id, 1, length(?3)) <> ?3 FROM deliveries WHERE state = ?2 AND bot = ?1 ORDER BY id",
+                "SELECT id, coalesce(reminder_id, message_id), body, reminder_id IS NULL AND (substr(message_id, 1, length(?3)) <> ?3 OR substr(message_id, 1, length(?4)) = ?4) FROM deliveries WHERE state = ?2 AND bot = ?1 ORDER BY id",
             )?;
             let all: Vec<(Delivery, bool)> = stmt
-                .query_map(params![bot, TAKE.from, ANSWERS], |r| Ok((Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }, r.get(3)?)))?
+                .query_map(params![bot, TAKE.from, ANSWERS, AT_ONCE], |r| Ok((Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }, r.get(3)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             let owners = all.iter().any(|(_, owner)| *owner);
             if !owners && !idle {

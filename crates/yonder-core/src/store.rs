@@ -13,10 +13,10 @@ use crate::redact::redact;
 use crate::when::{Rule, format_utc};
 
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
-/// (`schema.sql`); one a version older is brought to it (`schema18.sql`).
-const VERSION: i64 = 18;
+/// (`schema.sql`); one a version older is brought to it (`schema19.sql`).
+const VERSION: i64 = 19;
 const SCHEMA: &str = include_str!("schema.sql");
-const FROM_17: &str = include_str!("schema18.sql");
+const FROM_18: &str = include_str!("schema19.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
@@ -43,7 +43,7 @@ pub enum StoreError {
     Dir(PathBuf, std::io::Error),
     #[error("the ledger is version {0}, newer than this yonder knows")]
     TooNew(i64),
-    #[error("the ledger is version {0}, older than this yonder brings up to date (17)")]
+    #[error("the ledger is version {0}, older than this yonder brings up to date (18)")]
     TooOld(i64),
     #[error("ledger: {0}")]
     Sql(#[from] rusqlite::Error),
@@ -346,7 +346,7 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        17 => tx.execute_batch(FROM_17)?,
+        18 => tx.execute_batch(FROM_18)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
     }
@@ -525,14 +525,14 @@ mod tests {
         shape
     }
 
-    /// A version 17 ledger keeps everything, ending as a new one is made.
+    /// A version 18 ledger keeps everything, ending as a new one is made.
     #[test]
-    fn a_version_17_ledger_is_brought_up_to_date() {
-        let dir = crate::test_dir("a_version_17_ledger_is_brought_up_to_date");
+    fn a_version_18_ledger_is_brought_up_to_date() {
+        let dir = crate::test_dir("a_version_18_ledger_is_brought_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
         conn.execute_batch(&format!(
             "{SCHEMA}
-             DROP TABLE waits;
+             DROP TABLE job_log; DROP TABLE jobs;
              INSERT INTO asks (id, bot, question, options, state, asked_at) VALUES ('Q-0001', 'ops', 'go on?', '[]', 'open', 't');
              INSERT INTO reminders (id, content, state, next_fire_at, every_spec, created_at, updated_at, bot) VALUES ('R-0001', 'stand-up', 'active', 'n', 'daily@09:00', 't', 't', 'ops');
              INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('ops', 'R-0001', 'time', 'a', 'x', 'sent', 't');
@@ -541,7 +541,7 @@ mod tests {
              INSERT INTO held (bot, platform, text, state, held_at, updated_at) VALUES ('ops', 'wechat', 'later', 'held', 'h', 'u');"
         ))
         .unwrap();
-        conn.pragma_update(None, "user_version", 17).unwrap();
+        conn.pragma_update(None, "user_version", 18).unwrap();
         drop(conn);
         let mut s = Store::open(&dir).unwrap();
         assert_eq!(s.version().unwrap(), VERSION);
@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(reply, "waiting");
         assert_eq!(s.runs(0, T0).unwrap().iter().map(|r| r.state.as_str()).collect::<Vec<_>>(), ["waiting"], "the one sent before: not known");
         assert_eq!(s.add_reminder(&once("next", T0), T0).unwrap().id, "R-0002");
-        let (new, new_dir) = store("a_version_17_ledger_is_brought_up_to_date_new");
+        let (new, new_dir) = store("a_version_18_ledger_is_brought_up_to_date_new");
         assert_eq!(shape(&s.conn), shape(&new.conn));
         drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();

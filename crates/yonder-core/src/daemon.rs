@@ -25,7 +25,8 @@ use crate::check_exec;
 use crate::commands::{self, Command, Plan};
 use crate::firing::{Await, BATCH_BYTES, COMMAND, Delivery, Fired, Outcome, SEPARATOR};
 use crate::flight::{ANSWER, Edge, Kind};
-use crate::hc::{Deliver, Running, SendError};
+use crate::hc::{Deliver, Running, SendError, terminal_of};
+use crate::jobs::Stands;
 use crate::replies::{self, ANSWER_LIMIT, Said, Sessions, Tails, Waiting};
 use crate::store::{Store, StoreError};
 use crate::when::format_utc;
@@ -208,7 +209,40 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         if runs + asks > 0 {
             (self.log)(&format!("{runs} reminders whose bot never said what came of them, and {asks} asks nobody answered, are over"));
         }
+        self.watch_jobs(now)?;
         self.store.set_meta("last_tick_at", &format_utc(now))
+    }
+
+    /// How those at the owner's jobs stand (`jobs`), and what goes on by
+    /// itself; the terminals started for jobs long over are ended.
+    fn watch_jobs(&mut self, now: i64) -> Result<(), StoreError> {
+        for (id, target) in self.store.open_jobs()? {
+            if self.stopping() {
+                return Ok(());
+            }
+            let stands = match target.as_deref().map(|t| self.find(t)) {
+                None => None,
+                // hc not answering: looked at again next round.
+                Some(Err(_)) => continue,
+                Some(Ok(None)) => Some(Stands::Gone),
+                Some(Ok(Some(on))) => Some(match on.status.as_deref() {
+                    Some("working") => Stands::Working,
+                    Some("blocked") => Stands::Blocked,
+                    Some("error") => Stands::Error,
+                    _ if self.store.awaits(target.as_deref().unwrap_or_default())? => Stands::Waiting,
+                    _ => Stands::Stopped,
+                }),
+            };
+            self.store.watch_job(&id, stands, now)?;
+        }
+        self.store.move_jobs(now)?;
+        for at in self.store.spent_terminals(now)? {
+            match self.to.end(&at) {
+                Ok(()) => (self.log)(&format!("ended {at}: the job it was started for is over")),
+                Err(e) => (self.log)(&format!("the job {at} was started for is over, but it was not ended: {e}")),
+            }
+        }
+        Ok(())
     }
 
     /// Starts each bot with `keep = true` that has no live terminal (see
@@ -315,6 +349,13 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         self.forget(bot);
         let mut on = match self.find(bot) {
             Ok(Some(on)) => on,
+            // A terminal gone is never back: whoever sees to its job is told.
+            Ok(None) if terminal_of(bot).is_some() => {
+                let lost = self.store.lose_pending(bot, "its terminal is gone")?;
+                (self.log)(&format!("lost {lost} for {bot}: its terminal is gone"));
+                self.trouble.remove(bot);
+                return Ok(());
+            }
             Ok(None) => {
                 // One kept up is being started, or held till its name is
                 // its own: its commands wait for it too.
@@ -809,6 +850,10 @@ mod tests {
             self.live.borrow_mut().push(at.clone());
             Ok(at)
         }
+        fn end(&mut self, at: &str) -> Result<(), String> {
+            self.keys.borrow_mut().push(format!("end {at}"));
+            Ok(())
+        }
         fn alive(&mut self, at: &str) -> Result<bool, String> {
             Ok(self.live.borrow().iter().any(|t| t == at))
         }
@@ -872,6 +917,59 @@ mod tests {
         d.tick(T0 + 120).unwrap();
         assert_eq!(hc.sent.borrow().len(), 1);
         assert_eq!(d.store.meta("last_tick_at").unwrap().as_deref(), Some("2026-11-26T04:47:22Z"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A worker at its own terminal is told there, the owner's words while
+    /// it works too; watched; its terminal ended a day after.
+    #[test]
+    fn a_job_s_worker_is_watched_and_told_at_its_terminal() {
+        use crate::jobs::{By, Doer, Judge, NewJob};
+        let (mut d, hc, _, dir) = daemon("a_job_s_worker_is_watched_and_told_at_its_terminal");
+        hc.at("t9");
+        let is = |status: &str| drop(hc.agent.borrow_mut().insert("@t5".into(), ("pi".into(), status.into())));
+        let job = |d: &mut Daemon<FakeHc, FakeNotifier>| {
+            let new = NewJob { title: "fix it".into(), said: "it breaks".into(), good: "it holds".into(), judge: Judge::Lead, lead: Some("nova".into()), ..Default::default() };
+            let id = d.store.add_job(&new, T0).unwrap().id;
+            d.store.give_job(&id, &Doer { name: "builder".into(), target: "@t5".into(), ours: true, told: true }, T0).unwrap();
+            id
+        };
+        let id = job(&mut d);
+        hc.to.borrow_mut().insert("@t5".into(), "t5".into());
+        is("working");
+        d.store.add_to_job(&id, "on the tablet too", T0).unwrap();
+        d.tick(T0).unwrap();
+        assert_eq!(hc.sent.borrow().iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(), ["t5"]);
+        // Stopped, it is told once; what is not the owner's waits for a pause.
+        is("idle");
+        d.tick(T0 + 15).unwrap();
+        d.tick(T0 + 615).unwrap();
+        d.tick(T0 + 630).unwrap();
+        d.tick(T0 + 645).unwrap();
+        assert_eq!(hc.sent.borrow().len(), 2);
+        assert!(hc.sent.borrow()[1].1.contains("end=stopped"));
+        d.store.hand_in(&id, "it holds now", None, T0 + 700).unwrap();
+        d.tick(T0 + 705).unwrap();
+        assert_eq!(hc.sent.borrow()[2].0, "t9");
+        d.store.ok_job(&id, By::Lead, None, T0 + 710).unwrap();
+        d.tick(T0 + 720).unwrap();
+        assert!(hc.keys.borrow().is_empty());
+        d.tick(T0 + 710 + 86_400).unwrap();
+        assert_eq!(*hc.keys.borrow(), ["end t5"]);
+
+        // Gone: what waits for it is lost, and its lead told.
+        let id = job(&mut d);
+        hc.to.borrow_mut().remove("@t5");
+        d.store.add_to_job(&id, "quick", T0).unwrap();
+        d.tick(T0 + 15).unwrap();
+        assert_eq!((d.store.pending().unwrap(), d.store.lost().unwrap()), (0, 1));
+        d.tick(T0 + 135).unwrap();
+        d.tick(T0 + 150).unwrap();
+        let last = hc.sent.borrow().last().cloned().unwrap();
+        assert!(last.0 == "t9" && last.1.contains("its session is gone"), "{last:?}");
+        // hc not answering says nothing of it.
+        *hc.ls_fails.borrow_mut() = true;
+        d.tick(T0 + 700).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

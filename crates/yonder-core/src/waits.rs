@@ -101,7 +101,7 @@ impl Look {
         self.run_for(LOOK_LIMIT, stop)
     }
 
-    fn run_for(&self, limit: Duration, stop: &AtomicBool) -> Option<Found> {
+    pub(crate) fn run_for(&self, limit: Duration, stop: &AtomicBool) -> Option<Found> {
         let mut c = Command::new("/bin/sh");
         c.args(["-c", &self.command]).current_dir(&self.cwd).env_clear().env("PATH", &self.path).env("LANG", "en_US.UTF-8");
         for kept in ["HOME", "USER", "LOGNAME", "TMPDIR", "SSH_AUTH_SOCK", "YONDER_HOME"] {

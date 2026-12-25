@@ -175,6 +175,9 @@ impl Deliver for Hc {
     fn start(&mut self, _: &str) -> Result<String, String> {
         Err("not here".into())
     }
+    fn end(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn alive(&mut self, _: &str) -> Result<bool, String> {
         Ok(false)
     }

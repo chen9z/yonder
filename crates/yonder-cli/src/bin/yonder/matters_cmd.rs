@@ -61,7 +61,7 @@ pub struct DoneArgs {
 }
 
 /// `file` as it is found from anywhere; it must be there.
-fn there(file: Option<&Path>) -> Result<Option<String>, Fail> {
+pub fn there(file: Option<&Path>) -> Result<Option<String>, Fail> {
     file.map(|f| f.canonicalize().map(|p| p.display().to_string()).map_err(|e| Fail { code: "bad_input", msg: format!("{}: {e}", f.display()), hint: "give a file that is there" })).transpose()
 }
 
@@ -105,7 +105,7 @@ pub fn matters(store: &Store, days: u32, json: bool, now: i64) -> Result<(), Fai
     let since = now - i64::from(days) * 86_400;
     let (asks, runs) = (store.asks(since)?, store.runs(since, now)?);
     if json {
-        println!("{}", serde_json::json!({"asks": asks, "runs": runs, "reminders": store.reminders(false)?, "waits": store.waits(false)?}));
+        println!("{}", serde_json::json!({"asks": asks, "runs": runs, "reminders": store.reminders(false)?, "waits": store.waits(false)?, "jobs": store.jobs(since, now)?}));
         return Ok(());
     }
     if asks.is_empty() && runs.is_empty() {

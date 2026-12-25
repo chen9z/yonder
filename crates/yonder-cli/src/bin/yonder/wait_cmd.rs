@@ -1,12 +1,11 @@
 //! `yonder wait` (ADR 0062): what a bot waits for, no model running.
 
-use std::path::PathBuf;
-
 use clap::Subcommand;
 use yonder_core::Store;
-use yonder_core::waits::{EVERY, Found, LONGEST, Look, NewWait, Wait};
+use yonder_core::waits::{EVERY, Found, LONGEST, NewWait, Wait};
 use yonder_core::when;
 
+use crate::job_cmd::look;
 use crate::matters_cmd::{DoneArgs, done};
 use crate::{DURATION_HINT, Fail, NEVER, bad_duration, local, owner, print_json};
 
@@ -62,9 +61,7 @@ pub fn wait(store: &mut Store, cmd: WaitCmd, now: i64) -> Result<(), Fail> {
             if !(every..=LONGEST).contains(&at_most) {
                 return Err(Fail { code: "bad_time", msg: "--for is from one --every to 30d".into(), hint: DURATION_HINT });
             }
-            let cwd = std::env::current_dir().map(PathBuf::into_os_string).map_err(|e| Fail { code: "bad_input", msg: format!("this folder: {e}"), hint: "run it in a folder that is there" })?;
-            let text = |what: &str, s: std::ffi::OsString| s.into_string().map_err(|_| Fail { code: "bad_input", msg: format!("{what} is not UTF-8"), hint: "change it for this command" });
-            let look = Look { command, cwd: text("this folder's name", cwd)?, path: text("PATH", std::env::var_os("PATH").unwrap_or_default())? };
+            let look = look(command, None)?;
             let said = match look.run(&NEVER) {
                 Some(Found::NotYet(said)) => said,
                 Some(Found::Came(said)) => return Err(Fail { code: "came_already", msg: format!("{what}: it has come already: {said}"), hint: "go on; nothing is waited for" }),

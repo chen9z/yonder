@@ -1,7 +1,8 @@
 #!/bin/sh
 # A stand-in for hc, for tests: no terminals are touched.
 #   ls --json [--label yonder.bot=nova]   lists the terminal $FAKE_HC_TERMINAL (the
-#                           bot nova's), or none if empty; what it runs
+#                           bot nova's), or none if empty (without a
+#                           label, those of terms/ too); what it runs
 #                           (`agent`) is $FAKE_HC_AGENT, else pi
 #   ls --json --label yonder.bot=X      the terminals labelled so, kept in
 #                           $FAKE_HC_ROOT/terms/ (one file each: its address,
@@ -28,6 +29,10 @@
 #   file read --json [--on M] --offset N [--limit L] -- <path>
 #                                    logs ">>> file read --on <M> <path>"; the
 #                                    lines of the file here, as hc gives them
+#   run --json --bg --no-parent --cwd D --label L -- <worker> <task>
+#                                    logs it; a new terminal, t50 on, its
+#                                    label kept in terms/
+#   kill --json <t>                  logs ">>> kill <t>", and it is gone
 #   --version                        "hc 0.0.0-fake"
 
 log() { printf '%s\n' "$*" >> "${FAKE_HC_LOG:?set FAKE_HC_LOG}"; }
@@ -42,7 +47,11 @@ ls)
     while [ $# -gt 0 ]; do [ "$1" = --label ] && label=$2; shift; done
     if [ "$label" = yonder.bot=nova ] || { [ -z "$label" ] && [ -n "$FAKE_HC_TERMINAL" ]; }; then
         if [ -n "$FAKE_HC_TERMINAL" ]; then
-            printf '{"hidden_finished":0,"terminals":[{"address":"%s","agent":"%s","state":"live","turn":1}]}\n' "$FAKE_HC_TERMINAL" "${FAKE_HC_AGENT:-pi}"
+            more=
+            for f in "${FAKE_HC_ROOT:-/none}"/terms/*; do
+                [ -z "$label" ] && [ -f "$f" ] && more="$more,{\"address\":\"$(head -1 "$f")\",\"agent\":\"pi\",\"status\":\"idle\",\"state\":\"live\",\"turn\":1}"
+            done
+            printf '{"hidden_finished":0,"terminals":[{"address":"%s","agent":"%s","state":"live","turn":1}%s]}\n' "$FAKE_HC_TERMINAL" "${FAKE_HC_AGENT:-pi}" "$more"
         else
             echo '{"hidden_finished":0,"terminals":[]}'
         fi
@@ -96,6 +105,26 @@ get)
     parent=null
     [ -f "$p" ] && parent="\"$(cat "$p")\""
     printf '{"address":"%s","labels":{%s},"parent":%s,"state":"live"}\n' "$t" "$labels" "$parent"
+    ;;
+run)
+    dir="${FAKE_HC_ROOT:?set FAKE_HC_ROOT}/terms"
+    mkdir -p "$dir"
+    n=50
+    while [ -f "$dir/t$n" ]; do n=$((n + 1)); done
+    label=
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do
+        case "$1" in --label) label=$2; shift ;; --cwd) cwd=$2; shift ;; esac
+        shift
+    done
+    printf 't%s\n%s\n' "$n" "$label" > "$dir/t$n"
+    log ">>> run $2 in $cwd as t$n"
+    log "$3"
+    printf '{"address":"t%s"}\n' "$n"
+    ;;
+kill)
+    log ">>> kill $3"
+    rm -f "$(term "$3")"
+    echo '{}'
     ;;
 send)
     [ "$2" = --json ] && shift
@@ -158,7 +187,7 @@ print(json.dumps({"first": offset, "last": offset - 1 + len(got), "lines": len(l
     ;;
 *)
     # On stderr, as hc puts its errors.
-    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, get, send, read, interrupt, keys, exec and file read"}}' >&2
+    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, get, send, run, kill, read, interrupt, keys, exec and file read"}}' >&2
     exit 2
     ;;
 esac

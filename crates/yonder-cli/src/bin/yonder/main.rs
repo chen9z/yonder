@@ -67,6 +67,7 @@ fn out(text: std::fmt::Arguments) {
 mod daemon_cmd;
 mod defs_cmd;
 mod exec_cmd;
+mod job_cmd;
 mod matters_cmd;
 mod wait_cmd;
 mod wechat_cmd;
@@ -93,6 +94,10 @@ enum Cmd {
     /// until it says it has come; the bot is woken then.
     #[command(subcommand)]
     Wait(wait_cmd::WaitCmd),
+    /// What the owner hands over: who does it, how it goes, and whether it
+    /// is done.
+    #[command(subcommand)]
+    Job(job_cmd::JobCmd),
     /// What waits for the owner, what they handled, and what came of the
     /// reminders that went off.
     Matters {
@@ -427,9 +432,11 @@ impl From<StoreError> for Fail {
     fn from(e: StoreError) -> Fail {
         let hint = match &e {
             StoreError::NotFound("ask", _) => "see yonder matters",
+            StoreError::NotFound("job", _) => "see yonder job ls --all",
             StoreError::NotFound("wait", _) => "see yonder wait ls --all",
             StoreError::NotFound(..) => "see yonder remind ls --all",
             StoreError::WrongState { id, .. } if id.starts_with("Q-") => "see yonder matters",
+            StoreError::WrongState { id, .. } if id.starts_with("J-") => "see yonder job ls --all",
             StoreError::WrongState { id, .. } if id.starts_with("W-") => "see yonder wait ls --all and yonder matters",
             StoreError::WrongState { want: "open", .. } => "each time it goes off is told of once; see yonder matters",
             StoreError::WrongState { .. } => "only active reminders change",
@@ -440,7 +447,7 @@ impl From<StoreError> for Fail {
             StoreError::Home(home::HomeError::Relative(_)) => home::ABSOLUTE,
             StoreError::Home(_) | StoreError::Dir(..) => "set YONDER_HOME to a writable directory",
             StoreError::TooNew(_) => "use a newer yonder",
-            StoreError::TooOld(_) => "bring it up to version 17 with a yonder from before version 18 first",
+            StoreError::TooOld(_) => "bring it up to version 18 with a yonder from before version 19 first",
             StoreError::Sql(_) => "try again; if it stays, look at ledger.db in Yonder's home",
         };
         Fail { code: e.code(), msg: e.to_string(), hint }
@@ -539,6 +546,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Remind(RemindCmd::Done(args)) => matters_cmd::done(&mut store, args, now)?,
         Cmd::Ask(cmd) => matters_cmd::ask(&mut store, cmd, now)?,
         Cmd::Wait(cmd) => wait_cmd::wait(&mut store, cmd, now)?,
+        Cmd::Job(cmd) => job_cmd::job(&mut store, cmd, now)?,
         Cmd::Matters { days, json } => matters_cmd::matters(&store, days, json, now)?,
         Cmd::Remind(RemindCmd::Cancel { id }) => print_reminder(&store.cancel_reminder(&id, now)?),
         Cmd::Remind(RemindCmd::How { id, file, none }) => {

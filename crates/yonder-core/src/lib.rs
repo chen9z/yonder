@@ -26,6 +26,7 @@ pub mod hc;
 pub mod history;
 pub mod home;
 pub mod inbox;
+pub mod jobs;
 pub mod keychain;
 mod kind;
 pub mod links;

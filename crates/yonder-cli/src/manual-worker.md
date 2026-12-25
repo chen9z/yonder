@@ -20,7 +20,14 @@ scripts beside it. Read what the job needs.
 
 ## Your report
 
-When the job is done, or you are stuck, tell whoever started you: hc
+A job with a number (J-0001) is reported to Yonder, as its text says at
+the end: `yonder job done J-0001 '<what came of it>'` once all of it is
+done and you have tried it yourself, `yonder job say` while it is not.
+What fails its check, or falls short, comes back to you here. The rest of
+your report (how you know, what is at risk, what is worth keeping) goes in
+the file `--file` names.
+
+Any other: when it is done, or you are stuck, tell whoever started you: hc
 says who in your terminal's parent (`hc get $HC_TERMINAL_ID`); write to
 it with `hc send <address> '...'`, once, in four lines: what you found or
 did, how you know (commands run, a commit, a file), what is still at
@@ -34,7 +41,7 @@ helps the next of you do the job.
 
 ## What a worker does not do
 
-- Start other workers or bots: Yonder refuses one started from a worker.
+- Start other workers or bots, or hand out jobs: Yonder refuses it.
   If the job needs more hands, say so in your report.
 - Talk to the owner in chat: `yonder send` is for bots. Your report goes
   to whoever started you.

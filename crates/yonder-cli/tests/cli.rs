@@ -257,7 +257,7 @@ fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
     let l = Ledger::new("the_owner_follows_what_bots_do_and_answers_what_they_ask");
     let now = when::now();
     let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
-    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": []}));
+    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": []}));
     l.ok(&["remind", "set", "news", "--in", "1m"]);
     assert_eq!(matters()["reminders"][0]["id"], "R-0001");
     let early = l.run(&["remind", "done", "R-0001", "x"]);
@@ -339,6 +339,64 @@ fn a_bot_waits_for_something_and_is_woken_as_it_comes() {
     assert!(l.ok(&["wait", "cancel", "W-0002"]).starts_with("W-0002  cancelled"));
     assert!(stderr(&l.run(&["wait", "cancel", "W-0002"])).starts_with("wrong_state: W-0002 is cancelled, not open; see yonder wait ls --all"));
     assert!(stderr(&l.run(&["wait", "done", "W-0009", "x"])).starts_with("not_found: no wait W-0009; see yonder wait ls --all"));
+}
+
+/// What the owner hands over: a worker of its own is started with all of
+/// it, the check run once it is handed in, and it is told what failed;
+/// its doer can't say it is done.
+#[test]
+fn a_job_goes_from_the_owner_s_words_to_its_check() {
+    let l = Ledger::new("a_job_goes_from_the_owner_s_words_to_its_check");
+    l.nova();
+    worker(&l, "builder", "name = \"builder\"\ndescription = \"writes code\"\nharness = \"pi\"\n");
+    let new = |more: &[&str]| l.cmd(&[&["job", "new", "Keep the place", "--said", "it jumps when I come back", "--good", "the same line is on top"], more].concat()).current_dir(&l.0).output().unwrap();
+    let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
+    let now = when::now();
+    std::fs::write(l.0.join("brief.md"), "start at spot.rs").unwrap();
+    let out = new(&["--check", "echo looked; test -e fixed", "--brief", "brief.md", "--give", "builder"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let sent = l.sent();
+    assert!(sent.contains(&format!(">>> run builder in {} as t50\n", l.0.canonicalize().unwrap().display())), "{sent}");
+    for part in ["> it jumps when I come back", "It is done when: the same line is on top", "start at spot.rs", "yonder job done J-0001"] {
+        assert!(sent.contains(part), "no {part:?} in {sent}");
+    }
+    let as_builder = |args: &[&str]| l.cmd(args).env("YONDER_BOT", "").env("YONDER_WORKER", "builder").env("HC_TERMINAL_ID", "t50").output().unwrap();
+    assert!(stderr(&as_builder(&["job", "ok", "J-0001"])).starts_with("own_job: J-0001 is yours to do"));
+    assert!(stderr(&as_builder(&["job", "give", "J-0001", "builder"])).starts_with("worker: builder is a worker"));
+    assert!(as_builder(&["job", "done", "J-0001", "it stays"]).status.success());
+    assert_eq!((&matters()["jobs"][0]["state"], &matters()["jobs"][0]["result"]), (&"checking".into(), &"it stays".into()));
+    l.round(now + 15, "t9");
+    assert_eq!(matters()["jobs"][0]["state"], "open");
+    assert!(l.sent().contains(">>> send to t50\n[yonder kind=job id=J-0001 end=failed ") && l.sent().contains("\n> looked\n"), "{}", l.sent());
+    std::fs::write(l.0.join("fixed"), "").unwrap();
+    assert!(as_builder(&["job", "done", "J-0001", "now it does"]).status.success());
+    l.round(now + 30, "t9");
+    let job = &matters()["jobs"][0];
+    assert_eq!((&job["state"], &job["ended_by"], &job["back"]), (&"done".into(), &"check".into(), &1.into()));
+    // The owner disagrees, on their phone: any words, on stdin.
+    l.ok(&["job", "back", "J-0001", "--owner", "--", "-- on the tablet it jumps"]);
+    l.round(now + 45, "t9");
+    assert!(l.sent().contains("The owner says: -- on the tablet it jumps"));
+    // To another: the first one's terminal goes.
+    assert!(l.ok(&["job", "give", "J-0001", "builder"]).starts_with("J-0001  open"));
+    assert!(l.sent().contains(">>> kill t50"), "{}", l.sent());
+    assert!(l.sent().contains("Last heard of it: The owner says: -- on the tablet it jumps"));
+    l.ok(&["job", "drop", "J-0001"]);
+    assert!(stderr(&l.run(&["job", "done", "J-0001", "x"])).starts_with("wrong_state: J-0001 is dropped, not open; see yonder job ls --all"));
+
+    // The bot does it itself: the owner looks. No bot of its own: nobody leads.
+    assert!(new(&["--give", "me"]).status.success());
+    l.ok(&["job", "done", "J-0002", "drawn", "--file", l.0.join("brief.md").to_str().unwrap()]);
+    assert_eq!(matters()["jobs"][0]["state"], "showing");
+    assert!(stderr(&l.run(&["job", "ok", "J-0002"])).starts_with("own_job: "));
+    assert!(l.ok(&["job", "ok", "J-0002", "--owner"]).starts_with("J-0002  done (owner)"));
+    let own = l.cmd(&["job", "new", "x", "--said", "y", "--good", "z", "--give", "me"]).env("YONDER_BOT", "").env("HC_TERMINAL_ID", "t7").output().unwrap();
+    assert!(own.status.success(), "{}", stderr(&own));
+    let job = matters()["jobs"][0].clone();
+    assert_eq!((&job["target"], &job["lead"], &job["ours"]), (&"@t7".into(), &serde_json::Value::Null, &false.into()));
+    let shown = l.ok(&["job", "show", "J-0002"]);
+    assert!(shown.contains("handed in  drawn") && shown.contains("opened     it jumps"), "{shown}");
+    assert!(stderr(&l.run(&["job", "say", "J-0009", "x"])).starts_with("not_found: no job J-0009; see yonder job ls --all"));
 }
 
 /// The daemon looks from a thread of its own: one that hangs holds up no
@@ -671,11 +729,11 @@ fn bot_new_in_a_new_home_keeps_it_the_owners() {
 fn the_manual_is_for_agents() {
     let l = Ledger::new("the_manual_is_for_agents");
     let manual = l.ok(&["manual"]);
-    assert!((30..=200).contains(&manual.lines().count()), "{} lines", manual.lines().count());
-    for said in ["[yonder kind=", "yonder remind set", "yonder wait set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
+    assert!((30..=212).contains(&manual.lines().count()), "{} lines", manual.lines().count());
+    for said in ["[yonder kind=", "yonder remind set", "yonder wait set", "yonder job new", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
         assert!(manual.contains(said), "{said}");
     }
-    for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu", "yonder worker run", "<worker> \"...\"", "<address>\n\"...\"", "--check", "<payload"] {
+    for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu", "yonder worker run", "<worker> \"...\"", "<address>\n\"...\"", "remind set --check", "<payload"] {
         assert!(!manual.contains(gone), "{gone}");
     }
     // How to keep its memory, in Agent Memory Repo form, and USER.md.
