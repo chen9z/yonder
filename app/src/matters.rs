@@ -25,7 +25,7 @@ use serde::Deserialize;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where the last answer of each computer is kept, as it came.
 const KEPT: &str = "matters";
@@ -239,6 +239,14 @@ fn told(was: &Matters, now: &Matters) -> Vec<(String, String, String)> {
     asks.chain(runs).chain(jobs).collect()
 }
 
+/// Whether to read again, `since` the last time: at once when `told` of a
+/// change, each time round in `front`; out of sight, now and then, for what
+/// comes of time alone (a job nobody spoke of for 12 hours).
+fn due(told: bool, front: bool, since: Duration) -> bool {
+    const BEHIND: Duration = Duration::from_secs(600);
+    told || front || since >= BEHIND
+}
+
 /// Keeps what is known up to date: read as a bot, or one at a job, stops
 /// working (what it had to say of anything, it said by then), as the
 /// computer is reached and as the app comes back in front; and a little
@@ -267,7 +275,7 @@ pub fn follow(live: &Live) {
     }
     let live = live.clone();
     spawn(async move {
-        let mut soon = 0;
+        let (mut soon, mut last) = (0, Instant::now());
         loop {
             let waits = again.clone();
             let on_its_way = all().with_untracked(|a| a.read.get(&live.computer.id()).is_some_and(Matters::on_its_way));
@@ -276,9 +284,10 @@ pub fn follow(live: &Live) {
             soon = if told { SOON_TIMES } else { soon.saturating_sub(1) };
             let front = lifecycle() == nsh_core::platform::Lifecycle::Active;
             let ready = live.view.with_untracked(|v| v.connected() && yonder_any(&v.templates).is_some());
-            if !ready || !(told || front) {
+            if !ready || !due(told, front, last.elapsed()) {
                 continue;
             }
+            last = Instant::now();
             if let Read::Failed = read(&live).await {
                 off(tokio::time::sleep(AGAIN)).await;
                 again.notify_one();
@@ -1120,6 +1129,13 @@ mod tests {
         let (asks, runs) = news(&was, &now);
         assert_eq!((asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), runs.iter().map(|r| r.id).collect::<Vec<_>>()), (vec!["Q-0002"], vec![1, 5]));
         assert_eq!(news(&now, &now), (vec![], vec![]));
+    }
+
+    #[test]
+    fn out_of_sight_it_is_read_now_and_then() {
+        let after = |secs| due(false, false, Duration::from_secs(secs));
+        assert_eq!((after(60), after(599), after(600)), (false, false, true));
+        assert!(due(true, false, Duration::ZERO) && due(false, true, Duration::ZERO));
     }
 
     #[test]
