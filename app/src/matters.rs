@@ -425,6 +425,40 @@ enum Open {
     Task(String),
 }
 
+/// The action of a note of what is new here.
+pub const SHOW: &str = "matters.show";
+
+/// Shows it: the tab, on the home page; else over the page shown.
+pub fn show() {
+    if nav::routes().with_untracked(|r| r.0.is_empty()) {
+        ui::smoothly();
+        crate::home::shown().set(crate::home::Home::Matters);
+    } else {
+        nav::to(Route::Matters);
+    }
+}
+
+/// The tab's page over a bot's: looked at without leaving the
+/// conversation, which is under it as it was.
+pub fn over_page(live: Live) -> nsh_core::element::NavPage {
+    let rows = crate::bots::rows(&live);
+    ui::page(t!("Matters")).child(scroll().flex_1().child(view().pb(ui::bottom_inset).child(page(live, rows))))
+}
+
+/// The press, in a bot's page's header, that opens it there, with how much
+/// waits on it as on the tab; nothing where there is no tab.
+pub fn over_button(live: &Live) -> impl IntoElement {
+    let any = any(live);
+    let waits = waiting(live, crate::bots::rows(live));
+    let count = move || waits.get().0;
+    when(move || any.get(), move || {
+        ui::icon_button("circle-check", t!("Matters"), || nav::push(Route::Matters))
+            .label(move || if count() == 0 { t!("Matters").to_owned() } else { format!("{} · {}", t!("Matters"), count()) })
+            .test_id("matters-over")
+            .child(when(move || count() > 0, move || ui::badge(count, move || theme::now(theme::status(waits.get().1))).left(px(25.0)).top(px(3.0))))
+    })
+}
+
 pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
     let (all, computer) = (all(), live.computer.id());
     let known = computed(move || all.with(|a| a.read.get(&computer).cloned().unwrap_or_default()));
@@ -540,7 +574,7 @@ fn at_a_choice(computer: String, bot: String) -> impl IntoElement {
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .test_id(&id)
-        .on_press(move || nav::push(Route::Bot(bot.clone())))
+        .on_press(move || nav::to(Route::Bot(bot.clone())))
 }
 
 /// An ask, open: what it is, its answers to press, the person's own

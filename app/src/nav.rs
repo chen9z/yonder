@@ -31,6 +31,8 @@ pub enum Route {
     Talk(String),
     /// A bot, by name: its conversation while it runs ([`crate::bots`]).
     Bot(String),
+    /// What the Matters tab has, over a bot's page ([`crate::matters`]).
+    Matters,
     /// Another machine for the computer to reach.
     AddMachine,
     /// A terminal's text, to select from.
@@ -100,6 +102,14 @@ pub fn routes() -> Signal<Routes> {
 pub fn push(route: Route) {
     dismiss_keyboard();
     routes().update(|r| r.0.push(route));
+}
+
+/// To `route`'s page: back to it, if it is under the ones shown.
+pub fn to(route: Route) {
+    match routes().with_untracked(|r| r.0.iter().position(|at| *at == route)) {
+        Some(at) => truncate(at + 1),
+        None => push(route),
+    }
 }
 
 /// Back to the first `depth` pages.

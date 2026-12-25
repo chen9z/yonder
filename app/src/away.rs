@@ -147,7 +147,9 @@ pub fn matter(live: &Live, which: &str, title: String, body: String, alone: bool
             }
         });
     } else if alone {
-        live.say(Note::info(title, body));
+        // Pressed, it shows it ([`crate::matters::show`]).
+        let action = Some(herdc_engine::Action { name: crate::matters::SHOW.into(), args: serde_json::Value::Null });
+        live.say(Note { action, ..Note::info(title, body) });
     }
 }
 

@@ -133,6 +133,9 @@ fn put_away(live: &Live, id: u64) {
 /// what it offers run.
 fn go(live: &Live, note: Note) {
     let Some(action) = note.action else { return };
+    if action.name == crate::matters::SHOW {
+        return crate::matters::show();
+    }
     match about_action(&action.name, &action.args) {
         Some(address) => show(live, &address),
         None => live.run(&action.name, action.args),

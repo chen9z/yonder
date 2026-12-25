@@ -350,7 +350,7 @@ pub fn bot_page(live: Live, bot: String) -> nsh_core::element::NavPage {
     let talks = computed(move || turns.get() && talking.get());
     let name = bot.clone();
     let reminders = crate::reminders::strip(live.clone(), bot.clone());
-    ui::page(bot.clone()).header_title(switcher(live.clone(), bot.clone())).header_right(when(move || turns.get(), crate::chat::turn_button)).child(view().flex_1().pb(ui::bottom_inset).child(reminders).child(dynamic(move || match page.get() {
+    ui::page(bot.clone()).header_title(switcher(live.clone(), bot.clone())).header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(when(move || turns.get(), crate::chat::turn_button))).child(view().flex_1().pb(ui::bottom_inset).child(reminders).child(dynamic(move || match page.get() {
         Some(address) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))

@@ -187,6 +187,7 @@ fn page(live: Live, route: Route) -> NavPage {
         Route::Peek(address) => agents::peek_page(live, address),
         Route::Talk(address) => agents::talk_page(live, address),
         Route::Bot(bot) => bots::bot_page(live, bot),
+        Route::Matters => matters::over_page(live),
         Route::Search => search::search_page(live),
         Route::AddMachine => machines::add_machine_page(live),
         Route::Text(text) => terminal::text_page(live, text),

@@ -2154,6 +2154,37 @@ fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
     let all = asks();
     let of = |id: &str| all.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap().clone();
     assert_eq!((&of("Q-0002")["answer"], &of("Q-0003")["state"]), (&"-n it's $HOME".into(), &"dismissed".into()));
+
+    // The same from nova's page, over the conversation: back from it, that
+    // and what was being written are as they were.
+    app.press("text:Bots").unwrap();
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
+    app.press("id:bot:nova").unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.type_text("id:talk", "half a thought").unwrap();
+    app.wait_for_within("label:Matters", SLOW).unwrap();
+    yonder(&["ask", "set", "Go on?", "--option", "Yes", "--to", "nova"]);
+    turn(&mut app);
+    app.wait_for_within("label:Matters · 1", SLOW).unwrap();
+    // Told over the conversation, a press from it.
+    app.press("label:nova needs you, Go on?").unwrap();
+    app.wait_for_within("id:ask:Q-0004", SLOW).unwrap();
+    app.press("id:answer:Q-0004:1").unwrap();
+    app.wait_for_within("id:handled:Q-0004", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_until("the conversation again", SLOW, |s| s.count("id:matters") == Ok(0) && s.count("id:conversation") == Ok(1)).unwrap();
+    app.wait_for_within("text:half a thought", SLOW).unwrap();
+
+    // Nova stopped at a choice: pressed there, its page under it, not
+    // another over it.
+    out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "ask" }));
+    app.wait_for_within("label:Matters · 1", SLOW).unwrap();
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:at-a-choice:nova", SLOW).unwrap();
+    app.press("id:at-a-choice:nova").unwrap();
+    app.wait_until("nova's page", SLOW, |s| s.count("id:matters") == Ok(0) && s.count("id:bot-title") == Ok(1)).unwrap();
+    app.back().unwrap();
+    app.wait_until("home", SLOW, |s| s.count("role:tab") == Ok(4) && s.count("id:bot-title") == Ok(0)).unwrap();
 }
 
 /// Notes set to Off, nothing is told; to All, a turn nobody here asked for

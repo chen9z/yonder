@@ -110,7 +110,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
                 view().flex_row().p(px(4.0)).rounded(px(32.0)).bg(theme::RAISED)
                     .border_1().border_color(theme::BORDER)
                     .child(when(move || any_bots.get(), move || home_tab(|| t!("Bots").into(), "lead", tab, Home::Bots, Some(bots_waiting), wide, list)))
-                    .child(when(move || any_matters.get(), move || home_tab(|| t!("Matters").into(), "check", tab, Home::Matters, Some(matters_waiting), wide, list)))
+                    .child(when(move || any_matters.get(), move || home_tab(|| t!("Matters").into(), "circle-check", tab, Home::Matters, Some(matters_waiting), wide, list)))
                     .child(home_tab(|| t!("Agents").into(), "inbox", tab, Home::Agents, Some(waiting), wide, list))
                     .child(home_tab(|| t!("Spaces").into(), "spaces", tab, Home::Spaces, None, wide, list)),
             )
