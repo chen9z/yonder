@@ -37,10 +37,15 @@ const NO_WORD: i64 = 30 * DAY;
 pub const CHECK_LIMIT: Duration = Duration::from_secs(1800);
 /// Its check failed this often in a row: its lead sees to it.
 const FAILS: i64 = 3;
-/// Stopped this long without handing in, it is told so; stuck or gone this
-/// long, its lead is told.
+/// Stopped this long without handing in, it is told so, and so long after,
+/// its lead; stuck or gone this long, its lead is told.
 const STOPPED: i64 = 600;
 const STUCK: i64 = 120;
+
+/// `nudged`: told that it stopped without handing in; or stopped, and its
+/// lead leaves it at that.
+const NUDGED: i64 = 1;
+const LEFT: i64 = 2;
 
 const TO_CHECK: Edge = JOB.edge("open", "checking", Kind::Said);
 const TO_LEAD: Edge = JOB.edge("open", "looking", Kind::Said);
@@ -173,6 +178,7 @@ impl Stands {
         match self {
             Stands::Blocked => "it waits for an answer in its terminal",
             Stands::Error => "it stopped at an error",
+            Stands::Stopped => "it stopped without handing it in",
             _ => "its session is gone",
         }
     }
@@ -456,7 +462,12 @@ impl Store {
             }
             c.log("said", Some(&said))?;
             c.tx.execute("UPDATE jobs SET news = ?2, failed = 0 WHERE id = ?1", params![id, said])?;
-            c.word()
+            // Told that it stopped, it was, whatever it says to that; what
+            // is said to trouble is its lead's word, and holds till it works.
+            let nudged: i64 = c.tx.query_row("SELECT nudged FROM jobs WHERE id = ?1", [id], |r| r.get(0))?;
+            c.word()?;
+            c.tx.execute("UPDATE jobs SET nudged = ?2 WHERE id = ?1", params![id, if c.job.trouble.is_some() { LEFT } else { nudged }])?;
+            Ok(())
         })?;
         Ok(job)
     }
@@ -539,25 +550,32 @@ impl Store {
                 return Ok(());
             }
             let stands = stands.unwrap_or(Stands::Gone);
-            let (was, since, nudged, due, word): (Option<String>, Option<String>, bool, String, String) =
+            let (was, since, nudged, due, word): (Option<String>, Option<String>, i64, String, String) =
                 c.tx.query_row("SELECT stands, stands_since, nudged, due_at, word_at FROM jobs WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
             if word < format_utc(now - NO_WORD) {
                 return c.go(EXPIRED);
             }
             if was.as_deref().unwrap_or_default() != stands.word() {
                 c.tx.execute("UPDATE jobs SET stands = nullif(?2, ''), stands_since = ?3 WHERE id = ?1", params![id, stands.word(), format_utc(now)])?;
+                if stands == Stands::Working && nudged == LEFT {
+                    c.tx.execute("UPDATE jobs SET nudged = 0 WHERE id = ?1", [id])?;
+                }
                 // At work again: what it was stuck at is over.
-                if stands == Stands::Working && c.job.trouble.as_deref().is_some_and(|t| [Stands::Blocked, Stands::Error].iter().any(|s| s.trouble() == t)) {
+                if stands == Stands::Working && c.job.trouble.as_deref().is_some_and(|t| [Stands::Blocked, Stands::Error, Stands::Stopped].iter().any(|s| s.trouble() == t)) {
                     c.tx.execute("UPDATE jobs SET trouble = NULL, trouble_at = NULL WHERE id = ?1", [id])?;
                 }
             } else if let Some(since) = since {
                 let long = |secs: i64| since <= format_utc(now - secs);
                 match stands {
-                    Stands::Stopped if long(STOPPED) && !nudged && c.job.trouble.is_none() => {
-                        c.tx.execute("UPDATE jobs SET nudged = 1 WHERE id = ?1", [id])?;
+                    Stands::Stopped if long(STOPPED) && nudged == 0 && c.job.trouble.is_none() => {
+                        c.tx.execute("UPDATE jobs SET nudged = ?2, stands_since = ?3 WHERE id = ?1", params![id, NUDGED, format_utc(now)])?;
                         let entry = c.log("nudged", None)?;
                         let target = c.job.target.as_deref().unwrap_or_default();
                         return c.tell(target, "stopped", entry, &format!("{}: you stopped, and it is not handed in.\n\n{}", c.job.title, c.job.how()));
+                    }
+                    Stands::Stopped if long(STOPPED) && nudged == NUDGED => {
+                        let last = c.job.news.as_ref().map(|n| format!(" It said last: {n}")).unwrap_or_default();
+                        return c.trouble(stands.trouble(), &last);
                     }
                     Stands::Blocked | Stands::Error | Stands::Gone if long(STUCK) => {
                         return c.trouble(if c.job.target.is_none() { "nobody was given it" } else { stands.trouble() }, "");
@@ -794,8 +812,9 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Stopped without handing in, it is told so once; not while it waits
-    /// for something it said.
+    /// Stopped without handing in, it is told so once, whatever it says of
+    /// it; stopped again, its lead is, with its last words, once. Not while
+    /// it waits for something it said.
     #[test]
     fn one_that_stopped_without_handing_in_is_told_once() {
         let (mut s, dir) = store("one_that_stopped_without_handing_in_is_told_once");
@@ -812,8 +831,29 @@ mod tests {
         assert_eq!(told(&mut s, "@t5"), "");
         watch(&mut s, Stands::Stopped, 1260);
         assert!(told(&mut s, "@t5").contains("you stopped, and it is not handed in"));
-        watch(&mut s, Stands::Stopped, 9000);
-        assert_eq!(told(&mut s, "@t5"), "");
+        s.say_job(&id, "stuck: the disk is full", T0 + 1290).unwrap();
+        watch(&mut s, Stands::Working, 1300);
+        watch(&mut s, Stands::Stopped, 1320);
+        watch(&mut s, Stands::Stopped, 1919);
+        assert_eq!((told(&mut s, "@t5"), told(&mut s, "nova")), (String::new(), String::new()));
+        assert_eq!(watch(&mut s, Stands::Stopped, 1920).trouble.as_deref(), Some("it stopped without handing it in"));
+        let text = told(&mut s, "nova");
+        assert!(text.contains("it stopped without handing it in. It said last: stuck: the disk is full"), "{text}");
+        // At work again by itself, that is over; stopped once more, not.
+        assert_eq!(watch(&mut s, Stands::Working, 1930).trouble, None);
+        watch(&mut s, Stands::Stopped, 1940);
+        watch(&mut s, Stands::Stopped, 2540);
+        assert!(told(&mut s, "nova").contains("it stopped without handing it in"));
+        // Its lead leaves it at that; at work again, it begins anew.
+        s.say_job(&id, "the disk is seen to", T0 + 2600).unwrap();
+        for t in [2610, 9000] {
+            watch(&mut s, Stands::Stopped, t);
+        }
+        assert_eq!((told(&mut s, "@t5"), told(&mut s, "nova")), (String::new(), String::new()));
+        watch(&mut s, Stands::Working, 9010);
+        watch(&mut s, Stands::Stopped, 9020);
+        watch(&mut s, Stands::Stopped, 9620);
+        assert!(told(&mut s, "@t5").contains("you stopped, and it is not handed in"));
 
         assert!(!s.awaits("nova").unwrap());
         let look = Look { command: "false".into(), cwd: "/".into(), path: "/usr/bin:/bin".into() };

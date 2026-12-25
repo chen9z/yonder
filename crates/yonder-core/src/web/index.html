@@ -637,7 +637,7 @@ const doing = new Set(), writing = new Map();
 const DAY = 24 * 3600 * 1000;
 const ago = (utc) => utc ? when(Date.parse(utc)) : "";
 const TROUBLE = {
-  "it waits for an answer in its terminal": "它停在终端里等回答", "it stopped at an error": "它出错停下了", "its session is gone": "做它的会话没了", "the session that did it is over": "做它的会话没了",
+  "it waits for an answer in its terminal": "它停在终端里等回答", "it stopped at an error": "它出错停下了", "it stopped without handing it in": "它停下了，没有交", "its session is gone": "做它的会话没了", "the session that did it is over": "做它的会话没了",
   "there was no word for 12 hours": "12 小时没有消息", "nobody was given it": "还没交给谁", "its check failed three times in a row": "检查连着三次没过",
 };
 const trouble = (why) => zh ? TROUBLE[why] || why : why;

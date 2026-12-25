@@ -243,6 +243,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "You took it" => "你收下了",
         "It waits for an answer in its terminal" => "它停在终端里等回答",
         "It stopped at an error" => "它出错停下了",
+        "It stopped without handing it in" => "它停下了，没有交",
         "Its session is gone" => "做它的会话没了",
         "No word for 12 hours" => "12 小时没有消息",
         "Nobody was given it" => "还没交给谁",

@@ -132,6 +132,7 @@ fn trouble(why: &str) -> String {
     match why {
         "it waits for an answer in its terminal" => t!("It waits for an answer in its terminal"),
         "it stopped at an error" => t!("It stopped at an error"),
+        "it stopped without handing it in" => t!("It stopped without handing it in"),
         "its session is gone" | "the session that did it is over" => t!("Its session is gone"),
         "there was no word for 12 hours" => t!("No word for 12 hours"),
         "nobody was given it" => t!("Nobody was given it"),
