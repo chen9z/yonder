@@ -2364,12 +2364,14 @@ fn what_is_handed_over_is_followed_and_judged() {
     yonder(&["job", "new", "Keep the place", "--said", "it jumps when I come back", "--good", "the same line is on top", "--check", &format!("test -e '{}'", fixed.display()), "--lead", "nova", "--give", "builder"]);
     let at = job("J-0001")["target"].as_str().unwrap().trim_start_matches('@').to_owned();
 
-    // Over the conversation with nova, and at home: not among the agents.
+    // Over the conversation with nova, and at home; a bot has one row there,
+    // not another among the agents (given time to show).
     turn(&mut app);
     app.wait_for_within("id:bot-job:J-0001", SLOW).unwrap();
     app.back().unwrap();
     app.wait_for_within("id:worker:J-0001", SLOW).unwrap();
-    assert_eq!((app.screen().count(&format!("id:agent:{at}")), app.screen().count("id:bot:nova")), (Ok(0), Ok(1)));
+    assert!(app.wait_for_within(&format!("id:agent:{}", out.nova), Duration::from_secs(1)).is_err());
+    assert_eq!(app.screen().count("id:bot:nova"), Ok(1));
     app.press("id:matters-over").unwrap();
     app.wait_for_within("id:job:J-0001 >> text:Under way · builder", SLOW).unwrap();
 
