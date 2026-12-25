@@ -2127,9 +2127,15 @@ fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
     app.press("id:handled:Q-0001").unwrap();
     app.wait_for_within("id:matter", SLOW).unwrap();
     app.wait_until("not there yet", SLOW, |s| s.count("text:/Waits till it is free/") == Ok(1)).unwrap();
-    yonder(&["daemon", "--once"]);
-    assert_eq!(asks()[0]["sent"], "sent");
+    // Nova is seen to move before the ledger says it was told: hc is slow
+    // to say it went.
+    let slow = out.session.path("slow-hc");
+    std::fs::write(&slow, format!("#!/bin/sh\n'{}' \"$@\"; went=$?\n[ \"$1\" != send ] || sleep 4\nexit $went\n", herdc_testkit::core_binary().display())).unwrap();
+    std::fs::set_permissions(&slow, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut daemon = out.session.command(&bin).env("YONDER_HC", &slow).args(["daemon", "--once"]).spawn().unwrap();
     app.wait_until("told to it", SLOW, |s| s.count("text:/Told to it/") == Ok(1)).unwrap();
+    assert!(daemon.wait().unwrap().success());
+    assert_eq!(asks()[0]["sent"], "sent");
     app.back().unwrap();
 
     // The person's own words, as they are; and none of it.

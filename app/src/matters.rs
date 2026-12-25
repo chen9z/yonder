@@ -28,6 +28,11 @@ use std::time::Duration;
 const KEPT: &str = "matters";
 /// In front, read again this often even with nothing seen to change.
 const EVERY: Duration = Duration::from_secs(60);
+/// In front, with something on its way to a bot: its terminal is seen to
+/// move before the ledger says it went, so it is read again this soon, up
+/// to so many times after a change.
+const SOON: Duration = Duration::from_secs(3);
+const SOON_TIMES: u32 = 5;
 /// The line failed though it stands: tried again after.
 const AGAIN: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(20);
@@ -70,6 +75,13 @@ struct Matters {
     runs: Vec<Run>,
     #[serde(default)]
     reminders: Vec<Reminder>,
+}
+
+impl Matters {
+    /// Whether an answer or a reminder has yet to reach its bot.
+    fn on_its_way(&self) -> bool {
+        self.asks.iter().any(|a| matches!(a.sent.as_deref(), Some("pending" | "sending"))) || self.runs.iter().any(|r| r.state == "waiting")
+    }
 }
 
 /// By computer.
@@ -188,7 +200,8 @@ fn told((asks, runs): (Vec<&Ask>, Vec<&Run>)) -> Vec<(String, String, String)> {
 
 /// Keeps what is known up to date: read as a bot stops working (what it
 /// had to say of anything, it said by then), as the computer is reached
-/// and as the app comes back in front.
+/// and as the app comes back in front; and a little after, while something
+/// is on its way to a bot.
 pub fn follow(live: &Live) {
     let again = Arc::new(tokio::sync::Notify::new());
     let view = live.view;
@@ -213,9 +226,13 @@ pub fn follow(live: &Live) {
     }
     let live = live.clone();
     spawn(async move {
+        let mut soon = 0;
         loop {
             let waits = again.clone();
-            let Some(told) = off(async move { tokio::time::timeout(EVERY, waits.notified()).await.is_ok() }).await else { break };
+            let on_its_way = all().with_untracked(|a| a.read.get(&live.computer.id()).is_some_and(Matters::on_its_way));
+            let wait = if soon > 0 && on_its_way { SOON } else { EVERY };
+            let Some(told) = off(async move { tokio::time::timeout(wait, waits.notified()).await.is_ok() }).await else { break };
+            soon = if told { SOON_TIMES } else { soon.saturating_sub(1) };
             let front = lifecycle() == nsh_core::platform::Lifecycle::Active;
             let ready = live.view.with_untracked(|v| v.connected() && yonder_any(&v.templates).is_some());
             if !ready || !(told || front) {
