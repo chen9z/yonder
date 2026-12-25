@@ -1,6 +1,6 @@
 //! The phone's own notifications, while the app is out of sight: an agent
 //! that needs the person (or, asked for all, one that finished), and the
-//! answer to what the person wrote; and what is new on the Matters tab
+//! answer to what the person wrote; and what is new on the Tasks page
 //! ([`crate::matters`]). In front, the notes over the page say
 //! it ([`crate::notes`]). They come for as long as Android lets the app
 //! run and the line stand; nothing outside the app sends them.
@@ -133,7 +133,7 @@ fn show(live: &Live, address: &str, alert: &str) {
 /// address does.
 const MATTER: &str = "matter:";
 
-/// Tells something of the Matters tab (`which`: its own id), whether the
+/// Tells something of the Tasks page (`which`: its own id), whether the
 /// app is out of sight or, `alone` (the only news), in front.
 pub fn matter(live: &Live, which: &str, title: String, body: String, alone: bool) {
     if notify() == Notify::Off {
@@ -148,7 +148,7 @@ pub fn matter(live: &Live, which: &str, title: String, body: String, alone: bool
         });
     } else if alone {
         // Pressed, it shows it ([`crate::matters::show`]).
-        let action = Some(herdc_engine::Action { name: crate::matters::SHOW.into(), args: serde_json::Value::Null });
+        let action = Some(herdc_engine::Action { name: crate::matters::SHOW.into(), args: which.into() });
         live.say(Note { action, ..Note::info(title, body) });
     }
 }
@@ -165,9 +165,8 @@ pub fn start(prefs: Prefs) {
             // The press may have started the app: once it knows what runs.
             while since.elapsed() < REACHED {
                 let live = crate::live::live().filter(|l| l.computer.id() == computer);
-                if live.is_some() && address.starts_with(MATTER) {
-                    crate::nav::home();
-                    crate::home::shown().set(crate::home::Home::Matters);
+                if live.is_some() && let Some(which) = address.strip_prefix(MATTER) {
+                    crate::matters::show(which);
                     break;
                 }
                 if let Some(live) = live

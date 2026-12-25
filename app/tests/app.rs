@@ -316,7 +316,6 @@ fn adds_a_computer_then_works_there() {
 
     // Back home: the spaces, and no agents yet; a space opens again.
     app.press("label:Spaces and agents").unwrap();
-    app.press("label:Agents").unwrap();
     app.wait_for_within("text:No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.", SLOW).unwrap();
     // Or any terminal, found by its space's name: a tap shows it.
     app.press("label:Jump to a terminal").unwrap();
@@ -448,6 +447,7 @@ fn opens_again_on_the_computer_it_was_on_in_its_language() {
     app.press("label:空间").unwrap();
     app.wait_for_within("text:还没有空间", SLOW).unwrap();
     // Its menu: leaving goes back to the computers, and stays there.
+    app.back().unwrap();
     app.press("label:设置").unwrap();
     app.press("label:断开这台电脑").unwrap();
     app.wait_for_within("text:电脑", SLOW).unwrap();
@@ -676,11 +676,12 @@ fn another_session_is_a_computer_of_its_own() {
     let stored = format!("{:?}", storage.entries());
     assert!(stored.contains(&format!("me@127.0.0.1:{}/two", served.port)), "{stored}");
 
-    // At home, a space's handle drags it below the next.
+    // Among the spaces, one's handle drags it below the next.
     app.press("label:New").unwrap();
     pick(&mut app, "terminal");
     shows_tab(&mut app, 2);
     app.press("label:Spaces and agents").unwrap();
+    app.press("label:Spaces").unwrap();
     app.long_press("text:home").unwrap();
     pick(&mut app, "rename");
     app.wait_for_within("text:Rename space", SLOW).unwrap();
@@ -689,6 +690,7 @@ fn another_session_is_a_computer_of_its_own() {
     app.press("label:New space").unwrap();
     app.wait_until("a second space", SLOW, |_| hc_terminals_of(&session, "two") == 3).unwrap();
     app.press("label:Spaces and agents").unwrap();
+    app.press("label:Spaces").unwrap();
     let order = |screen: &nsh_testing::Screen| {
         let texts = screen.texts();
         (texts.iter().rposition(|t| *t == "first space"), texts.iter().rposition(|t| *t == "home"))
@@ -1063,7 +1065,7 @@ fn tab_in(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<Session>, 
 }
 
 /// A Pi agent, tapped in the Agents list, opens as a conversation (S1;
-/// a bot is on the Bots tab too, see the test after this one): what was said
+/// a bot is on the home page too, see the test after this one): what was said
 /// and done, its step, its question, stopping it, a picture, editing,
 /// Pi's commands, another agent's words; its terminal a press away; a
 /// note that it needs the person, tapped, is its conversation again.
@@ -1304,12 +1306,12 @@ touch -t 203001010000 "$o/2026-11-01T00-00-00-000Z_old.jsonl"
 }
 
 /// The bots: a bot, by its terminal's `yonder.bot` label, is listed on
-/// the Bots tab; a tap is the conversation with it, its terminal a press
+/// the home page; a tap is the conversation with it, its terminal a press
 /// away; ended, its page says so and starts it again as it last ran, in
 /// its space. Chosen in Settings, it is listed first; forgotten while not
 /// running, it is gone, and the tab with it.
 #[test]
-fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
+fn a_bot_is_talked_to_from_the_home_page_and_started_from_there() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
@@ -1329,11 +1331,9 @@ fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
     let running_again = |not: &str| hc_terminals(&session).into_iter().filter_map(|t| t["address"].as_str().map(str::to_owned)).filter(|a| a != not).map(|a| get(&a)).filter(|t| t["state"] != "finished" && t["argv"].to_string().contains("pi/agent/sessions")).collect::<Vec<_>>();
 
     let mut app = connected(&served);
-    app.wait_for_within(&format!("id:agent:{address}"), Duration::from_secs(45)).unwrap();
-    // A bot running: the Bots tab first, listing it.
-    app.wait_until("four tabs", SLOW, |s| s.count("role:tab") == Ok(4)).unwrap();
-    app.press("text:Bots").unwrap();
-    app.wait_for_within("id:bot:nova", SLOW).unwrap();
+    // A bot running: a row of its own, not one among the agents too.
+    app.wait_for_within("id:bot:nova", Duration::from_secs(45)).unwrap();
+    assert_eq!(app.screen().count(&format!("id:agent:{address}")), Ok(0));
     app.press("id:bot:nova").unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
     app.type_text("id:talk", "hello").unwrap();
@@ -1385,7 +1385,7 @@ fn a_bot_is_talked_to_from_the_bots_tab_and_started_from_there() {
     app.press("id:bot:nova").unwrap();
     app.wait_for_within("text:nova isn't running", SLOW).unwrap();
     app.press("id:bot-forget").unwrap();
-    app.wait_until("three tabs", SLOW, |s| s.count("role:tab") == Ok(3)).unwrap();
+    app.wait_until("no longer listed", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:bot:nova") == Ok(0)).unwrap();
 }
 
 /// A bot never run, with its template on the computer (as `yonder bot
@@ -1407,9 +1407,7 @@ fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let mut app = connected(&served);
     let placed = frames(&mut app);
-    app.wait_until("three tabs", Duration::from_secs(45), |s| s.count("role:tab") == Ok(3)).unwrap();
-    app.press("text:Bots").unwrap();
-    app.wait_for_within("id:bot:trainer", SLOW).unwrap();
+    app.wait_for_within("id:bot:trainer", Duration::from_secs(45)).unwrap();
     app.press("id:bot:trainer").unwrap();
     app.wait_for_within("text:trainer isn't running", SLOW).unwrap();
     assert_eq!(app.screen().count("id:bot-forget"), Ok(0));
@@ -1476,9 +1474,7 @@ fn a_bot_not_read_as_a_conversation_is_its_terminal() {
         core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "ops" } })).await.unwrap();
     });
     let mut app = connected(&served);
-    app.wait_until("three tabs", Duration::from_secs(45), |s| s.count("role:tab") == Ok(3)).unwrap();
-    app.press("text:Bots").unwrap();
-    app.wait_for_within("id:bot:ops", SLOW).unwrap();
+    app.wait_for_within("id:bot:ops", Duration::from_secs(45)).unwrap();
     app.press("id:bot:ops").unwrap();
     app.wait_for_within("id:terminal", SLOW).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
@@ -1486,7 +1482,7 @@ fn a_bot_not_read_as_a_conversation_is_its_terminal() {
 }
 
 /// Opened again, the app is in the conversation with the bot talked to
-/// first; back, the Bots tab lists it first.
+/// first; back, the home page lists it first.
 #[test]
 fn opens_on_the_bot_talked_to_first() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1517,8 +1513,8 @@ fn opens_on_the_bot_talked_to_first() {
     app.wait_for_within("text:First", SLOW).unwrap();
 }
 
-/// Opened again, the app is where it was left: the tab it was on (not
-/// the bot talked to first, once left for it), the conversation open.
+/// Opened again, the app is in the conversation it was last in, though it
+/// was left on the list; that one over, with the bot talked to first.
 #[test]
 fn opens_again_where_it_was_left() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1526,9 +1522,10 @@ fn opens_again_where_it_was_left() {
     yonder_on(&session);
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let nova = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=idle:app=example-agent\033\\'; exec sleep 100000");
     runtime.block_on(async {
         let core = session.connect().await;
-        core.call("terminal.label", serde_json::json!({ "terminal": address, "labels": { "yonder.bot": "nova" } })).await.unwrap();
+        core.call("terminal.label", serde_json::json!({ "terminal": nova, "labels": { "yonder.bot": "nova" } })).await.unwrap();
     });
     let computer = serde_json::json!({
         "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
@@ -1551,36 +1548,28 @@ fn opens_again_where_it_was_left() {
     };
     let row = format!("id:agent:{address}");
 
-    // Never left: on the bot talked to first. Left on the Agents tab.
+    // Never left: with the bot talked to first. To another, then the list.
     let mut app = start();
-    app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
+    app.wait_for_within("id:bot-title", Duration::from_secs(45)).unwrap();
     app.back().unwrap();
-    app.wait_for_within("text:Agents", SLOW).unwrap();
-    app.press("text:Agents").unwrap();
     app.wait_for_within(&row, SLOW).unwrap();
-    app.wait_until("the place kept", SLOW, |_| place() == serde_json::json!({"tab": "agents", "pages": []})).unwrap();
-    drop(app);
-
-    // Opened again: there, not on the bot. Left in the agent's conversation.
-    let mut app = start();
-    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
-    assert_eq!(app.screen().count("id:talk"), Ok(0));
     app.press(&row).unwrap();
-    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
     app.wait_until("the place kept", SLOW, |_| place()["pages"] == serde_json::json!([{"talk": address}])).unwrap();
+    app.press("id:menu").unwrap();
+    app.wait_for_within("id:home", SLOW).unwrap();
     drop(app);
 
     // Opened again: in it.
     let mut app = start();
-    app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
-    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.wait_for_within("id:conversation", Duration::from_secs(45)).unwrap();
+    assert_eq!(app.screen().count("id:bot-title"), Ok(0));
     drop(app);
 
-    // Its agent gone meanwhile: on the tab it was on.
+    // It is over meanwhile: with nova.
     runtime.block_on(async { session.connect().await.call("terminal.kill", serde_json::json!({ "terminal": address })).await.unwrap() });
     let mut app = start();
-    app.wait_until("the agent's page gone", Duration::from_secs(45), |s| s.count("text:Spaces") == Ok(1) && s.count("id:talk") == Ok(0) && place()["pages"] == serde_json::json!([])).unwrap();
-    assert_eq!(place()["tab"], "agents");
+    app.wait_until("with nova", Duration::from_secs(45), |s| s.count("id:bot-title") == Ok(1) && s.count("id:conversation") == Ok(0) && place()["pages"] == serde_json::json!([{"bot": "nova"}])).unwrap();
 }
 
 /// A reply quoted: its time and first sentence a line before what is
@@ -2068,10 +2057,10 @@ fn out_of_sight_the_phone_tells_an_answer_and_a_question() {
 }
 
 /// What a bot asks and what came of its reminder are told out of sight as
-/// it stops working, and are on the Matters tab: answered there, once, the
+/// it stops working, and are on the Tasks page: answered there, once, the
 /// answer reaches the bot; and what was handled stays to be read.
 #[test]
-fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
+fn what_a_bot_asks_is_told_and_answered_on_the_tasks_page() {
     use nsh_core::notifications::NotificationEvent;
     use nsh_core::platform::Lifecycle;
     use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
@@ -2091,10 +2080,11 @@ fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
     yonder(&["bot", "new", "nova", "--harness", "pi"]);
     yonder(&["remind", "set", "read the news", "--in", "1m", "--to", "nova"]);
     app.back().unwrap();
-    app.wait_until("four tabs", SLOW, |s| s.count("role:tab") == Ok(4)).unwrap();
-    app.press("text:Matters").unwrap();
-    app.wait_for_within("id:nothing-waits", SLOW).unwrap();
     turn(&mut app);
+    app.wait_for_within("id:matters-over", SLOW).unwrap();
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:nothing-waits", SLOW).unwrap();
+    app.press("id:part:scheduled").unwrap();
     app.wait_for_within("id:task:R-0001", SLOW).unwrap();
 
     // What it waits for: how it is looked for, and what then;
@@ -2127,10 +2117,10 @@ fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
     let ask = told(app.screen()).remove(1);
     assert_eq!((ask.title.as_str(), ask.body.as_str()), ("nova needs you", "Stop gpu-box?"));
 
-    // Pressed, from another page: the tab, with it. An answer pressed is
+    // Pressed, from another page: the page, with it. An answer pressed is
     // the answer.
     app.set_environment("back", |e| e.lifecycle = Lifecycle::Active).unwrap();
-    app.press("text:Bots").unwrap();
+    app.back().unwrap();
     app.wait_for_within("id:bot:nova", SLOW).unwrap();
     app.press("id:bot:nova").unwrap();
     app.wait_for_within("id:conversation", SLOW).unwrap();
@@ -2208,20 +2198,19 @@ fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
     goes_off(&mut app, "2099-02-01T06:00:00Z");
     yonder(&["remind", "done", "R-0002", "--nothing-new", "same as before"]);
     turn(&mut app);
+    app.press("id:part:scheduled").unwrap();
     app.wait_for_within("text:/nothing new since/", SLOW).unwrap();
     app.wait_for_within("text:1.6 is out", SLOW).unwrap();
 
     // The same from nova's page, over the conversation: back from it, that
     // and what was being written are as they were.
-    app.press("text:Bots").unwrap();
-    app.wait_for_within("id:bot:nova", SLOW).unwrap();
-    app.press("id:bot:nova").unwrap();
+    app.back().unwrap();
     app.wait_for_within("id:conversation", SLOW).unwrap();
     app.type_text("id:talk", "half a thought").unwrap();
-    app.wait_for_within("label:Matters", SLOW).unwrap();
+    app.wait_for_within("label:Tasks", SLOW).unwrap();
     yonder(&["ask", "set", "Go on?", "--option", "Yes", "--to", "nova"]);
     turn(&mut app);
-    app.wait_for_within("label:Matters · 1", SLOW).unwrap();
+    app.wait_for_within("label:Tasks · 1", SLOW).unwrap();
     // Told over the conversation, a press from it.
     app.press("label:nova needs you, Go on?").unwrap();
     app.wait_for_within("id:ask:Q-0004", SLOW).unwrap();
@@ -2234,13 +2223,19 @@ fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
     // Nova stopped at a choice: pressed there, its page under it, not
     // another over it.
     out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "ask" }));
-    app.wait_for_within("label:Matters · 1", SLOW).unwrap();
+    app.wait_for_within("label:Tasks · 1", SLOW).unwrap();
+    // The part its number counts, whichever was last looked at.
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:at-a-choice:nova", SLOW).unwrap();
+    app.press("id:part:scheduled").unwrap();
+    app.wait_for_within("id:task:R-0001", SLOW).unwrap();
+    app.back().unwrap();
     app.press("id:matters-over").unwrap();
     app.wait_for_within("id:at-a-choice:nova", SLOW).unwrap();
     app.press("id:at-a-choice:nova").unwrap();
     app.wait_until("nova's page", SLOW, |s| s.count("id:matters") == Ok(0) && s.count("id:bot-title") == Ok(1)).unwrap();
     app.back().unwrap();
-    app.wait_until("home", SLOW, |s| s.count("role:tab") == Ok(4) && s.count("id:bot-title") == Ok(0)).unwrap();
+    app.wait_until("home", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:bot-title") == Ok(0)).unwrap();
 }
 
 /// From what a bot asks to its conversation, at its newest words, and back;
@@ -2268,17 +2263,18 @@ fn from_what_a_bot_asks_to_its_conversation_and_back() {
     app.press("label:Send").unwrap();
     app.wait_until("the answer from its start", SLOW, |s| s.count("text:Line 60 of it") == Ok(1) && s.count("id:jump") == Ok(1)).unwrap();
     app.back().unwrap();
-    app.wait_until("the tab", SLOW, |s| s.count("role:tab") == Ok(4)).unwrap();
-    app.press("text:/^Matters/").unwrap();
+    app.wait_until("home", SLOW, |s| s.count("id:home") == Ok(1)).unwrap();
+    app.press("id:matters-over").unwrap();
     app.wait_for_within("id:ask:Q-0001", SLOW).unwrap();
     app.press("label:Open chat: nova").unwrap();
     app.wait_until("at its newest words", SLOW, |s| s.count("id:conversation") == Ok(1) && s.count("text:Line 60 of it") == Ok(1) && s.count("id:jump") == Ok(0)).unwrap();
     app.back().unwrap();
-    app.wait_until("the tab again", SLOW, |s| s.count("id:ask:Q-0001") == Ok(1) && s.count("id:bot-title") == Ok(0)).unwrap();
+    app.wait_until("the page again", SLOW, |s| s.count("id:ask:Q-0001") == Ok(1) && s.count("id:bot-title") == Ok(0)).unwrap();
+    app.back().unwrap();
 
     // Over nova's page, to ops's: its field is its own, and nova's is nova's
     // again as its page is.
-    app.press("label:Open chat: nova").unwrap();
+    app.press("id:bot:nova").unwrap();
     app.wait_for_within("id:conversation", SLOW).unwrap();
     app.type_text("id:talk", "for nova").unwrap();
     app.press("id:matters-over").unwrap();
@@ -2286,7 +2282,7 @@ fn from_what_a_bot_asks_to_its_conversation_and_back() {
     app.press("id:see:ops").unwrap();
     app.wait_until("ops's field, empty", SLOW, |s| s.count("id:terminal") == Ok(1) && s.count("id:talk") == Ok(1) && written(s).is_empty()).unwrap();
     app.type_text("id:talk", "for ops").unwrap();
-    // The Matters under it, not another.
+    // The page under it, not another.
     app.press("id:matters-over").unwrap();
     app.wait_until("the matters", SLOW, |s| s.count("id:matters") == Ok(1) && s.count("id:terminal") == Ok(0)).unwrap();
     app.back().unwrap();
@@ -2301,7 +2297,11 @@ fn from_what_a_bot_asks_to_its_conversation_and_back() {
     pick(&mut app, "bot:nova");
     app.wait_until("nova's words", SLOW, |s| s.count("id:conversation") == Ok(1) && written(s) == "for nova").unwrap();
     app.back().unwrap();
-    app.wait_until("the tab, nothing under it", SLOW, |s| s.count("role:tab") == Ok(4) && s.count("id:bot-title") == Ok(0) && s.count("id:ask:Q-0001") == Ok(1)).unwrap();
+    app.wait_until("home, nothing under it", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:bot-title") == Ok(0)).unwrap();
+    app.press("id:bot:nova").unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:see:nova", SLOW).unwrap();
     app.press("id:see:nova").unwrap();
     app.wait_until("at its newest words", SLOW, |s| s.count("id:conversation") == Ok(1) && s.count("id:jump") == Ok(0)).unwrap();
 
@@ -2332,7 +2332,124 @@ fn from_what_a_bot_asks_to_its_conversation_and_back() {
     app.wait_for_within("text:Done with for nova", SLOW).unwrap();
     // It was there once.
     app.back().unwrap();
-    app.wait_until("home", SLOW, |s| s.count("role:tab") == Ok(4) && s.count("id:bot-title") == Ok(0)).unwrap();
+    app.wait_until("home", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:bot-title") == Ok(0)).unwrap();
+}
+
+/// What was handed over: who has it over the conversation with the bot that
+/// leads it and on the home page; done by its check, told, and sent back
+/// from its page; called off. What only the person can judge waits for
+/// them. What a bot asks is answered over the field, from any conversation.
+#[test]
+fn what_is_handed_over_is_followed_and_judged() {
+    use nsh_core::notifications::NotificationEvent;
+    use nsh_core::platform::Lifecycle;
+    use nsh_core::{EventKind, EventPayload, PayloadValue, ROOT_ID};
+    let (mut app, out) = away_from_nova("Important");
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let run = |env: &[(&str, &str)], args: &[&str]| {
+        let ran = out.session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).envs(env.iter().copied()).current_dir(out.session.home()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    let yonder = |args: &[&str]| run(&[], args);
+    let job = |id: &str| serde_json::from_str::<serde_json::Value>(&yonder(&["matters", "--json"])).unwrap()["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).unwrap().clone();
+    let turn = |app: &mut Headless| {
+        out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+        out.finish(app);
+    };
+    yonder(&["bot", "new", "nova", "--harness", "pi"]);
+    yonder(&["worker", "new", "builder", "--harness", "pi"]);
+    let (fixed, rests) = (out.session.path("fixed"), out.session.path("rests"));
+    std::fs::write(out.session.root.join("config/herdr-core/templates/builder.md"), format!("---\nname: builder\ndescription: writes code\ncommand: printf '\\033]7501;state=working:app=example-agent\\033\\\\'; while [ ! -e '{}' ]; do sleep 0.1; done; printf '\\033]7501;state=idle:app=example-agent\\033\\\\'; exec sleep 100000\n---\n", rests.display())).unwrap();
+    yonder(&["job", "new", "Keep the place", "--said", "it jumps when I come back", "--good", "the same line is on top", "--check", &format!("test -e '{}'", fixed.display()), "--lead", "nova", "--give", "builder"]);
+    let at = job("J-0001")["target"].as_str().unwrap().trim_start_matches('@').to_owned();
+
+    // Over the conversation with nova, and at home: not among the agents.
+    turn(&mut app);
+    app.wait_for_within("id:bot-job:J-0001", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:worker:J-0001", SLOW).unwrap();
+    assert_eq!((app.screen().count(&format!("id:agent:{at}")), app.screen().count("id:bot:nova")), (Ok(0), Ok(1)));
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:job:J-0001 >> text:Under way · builder", SLOW).unwrap();
+
+    // Done, its check says: told once, out of sight.
+    app.set_environment("away", |e| e.lifecycle = Lifecycle::Background).unwrap();
+    std::fs::write(&fixed, "").unwrap();
+    run(&[("YONDER_WORKER", "builder"), ("HC_TERMINAL_ID", &at)], &["job", "done", "J-0001", "it stays"]);
+    yonder(&["daemon", "--once"]);
+    assert_eq!((&job("J-0001")["state"], &job("J-0001")["ended_by"]), (&"done".into(), &"check".into()));
+    // Read as the one at it stops, not only as a bot does.
+    std::fs::write(&rests, "").unwrap();
+    app.wait_until("the job told", SLOW, |s| told(s).len() == 1).unwrap();
+    let done = told(app.screen()).remove(0);
+    assert_eq!((done.title.as_str(), done.body.as_str()), ("Keep the place · Its check passed", "it stays"));
+    app.set_environment("back", |e| e.lifecycle = Lifecycle::Active).unwrap();
+    app.wait_for_within("text:Just done", SLOW).unwrap();
+
+    // Pressed: its page. Not right: back it goes, with what is wrong.
+    app.engine().control().dispatch_event(ROOT_ID, EventKind::Notification, EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(done.id.as_str().into()))]));
+    app.wait_for_within("id:job-page:J-0001", SLOW).unwrap();
+    for part in ["it stays", "it jumps when I come back", "the same line is on top", "Given to builder"] {
+        app.wait_for_within(&format!("text:{part}"), SLOW).unwrap();
+    }
+    assert_eq!(app.screen().count("id:job-ok"), Ok(0), "nothing to take: its check did");
+    app.press("id:job-back").unwrap();
+    app.type_text("id:prompt", "it's still\njumping").unwrap();
+    app.press("text:Send").unwrap();
+    app.wait_for_within("id:job-drop", SLOW).unwrap();
+    assert_eq!((&job("J-0001")["state"], &job("J-0001")["back"]), (&"open".into(), &1.into()));
+    app.wait_for_within("text:/^Sent back: it's still/", SLOW).unwrap();
+    assert_eq!(app.screen().count("text:it stays"), Ok(0), "no result any more");
+
+    // Not wanted: whoever is at it stops.
+    app.on_dialog(|_| nsh_testing::DialogAnswer::Press("Call off".into()));
+    app.press("id:job-drop").unwrap();
+    app.wait_until("called off", SLOW, |s| s.count("id:job-drop") == Ok(0) && s.count("text:/Called off/") != Ok(0)).unwrap();
+    assert_eq!(job("J-0001")["state"], "dropped");
+    app.back().unwrap();
+    app.wait_for_within("text:Over", SLOW).unwrap();
+
+    // Only the person can tell: it waits for them, and is taken.
+    yonder(&["job", "new", "Draw the icon", "--said", "a rounder one", "--good", "it looks right", "--owner-judges", "--lead", "nova", "--give", "nova"]);
+    run(&[("YONDER_BOT", "nova")], &["job", "done", "J-0002", "drawn"]);
+    turn(&mut app);
+    app.wait_for_within("text:For you to look at", SLOW).unwrap();
+    app.press("id:job:J-0002").unwrap();
+    app.wait_for_within("id:job-ok", SLOW).unwrap();
+    app.press("id:job-ok").unwrap();
+    app.wait_until("taken", SLOW, |s| s.count("id:job-ok") == Ok(0) && s.count("text:/You took it/") != Ok(0)).unwrap();
+    assert_eq!(job("J-0002")["ended_by"], "owner");
+    app.back().unwrap();
+    app.back().unwrap();
+
+    // What waits for the person's word, over the field; answered there.
+    app.press("id:bot:nova").unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    assert_eq!((app.screen().count("id:waits-strip"), app.screen().count("id:bot-job:J-0001")), (Ok(0), Ok(0)));
+    yonder(&["ask", "set", "Stop gpu-box?", "--option", "Stop it", "--option", "Keep it", "--to", "nova"]);
+    turn(&mut app);
+    app.wait_for_within("id:waits-strip >> text:Stop gpu-box?", SLOW).unwrap();
+    app.press("id:waits-strip").unwrap();
+    app.wait_for_within("id:answer:Q-0001:1 >> text:Suggested", SLOW).unwrap();
+    app.press("id:answer:Q-0001:2").unwrap();
+    app.wait_until("answered", SLOW, |s| s.count("id:waits-strip") == Ok(0) && s.count("id:ask:Q-0001") == Ok(0)).unwrap();
+    let asks = serde_json::from_str::<serde_json::Value>(&yonder(&["matters", "--json"])).unwrap()["asks"].clone();
+    assert_eq!(asks[0]["answer"], "Keep it");
+
+    // Nobody leads this one, so no bot is told and stops: it is read as
+    // the one at it does. (Nova has its answer first.)
+    yonder(&["daemon", "--once"]);
+    app.wait_for_within("text:/Q-0001/", SLOW).unwrap();
+    std::fs::remove_file(&rests).unwrap();
+    app.set_environment("away", |e| e.lifecycle = Lifecycle::Background).unwrap();
+    yonder(&["job", "new", "Count the files", "--said", "how many", "--good", "a number", "--check", "true", "--give", "builder"]);
+    let at = job("J-0003")["target"].as_str().unwrap().trim_start_matches('@').to_owned();
+    app.wait_until("at work", SLOW, |_| hc_terminals(&out.session).iter().any(|t| t["address"] == at.as_str() && t["status"] == "working")).unwrap();
+    run(&[("YONDER_WORKER", "builder"), ("HC_TERMINAL_ID", &at)], &["job", "done", "J-0003", "412"]);
+    yonder(&["daemon", "--once"]);
+    std::fs::write(&rests, "").unwrap();
+    app.wait_until("told", SLOW, |s| told(s).iter().any(|n| n.title == "Count the files · Its check passed")).unwrap();
 }
 
 /// Notes set to Off, nothing is told; to All, a turn nobody here asked for
@@ -2413,7 +2530,7 @@ fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
     // What it said of the copy, put away: it is over the title.
     app.press("label:Not now").unwrap();
     // Another bot, chosen from the title: its page instead of nova's (back
-    // is the Bots tab). Its field has none of it; written to, its own.
+    // is the home page). Its field has none of it; written to, its own.
     app.press("id:bot-switch").unwrap();
     pick(&mut app, "bot:ops");
     app.wait_for_within("id:terminal", SLOW).unwrap();
@@ -2573,12 +2690,12 @@ fn what_is_written_with_the_line_down_goes_once_it_is_back_each_once() {
     assert_eq!(app.screen().count("id:later"), Ok(0));
 }
 
-/// The Bots tab says what each bot said last and when, the one that
+/// The home page says what each bot said last and when, the one that
 /// spoke last first; what came while its conversation wasn't on screen is
 /// unread until it is. It is kept: the app started again with the
 /// computer not answering still shows it.
 #[test]
-fn the_bots_tab_shows_what_each_said_last_newest_first_and_what_is_unread() {
+fn the_list_shows_what_each_bot_said_last_newest_first_and_what_is_unread() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
@@ -2611,9 +2728,7 @@ fn the_bots_tab_shows_what_each_said_last_newest_first_and_what_is_unread() {
     };
 
     let mut app = start();
-    app.wait_until("three tabs", Duration::from_secs(45), |s| s.count("role:tab") == Ok(3)).unwrap();
-    app.press("text:Bots").unwrap();
-    app.wait_for_within("id:bot:ops", SLOW).unwrap();
+    app.wait_for_within("id:bot:ops", Duration::from_secs(45)).unwrap();
     // Talked to on its page: what it said is on the list, seen.
     app.press("id:bot:nova").unwrap();
     app.wait_for_within("id:conversation", SLOW).unwrap();
@@ -2659,6 +2774,8 @@ fn the_bots_tab_shows_what_each_said_last_newest_first_and_what_is_unread() {
     drop(app);
     runtime.shutdown_background();
     let mut app = start();
+    app.wait_for_within("id:bot-title", SLOW).unwrap();
+    app.back().unwrap();
     app.wait_for_within("id:bot:ops >> text:Done with check", SLOW).unwrap();
     app.wait_for_within("id:bot:nova >> text:Done with hello", SLOW).unwrap();
     assert_eq!(first(app.screen()).as_deref(), Some("Done with check"));

@@ -45,11 +45,10 @@ pub struct Prefs {
     places: Signal<std::collections::BTreeMap<String, Place>>,
 }
 
-/// Where a computer was left: the home page's tab, and the pages over it.
+/// Where a computer was left: the pages over the home page.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Place {
-    pub tab: crate::home::Home,
     pub pages: Vec<crate::nav::Page>,
 }
 
@@ -131,12 +130,13 @@ impl Prefs {
 
     /// Where computer `id` was left.
     pub fn place(self, id: &str) -> Option<Place> {
-        self.places.with(|p| p.get(id).cloned())
+        self.places.with(|p| p.get(id).cloned()).filter(|p| !p.pages.is_empty())
     }
 
-    /// Computer `id` is at `place` now.
+    /// Computer `id` is at `place` now; on the home page alone, it stays
+    /// where it last was: the app opens on a conversation.
     pub fn set_place(self, id: &str, place: Place) {
-        if self.places.with_untracked(|p| p.get(id) != Some(&place)) {
+        if !place.pages.is_empty() && self.places.with_untracked(|p| p.get(id) != Some(&place)) {
             self.places.update(|p| { p.insert(id.to_owned(), place); });
         }
     }
@@ -314,13 +314,13 @@ mod tests {
         kept.faces.insert("a\0nova".into(), Face { shape: 2, color: 3 });
         kept.leads.insert("a".into(), Lead { bot: "nova".into(), ..Lead::default() });
         kept.leads.insert("ab".into(), Lead { bot: "ops".into(), ..Lead::default() });
-        kept.places.insert("a".into(), Place { tab: crate::home::Home::Agents, pages: vec![crate::nav::Page::Talk("t5".into())] });
+        kept.places.insert("a".into(), Place { pages: vec![crate::nav::Page::Talk("t5".into())] });
         kept.folded = vec![serde_json::to_string(&("a", Some("vps"))).unwrap(), serde_json::to_string(&("b", None::<String>)).unwrap()];
         // Saved again as `c`: all of `a`'s go with it, no other's.
         let mut moved = Kept { aliases: kept.aliases.clone(), colors: kept.colors.clone(), folded: kept.folded.clone(), leads: kept.leads.clone(), bots: kept.bots.clone(), faces: kept.faces.clone(), places: kept.places.clone(), ..Kept::default() };
         rekey(&mut moved, "a", Some("c"));
         assert_eq!(moved.places.keys().collect::<Vec<_>>(), ["c"]);
-        assert_eq!(serde_json::to_value(&moved.places["c"]).unwrap(), serde_json::json!({"tab": "agents", "pages": [{"talk": "t5"}]}));
+        assert_eq!(serde_json::to_value(&moved.places["c"]).unwrap(), serde_json::json!({"pages": [{"talk": "t5"}]}));
         assert_eq!(moved.aliases.get("c\0vps").map(String::as_str), Some("Cloud"));
         assert_eq!(moved.aliases.get("ab\0vps").map(String::as_str), Some("Other"));
         assert_eq!(moved.colors.get("c\0s1"), Some(&3));

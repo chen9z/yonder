@@ -110,10 +110,12 @@ impl Line {
 /// change first) under section headings, or grouped by space. `folded`:
 /// the groups and agents folded; `all`: every idle one, else the first
 /// few; `held`: the agent shown and the rank it had, so a done one looked
-/// at stays with Done until left.
+/// at stays with Done until left. Those at addresses `skip` says are left
+/// out (listed elsewhere).
 // Adapted from herdr-app defaults/mods/agents/main.js, Apache-2.0.
-fn lines(v: &herdc_engine::View, grouped: bool, folded: &[String], all: bool, held: &mut Option<(String, u8)>) -> Vec<Line> {
-    let listed = listed(&v.agents, &v.terminals);
+fn lines(v: &herdc_engine::View, grouped: bool, folded: &[String], all: bool, held: &mut Option<(String, u8)>, skip: impl Fn(&str) -> bool) -> Vec<Line> {
+    let mut listed = listed(&v.agents, &v.terminals);
+    listed.retain(|a| !skip(&a.address));
     let shown = v.agents.iter().find(|a| a.focused);
     let same = shown.zip(held.as_ref()).is_some_and(|(s, h)| s.address == h.0);
     if !same || shown.is_some_and(|s| s.status != "idle") {
@@ -320,12 +322,14 @@ fn now_ms() -> u64 {
 
 /// The agents in a pane of their own, where showing one stays on the page.
 pub fn agent_list(live: Live) -> impl IntoElement {
-    scroll().flex_1().bg(theme::CANVAS).on_scroll(on_scrolled()).child(agents_section(live, true))
+    scroll().flex_1().bg(theme::CANVAS).on_scroll(on_scrolled()).child(agents_section(live, true, |_| false))
 }
 
 /// The agents section: its heading, with the sort, and the list.
-/// `inline`: in a pane, where showing one stays on the page.
-pub fn agents_section(live: Live, inline: bool) -> impl IntoElement {
+/// `inline`: in a pane, where showing one stays on the page. Those at
+/// addresses `skip` says (followed) are not in it, nor is it there with
+/// none left but those.
+pub fn agents_section(live: Live, inline: bool, skip: impl Fn(&str) -> bool + Copy + 'static) -> impl IntoElement {
     let world = live.view;
     let grouped = use_context::<crate::prefs::Prefs>().unwrap().grouped;
     let folded = signal(Vec::<String>::new());
@@ -337,7 +341,7 @@ pub fn agents_section(live: Live, inline: bool) -> impl IntoElement {
     set_interval(std::time::Duration::from_secs(30), move || now.set(now_ms()));
     let lines = computed(move || {
         let (grouped, folded, all) = (grouped.get(), folded.get(), all.get());
-        world.with(|v| held.with(|held| lines(v, grouped, &folded, all, held)))
+        world.with(|v| held.with(|held| lines(v, grouped, &folded, all, held, skip)))
     });
     let fold = move |id: String| {
         ui::smoothly();
@@ -354,7 +358,7 @@ pub fn agents_section(live: Live, inline: bool) -> impl IntoElement {
     });
     view()
         .child(when(move || inline, || crate::home::section(t!("Agents"), view())))
-        .child(when(move || lines.with(Vec::is_empty), || {
+        .child(when(move || lines.with(Vec::is_empty) && !world.with(|v| v.agents.iter().any(|a| skip(&a.address))), || {
             text(t!("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not."))
                 .px(px(16.0))
                 .py(px(8.0))
@@ -857,6 +861,19 @@ fn sub_row(live: Live, l: ReadSignal<Line>, inline: bool) -> impl IntoElement {
         .child(ui::status_mark(move || sub.with(|s| s.as_ref().and_then(|s| s.0.status)), move || sub.with(|s| s.as_ref().is_some_and(|s| s.2)))))
 }
 
+/// Shows the agent at `address`: as a conversation, if it reads as one;
+/// else its pane in the workspace; else its terminal, looked at.
+pub(crate) fn open(live: &Live, address: &str) {
+    if readable(live, address) {
+        nav::push(Route::Talk(address.to_owned()));
+    } else if live.view.with_untracked(|v| v.agents.iter().any(|a| a.address == address)) {
+        live.run("agent.focus", json!({ "terminal": address }));
+        nav::workspace();
+    } else {
+        nav::push(Route::Peek(address.to_owned()));
+    }
+}
+
 /// Whether the agent in terminal `address` reads as a conversation now.
 pub(crate) fn readable(live: &Live, address: &str) -> bool {
     live.view.with_untracked(|v| v.terminal(address).is_some_and(crate::chat::readable_record))
@@ -882,7 +899,8 @@ pub fn talk_page(live: Live, address: String, on_top: Memo<bool>) -> nsh_core::e
     let talking = computed(|| crate::chat::talking().get().0);
     let shown = name.clone();
     ui::page(name)
-        .header_right(crate::chat::turn_button())
+        .map(|p| if nav::first() { crate::home::with_menu(p) } else { p })
+        .header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(crate::chat::turn_button()))
         // Above the keyboard, as the workspace's terminal is.
         .child(view().flex_1().pb(ui::bottom_inset).child(
             crate::chat::talk_or_terminal(live, address, untracked(&shown), talking, on_top),
@@ -1030,7 +1048,7 @@ mod tests {
     /// by address, sub-agents as `- address`.
     fn shown(view: &herdc_engine::View, grouped: bool, folded: &[&str], held: &mut Option<(String, u8)>) -> Vec<String> {
         let folded: Vec<String> = folded.iter().map(|s| s.to_string()).collect();
-        super::lines(view, grouped, &folded, false, held)
+        super::lines(view, grouped, &folded, false, held, |_| false)
             .into_iter()
             .map(|l| match l {
                 super::Line::Heading { label, word, count, .. } => format!("# {} {count}", word.map_or(label, str::to_owned)),
@@ -1045,7 +1063,7 @@ mod tests {
     fn many_idle_agents_show_the_first_few_then_all() {
         let idle = |n: u64| at(&format!("t{n}"), "A", "idle", n, n);
         let view = herdc_engine::View { agents: (1..=8).map(idle).collect(), ..Default::default() };
-        let addresses = |all: bool| super::lines(&view, false, &[], all, &mut None).into_iter().map(|l| match l {
+        let addresses = |all: bool| super::lines(&view, false, &[], all, &mut None, |_| false).into_iter().map(|l| match l {
             super::Line::Agent { agent, .. } => agent.address.clone(),
             super::Line::More { count, open, edge } => format!("+ {count} {open} {}", edge.bottom),
             _ => "#".into(),
@@ -1054,9 +1072,9 @@ mod tests {
         assert_eq!(addresses(true).len(), 10);
         // One past the few shows too; grouped by space, all show.
         let view = herdc_engine::View { agents: (1..=6).map(idle).collect(), ..Default::default() };
-        assert_eq!(super::lines(&view, false, &[], false, &mut None).len(), 7);
+        assert_eq!(super::lines(&view, false, &[], false, &mut None, |_| false).len(), 7);
         let view = herdc_engine::View { agents: (1..=8).map(idle).collect(), ..Default::default() };
-        assert_eq!(super::lines(&view, true, &[], false, &mut None).len(), 9);
+        assert_eq!(super::lines(&view, true, &[], false, &mut None, |_| false).len(), 9);
     }
 
     fn at(address: &str, space: &str, status: &'static str, since: u64, seq: u64) -> herdc_engine::AgentView {

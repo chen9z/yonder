@@ -15,6 +15,7 @@ mod connect;
 mod face;
 mod files;
 mod home;
+mod jobs;
 mod lasts;
 mod later;
 mod link;
@@ -192,6 +193,8 @@ fn page(live: Live, route: Route, on_top: Memo<bool>) -> NavPage {
         Route::Talk(address) => agents::talk_page(live, address, on_top),
         Route::Bot(bot) => bots::bot_page(live, bot, on_top),
         Route::Matters => matters::over_page(live),
+        Route::Job(id) => jobs::job_page(live, id),
+        Route::Spaces => home::spaces_page(live),
         Route::Search => search::search_page(live),
         Route::AddMachine => machines::add_machine_page(live),
         Route::Text(text) => terminal::text_page(live, text),

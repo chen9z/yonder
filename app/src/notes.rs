@@ -17,7 +17,7 @@ use serde_json::Value;
 const PUT_AWAY: f32 = 28.0;
 
 /// Which agents' news comes over the page (Settings → Notes); the rest
-/// shows on the Agents tab's badge and in its list only. What went wrong
+/// shows on the home page's list only. What went wrong
 /// with something the person did always shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Notify {
@@ -134,7 +134,7 @@ fn put_away(live: &Live, id: u64) {
 fn go(live: &Live, note: Note) {
     let Some(action) = note.action else { return };
     if action.name == crate::matters::SHOW {
-        return crate::matters::show();
+        return crate::matters::show(action.args.as_str().unwrap_or_default());
     }
     match about_action(&action.name, &action.args) {
         Some(address) => show(live, &address),

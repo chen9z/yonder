@@ -354,6 +354,7 @@ pub(crate) fn machine_of(live: &Live, address: &str) -> Option<String> {
 /// instead) or not `on_top`, it isn't read on.
 fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Memo<bool>) -> impl IntoElement {
     let world = live.view;
+    let waits_for_you = crate::matters::strip(live.clone(), address.clone());
     let lines = signal(Vec::<Line>::new());
     // Pi's status line, as last read; the folded turns opened.
     let shows = signal(PiScreen::default());
@@ -470,7 +471,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         Some(Kept { shown, harness, footer, on_disk, going, .. }) => Held { who, shown, harness, footer, ready: true, file, on_disk, going },
         None => Held { who, shown: Shown::default(), harness: Harness::default(), footer: None, ready: false, file, on_disk: None, going: false },
     };
-    // A bot's: what shows is seen, for the Bots tab ([`crate::lasts`]).
+    // A bot's: what shows is seen, for the home page ([`crate::lasts`]).
     let bot = world.with_untracked(|v| v.terminal(&address).and_then(|t| t["labels"][crate::bots::LABEL].as_str().filter(|b| !b.is_empty()).map(str::to_owned)));
     if let Some(bot) = bot {
         let computer = live.computer.id();
@@ -945,6 +946,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         // Not while typing: the room above the keyboard is small.
         .child(when(move || quoting.get(), move || quote_part(picked)))
         .child(when(move || !quoting.get() && keyboard_height().0 <= 0.0 && (shows.with(|p| p.footer.is_some()) || context.with(Option::is_some)), move || status_line(shows, context)))
+        .child(waits_for_you)
         .child(crate::terminal::talk_bar(placeholder, send, offers))
 }
 

@@ -31,8 +31,13 @@ pub enum Route {
     Talk(String),
     /// A bot, by name: its conversation while it runs ([`crate::bots`]).
     Bot(String),
-    /// What the Matters tab has, over a bot's page ([`crate::matters`]).
+    /// What waits for the person, what they handed over and what goes off
+    /// by itself ([`crate::matters`]).
     Matters,
+    /// One thing handed over, by its id ([`crate::jobs`]).
+    Job(String),
+    /// The spaces, by machine.
+    Spaces,
     /// Another machine for the computer to reach.
     AddMachine,
     /// A terminal's text, to select from.
@@ -127,6 +132,12 @@ pub fn replace(route: Route) {
             None => r.0.push(route),
         }
     });
+}
+
+/// Whether nothing but the home page is under the last page: its way
+/// back is to the list of conversations.
+pub fn first() -> bool {
+    routes().with_untracked(|r| r.0.len() <= 1)
 }
 
 /// Back one page.

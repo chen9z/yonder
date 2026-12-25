@@ -1,6 +1,6 @@
 //! The bots: terminals Yonder started, known by their `yonder.bot` label
 //! (`yonder bot exec` puts it on), so a new session, in a new terminal, is
-//! still the bot. The home page's Bots tab lists those running, those the
+//! still the bot. The home page lists first those running, those the
 //! core has a template for (`yonder bot templates` writes one each) and
 //! those seen running before (where each ran kept on the phone), the one
 //! talked to first at the top; the app opens on it. A bot's page: the
@@ -157,7 +157,7 @@ pub fn listed(v: &View, seen: &[String], first: Option<&str>) -> Vec<Row> {
     names.into_iter().map(|name| Row { first: Some(name.as_str()) == first, found: find(v, &name), name }).collect()
 }
 
-/// The computer's bots, as the Bots tab lists them (followed); how each
+/// The computer's bots, as the home page lists them (followed); how each
 /// running is started is kept as it runs.
 pub fn rows(live: &Live) -> Memo<Vec<Row>> {
     let prefs = use_context::<Prefs>().expect("prefs");
@@ -190,39 +190,27 @@ pub fn by_recent(mut rows: Vec<Row>, at: impl Fn(&str) -> u64) -> Vec<Row> {
     rows
 }
 
-/// What they ask of the person: how many are blocked or done, and the
-/// most pressing of the two.
-pub fn waiting(rows: Memo<Vec<Row>>) -> Memo<(usize, &'static str)> {
-    computed(move || {
-        rows.with(|rows| {
-            let of = |s: &str| rows.iter().filter(|r| r.found.as_ref().is_some_and(|f| f.status == s)).count();
-            let (blocked, done) = (of("blocked"), of("done"));
-            (blocked + done, if blocked > 0 { "blocked" } else { "done" })
-        })
-    })
-}
-
-/// The Bots tab: a row for each, a tap from its page; what each said
-/// last kept up to date while it is looked at ([`crate::lasts`]).
-pub fn bots_page(live: Live, rows: Memo<Vec<Row>>, list: &ElementRef) -> impl IntoElement {
+/// The bots on the home page: a row for each, a tap from its page; what
+/// each said last kept up to date while it is looked at ([`crate::lasts`]).
+pub fn bots_card(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
     let computer = live.computer.id();
     crate::lasts::follow(live, || lifecycle() == nsh_core::platform::Lifecycle::Active && nav::routes().with_untracked(|r| r.0.is_empty()));
-    scroll().flex_1().element_ref(list).child(
-        view().pt(px(10.0)).pb(px(8.0)).child(
-            view().mx(theme::INSET).rounded(theme::CARD_RADIUS).overflow_hidden().bg(theme::POPOVER).child(each(move || rows.get(), |r| r.name.clone(), move |r, n| row(computer.clone(), r, n))),
-        ),
-    )
+    view().mt(px(10.0)).mx(theme::INSET).rounded(theme::CARD_RADIUS).overflow_hidden().bg(theme::POPOVER).child(each(move || rows.get(), |r| r.name.clone(), move |r, n| row(computer.clone(), r, n)))
 }
 
-/// The words for a bot's status.
-fn said(found: Option<&Found>) -> String {
-    match found.map(|f| f.status) {
-        None => t!("Not running").into(),
-        Some("working") => t!("Working").into(),
-        Some("blocked") => t!("Needs you").into(),
-        Some("done") => t!("Done").into(),
-        Some(_) => t!("Idle").into(),
+/// The words for how a bot is.
+fn word(status: Option<&str>) -> &'static str {
+    match status {
+        None => t!("Not running"),
+        Some("working") => t!("Working"),
+        Some("blocked") => t!("Needs you"),
+        Some("done") => t!("Done"),
+        Some(_) => t!("Idle"),
     }
+}
+
+fn said(found: Option<&Found>) -> String {
+    word(found.map(|f| f.status)).into()
 }
 
 /// A bot's face with what runs it on its corner.
@@ -349,8 +337,9 @@ pub fn bot_page(live: Live, bot: String, on_top: Memo<bool>) -> nsh_core::elemen
     let turns = computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)));
     let talks = computed(move || turns.get() && talking.get());
     let name = bot.clone();
+    let jobs = crate::jobs::of_bot(&live, &bot);
     let reminders = crate::reminders::strip(live.clone(), bot.clone());
-    ui::page(bot.clone()).header_title(switcher(live.clone(), bot.clone())).header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(when(move || turns.get(), crate::chat::turn_button))).child(view().flex_1().pb(ui::bottom_inset).child(reminders).child(dynamic(move || match page.get() {
+    ui::page(bot.clone()).map(|p| if nav::first() { crate::home::with_menu(p) } else { p }).header_title(switcher(live.clone(), bot.clone())).header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(when(move || turns.get(), crate::chat::turn_button))).child(view().flex_1().pb(ui::bottom_inset).child(jobs).child(reminders).child(dynamic(move || match page.get() {
         Some(address) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks, on_top)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))
@@ -371,10 +360,13 @@ fn switcher(live: Live, bot: String) -> impl IntoElement {
     };
     let (name, label) = (bot.clone(), t!("{}, switch bot", bot.clone()));
     let computer = live.computer.id();
+    let how = {
+        let bot = bot.clone();
+        computed(move || all.with(|rows| rows.iter().find(|r| r.name == bot).and_then(|r| r.found.as_ref()).map(|f| f.status)))
+    };
     let mine = {
-        let (computer, bot, bot_too) = (computer.clone(), bot.clone(), bot.clone());
-        let status = computed(move || all.with(|rows| rows.iter().find(|r| r.name == bot_too).and_then(|r| r.found.as_ref()).map(|f| f.status)));
-        face::face(move || prefs.face(&computer, &bot), move || status.get(), 26.0)
+        let (computer, bot) = (computer.clone(), bot.clone());
+        face::face(move || prefs.face(&computer, &bot), move || how.get(), 26.0)
     };
     // Pulled aside, it follows some of the way; far enough, the next bot
     // running (to the left), or the one before.
@@ -410,7 +402,11 @@ fn switcher(live: Live, bot: String) -> impl IntoElement {
         .px(px(6.0))
         .test_id("bot-title")
         .child(mine)
-        .child(ui::at_most(180.0, text(name).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
+        .child(
+            view()
+                .child(ui::at_most(150.0, text(name).text_size(theme::BODY).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
+                .child(text(move || word(how.get()).to_owned()).text_size(theme::SMALL).line_height(px(14.0)).text_color(theme::MUTED).number_of_lines(1).test_id("bot-how")),
+        )
         .child(ui::glyph("chevron-down", 14.0, theme::DIM))
         .child(when(move || calls.get().is_some(), move || ui::dot(move || calls.get())));
     view()
@@ -608,15 +604,7 @@ fn member(live: Live, s: ReadSignal<agents::Sub>) -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .label(move || s.with(|s| t!("{}, sub-agent", s.name)))
         .on_press(move || {
-            let address = s.with_untracked(|s| s.address.clone());
-            if agents::readable(&live, &address) {
-                nav::push(Route::Talk(address));
-            } else if live.view.with_untracked(|v| v.agents.iter().any(|a| a.address == address)) {
-                live.run("agent.focus", json!({ "terminal": address }));
-                nav::workspace();
-            } else {
-                nav::push(Route::Peek(address));
-            }
+            agents::open(&live, &s.with_untracked(|s| s.address.clone()));
         })
         .child(ui::program_icon(move || s.with(|s| s.program.clone()), 14.0))
         .child(ui::at_most(140.0, text(move || s.with(|s| s.name.clone())).text_size(theme::CALLOUT).text_color(theme::FOREGROUND).number_of_lines(1)))

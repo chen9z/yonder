@@ -1,4 +1,4 @@
-//! What each bot said last, for the Bots tab: asked of Yonder on the
+//! What each bot said last, for the home page: asked of Yonder on the
 //! computer (`yonder feed --last`, every bot running in one go) while the
 //! tab is looked at, and kept on the phone, so the list shows it before
 //! the computer is reached; and the last of it seen (the bot's
@@ -121,7 +121,7 @@ fn answers(out: &str) -> Vec<String> {
     all
 }
 
-/// Keeps what the running bots said last up to date while the Bots tab is
+/// Keeps what the running bots said last up to date while the home page is
 /// looked at (`looked`: nothing over it, the app in front).
 pub fn follow(live: Live, looked: impl Fn() -> bool + 'static) {
     let computer = live.computer.id();
