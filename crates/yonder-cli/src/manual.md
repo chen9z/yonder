@@ -77,7 +77,8 @@ A message from Yonder starts with a header line in square brackets:
     stand-up in five minutes
 
 - `kind` says what it is; `remind` is a reminder going off, `answer` the
-  owner's answer to what you asked them (below), `id` saying which.
+  owner's answer to what you asked them, `wait` what you waited for
+  (both below), `id` saying which.
 - `trigger` says why: `time`, the time it was set for came.
 - The lines under the header are the reminder, as it was set.
 
@@ -100,6 +101,25 @@ A message from Yonder starts with a header line in square brackets:
   owner's messages; if you are not running, it waits for you.
 - Its text and file are kept as written: no passwords, keys or tokens in
   either.
+
+## Waiting for something
+
+What comes at a time nobody knows (a merge, a build, a release, a
+machine back up) is waited for by Yonder, no turn of yours spent on it:
+
+    yonder wait set 'PR 412 of example/app is merged' --every 10m --for 3d \
+      --when 's=$(gh pr view 412 -R example/app --json state -q .state) || exit 2; test "$s" = MERGED' \
+      --then 'pull main, build it, install it, and say what changed'
+
+- The command says whether it has come: exit 0 it has, 1 not yet, anything
+  else it could not tell. It is run once as you set it, then every
+  `--every` (1m to 1d), in the folder you set it in.
+- Then end your turn. You are woken once, `end` saying why: `came`;
+  `expired`, not within `--for` (30d at most); `unclear`, it could not
+  tell for an hour. `--then` comes back to you as you wrote it: write it
+  for yourself with this conversation forgotten.
+- Say what came of it as of a reminder: `yonder wait done W-0001 '...'`.
+  `yonder wait ls` lists them; `yonder wait cancel W-0001` ends one.
 
 ## What the owner sees
 

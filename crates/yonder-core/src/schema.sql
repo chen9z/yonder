@@ -3,7 +3,7 @@
 CREATE TABLE reminders (
     id              TEXT PRIMARY KEY,          -- R-0001
     content         TEXT NOT NULL,
-    state           TEXT NOT NULL CHECK (state IN ('active', 'fired', 'cancelled', 'expired')),  -- expired: a check's, before ADR 0045
+    state           TEXT NOT NULL CHECK (state IN ('active', 'fired', 'cancelled', 'expired')),  -- expired: a check's, before ADR 0062
     next_fire_at    TEXT NOT NULL,
     every_spec      TEXT,                      -- NULL: once; else 5m | 2h | 1d | daily@09:00 | weekly:1@09:00
     snooze_until    TEXT,
@@ -19,7 +19,7 @@ CREATE TABLE deliveries (
     bot             TEXT,                      -- whose terminal; NULL: a reminder that had no bot
     reminder_id     TEXT REFERENCES reminders(id),   -- NULL: a message
     message_id      TEXT,                      -- <platform>/<its id>, for a message
-    trigger_kind    TEXT NOT NULL CHECK (trigger_kind IN ('time', 'check_changed', 'check_failing', 'check_expired', 'message')),  -- check_*: before ADR 0045
+    trigger_kind    TEXT NOT NULL CHECK (trigger_kind IN ('time', 'check_changed', 'check_failing', 'check_expired', 'message')),  -- check_*: before ADR 0062
     due_at          TEXT NOT NULL,             -- the time that went off, or the message was sent
     body            TEXT NOT NULL,             -- the envelope, as sent
     state           TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sending', 'sent', 'lost')),
@@ -32,7 +32,7 @@ CREATE TABLE deliveries (
     reply_turn      INTEGER,                   -- the terminal's turn when the message was typed in
     reply_error     TEXT,
     replied_at      TEXT,
-    run             TEXT CHECK (run IN ('open', 'done', 'nothing', 'failed', 'silent')),  -- what came of a reminder; NULL: not one, not sent, or from before ADR 0060
+    run             TEXT CHECK (run IN ('open', 'done', 'nothing', 'failed', 'silent')),  -- what came of a reminder, or of what was waited for; NULL: neither, not sent, or from before ADR 0060
     run_said        TEXT,                      -- in its bot's words
     run_file        TEXT,
     run_at          TEXT,
@@ -87,6 +87,27 @@ CREATE TABLE asks (
     delivery        INTEGER REFERENCES deliveries(id)  -- what told the bot
 );
 
+CREATE TABLE waits (
+    id              TEXT PRIMARY KEY,          -- W-0001
+    bot             TEXT NOT NULL,
+    what            TEXT NOT NULL,             -- what it waits for, in words
+    then_do         TEXT NOT NULL,             -- what it is to do once it came
+    command         TEXT NOT NULL,             -- tells whether it has: exit 0 it has, 1 not yet, else it can't tell
+    cwd             TEXT NOT NULL,
+    path            TEXT NOT NULL,             -- the PATH it was set with
+    every           INTEGER NOT NULL,          -- seconds between looks
+    state           TEXT NOT NULL CHECK (state IN ('open', 'came', 'expired', 'unclear', 'cancelled')),
+    set_at          TEXT NOT NULL,
+    until           TEXT NOT NULL,             -- waited for no longer than this
+    next_at         TEXT NOT NULL,             -- the next look
+    looked_at       TEXT NOT NULL,
+    said            TEXT NOT NULL,             -- what the last look printed
+    unclear         INTEGER NOT NULL DEFAULT 0,  -- the looks in a row that could not tell
+    unclear_since   TEXT,
+    closed_at       TEXT,
+    delivery        INTEGER REFERENCES deliveries(id)  -- what woke the bot
+);
+
 CREATE TABLE meta (
     key             TEXT PRIMARY KEY,
     value           TEXT NOT NULL
@@ -97,4 +118,5 @@ CREATE INDEX idx_deliveries_state ON deliveries(state, bot, id);
 CREATE INDEX idx_deliveries_reply ON deliveries(reply) WHERE reply IS NOT NULL;
 CREATE INDEX idx_deliveries_run ON deliveries(run) WHERE run IS NOT NULL;
 CREATE INDEX idx_asks_state ON asks(state, asked_at);
+CREATE INDEX idx_waits_state ON waits(state, next_at);
 CREATE INDEX idx_held_state ON held(state, bot, id);

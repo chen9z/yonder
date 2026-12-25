@@ -18,3 +18,6 @@ serde.workspace = true
 serde_json.workspace = true
 yonder-core.workspace = true
 yonder-model.workspace = true
+
+[dev-dependencies]
+rusqlite = { version = "0.43", default-features = false }

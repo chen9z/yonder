@@ -257,7 +257,7 @@ fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
     let l = Ledger::new("the_owner_follows_what_bots_do_and_answers_what_they_ask");
     let now = when::now();
     let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
-    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": []}));
+    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": []}));
     l.ok(&["remind", "set", "news", "--in", "1m"]);
     assert_eq!(matters()["reminders"][0]["id"], "R-0001");
     let early = l.run(&["remind", "done", "R-0001", "x"]);
@@ -293,6 +293,87 @@ fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
     assert!(stderr(&l.run(&["ask", "dismiss", "Q-0009"])).starts_with("not_found: no ask Q-0009; see yonder matters"));
     let said = l.ok(&["matters"]);
     assert!(said.contains("Q-0002  withdrawn") && said.contains("R-0001  done"), "{said}");
+}
+
+/// What a bot waits for: refused if its command can't tell, or it came
+/// already; run where it was set, till it comes; then its bot is woken,
+/// once, and says what came of it.
+#[test]
+fn a_bot_waits_for_something_and_is_woken_as_it_comes() {
+    let l = Ledger::new("a_bot_waits_for_something_and_is_woken_as_it_comes");
+    l.nova();
+    let set = |command: &str, more: &[&str]| l.cmd(&[&["wait", "set", "PR 412 merged", "--when", command, "--then", "ship it"], more].concat()).current_dir(&l.0).output().unwrap();
+    let refused = |command: &str, more: &[&str], why: &str| {
+        let out = set(command, more);
+        assert!(!out.status.success() && stderr(&out).starts_with(why), "{command} {more:?}: {}", stderr(&out));
+    };
+    refused("echo merged", &[], "came_already: PR 412 merged: it has come already: merged; ");
+    refused("echo no line; exit 4", &[], "unclear: the command can't tell: exit 4: no line; ");
+    refused("exit 1", &["--every", "30s"], "bad_time: ");
+    refused("exit 1", &["--every", "2h", "--for", "1h"], "bad_time: ");
+    refused("exit 1", &["--for", "31d"], "bad_time: ");
+    refused("exit 1", &["--to", "nobody"], "not_found: ");
+    assert_eq!(l.ok(&["wait", "ls", "--all"]), "nothing is waited for\n");
+
+    let out = set("echo looked; test -e merged", &["--every", "1h30m", "--for", "3d"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(said.starts_with("W-0001 set for nova: PR 412 merged\nnot come yet; run every 1h30m until "), "{said}");
+    let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
+    assert_eq!((&matters()["waits"][0]["what"], &matters()["runs"]), (&"PR 412 merged".into(), &serde_json::json!([])));
+    let now = when::now();
+    l.round(now + 5500, "t9");
+    assert!(!l.sent().contains("kind=wait"));
+    std::fs::write(l.0.join("merged"), "").unwrap();
+    l.round(now + 5600, "t9");
+    assert!(!l.sent().contains("kind=wait"), "looked for a moment ago");
+    l.round(now + 11_000, "t9");
+    l.round(now + 20_000, "t9");
+    assert_eq!(l.sent().matches("[yonder kind=wait id=W-0001 end=came ").count(), 1, "{}", l.sent());
+    assert!(l.sent().contains("\nship it\n") && l.sent().contains("\n> looked\n"), "{}", l.sent());
+    assert_eq!(matters()["waits"], serde_json::json!([]));
+    l.ok(&["wait", "done", "W-0001", "shipped"]);
+    assert_eq!((&matters()["runs"][0]["reminder"], &matters()["runs"][0]["said"]), (&"W-0001".into(), &"shipped".into()));
+
+    assert!(set("exit 1", &[]).status.success());
+    assert!(l.ok(&["wait", "cancel", "W-0002"]).starts_with("W-0002  cancelled"));
+    assert!(stderr(&l.run(&["wait", "cancel", "W-0002"])).starts_with("wrong_state: W-0002 is cancelled, not open; see yonder wait ls --all"));
+    assert!(stderr(&l.run(&["wait", "done", "W-0009", "x"])).starts_with("not_found: no wait W-0009; see yonder wait ls --all"));
+}
+
+/// The daemon looks from a thread of its own: one that hangs holds up no
+/// message, and is ended with the daemon, as is all it started.
+#[test]
+fn a_look_that_hangs_holds_up_nothing() {
+    let l = Ledger::with_config("a_look_that_hangs_holds_up_nothing", "[daemon]\ntick_secs = 1\n");
+    l.nova();
+    let command = "test -e hang || exit 1; echo $$ > hung; sleep 50";
+    let out = l.cmd(&["wait", "set", "x", "--when", command, "--then", "y", "--every", "1m"]).current_dir(&l.0).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    std::fs::write(l.0.join("hang"), "").unwrap();
+    // Due now, not in a minute.
+    let ledger = rusqlite::Connection::open(l.0.join("ledger.db")).unwrap();
+    ledger.execute("UPDATE waits SET next_at = '2026-01-01T00:00:00Z'", []).unwrap();
+    let mut daemon = l.daemon(&[]).stderr(Stdio::null()).spawn().unwrap();
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let since = Instant::now();
+        while !done() {
+            assert!(since.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    until("looks", &|| std::fs::read_to_string(l.0.join("hung")).is_ok_and(|p| p.ends_with('\n')));
+    l.ok(&["remind", "set", "drink water", "--in", "1s"]);
+    until("the reminder goes meanwhile", &|| l.sent().contains("drink water"));
+    let stopped = Instant::now();
+    // SAFETY: a signal to the child started above, not yet waited for.
+    unsafe { libc::kill(daemon.id() as libc::pid_t, libc::SIGTERM) };
+    assert!(daemon.wait().unwrap().success());
+    assert!(stopped.elapsed() < Duration::from_secs(2), "{:?}", stopped.elapsed());
+    let hung: libc::pid_t = std::fs::read_to_string(l.0.join("hung")).unwrap().trim().parse().unwrap();
+    // SAFETY: signal 0 only asks whether it is there.
+    until("the look is ended", &|| unsafe { libc::kill(hung, 0) } != 0);
+    assert_eq!(l.json(&["wait", "ls", "--json"])[0]["state"], "open", "made again another time");
 }
 
 /// A reminder is for a bot: set in its terminal (`$YONDER_BOT`) or
@@ -591,7 +672,7 @@ fn the_manual_is_for_agents() {
     let l = Ledger::new("the_manual_is_for_agents");
     let manual = l.ok(&["manual"]);
     assert!((30..=200).contains(&manual.lines().count()), "{} lines", manual.lines().count());
-    for said in ["[yonder kind=", "yonder remind set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
+    for said in ["[yonder kind=", "yonder remind set", "yonder wait set", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
         assert!(manual.contains(said), "{said}");
     }
     for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu", "yonder worker run", "<worker> \"...\"", "<address>\n\"...\"", "--check", "<payload"] {

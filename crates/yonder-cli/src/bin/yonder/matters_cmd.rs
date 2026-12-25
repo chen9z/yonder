@@ -105,7 +105,7 @@ pub fn matters(store: &Store, days: u32, json: bool, now: i64) -> Result<(), Fai
     let since = now - i64::from(days) * 86_400;
     let (asks, runs) = (store.asks(since)?, store.runs(since, now)?);
     if json {
-        println!("{}", serde_json::json!({"asks": asks, "runs": runs, "reminders": store.reminders(false)?}));
+        println!("{}", serde_json::json!({"asks": asks, "runs": runs, "reminders": store.reminders(false)?, "waits": store.waits(false)?}));
         return Ok(());
     }
     if asks.is_empty() && runs.is_empty() {

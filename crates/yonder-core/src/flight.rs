@@ -5,7 +5,7 @@
 //! refused before anything went (and waits again), or may have gone
 //! (never again, ADR 0005). Two are of what the owner follows
 //! (`matters`): what came of a reminder (`deliveries.run`), and what a bot
-//! asks (`asks.state`). Every change of state in the ledger is an
+//! asks (`asks.state`); one of what a bot waits for (`waits.state`). Every change of state in the ledger is an
 //! edge of these tables, found at compile time (`Machine::edge`); what
 //! AGENTS.md rule 2 asks of them is tested here.
 
@@ -29,7 +29,7 @@ pub enum Kind {
     Gone,
     /// Nothing is to be sent: the turn was stopped.
     Nothing,
-    /// The bot, or the owner, said so.
+    /// The bot, the owner, or what tells for them (`waits`), said so.
     Said,
 }
 
@@ -125,6 +125,19 @@ pub const ASK: Machine = Machine {
     ],
 };
 
+pub const WAIT: Machine = Machine {
+    table: "waits",
+    column: "state",
+    start: "open",
+    ends: &["came", "expired", "unclear", "cancelled"],
+    edges: &[
+        ("open", "came", Said),
+        ("open", "expired", Timeout),
+        ("open", "unclear", Gone),
+        ("open", "cancelled", Said),
+    ],
+};
+
 impl Machine {
     /// Its edge from `from` to `to` for `kind`. Used in a `const`, one
     /// not in the table does not compile.
@@ -178,7 +191,7 @@ pub(crate) const SENDS: [&Machine; 3] = [&DELIVERY, &ANSWER, &HELD];
 mod tests {
     use super::*;
 
-    const MACHINES: [&Machine; 5] = [&DELIVERY, &ANSWER, &HELD, &RUN, &ASK];
+    const MACHINES: [&Machine; 6] = [&DELIVERY, &ANSWER, &HELD, &RUN, &ASK, &WAIT];
 
     /// The states the ledger's schema allows in `m`'s column.
     fn schema_states(m: &Machine) -> Vec<String> {

@@ -1,6 +1,7 @@
 //! The Matters tab (`docs/adr/0060`): what waits for the person (what
 //! bots ask of them, and bots stopped at a choice in their terminals),
-//! what came of each reminder, and what they handled. Read from Yonder on
+//! what came of each reminder, what bots wait for (`docs/adr/0062`), and
+//! what they handled. Read from Yonder on
 //! the computer (`yonder matters --json`) each time a bot stops working,
 //! kept on the phone, and what is new in it told ([`crate::away`]). An
 //! answer goes back with `yonder ask answer`: Yonder keeps the first, so
@@ -11,7 +12,7 @@ use crate::chat::time_of;
 use crate::i18n::t;
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
-use crate::reminders::{due_said, ms_of, often, yonder_any, Reminder};
+use crate::reminders::{due_said, in_said, ms_of, often, yonder_any, Reminder};
 use crate::ui::{self, Prompt};
 use crate::theme;
 use herdc_engine::tools::Place;
@@ -68,6 +69,20 @@ struct Run {
     file: Option<String>,
 }
 
+/// What a bot waits for, still. When it was last looked for isn't read:
+/// it changes each time, with nothing new in it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct Wait {
+    id: String,
+    bot: String,
+    what: String,
+    then: String,
+    /// Seconds between looks.
+    every: u64,
+    until: String,
+    unclear_since: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct Matters {
     asks: Vec<Ask>,
@@ -75,6 +90,9 @@ struct Matters {
     runs: Vec<Run>,
     #[serde(default)]
     reminders: Vec<Reminder>,
+    /// The first set first; none from a Yonder before them.
+    #[serde(default)]
+    waits: Vec<Wait>,
 }
 
 impl Matters {
@@ -423,6 +441,7 @@ fn tasks(m: &Matters) -> Vec<Task> {
 enum Open {
     Ask(String),
     Task(String),
+    Wait(String),
 }
 
 /// The action of a note of what is new here.
@@ -465,7 +484,7 @@ pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
     // One bot's only, if chosen.
     let only = signal(None::<String>);
     let bots = computed(move || {
-        let names: BTreeSet<String> = known.with(|m| m.asks.iter().map(|a| a.bot.clone()).chain(tasks(m).into_iter().map(|t| t.bot)).filter(|b| !b.is_empty()).collect());
+        let names: BTreeSet<String> = known.with(|m| m.asks.iter().map(|a| a.bot.clone()).chain(m.waits.iter().map(|w| w.bot.clone())).chain(tasks(m).into_iter().map(|t| t.bot)).filter(|b| !b.is_empty()).collect());
         names.into_iter().collect::<Vec<_>>()
     });
     let mine = move |bot: &str| only.with(|o| o.as_ref().is_none_or(|o| o == bot));
@@ -475,6 +494,7 @@ pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
     let handled = computed(move || asks.with(|a| a.iter().filter(|a| a.state != "open").cloned().collect::<Vec<_>>()));
     let of = move |telling: bool| computed(move || known.with(|m| tasks(m).into_iter().filter(|t| mine(&t.bot) && tells(t.state()) == telling).collect::<Vec<_>>()));
     let (results, others) = (of(true), of(false));
+    let awaited = computed(move || known.with(|m| m.waits.iter().filter(|w| mine(&w.bot)).cloned().collect::<Vec<_>>()));
     // Whose it is, said where there is more than one.
     let several = computed(move || bots.with(|b| b.len() > 1));
     let free = computed(move || stopped.with(Vec::is_empty) && waits.with(Vec::is_empty));
@@ -511,6 +531,9 @@ pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
         })))
         .child(when(move || results.with(|w| !w.is_empty()), move || {
             view().child(ui::card_heading(t!("Latest results"))).child(view().gap(px(10.0)).child(each(move || results.get(), |t| t.id.clone(), move |t, _| result_card(t, several, open))))
+        }))
+        .child(when(move || awaited.with(|w| !w.is_empty()), move || {
+            view().child(ui::card_heading(t!("Watched for"))).child(card(each(move || awaited.get(), |w| w.id.clone(), move |w, n| wait_row(w, n, several, open))))
         }))
         .child(when(move || others.with(|w| !w.is_empty()), move || {
             let heading = dynamic(move || ui::card_heading(if results.with(Vec::is_empty) { t!("Reminders") } else { t!("Other reminders") }));
@@ -750,6 +773,31 @@ fn task_row(t: ReadSignal<Task>, n: ReadSignal<usize>, several: Memo<bool>, open
     )
 }
 
+/// What a bot waits for: how often it is looked for, or since when it
+/// can't be; and how long still.
+fn wait_row(w: ReadSignal<Wait>, n: ReadSignal<usize>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
+    let id = w.with_untracked(|w| w.id.clone());
+    row(
+        format!("wait:{id}"),
+        move || w.with(|w| if w.unclear_since.is_some() { "quiet" } else { "open" }.to_owned()),
+        move || w.with(|w| w.what.lines().next().unwrap_or_default().to_owned()),
+        move || w.with(|w| whose(several, &w.bot, looks(w))),
+        move || w.with(|w| ms_of(&w.until).and_then(in_said).map(|t| t!("Stops {}", t)).unwrap_or_default()),
+        move || n.get() > 0,
+        move || open.set(Some(Open::Wait(id.clone()))),
+    )
+}
+
+/// How it is looked for, in words.
+fn looks(w: &Wait) -> String {
+    let (d, h, m) = (w.every / 86_400, w.every % 86_400 / 3600, w.every % 3600 / 60);
+    let every: String = [(d, "d"), (h, "h"), (m, "m")].iter().filter(|(n, _)| *n > 0).map(|(n, unit)| format!("{n}{unit}")).collect();
+    match &w.unclear_since {
+        Some(since) => t!("Can't tell since {}", at(since)),
+        None => often(&every),
+    }
+}
+
 fn handled_row(a: ReadSignal<Ask>, n: ReadSignal<usize>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
     let id = a.with_untracked(|a| a.id.clone());
     row(
@@ -817,7 +865,8 @@ fn went_off(r: Run, last: bool, close: impl Fn() + 'static) -> View {
         )
 }
 
-/// The whole of an ask, or of a reminder: each time it went off.
+/// The whole of an ask, of what is waited for, or of a reminder: each
+/// time it went off.
 fn sheet(live: Live, known: Memo<Matters>, open: Signal<Option<Open>>) -> impl IntoElement {
     let close = move || open.set(None);
     let body = move |s: String, ink: AdaptiveColor| text(s).text_size(theme::BODY).text_color(ink).selectable(true);
@@ -848,6 +897,12 @@ fn sheet(live: Live, known: Memo<Matters>, open: Signal<Option<Open>>) -> impl I
                             .children(a.came.clone().map(|c| body(t!("Then: {}", c), theme::FOREGROUND)))
                             .children(a.file.clone().map(|f| file_button(f, None, close)))
                             .into_element()
+                    }
+                    Some(Open::Wait(id)) => {
+                        let Some(w) = known.with(|m| m.waits.iter().find(|w| w.id == id).cloned()) else { return view().into_element() };
+                        let stops = ms_of(&w.until).and_then(in_said).map(|t| t!("Stops {}", t));
+                        let about = [Some(w.bot.clone()), Some(looks(&w)), stops].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                        all.child(view().gap(px(4.0)).child(title(w.what.clone())).child(of(&w.bot, about))).child(body(t!("Once it comes: {}", w.then), theme::FOREGROUND)).into_element()
                     }
                     Some(Open::Task(id)) => {
                         let Some(t) = known.with(|m| tasks(m).into_iter().find(|t| t.id == id)) else { return view().into_element() };
@@ -880,11 +935,11 @@ mod tests {
 
     #[test]
     fn what_is_new_is_told_once_and_nothing_new_is_not() {
-        let was = Matters { asks: vec![ask("Q-0001", "open")], runs: vec![run(1, "R-0001", "open"), run(2, "R-0002", "open"), run(3, "R-0003", "done")], reminders: vec![] };
+        let was = Matters { asks: vec![ask("Q-0001", "open")], runs: vec![run(1, "R-0001", "open"), run(2, "R-0002", "open"), run(3, "R-0003", "done")], ..Matters::default() };
         let now = Matters {
             asks: vec![ask("Q-0001", "open"), ask("Q-0002", "open"), ask("Q-0003", "answered")],
             runs: vec![run(4, "R-0001", "open"), run(1, "R-0001", "done"), run(2, "R-0002", "nothing"), run(3, "R-0003", "done"), run(5, "R-0004", "failed")],
-            reminders: vec![],
+            ..Matters::default()
         };
         let (asks, runs) = news(&was, &now);
         assert_eq!((asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), runs.iter().map(|r| r.id).collect::<Vec<_>>()), (vec!["Q-0002"], vec![1, 5]));
@@ -912,7 +967,7 @@ mod tests {
     #[test]
     fn each_reminder_is_one_row_with_every_time_it_went_off() {
         let r = |id: &str| serde_json::from_value::<Reminder>(serde_json::json!({"id": id, "content": "c", "bot": "ops", "every": "1d"})).unwrap();
-        let m = Matters { asks: vec![], runs: vec![run(3, "R-0002", "open"), run(2, "R-0001", "done"), run(1, "R-0002", "done")], reminders: vec![r("R-0009"), r("R-0002")] };
+        let m = Matters { asks: vec![], runs: vec![run(3, "R-0002", "open"), run(2, "R-0001", "done"), run(1, "R-0002", "done")], reminders: vec![r("R-0009"), r("R-0002")], waits: vec![] };
         let all = tasks(&m);
         assert_eq!(all.iter().map(|t| (t.id.as_str(), t.runs.len(), t.next.is_some())).collect::<Vec<_>>(), [("R-0002", 2, true), ("R-0001", 1, false), ("R-0009", 0, true)]);
     }

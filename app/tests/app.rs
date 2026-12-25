@@ -2096,6 +2096,22 @@ fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
     turn(&mut app);
     app.wait_for_within("id:task:R-0001", SLOW).unwrap();
 
+    // What it waits for: how it is looked for, and what then;
+    // cancelled, not there.
+    let came = out.session.path("came");
+    yonder(&["wait", "set", "PR 412 merged", "--when", &format!("test -e '{}'", came.display()), "--then", "ship it", "--every", "1h30m", "--for", "3d", "--to", "nova"]);
+    turn(&mut app);
+    app.wait_for_within("id:wait:W-0001", SLOW).unwrap();
+    app.wait_for_within("text:Every 1h30m", SLOW).unwrap();
+    app.wait_for_within("text:Stops in 3d", SLOW).unwrap();
+    app.press("id:wait:W-0001").unwrap();
+    app.wait_for_within("text:Once it comes: ship it", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_until("the sheet gone", SLOW, |s| s.count("id:matter") == Ok(0)).unwrap();
+    yonder(&["wait", "cancel", "W-0001"]);
+    turn(&mut app);
+    app.wait_until("no longer waited for", SLOW, |s| s.count("id:wait:W-0001") == Ok(0)).unwrap();
+
     // Out of sight: what came of the reminder, and what it asks.
     app.set_environment("away", |e| e.lifecycle = Lifecycle::Background).unwrap();
     yonder(&["daemon", "--once", "--now", "2099-01-01T00:00:00Z"]);

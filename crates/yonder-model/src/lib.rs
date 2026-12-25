@@ -36,7 +36,7 @@ macro_rules! words {
 
 words! {
     /// `fired`: a one-off reminder that went off. `expired`: a check past
-    /// its end, from before reminders stopped watching commands (ADR 0045).
+    /// its end, from before reminders stopped watching commands (ADR 0062).
     ReminderState { Active = "active", Fired = "fired", Cancelled = "cancelled", Expired = "expired" }
 }
 

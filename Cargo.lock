@@ -2608,6 +2608,7 @@ dependencies = [
  "clap",
  "herdc-transcript",
  "libc",
+ "rusqlite",
  "serde",
  "serde_json",
  "yonder-core",

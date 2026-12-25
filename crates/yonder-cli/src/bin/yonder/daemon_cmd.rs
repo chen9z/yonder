@@ -5,7 +5,8 @@
 //! the bots linked to WeChat (`yonder wechat link`), a thread each
 //! (`listen`), and delivers what their owners say there as soon as it
 //! is heard; once the bot's turn is over, what it said goes back to them
-//! (`replies`), looked for every second while one waits.
+//! (`replies`), looked for every second while one waits. What bots wait
+//! for (`waits`) is looked for from a thread of its own.
 //! One per Yonder home; SIGTERM or SIGINT stop it within two seconds.
 //! Logs to `logs/yonderd.log` in Yonder's home (the names of its files
 //! are yonderd's still, so a home it ran in keeps working).
@@ -26,7 +27,7 @@ use yonder_core::keychain::{Keychain, wechat_account};
 use yonder_core::listen::{self, Listeners, News, Polled};
 use yonder_core::wechat::Ilink;
 use yonder_core::when::{self, format_utc};
-use yonder_core::{Store, store};
+use yonder_core::{Store, store, waits};
 
 /// The log is started afresh (the old one kept as `.1`) past this.
 const MAX_LOG: u64 = 10 << 20;
@@ -82,6 +83,9 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     if cli.once {
         hear_once(&mut daemon.store, &dir, &mut |line| log.borrow_mut().line(line));
         let now = now.unwrap_or_else(when::now);
+        if let Err(e) = waits::round(&mut daemon.store, || now, &STOP, &mut |line| log.borrow_mut().line(line)) {
+            log.borrow_mut().line(&format!("looking for what bots wait for failed: {e}"));
+        }
         return daemon.tick(now).map_err(|e| (e.code(), e.to_string(), "try again; the log says more"));
     }
     let tick = Duration::from_secs(config.daemon.tick_secs);
@@ -91,6 +95,10 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     let mut web_wait = (!config.web.listen.is_empty()).then(String::new);
     let (news_tx, news) = std::sync::mpsc::channel();
     let mut listeners = Listeners::new(dir.clone(), &STOP, news_tx.clone());
+    let looking = {
+        let (store, news) = (Store::open(&dir).map_err(state_err)?, news_tx.clone());
+        std::thread::spawn(move || look_out(store, news, tick))
+    };
     let mut last = when::now();
     // The ledger copied and the bots' files committed once a day; missed
     // while asleep, at the next round.
@@ -186,9 +194,9 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             }
         }
     }
-    // A push going on ends at STOP, all but at once.
+    // A push or a look going on ends at STOP, all but at once.
     let stopping = Instant::now();
-    while pushing.as_ref().is_some_and(|p| !p.is_finished()) && stopping.elapsed() < Duration::from_secs(1) {
+    while (pushing.as_ref().is_some_and(|p| !p.is_finished()) || !looking.is_finished()) && stopping.elapsed() < Duration::from_secs(1) {
         std::thread::sleep(Duration::from_millis(20));
     }
     for n in news.try_iter() {
@@ -198,6 +206,32 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     }
     log.borrow_mut().line("stopped");
     Ok(())
+}
+
+/// Looks for what bots wait for (`waits`) till `STOP`, a round every
+/// `tick`; one that is to be woken is told at once.
+fn look_out(mut store: Store, news: std::sync::mpsc::Sender<News>, tick: Duration) {
+    let mut trouble = String::new();
+    while !STOP.load(Ordering::Relaxed) {
+        let started = Instant::now();
+        let log = &mut |line: &str| drop(news.send(News::Log(line.into())));
+        match waits::round(&mut store, when::now, &STOP, log) {
+            Ok(wakes) => {
+                trouble.clear();
+                if wakes {
+                    let _ = news.send(News::Heard);
+                }
+            }
+            Err(e) if e.to_string() != trouble => {
+                trouble = e.to_string();
+                log(&format!("looking for what bots wait for failed: {e}"));
+            }
+            Err(_) => {}
+        }
+        while !STOP.load(Ordering::Relaxed) && started.elapsed() < tick {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 /// `--once`: one poll of each bot linked to WeChat, before its round.

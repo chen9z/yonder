@@ -1,6 +1,7 @@
 //! `yonder`: reminders, kept in the ledger in Yonder's home
 //! `$YONDER_HOME` (default `~/.yonder`), each delivered to the bot it is
-//! for, with what came of it; what bots ask of the owner; the bots and workers defined there, started by hc from the
+//! for, with what came of it; what bots ask of the owner, and what they
+//! wait for; the bots and workers defined there, started by hc from the
 //! templates `yonder bot templates` writes; and `yonder daemon`, which fires the
 //! reminders. On failure it
 //! exits non-zero with one line on stderr: a stable code, what went wrong
@@ -67,6 +68,7 @@ mod daemon_cmd;
 mod defs_cmd;
 mod exec_cmd;
 mod matters_cmd;
+mod wait_cmd;
 mod wechat_cmd;
 
 /// hc calls from `yonder` are never stopped early, only timed out.
@@ -87,6 +89,10 @@ enum Cmd {
     /// What a bot asks of the owner: something only they can decide or do.
     #[command(subcommand)]
     Ask(matters_cmd::AskCmd),
+    /// What a bot waits for: a command run now and then, no model running,
+    /// until it says it has come; the bot is woken then.
+    #[command(subcommand)]
+    Wait(wait_cmd::WaitCmd),
     /// What waits for the owner, what they handled, and what came of the
     /// reminders that went off.
     Matters {
@@ -421,17 +427,20 @@ impl From<StoreError> for Fail {
     fn from(e: StoreError) -> Fail {
         let hint = match &e {
             StoreError::NotFound("ask", _) => "see yonder matters",
+            StoreError::NotFound("wait", _) => "see yonder wait ls --all",
             StoreError::NotFound(..) => "see yonder remind ls --all",
             StoreError::WrongState { id, .. } if id.starts_with("Q-") => "see yonder matters",
+            StoreError::WrongState { id, .. } if id.starts_with("W-") => "see yonder wait ls --all and yonder matters",
             StoreError::WrongState { want: "open", .. } => "each time it goes off is told of once; see yonder matters",
             StoreError::WrongState { .. } => "only active reminders change",
             StoreError::TooMany(..) => "leave some out: the owner can always answer in their own words",
+            StoreError::Secret(_) => "read it from the keychain or a file inside the command",
             StoreError::Empty(_) => "give it some text",
             StoreError::TooLong(..) => "say it in fewer words; details can go in a file it names",
             StoreError::Home(home::HomeError::Relative(_)) => home::ABSOLUTE,
             StoreError::Home(_) | StoreError::Dir(..) => "set YONDER_HOME to a writable directory",
             StoreError::TooNew(_) => "use a newer yonder",
-            StoreError::TooOld(_) => "bring it up to version 16 with a yonder from before version 17 first",
+            StoreError::TooOld(_) => "bring it up to version 17 with a yonder from before version 18 first",
             StoreError::Sql(_) => "try again; if it stays, look at ledger.db in Yonder's home",
         };
         Fail { code: e.code(), msg: e.to_string(), hint }
@@ -529,6 +538,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         }
         Cmd::Remind(RemindCmd::Done(args)) => matters_cmd::done(&mut store, args, now)?,
         Cmd::Ask(cmd) => matters_cmd::ask(&mut store, cmd, now)?,
+        Cmd::Wait(cmd) => wait_cmd::wait(&mut store, cmd, now)?,
         Cmd::Matters { days, json } => matters_cmd::matters(&store, days, json, now)?,
         Cmd::Remind(RemindCmd::Cancel { id }) => print_reminder(&store.cancel_reminder(&id, now)?),
         Cmd::Remind(RemindCmd::How { id, file, none }) => {

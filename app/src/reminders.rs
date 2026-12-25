@@ -139,11 +139,12 @@ pub(crate) fn when_said(r: &Reminder) -> String {
 
 /// How long till it goes off.
 pub(crate) fn due_said(r: &Reminder) -> Option<String> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-    r.due().map(|at| match till(at, now) {
-        Some(secs) => t!("in {}", span(&herdc_engine::tools::worktree::ago(secs))),
-        None => t!("Due").to_owned(),
-    })
+    r.due().map(|at| in_said(at).unwrap_or_else(|| t!("Due").to_owned()))
+}
+
+/// How long till `at` (ms); None under a minute, or past.
+pub(crate) fn in_said(at: u64) -> Option<String> {
+    till(at, crate::chat::now_ms()).map(|secs| t!("in {}", span(&herdc_engine::tools::worktree::ago(secs))))
 }
 
 /// How often it goes off, in words: not at what time, which `every` says

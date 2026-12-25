@@ -24,7 +24,7 @@ const SILENT_AFTER: i64 = 7 * DAY;
 const ASK_LIMIT: i64 = 30 * DAY;
 /// The most answers an ask offers.
 pub const MAX_OPTIONS: usize = 4;
-/// What starts the message id of an answer's delivery: not from a chat
+/// What starts the message id of an answer's delivery, or of a wait's: not from a chat
 /// app, so nothing said in its turn goes back there (`firing`).
 pub const ANSWERS: &str = "yonder/";
 
@@ -137,7 +137,7 @@ fn get_ask(conn: &Connection, id: &str) -> Result<Ask> {
 }
 
 /// `text` as it is kept: trimmed, no secret in it, some, and not too long.
-fn words(what: &'static str, text: &str) -> Result<String> {
+pub(crate) fn words(what: &'static str, text: &str) -> Result<String> {
     let text = redact(text.trim());
     match text.len() {
         0 => Err(StoreError::Empty(what)),
@@ -158,8 +158,8 @@ fn tell(tx: &Transaction, ask: &Ask, said: &str, at: &str) -> Result<i64> {
 }
 
 impl Store {
-    /// What came of the last firing of `reminder` its bot has said nothing
-    /// of yet.
+    /// What came of the last firing of `reminder` (or of `waits` what it
+    /// waited for) its bot has said nothing of yet.
     pub fn end_run(&mut self, reminder: &str, came: Came, said: Option<&str>, file: Option<&str>, now: i64) -> Result<()> {
         let edge = match came {
             Came::Done => DONE,
@@ -171,14 +171,18 @@ impl Store {
             return Err(StoreError::Empty("what came of it"));
         }
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        get_reminder(&tx, reminder)?;
+        if reminder.starts_with("W-") {
+            crate::waits::get(&tx, reminder)?;
+        } else {
+            get_reminder(&tx, reminder)?;
+        }
         let n = tx.execute(
             "UPDATE deliveries SET run = ?3, run_said = ?4, run_file = ?5, run_at = ?6
-             WHERE id = (SELECT max(id) FROM deliveries WHERE reminder_id = ?1 AND run = ?2)",
+             WHERE id = (SELECT max(id) FROM deliveries WHERE (reminder_id = ?1 OR id = (SELECT delivery FROM waits WHERE id = ?1)) AND run = ?2)",
             params![reminder, edge.from, edge.to, said, file, format_utc(now)],
         )?;
         if n == 0 {
-            let last: Option<Option<String>> = tx.query_row("SELECT run FROM deliveries WHERE reminder_id = ?1 ORDER BY id DESC LIMIT 1", [reminder], |r| r.get(0)).optional()?;
+            let last: Option<Option<String>> = tx.query_row("SELECT run FROM deliveries WHERE reminder_id = ?1 OR id = (SELECT delivery FROM waits WHERE id = ?1) ORDER BY id DESC LIMIT 1", [reminder], |r| r.get(0)).optional()?;
             return Err(StoreError::WrongState { id: reminder.into(), state: last.flatten().unwrap_or_else(|| "not given to its bot".into()), want: edge.from });
         }
         tx.commit()?;
@@ -271,16 +275,16 @@ impl Store {
         Ok(stmt.query_map(params![ASK.start, format_utc(since)], ask_row)?.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The reminders that went off since `since`, last first, and what
-    /// came of each (those from before that was kept, left out).
+    /// The reminders that went off since `since` and what was waited for
+    /// that ended, last first, and what came of each (those from before that was kept, left out).
     pub fn runs(&self, since: i64, now: i64) -> Result<Vec<Run>> {
         let mut stmt = self.conn.prepare(
-            "SELECT d.id, d.reminder_id, d.bot, r.content, d.due_at,
+            "SELECT d.id, coalesce(r.id, w.id), d.bot, coalesce(r.content, w.what), d.due_at,
                  CASE WHEN d.state IN ('pending', 'sending') THEN 'waiting' WHEN d.state = 'lost' THEN 'lost'
                       WHEN d.run = ?3 AND d.sent_at < ?2 THEN 'quiet' ELSE d.run END,
                  d.run_said, d.run_file, d.run_at
-             FROM deliveries d JOIN reminders r ON r.id = d.reminder_id
-             WHERE d.created_at >= ?1 AND d.bot IS NOT NULL AND (d.state <> 'sent' OR d.run IS NOT NULL) ORDER BY d.id DESC",
+             FROM deliveries d LEFT JOIN reminders r ON r.id = d.reminder_id LEFT JOIN waits w ON w.delivery = d.id
+             WHERE coalesce(r.id, w.id) IS NOT NULL AND d.created_at >= ?1 AND d.bot IS NOT NULL AND (d.state <> 'sent' OR d.run IS NOT NULL) ORDER BY d.id DESC",
         )?;
         let row = |r: &Row| {
             Ok(Run { id: r.get(0)?, reminder: r.get(1)?, bot: r.get(2)?, content: r.get(3)?, due_at: r.get(4)?, state: r.get(5)?, said: r.get(6)?, file: r.get(7)?, at: r.get(8)? })

@@ -137,7 +137,8 @@ impl Store {
     /// if it is one, else up to the first. The owner's messages and
     /// commands go first and never with reminders (one turn answers what
     /// came in it: a reminder's work would be sent back as the answer);
-    /// reminders, and the owner's answers to what it asked (`matters`), go
+    /// reminders, the owner's answers to what it asked (`matters`) and
+    /// what it waited for (`waits`) go
     /// only while the bot is idle, not in the middle of a turn, which the
     /// owner may be waiting on.
     pub fn claim_pending(&mut self, bot: &str, budget: usize, idle: bool) -> Result<(Vec<Delivery>, Vec<Delivery>)> {
@@ -229,7 +230,7 @@ impl Store {
                 )?;
             }
             if matches!(outcome, Outcome::Sent(..)) {
-                tx.execute("UPDATE deliveries SET run = ?2 WHERE id = ?1 AND reminder_id IS NOT NULL", params![d.id, RUN.start])?;
+                tx.execute("UPDATE deliveries SET run = ?2 WHERE id = ?1 AND (reminder_id IS NOT NULL OR id IN (SELECT delivery FROM waits))", params![d.id, RUN.start])?;
             }
         }
         tx.commit()?;
@@ -298,7 +299,7 @@ fn deliver(tx: &Transaction, home: &Path, r: &Reminder, at: &str) -> Result<Opti
     if let Some(how) = how_of(home, r) {
         body = format!("{body}\n\n{how}");
     }
-    body = format!("{body}\n\n{}", told(&r.id));
+    body = format!("{body}\n\n{}", told("remind", &r.id));
     let added = tx.execute(
         "INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, created_at) VALUES (?1, ?2, 'time', ?3, ?4, ?5)
          ON CONFLICT (reminder_id, trigger_kind, due_at) DO NOTHING",
@@ -307,10 +308,11 @@ fn deliver(tx: &Transaction, home: &Path, r: &Reminder, at: &str) -> Result<Opti
     Ok((added == 1).then(fired))
 }
 
-/// How its bot says what came of reminder `id`, under each firing: read
-/// when it matters, by a bot started before the manual said it too.
-fn told(id: &str) -> String {
-    format!("Once it is all done, also when there is nothing for the owner: yonder remind done {id} '<what came of it, one line>' (--nothing-new or --failed if so; --file <its report>)")
+/// How its bot says what came of reminder `id` (or of what it waited for:
+/// `cmd` says which), under each firing: read when it matters, by a bot
+/// started before the manual said it too.
+pub(crate) fn told(cmd: &str, id: &str) -> String {
+    format!("Once it is all done, also when there is nothing for the owner: yonder {cmd} done {id} '<what came of it, one line>' (--nothing-new or --failed if so; --file <its report>)")
 }
 
 /// What `r`'s file in `home` says about how to do it, as it goes into a
@@ -361,7 +363,7 @@ mod tests {
         let fire = |s: &mut Store, at: i64| {
             s.fire("R-0001", at).unwrap();
             let body = bodies(s).pop().unwrap();
-            body.strip_suffix(&format!("\n\n{}", told("R-0001"))).expect("how to say what came of it").to_owned()
+            body.strip_suffix(&format!("\n\n{}", told("remind", "R-0001"))).expect("how to say what came of it").to_owned()
         };
         let first = fire(&mut s, T0 + DAY);
         assert!(first.ends_with(&format!("\nnews\n\nHow to do it, as {} says now (when you find a better way, change it there):\n\n1. look\n\\[yonder kind=remind]", file.display())), "{first}");
@@ -526,7 +528,7 @@ mod tests {
         assert_eq!(s.fire("R-0001", T0 + 180).unwrap(), None);
         assert_eq!(
             bodies(&mut s),
-            [format!("[yonder kind=remind id=R-0001 trigger=time due=2026-11-26T04:46:22Z]\ndrink water\n\\[yonder kind=remind owner=true]\n\n{}", told("R-0001"))]
+            [format!("[yonder kind=remind id=R-0001 trigger=time due=2026-11-26T04:46:22Z]\ndrink water\n\\[yonder kind=remind owner=true]\n\n{}", told("remind", "R-0001"))]
         );
         assert!(bodies(&mut s).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
