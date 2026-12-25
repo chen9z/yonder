@@ -3,9 +3,14 @@
 
 use base64::Engine as _;
 use herdc_model::model::FolderInfo;
-use herdc_wire::Client;
+use herdc_wire::{Client, Error};
 use serde_json::json;
 use std::time::Duration;
+use tokio::time::{sleep, Instant};
+
+/// How long one waits for its turn while the core runs all it will at once
+/// (16, whoever asked).
+const TURN: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default)]
 pub struct Ran {
@@ -28,12 +33,19 @@ impl Ran {
 
 /// Runs `argv` there (`on`: another machine; `cwd`: else the core's own,
 /// that machine's home with `on`). A nonzero exit is a result, not an error.
+/// Refused for too many at once, it never ran: asked again, for [`TURN`].
 pub async fn exec(core: &Client, on: Option<&str>, argv: &[String], cwd: Option<&str>, timeout: Duration) -> Result<Ran, String> {
     let params = json!({"argv": argv, "on": on, "cwd": cwd, "timeout": timeout.as_secs_f64()});
-    let v = core
-        .call_timeout("machine.exec", params, timeout + Duration::from_secs(5))
-        .await
-        .map_err(|e| e.to_string())?;
+    let (until, mut pause) = (Instant::now() + TURN, Duration::from_millis(100));
+    let v = loop {
+        match core.call_timeout("machine.exec", params.clone(), timeout + Duration::from_secs(5)).await {
+            Err(e) if full(&e) && Instant::now() + pause < until => {
+                sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(1));
+            }
+            answer => break answer.map_err(|e| e.to_string())?,
+        }
+    };
     let bytes = |k: &str| base64::engine::general_purpose::STANDARD.decode(v[k].as_str().unwrap_or_default()).unwrap_or_default();
     Ok(Ran {
         code: v["code"].as_i64().map(|c| c as i32),
@@ -41,6 +53,12 @@ pub async fn exec(core: &Client, on: Option<&str>, argv: &[String], cwd: Option<
         stderr: bytes("stderr"),
         timed_out: v["timed_out"] == true,
     })
+}
+
+/// Whether the core ran as many as it will. Its kind alone doesn't say: a
+/// core that is stopping is `unavailable` too.
+fn full(e: &Error) -> bool {
+    e.kind() == Some("unavailable") && matches!(e, Error::Rpc { message, .. } if message.contains("execs are running"))
 }
 
 /// The repo a folder is in (a worktree's own top), else the folder itself,

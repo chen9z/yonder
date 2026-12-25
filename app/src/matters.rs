@@ -288,6 +288,11 @@ fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
+/// Whom an answer being written is kept for, among the drafts.
+fn draft_key(live: &Live, id: &str) -> String {
+    format!("{}\0ask:{id}", live.computer.id())
+}
+
 /// Closes ask `id` with `words` (`answer …`, `dismiss …`).
 fn close(live: &Live, id: &str, words: String) {
     let all = all();
@@ -306,9 +311,12 @@ fn close(live: &Live, id: &str, words: String) {
         all.update(|a| {
             a.going.remove(&id);
         });
-        if let Err(why) | Ok(Err(why)) = did {
-            ui::felt(ui::Felt::Failed);
-            l.say(Note::error(t!("Not answered"), why));
+        match did {
+            Err(why) | Ok(Err(why)) => {
+                ui::felt(ui::Felt::Failed);
+                l.say(Note::error(t!("Not answered"), why));
+            }
+            Ok(Ok(_)) => crate::terminal::keep_draft(&draft_key(&l, &id), ""),
         }
     });
 }
@@ -406,6 +414,15 @@ impl Task {
         self.runs.first().map_or("", |r| &r.state)
     }
 
+    /// The time it went off that its card is of: the last, if it
+    /// [`tells`]; else the last result still, for a day, when all that
+    /// went off since came to nothing or isn't done.
+    fn telling(&self, now: u64) -> Option<&Run> {
+        const STAYS: u64 = 24 * 3600 * 1000;
+        let (n, run) = self.runs.iter().enumerate().find(|(_, r)| tells(&r.state))?;
+        (n == 0 || run.state == "done" && ms_of(&run.due_at).is_some_and(|at| now < at + STAYS)).then_some(run)
+    }
+
     fn due(&self) -> Option<String> {
         self.next.as_ref().and_then(due_said)
     }
@@ -492,8 +509,12 @@ pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
     let asks = computed(move || known.with(|m| m.asks.iter().filter(|a| mine(&a.bot)).cloned().collect::<Vec<_>>()));
     let waits = computed(move || asks.with(|a| a.iter().filter(|a| a.state == "open").cloned().collect::<Vec<_>>()));
     let handled = computed(move || asks.with(|a| a.iter().filter(|a| a.state != "open").cloned().collect::<Vec<_>>()));
-    let of = move |telling: bool| computed(move || known.with(|m| tasks(m).into_iter().filter(|t| mine(&t.bot) && tells(t.state()) == telling).collect::<Vec<_>>()));
-    let (results, others) = (of(true), of(false));
+    let went = computed(move || {
+        let now = crate::chat::now_ms();
+        known.with(|m| tasks(m).into_iter().filter(|t| mine(&t.bot)).map(|t| (t.telling(now).cloned(), t)).collect::<Vec<_>>())
+    });
+    let results = computed(move || went.with(|all| all.iter().filter_map(|(run, t)| Some((t.clone(), run.clone()?))).collect::<Vec<_>>()));
+    let others = computed(move || went.with(|all| all.iter().filter(|(run, _)| run.is_none()).map(|(_, t)| t.clone()).collect::<Vec<_>>()));
     let awaited = computed(move || known.with(|m| m.waits.iter().filter(|w| mine(&w.bot)).cloned().collect::<Vec<_>>()));
     // Whose it is, said where there is more than one.
     let several = computed(move || bots.with(|b| b.len() > 1));
@@ -530,7 +551,7 @@ pub fn page(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
             move |a, _| ask_card(live.clone(), a.get_untracked())
         })))
         .child(when(move || results.with(|w| !w.is_empty()), move || {
-            view().child(ui::card_heading(t!("Latest results"))).child(view().gap(px(10.0)).child(each(move || results.get(), |t| t.id.clone(), move |t, _| result_card(t, several, open))))
+            view().child(ui::card_heading(t!("Latest results"))).child(view().gap(px(10.0)).child(each(move || results.get(), |(t, _)| t.id.clone(), move |t, _| result_card(t, several, open))))
         }))
         .child(when(move || awaited.with(|w| !w.is_empty()), move || {
             view().child(ui::card_heading(t!("Watched for"))).child(card(each(move || awaited.get(), |w| w.id.clone(), move |w, n| wait_row(w, n, several, open))))
@@ -663,7 +684,8 @@ fn ask_card(live: Live, a: Ask) -> impl IntoElement {
     let write = move || {
         let (live, id) = (own.clone(), own_id.clone());
         own.outlive(async move {
-            let prompt = Prompt { title: t!("Your answer").into(), placeholder: t!("Your answer").into(), value: String::new(), done: t!("Send"), masked: false };
+            let who = draft_key(&live, &id);
+            let prompt = Prompt { title: t!("Your answer").into(), placeholder: t!("Your answer").into(), value: crate::terminal::draft_of(&who), done: t!("Send"), masked: false, kept: Some(who) };
             if let Some(words) = live.words(prompt).await.filter(|w| !w.trim().is_empty()) {
                 answer(&live, &id, &words);
             }
@@ -726,12 +748,12 @@ fn whose(several: Memo<bool>, bot: &str, said: String) -> String {
     if several.get() { format!("{bot} · {said}") } else { said }
 }
 
-/// A reminder that came to something: what, and its file.
-fn result_card(t: ReadSignal<Task>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
-    let id = t.with_untracked(|t| t.id.clone());
-    let file = computed(move || t.with(|t| t.runs.first().and_then(|r| r.file.clone())));
-    let when_ = move || t.with(|t| whose(several, &t.bot, t.runs.first().map(|r| at(&r.due_at)).unwrap_or_default()));
-    let told = move || t.with(|t| t.runs.first().map(|r| if r.state == "failed" { r.said.clone().unwrap_or_default() } else { said(r) }).unwrap_or_default());
+/// A reminder that came to something: what, and its file ([`Task::telling`]).
+fn result_card(t: ReadSignal<(Task, Run)>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
+    let id = t.with_untracked(|(t, _)| t.id.clone());
+    let file = computed(move || t.with(|(_, r)| r.file.clone()));
+    let when_ = move || t.with(|(t, r)| whose(several, &t.bot, if t.state() == "nothing" { format!("{} · {}", at(&r.due_at), t!("nothing new since")) } else { at(&r.due_at) }));
+    let told = move || t.with(|(_, r)| if r.state == "failed" { r.said.clone().unwrap_or_default() } else { said(r) });
     card(
         view()
             .p(px(16.0))
@@ -741,12 +763,12 @@ fn result_card(t: ReadSignal<Task>, several: Memo<bool>, open: Signal<Option<Ope
                     .flex_row()
                     .items_center()
                     .gap(px(12.0))
-                    .child(mark(move || t.with(|t| t.state().to_owned())))
+                    .child(mark(move || t.with(|(_, r)| r.state.clone())))
                     .child(
                         view()
                             .flex_1()
                             .gap(px(1.0))
-                            .child(text(move || t.with(|t| t.name.clone())).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
+                            .child(text(move || t.with(|(t, _)| t.name.clone())).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
                             .child(text(when_).text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1)),
                     ),
             )
@@ -962,6 +984,25 @@ mod tests {
         let of = |id: i64, content: &str| Run { reminder: format!("R-{id}"), content: content.into(), ..run(id, "", "done") };
         let m = Matters { runs: vec![of(1, "Every morning: water\nhow"), of(2, "Every morning: pills"), of(3, "Backups: check")], ..Matters::default() };
         assert_eq!(tasks(&m).into_iter().map(|t| t.name).collect::<Vec<_>>(), ["Every morning: water", "Every morning: pills", "Backups"]);
+    }
+
+    #[test]
+    fn a_result_stays_a_day_though_nothing_is_new_since() {
+        let of = |states: &[&str]| {
+            let runs = states.iter().enumerate().map(|(n, s)| Run { due_at: format!("2026-01-05T{:02}:00:00Z", 18 - 6 * n), ..run(n as i64, "R-0001", s) }).collect();
+            tasks(&Matters { runs, ..Matters::default() }).remove(0)
+        };
+        let now = ms_of("2026-01-05T18:10:00Z").unwrap();
+        let shown = |states: &[&str], now: u64| of(states).telling(now).map(|r| r.id);
+        assert_eq!(shown(&["nothing", "nothing", "done"], now), Some(2));
+        assert_eq!(shown(&["open", "done", "done"], now), Some(1));
+        assert_eq!(shown(&["nothing", "done"], ms_of("2026-01-06T12:00:00Z").unwrap()), None);
+        // The last goes before it, however old; what failed and then didn't
+        // is over.
+        assert_eq!(shown(&["failed", "done"], now), Some(0));
+        assert_eq!(shown(&["quiet", "done"], u64::MAX), Some(0));
+        assert_eq!(shown(&["nothing", "failed", "done"], now), None);
+        assert_eq!(shown(&["nothing", "nothing"], now), None);
     }
 
     #[test]

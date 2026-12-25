@@ -238,6 +238,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "Given to its bot" => "已经交给 bot",
         "No result told yet" => "还没报结果",
         "Nothing new" => "没有新东西",
+        "nothing new since" => "之后没有新东西",
         "Never said what came of it" => "没下文",
         "No result yet" => "还没有结果",
         "Handled" => "已处理",

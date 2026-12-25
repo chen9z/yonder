@@ -224,15 +224,54 @@ pub fn preview(line: &Line) -> String {
 }
 
 /// `text` on one line, without markdown's marks: headings', quotes',
-/// lists', bold and code's.
+/// lists', bold and code's, and where its links go.
 fn plain(text: &str) -> String {
     let lines = text.lines().map(|l| {
         let l = l.trim_start();
         let l = l.trim_start_matches('#').trim_start_matches('>').trim_start();
         let l = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).unwrap_or(l);
-        l.replace("**", "").replace("__", "").replace('`', "")
+        unlinked(l).replace("**", "").replace("__", "").replace('`', "")
     });
     lines.flat_map(|l| l.split_whitespace().map(str::to_owned).collect::<Vec<_>>()).collect::<Vec<_>>().join(" ")
+}
+
+/// `line` with each link's name for the link (`[a.rs](file:///…)`); one cut
+/// short in where it goes too.
+fn unlinked(line: &str) -> String {
+    let (mut out, mut rest) = (String::new(), line);
+    while let Some(mid) = rest.find("](") {
+        // Its `[`, past the pairs in its name.
+        let mut deep = 0;
+        let open = rest[..mid].char_indices().rev().find(|(_, c)| {
+            match c {
+                ']' => deep += 1,
+                '[' if deep == 0 => return true,
+                '[' => deep -= 1,
+                _ => {}
+            }
+            false
+        });
+        let Some((open, _)) = open else {
+            out.push_str(&rest[..mid + 2]);
+            rest = &rest[mid + 2..];
+            continue;
+        };
+        out.push_str(rest[..open].strip_suffix('!').unwrap_or(&rest[..open]));
+        out.push_str(&rest[open + 1..mid]);
+        rest = &rest[mid + 2..];
+        let mut deep = 0;
+        let end = rest.char_indices().find(|(_, c)| {
+            match c {
+                '(' => deep += 1,
+                ')' if deep == 0 => return true,
+                ')' => deep -= 1,
+                _ => {}
+            }
+            false
+        });
+        rest = end.map_or("", |(at, _)| &rest[at + 1..]);
+    }
+    out + rest
 }
 
 #[cfg(test)]
@@ -248,6 +287,20 @@ mod tests {
         assert_eq!(preview(&line("1", Said::Reply("## Done\n\n- **two** files, `a.rs`\n> ok".into()))), "Done two files, a.rs ok");
         assert_eq!(plain("go on\nplease"), "go on please");
         assert_eq!(preview(&line("1", Said::Told { from: Some("t9 ivy".into()), text: "all green".into() })), "ivy: all green");
+    }
+
+    #[test]
+    fn a_link_shows_as_its_name() {
+        for (said, shown) in [
+            ("- see [digest.txt](file:///tmp/example/digest.txt), then go", "see digest.txt, then go"),
+            ("[**a** (1).rs](file:///tmp/a%20(1).rs) and [b](x)", "a (1).rs and b"),
+            ("![a chart](chart.png) up", "a chart up"),
+            ("[v[0].rs](x) ok", "v[0].rs ok"),
+            ("made [digest.txt](file:///tmp/exam", "made digest.txt"),
+            ("- [x] done [1] (see it) a](b", "[x] done [1] (see it) a](b"),
+        ] {
+            assert_eq!(plain(said), shown);
+        }
     }
 
     #[test]

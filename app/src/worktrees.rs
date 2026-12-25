@@ -197,6 +197,7 @@ pub async fn new_worktree(live: Live, place: Place) {
         value: String::new(),
         done: t!("Create"),
         masked: false,
+        kept: None,
     };
     let Some(branch) = live.words(prompt).await else { return };
     live.say(Note::info("Creating worktree…", tilde(&worktree::path(&home, &repo, &branch), &home)));

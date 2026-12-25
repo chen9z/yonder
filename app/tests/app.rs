@@ -980,7 +980,7 @@ while IFS= read -r m; do
     going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply Planned; say idle;;
     plan) printf '\033[2J\033[H Planned\n\n\n plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; you plan; say working; while [ ! -e "$f.more" ]; do sleep 0.1; done; rm "$f.more"; printf '\033[2J\033[H Planned\n\n\n plan\n\n A second plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "Planned again"; say idle;;
     steps) you steps; say working; i=0; while [ $i -lt 40 ]; do i=$((i+1)); reply "Step $i of it" toolUse; done; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "All steps taken"; say idle;;
-    much) you much; say working; i=0; while [ $i -lt 900 ]; do i=$((i+1)); printf '{"type":"custom","id":"x%s"}\n' "$i"; done >> "$f"; reply "That was much"; say idle;;
+    much) you much; say working; i=0; while [ $i -lt 900 ]; do i=$((i+1)); printf '{"type":"custom","id":"x%s-%s","parentId":"%s"}\n' "$n" "$i" "$p"; p="x$n-$i"; done >> "$f"; reply "That was much"; say idle;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
@@ -1890,6 +1890,7 @@ struct Away {
     _served: computer::Computer,
     nova: String,
     id: String,
+    storage: std::sync::Arc<MemoryStorage>,
 }
 
 fn away_from_nova(notify: &str) -> (Headless, Away) {
@@ -1904,7 +1905,7 @@ fn away_from_nova(notify: &str) -> (Headless, Away) {
         ("open".to_owned(), id.clone()),
         ("prefs".to_owned(), serde_json::json!({ "leads": { id.clone(): { "bot": "nova" } }, "notify": notify }).to_string()),
     ]);
-    let out = Away { runtime, session, _served: served, nova, id };
+    let out = Away { runtime, session, _served: served, nova, id, storage: storage.clone() };
     out.core("terminal.label", serde_json::json!({ "terminal": out.nova, "labels": { "yonder.bot": "nova" } }));
     let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
     config.storage = Some(storage);
@@ -2160,16 +2161,55 @@ fn what_a_bot_asks_is_told_and_answered_on_the_matters_tab() {
     }
     turn(&mut app);
     app.wait_for_within("id:ask:Q-0002", SLOW).unwrap();
-    app.press("id:own-words:Q-0002").unwrap();
-    app.wait_for_within("id:prompt", SLOW).unwrap();
-    app.type_text("id:prompt", "-n it's $HOME").unwrap();
+    // Left half written, it is there again, for that ask only; and once
+    // sent it is let go.
+    let words = "-n it's $HOME\nand more";
+    let prompt = |app: &mut Headless, id: &str| {
+        app.press(&format!("id:own-words:{id}")).unwrap();
+        app.wait_for_within("id:prompt", SLOW).unwrap();
+        app.screen().input_text("id:prompt").ok().flatten().unwrap_or_default().to_owned()
+    };
+    let cancel = |app: &mut Headless| {
+        app.press("text:Cancel").unwrap();
+        app.wait_until("the dialog gone", SLOW, |s| s.count("id:prompt") == Ok(0)).unwrap();
+    };
+    assert_eq!(prompt(&mut app, "Q-0002"), "");
+    app.type_text("id:prompt", words).unwrap();
+    cancel(&mut app);
+    assert_eq!(prompt(&mut app, "Q-0003"), "");
+    cancel(&mut app);
+    assert_eq!(prompt(&mut app, "Q-0002"), words);
+    let kept = || out.storage.entries().get("drafts").is_some_and(|d| d.contains("ask:Q-0002"));
+    assert!(kept());
     app.press("text:Send").unwrap();
     app.wait_for_within("id:handled:Q-0002", SLOW).unwrap();
+    app.wait_until("its draft let go", SLOW, |_| !kept()).unwrap();
     app.press("id:put-away:Q-0003").unwrap();
     app.wait_for_within("id:nothing-waits", SLOW).unwrap();
     let all = asks();
     let of = |id: &str| all.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap().clone();
-    assert_eq!((&of("Q-0002")["answer"], &of("Q-0003")["state"]), (&"-n it's $HOME".into(), &"dismissed".into()));
+    assert_eq!((&of("Q-0002")["answer"], &of("Q-0003")["state"]), (&words.into(), &"dismissed".into()));
+
+    // A result stays when the next time comes to nothing, and says so.
+    yonder(&["remind", "set", "watch the release", "--every", "6h", "--to", "nova"]);
+    let goes_off = |app: &mut Headless, now: &str| {
+        let open = || serde_json::from_str::<serde_json::Value>(&yonder(&["matters", "--json"])).unwrap()["runs"].as_array().unwrap().iter().any(|r| r["reminder"] == "R-0002" && r["state"] == "open");
+        for _ in 0..40 {
+            yonder(&["daemon", "--once", "--now", now]);
+            if open() {
+                return;
+            }
+            app.wait(Duration::from_millis(500)).unwrap();
+        }
+        panic!("never given to nova");
+    };
+    goes_off(&mut app, "2099-02-01T00:00:00Z");
+    yonder(&["remind", "done", "R-0002", "1.6 is out"]);
+    goes_off(&mut app, "2099-02-01T06:00:00Z");
+    yonder(&["remind", "done", "R-0002", "--nothing-new", "same as before"]);
+    turn(&mut app);
+    app.wait_for_within("text:/nothing new since/", SLOW).unwrap();
+    app.wait_for_within("text:1.6 is out", SLOW).unwrap();
 
     // The same from nova's page, over the conversation: back from it, that
     // and what was being written are as they were.

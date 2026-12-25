@@ -334,6 +334,7 @@ impl Live {
             value: String::new(),
             done: t!("Connect"),
             masked: true,
+            kept: None,
         };
         let Some(words) = self.words(prompt).await.filter(|w| !w.is_empty()) else { return };
         if let Err(error) = link::update(&Computer { password: Some(words.clone()), ..self.computer.clone() }) {
@@ -394,6 +395,7 @@ impl Live {
                     value: ask["value"].as_str().unwrap_or_default().to_owned(),
                     done: t!("OK"),
                     masked: false,
+                    kept: None,
                 };
                 if let Some(words) = self.words(prompt).await {
                     let mut args = if args.is_object() { args } else { json!({}) };

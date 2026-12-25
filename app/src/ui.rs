@@ -544,11 +544,14 @@ pub struct Prompt {
     pub done: &'static str,
     /// Words not to show (a password).
     pub masked: bool,
+    /// More than a name: several lines, kept as a draft under this
+    /// ([`crate::terminal::keep_draft`]) till whoever asked lets it go.
+    pub kept: Option<String>,
 }
 
 /// The dialog of [`Prompt`]s: `answer` gets the words (None: cancelled).
 pub fn name_prompt(value: String) -> Prompt {
-    Prompt { title: t!("Rename").into(), placeholder: t!("Display name").into(), value, done: t!("OK"), masked: false }
+    Prompt { title: t!("Rename").into(), placeholder: t!("Display name").into(), value, done: t!("OK"), masked: false, kept: None }
 }
 
 pub fn prompt_dialog(asking: Signal<Option<Prompt>>, answer: impl Fn(Option<String>) + 'static) -> impl IntoElement {
@@ -565,6 +568,7 @@ pub fn prompt_dialog(asking: Signal<Option<Prompt>>, answer: impl Fn(Option<Stri
         };
         let finish = std::rc::Rc::new(finish);
         let (cancel, submit, done) = (finish.clone(), finish.clone(), finish.clone());
+        let (long, kept) = (p.kept.is_some(), p.kept.clone());
         dialog().animation(ModalAnimation::Fade).on_cancel(move || cancel(None)).child(
             view()
                 .flex_1()
@@ -588,21 +592,31 @@ pub fn prompt_dialog(asking: Signal<Option<Prompt>>, answer: impl Fn(Option<Stri
                                 .test_id("prompt")
                                 .masked(p.masked)
                                 .value(move || words.get())
-                                .on_change(move |t: &str| words.set(t.to_owned()))
-                                .on_submit(move |t: &str| submit(Some(t.to_owned())))
+                                .on_change(move |t: &str| {
+                                    words.set(t.to_owned());
+                                    if let Some(who) = &kept {
+                                        crate::terminal::keep_draft(who, t);
+                                    }
+                                })
+                                .on_submit(move |t: &str| {
+                                    if !long {
+                                        submit(Some(t.to_owned()));
+                                    }
+                                })
+                                .multiline(long)
                                 .placeholder(p.placeholder.clone())
                                 .placeholder_color(move || theme::now(theme::DIM))
                                 .auto_focus(true)
-                                .auto_correct(false)
-                                .auto_capitalize(AutoCapitalize::None)
-                                .return_key_type(ReturnKeyType::Done)
+                                .auto_correct(long)
+                                .auto_capitalize(if long { AutoCapitalize::Sentences } else { AutoCapitalize::None })
+                                .return_key_type(if long { ReturnKeyType::Default } else { ReturnKeyType::Done })
                                 .rounded(px(10.0))
                                 .border_1()
                                 .border_color(theme::INPUT)
                                 .px(px(12.0))
-                                .h(px(44.0))
                                 .text_size(theme::BODY)
-                                .text_color(theme::FOREGROUND),
+                                .text_color(theme::FOREGROUND)
+                                .map(|field| if long { field.py(px(10.0)).line_height(px(22.0)).min_h(px(96.0)).max_h(move || px(window().height.0 * 0.3)) } else { field.h(px(44.0)) }),
                         )
                         .child(
                             view()

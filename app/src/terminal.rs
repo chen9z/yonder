@@ -549,7 +549,7 @@ fn drafts() -> Vec<(String, String)> {
     nsh_core::storage::Storage::get_item(DRAFTS).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn draft_of(who: &str) -> String {
+pub fn draft_of(who: &str) -> String {
     drafts().into_iter().find(|(w, _)| w == who).map(|(_, words)| words).unwrap_or_default()
 }
 
@@ -564,7 +564,8 @@ fn with_draft(mut all: Vec<(String, String)>, who: &str, words: &str) -> Vec<(St
     all
 }
 
-fn keep_draft(who: &str, words: &str) {
+/// `words` as what is written to `who`; none, let go.
+pub fn keep_draft(who: &str, words: &str) {
     let all = drafts();
     let now = with_draft(all.clone(), who, words);
     if who.is_empty() || now == all {

@@ -5,6 +5,7 @@ use herdc_engine::tools::{agents, changes, files, machines, worktree, There};
 use herdc_testkit::Session;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 fn git(session: &Session, cwd: &Path, args: &[&str]) {
     let out = session.command("git").current_dir(cwd).args(args).output().unwrap();
@@ -27,6 +28,35 @@ fn repo(session: &Session) -> String {
     // The core reports folders as git does (on macOS /var is /private/var).
     let out = Command::new("git").current_dir(&root).args(["rev-parse", "--show-toplevel"]).output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// The core runs 16 at once and refuses the next: that one waits its turn,
+/// not for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_too_many_at_once_waits_its_turn() {
+    let session = Session::new();
+    let there = There::new(session.connect().await, None);
+    let sleeping = |n: usize, secs: &'static str| {
+        let runs: Vec<_> = (0..n)
+            .map(|_| {
+                let there = there.clone();
+                tokio::spawn(async move { there.run(&["sh", "-c", &format!("sleep {secs}; echo ok")], None, Duration::from_secs(60)).await })
+            })
+            .collect();
+        async move {
+            let mut all = Vec::new();
+            for r in runs {
+                all.push(r.await.unwrap().map(|r| r.out()));
+            }
+            all
+        }
+    };
+    assert_eq!(sleeping(24, "1").await, vec![Ok("ok\n".to_owned()); 24]);
+    let long = sleeping(16, "14");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let refused = there.run(&["true"], None, Duration::from_secs(5)).await;
+    assert!(refused.as_ref().is_err_and(|e| e.contains("execs are running")), "{refused:?}");
+    assert_eq!(long.await, vec![Ok("ok\n".to_owned()); 16]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
