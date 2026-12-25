@@ -2261,9 +2261,18 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
 /// `yonder serve`: the page, the agents, a conversation, a message sent
 /// and a turn stopped, through the fake hc; only on this computer or the
 /// tailnet, only for the host it listens as, changes only from itself.
+/// What the owner handed over is judged there, and asks answered.
 #[test]
 fn the_web_page_talks_to_agents_only_for_itself() {
     use std::io::{Read, Write};
+    /// Ended however the test ends.
+    struct Served(std::process::Child);
+    impl Drop for Served {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
     let l = Ledger::new("serve");
     l.nova();
     let home = l.0.join("home");
@@ -2276,13 +2285,14 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     assert!(!l.cmd(&["serve", "--listen", "0.0.0.0:0"]).output().unwrap().status.success());
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let at = format!("127.0.0.1:{port}");
-    let mut served = l
+    let served = Served(l
         .cmd(&["serve", "--listen", &at])
         .env("HOME", &home)
         .env("FAKE_HC_GET_OUT", r#"{"address":"t9","pid":4242,"labels":{},"status":{"app":"pi","state":"idle"},"foreground":{"cwd":"/work/nova"},"turn":3}"#)
+        .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .unwrap();
+        .unwrap());
     let ask = |raw: String| -> (u16, String) {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut s = loop {
@@ -2322,8 +2332,41 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     assert_eq!(post("/api/send", r#"{"t":"t9","text":"  "}"#, json).0, 400);
     assert_eq!(post("/api/send", r#"{"t":"t9","text":"hello"}"#, &format!("{json}Origin: http://{at}\r\n")).0, 200);
     assert_eq!(post("/api/stop", r#"{"t":"t9"}"#, json).0, 200);
-    served.kill().unwrap();
-    served.wait().unwrap();
+
+    // What waits for the owner and what they handed over: as the phone
+    // has them, answered and judged as there.
+    l.ok(&["ask", "set", "Stop gpu-box?", "--option", "Stop it"]);
+    for (title, judge) in [("Draw the icon", "--owner-judges"), ("Keep the place", "--owner-judges")] {
+        l.ok(&["job", "new", title, "--said", "a rounder one", "--good", "it looks right", judge, "--give", "me"]);
+    }
+    l.ok(&["job", "done", "J-0001", "drawn"]);
+    let matters = || -> serde_json::Value { serde_json::from_str(&get("/api/matters", &at).1).unwrap() };
+    assert_eq!(matters(), serde_json::from_str::<serde_json::Value>(&l.ok(&["matters", "--json"])).unwrap());
+    assert_eq!((&matters()["asks"][0]["state"], &matters()["jobs"].as_array().unwrap().len()), (&"open".into(), &2));
+    let shown: serde_json::Value = serde_json::from_str(&get("/api/job?id=J-0001", &at).1).unwrap();
+    assert_eq!((&shown["job"]["state"], &shown["log"][0]["what"]), (&"showing".into(), &"opened".into()));
+    assert_eq!(get("/api/job?id=J-0009", &at).0, 502);
+    assert_eq!(post("/api/do", r#"{"what":"ok","id":"J-0001"}"#, &format!("{json}Origin: http://evil.example\r\n")).0, 403);
+    for (body, code) in [
+        (r#"{"what":"back","id":"J-0001","text":" "}"#, 502),
+        (r#"{"what":"back","id":"J-0001","text":"too dark"}"#, 200),
+        (r#"{"what":"ok","id":"J-0001"}"#, 502),
+        (r#"{"what":"drop","id":"J-0002"}"#, 200),
+        (r#"{"what":"answer","id":"Q-0001","text":"-- keep it"}"#, 200),
+        (r#"{"what":"dismiss","id":"Q-0001"}"#, 502),
+        (r#"{"what":"burn","id":"Q-0001"}"#, 400),
+    ] {
+        let (got, said) = post("/api/do", body, json);
+        assert_eq!(got, code, "{body}: {said}");
+    }
+    let now = matters();
+    let job = |id: &str| now["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).unwrap().clone();
+    assert_eq!((&job("J-0001")["state"], &job("J-0001")["back"], &job("J-0002")["state"]), (&"open".into(), &1.into(), &"dropped".into()));
+    assert_eq!(now["asks"][0]["answer"], "-- keep it");
+    l.ok(&["job", "done", "J-0001", "lighter"]);
+    assert_eq!(post("/api/do", r#"{"what":"ok","id":"J-0001"}"#, json).0, 200);
+    assert!(matters()["jobs"].as_array().unwrap().iter().any(|j| j["id"] == "J-0001" && j["ended_by"] == "owner"));
+    drop(served);
     let log = std::fs::read_to_string(l.0.join("hc.log")).unwrap();
     assert_eq!(log.matches(">>> send to").count(), 1, "{log}");
     assert!(log.contains(">>> send to t9\nhello\n"), "{log}");

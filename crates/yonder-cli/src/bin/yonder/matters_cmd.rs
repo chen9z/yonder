@@ -1,5 +1,5 @@
 //! `yonder ask`, `yonder remind done` and `yonder matters` (ADR 0060):
-//! what the owner follows, and what the phone's Matters tab reads and does.
+//! what the owner follows, and what the phone's Tasks page reads and does.
 
 use std::path::{Path, PathBuf};
 
@@ -103,11 +103,11 @@ pub fn ask(store: &mut Store, cmd: AskCmd, now: i64) -> Result<(), Fail> {
 
 pub fn matters(store: &Store, days: u32, json: bool, now: i64) -> Result<(), Fail> {
     let since = now - i64::from(days) * 86_400;
-    let (asks, runs) = (store.asks(since)?, store.runs(since, now)?);
     if json {
-        println!("{}", serde_json::json!({"asks": asks, "runs": runs, "reminders": store.reminders(false)?, "waits": store.waits(false)?, "jobs": store.jobs(since, now)?}));
+        println!("{}", store.followed(since, now)?);
         return Ok(());
     }
+    let (asks, runs) = (store.asks(since)?, store.runs(since, now)?);
     if asks.is_empty() && runs.is_empty() {
         println!("nothing in {days} days");
     }

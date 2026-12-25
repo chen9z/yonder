@@ -2,7 +2,9 @@
 //! bots first, known by their `yonder.bot` label) and the conversation
 //! with one, told here as for the phone (`herdc_transcript::feed`); a
 //! message sent to it as the phone sends one (`hc send`, as Yonder, not
-//! as a terminal), its turn stopped (`hc interrupt`).
+//! as a terminal), its turn stopped (`hc interrupt`). Beside it, what
+//! waits for the owner, what they handed over and what goes off by itself
+//! (ADR 0060, 0063), answered and judged there as on the phone.
 //!
 //! It listens only on this computer's own address or the tailnet's
 //! (Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48), with no token:
@@ -25,10 +27,16 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::bot::{self, Kind};
 use crate::hc::{Deliver, Hc, HcBots};
+use crate::jobs::By;
+use crate::matters::Close;
+use crate::store::{Store, StoreError};
+use crate::when;
 
 const PAGE: &str = include_str!("web/index.html");
 /// A message sent from the page, at most.
 const BODY_MOST: usize = 256 << 10;
+/// What is over is shown for so many days, as on the phone.
+const DAYS: i64 = 14;
 /// Requests answered at once; more are told to come back.
 const AT_ONCE: usize = 16;
 
@@ -93,6 +101,10 @@ fn json_of(code: u16, v: &Value) -> Answer {
     Response::from_string(v.to_string()).with_status_code(code).with_header(header("Content-Type", "application/json")).with_header(header("Cache-Control", "no-store"))
 }
 
+fn answer<E: std::fmt::Display>(did: Result<Value, E>) -> Answer {
+    did.map_or_else(|e| json_of(502, &json!({"error": e.to_string()})), |v| json_of(200, &v))
+}
+
 fn header_of<'a>(req: &'a Request, name: &'static str) -> Option<&'a str> {
     req.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str())
 }
@@ -123,12 +135,14 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
     let q = query_of(&query);
     let answer = match (req.method(), path.as_str()) {
         (Method::Get, "/") => Response::from_string(PAGE).with_header(header("Content-Type", "text/html; charset=utf-8")).with_header(header("Cache-Control", "no-store")),
-        (Method::Get, "/api/agents") => agents(web).map_or_else(|e| json_of(502, &json!({"error": e})), |v| json_of(200, &v)),
+        (Method::Get, "/api/agents") => answer(agents(web)),
         (Method::Get, "/api/feed") => match feed(web, &q) {
             Ok(text) => Response::from_string(text).with_header(header("Content-Type", "application/x-ndjson")).with_header(header("Cache-Control", "no-store")),
             Err(e) => json_of(502, &json!({"error": e})),
         },
-        (Method::Post, "/api/send" | "/api/stop") => {
+        (Method::Get, "/api/matters") => answer(matters(web)),
+        (Method::Get, "/api/job") => answer(job(web, q.get("id").map_or("", String::as_str))),
+        (Method::Post, "/api/send" | "/api/stop" | "/api/do") => {
             let origin = header_of(&req, "Origin").map(str::to_owned);
             let typed = header_of(&req, "Content-Type").is_some_and(|t| t.starts_with("application/json"));
             if origin.is_some_and(|o| o != format!("http://{host}")) || !typed {
@@ -136,6 +150,7 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
             } else {
                 let mut body = String::new();
                 match req.as_reader().take(BODY_MOST as u64 + 1).read_to_string(&mut body) {
+                    Ok(n) if n <= BODY_MOST && path == "/api/do" => decide(web, &body),
                     Ok(n) if n <= BODY_MOST => act(web, &path, &body),
                     _ => json_of(413, &json!({"error": "too long"})),
                 }
@@ -219,6 +234,37 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
     };
     let outs = crate::feed::answer(&hc, web.stop, &asked);
     Ok(outs.iter().map(|o| serde_json::to_string(o).unwrap_or_default() + "\n").collect())
+}
+
+fn matters(web: &Web) -> Result<Value, StoreError> {
+    let now = when::now();
+    Store::open(&web.home)?.followed(now - DAYS * 86_400, now)
+}
+
+/// One job, with all that happened to it.
+fn job(web: &Web, id: &str) -> Result<Value, StoreError> {
+    let store = Store::open(&web.home)?;
+    Ok(json!({"job": store.job(id, when::now())?, "log": store.job_log(id)?}))
+}
+
+/// What the owner says of an ask or a job: `{"what", "id", "text"}`.
+fn decide(web: &Web, body: &str) -> Answer {
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return json_of(400, &json!({"error": "not JSON"})) };
+    let of = |k: &str| v[k].as_str().unwrap_or_default();
+    let (id, text, now) = (of("id"), of("text"), when::now());
+    let mut store = match Store::open(&web.home) {
+        Ok(store) => store,
+        Err(e) => return answer(Err(e)),
+    };
+    let did = match of("what") {
+        "answer" => store.close_ask(id, Close::Answer(text), now).map(drop),
+        "dismiss" => store.close_ask(id, Close::Dismiss, now).map(drop),
+        "ok" => store.ok_job(id, By::Owner, None, now).map(drop),
+        "back" => store.send_back(id, By::Owner, text, now).map(drop),
+        "drop" => store.drop_job(id, now).map(drop),
+        _ => return json_of(400, &json!({"error": "no such thing to do"})),
+    };
+    answer(did.map(|()| json!({"ok": true})))
 }
 
 /// A message sent (`/api/send`, `{"t", "text"}`), or its turn stopped

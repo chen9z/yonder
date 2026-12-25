@@ -9,6 +9,7 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 - `crates/yonder-model`：共享类型和投递信封。
 - `crates/herdc-*`：手机 app 的连接、协议、终端、引擎和测试工具（`herdc-testkit` 起隔离的 hc core）；`herdc-transcript` 把各家 harness 的会话读成对话，`yonder feed`（`yonder-core/src/feed.rs`）在电脑上用它，把行发给手机和网页（`docs/adr/0039`；网页在 `yonder-core/src/web.rs`，页面是 `web/index.html`，`docs/adr/0040`）。
 - `app/`：Android app，独立 workspace，不依赖 `yonder-*`。
+- `mac/`：Mac app，把网页放进一个窗口（`docs/adr/0064`）。
 - `docs/adr/`：架构决定，一篇一个，写为什么。
 - `GLOSSARY.md`：术语，一个词一个意思；代码、手册、ADR 用词以它为准。
 

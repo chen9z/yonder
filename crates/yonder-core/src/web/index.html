@@ -140,6 +140,46 @@ svg { display: block; }
 #stop { background: var(--raised); color: var(--fg); display: none; }
 #stop:hover { color: var(--blocked); }
 
+/* What waits for the owner, what they handed over, what goes off by itself. */
+#jobs { width: 340px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--canvas); border-left: 1px solid var(--border); }
+#jobs .jh { display: flex; align-items: center; min-height: 60px; padding: 0 20px; font-weight: 600; font-size: 17px; }
+#jobs .jh button { margin-left: auto; display: none; color: var(--muted); }
+#parts { display: flex; margin: 0 14px; padding: 3px; border-radius: 10px; background: var(--raised); }
+#parts button { flex: 1; padding: 4px 0; border-radius: 8px; color: var(--muted); font-size: 14px; font-weight: 600; }
+#parts button.on { background: var(--pop); color: var(--fg); }
+@media (prefers-color-scheme: dark) { #parts button.on { background: var(--selected); } }
+#parts b, .tasks b { color: var(--blocked); margin-left: 5px; }
+#matters { flex: 1; overflow-y: auto; padding: 4px 14px 24px; }
+.sec { margin: 16px 6px 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.sum { margin: 10px 6px 0; color: var(--muted); font-size: 13px; }
+.box2 { background: var(--pop); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; margin-bottom: 8px; }
+.ask { padding: 12px 14px; }
+.by { display: flex; color: var(--dim); font-size: 12px; } .by span { margin-left: auto; }
+.by button { color: var(--accent); margin-left: 10px; }
+.q { font-weight: 600; margin: 3px 0; word-break: break-word; }
+.s2 { color: var(--muted); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
+.opt { display: flex; align-items: center; width: 100%; text-align: left; padding: 6px 12px; margin-top: 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--raised); font-size: 14px; font-weight: 500; }
+.opt em { margin-left: auto; padding-left: 8px; color: var(--dim); font-size: 12px; font-style: normal; font-weight: 400; white-space: nowrap; }
+.opt:hover, .act button:hover { border-color: var(--input); }
+.act { display: flex; gap: 8px; margin-top: 10px; }
+.act button { flex: 1; padding: 6px; border: 1px solid var(--border); border-radius: 9px; font-size: 14px; font-weight: 500; }
+.act button.main { flex: 2; background: var(--solid); color: var(--solid-fg); }
+.doing { opacity: .5; pointer-events: none; }
+.own { width: 100%; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--input); border-radius: 9px; background: var(--bg); color: var(--fg); font: inherit; font-size: 14px; resize: vertical; }
+.item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 14px; }
+.item + .item, .item + .more, .more + .item { border-top: 1px solid var(--border); }
+.item:hover { background: var(--hover); }
+.item .t { min-width: 0; flex: 1; font-size: 14.5px; font-weight: 500; line-height: 1.4; word-break: break-word; }
+.item small { display: block; color: var(--muted); font-size: 12.5px; font-weight: 400; }
+.item > em { color: var(--dim); font-size: 12px; font-style: normal; white-space: nowrap; }
+.dot.good { background: var(--added); } .dot.bad { background: var(--blocked); } .dot.look { background: var(--working); } .dot.going { background: var(--accent); }
+.more { padding: 2px 14px 14px; }
+.more h4 { margin: 10px 0 2px; color: var(--dim); font-size: 12px; font-weight: 600; }
+.more div { font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+.more .log { display: flex; gap: 10px; color: var(--muted); font-size: 13px; } .more .log span { flex: 1; min-width: 0; font-size: 13px; } .more .log em { color: var(--dim); font-size: 12px; font-style: normal; }
+.more code { font-family: var(--mono); font-size: 12px; color: var(--dim); }
+.tasks { display: none; margin-left: auto; padding: 4px 13px; border-radius: 999px; background: var(--raised); font-size: 14px; font-weight: 600; }
+
 #sheet { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: none; align-items: center; justify-content: center; padding: 20px; }
 #sheet .box { position: relative; background: var(--pop); border-radius: 16px; width: min(900px, 100%); max-height: 88vh; overflow: auto; padding: 20px; box-shadow: var(--shadow); border: 1px solid var(--border); }
 #close { position: absolute; top: 12px; right: 12px; width: 32px; height: 32px; border-radius: 8px; color: var(--muted); display: grid; place-items: center; }
@@ -150,7 +190,15 @@ svg { display: block; }
 #sheet pre.failed { color: var(--blocked); }
 .ln { display: block; } .del { color: var(--removed); background: var(--removed-row); } .add { color: var(--added); background: var(--added-row); }
 
+/* Narrower, the third is a press away, over the others. */
+@media (max-width: 1080px) {
+  #jobs { position: fixed; inset: 0 0 0 auto; width: min(380px, 100%); z-index: 2; box-shadow: var(--shadow); display: none; }
+  #app.tasking #jobs { display: flex; }
+  #jobs .jh button, #top .tasks { display: block; }
+}
 @media (max-width: 760px) {
+  .brand .count { display: none; } .brand .tasks { display: block; }
+  #jobs { width: 100%; border-left: 0; }
   #side { width: 100%; border-right: 0; }
   #app.talking #side { display: none; } #app:not(.talking) #main { display: none; }
   #back { display: grid; }
@@ -164,14 +212,19 @@ svg { display: block; }
 <body>
 <div id="app">
   <nav id="side">
-    <div class="brand"><span class="logo" id="logo"></span><b>Yonder</b><span class="count" id="count"></span></div>
+    <div class="brand"><span class="logo" id="logo"></span><b>Yonder</b><span class="count" id="count"></span><button class="tasks"></button></div>
     <div id="list"></div>
   </nav>
   <main id="main">
-    <header id="top"><button id="back" aria-label="back"></button><div class="who"><div id="title"></div><div id="sub"></div></div></header>
+    <header id="top"><button id="back" aria-label="back"></button><div class="who"><div id="title"></div><div id="sub"></div></div><button class="tasks"></button></header>
     <div id="rows"><div class="inner" id="inner"></div></div>
     <form id="compose"><div class="field"><textarea id="text" rows="1"></textarea><button id="stop" class="round" type="button"></button><button id="send" class="round" type="submit" disabled></button></div></form>
   </main>
+  <aside id="jobs">
+    <div class="jh"><span id="tasks-title"></span><button id="untask" aria-label="close"></button></div>
+    <div id="parts"></div>
+    <div id="matters"></div>
+  </aside>
 </div>
 <div id="sheet"><div class="box"><button id="close" aria-label="close"></button><div id="sheet-box"></div></div></div>
 <script>
@@ -484,6 +537,7 @@ function head() {
 function talkTo(t) {
   on = t; rows = []; cursor = null; cut = false; guessed = false; path = undefined; pending = []; opened = new Set(); failed = null;
   history.replaceState(null, "", "#" + encodeURIComponent(t));
+  localStorage.setItem("yonder.on", who(t));
   $("compose").style.display = "block";
   $("top").style.display = "flex";
   $("app").classList.add("talking");
@@ -575,17 +629,228 @@ async function list() {
   }
 }
 
+// The third column, as the phone's Tasks page has it (app/src/matters.rs,
+// jobs.rs): `yonder matters --json`, read again and drawn when it changed.
+let matters = null, was = "", part = "jobs", unfolded = null, log = [], over = false;
+// Being done, by id; and what is being written, by id.
+const doing = new Set(), writing = new Map();
+const DAY = 24 * 3600 * 1000;
+const ago = (utc) => utc ? when(Date.parse(utc)) : "";
+const TROUBLE = {
+  "it waits for an answer in its terminal": "它停在终端里等回答", "it stopped at an error": "它出错停下了", "its session is gone": "做它的会话没了", "the session that did it is over": "做它的会话没了",
+  "there was no word for 12 hours": "12 小时没有消息", "nobody was given it": "还没交给谁", "its check failed three times in a row": "检查连着三次没过",
+};
+const trouble = (why) => zh ? TROUBLE[why] || why : why;
+
+function place(j) {
+  if (j.state === "open") return j.needs_owner ? "stuck" : "going";
+  if (j.state === "checking" || j.state === "looking") return "going";
+  if (j.state === "showing") return "look";
+  return j.state === "done" && ["check", "lead"].includes(j.ended_by) && Date.now() < Date.parse(j.moved_at) + DAY ? "fresh" : "over";
+}
+function how(j) {
+  switch (j.state) {
+    case "open": return j.trouble ? trouble(j.trouble) : j.back ? T("Being put right", "退回去在改") : T("Under way", "在办");
+    case "checking": return T("Being checked", "正在检查");
+    case "looking": return T(`${j.lead} looks at it`, `${j.lead} 在看`);
+    case "showing": return T("For you to look at", "等你看");
+    case "dropped": return T("Called off", "不做了");
+    case "expired": return T("Nobody was at it", "一直没人做，放下了");
+  }
+  if (j.ended_by === "check") return j.command_was ? T("Its check passed, though changed", "检查通过（检查改过）") : T("Its check passed", "检查通过");
+  return j.ended_by === "lead" ? T(`${j.lead} looked at it`, `${j.lead} 看过了`) : j.ended_by === "unseen" ? T("You never looked", "你没看过") : T("You took it", "你收下了");
+}
+const LOG = {
+  opened: ["You handed it over", "你交出去"], nudged: ["Told that it stopped without handing in", "它停下了没交，提醒了它"], said: ["How it goes", "进展"], added: ["You added", "你补充"], "handed in": ["Handed in", "交上来"],
+  passed: ["Its check passed", "检查通过"], failed: ["Its check failed", "检查没过"], check: ["Another check", "换了检查"], back: ["Sent back", "退回"], done: ["Done", "完成"], dropped: ["Called off", "不做了"],
+};
+function happened(e) {
+  if (e.what === "given") return T(`Given to ${e.said}`, `交给 ${e.said}`);
+  if (e.what === "trouble") return trouble(e.said);
+  const what = LOG[e.what] ? T(...LOG[e.what]) : e.what;
+  return e.said && e.what !== "opened" && e.what !== "nudged" ? `${what}: ${e.said}` : what;
+}
+
+// The terminal of a bot, or of `@<terminal>`, while it runs.
+const at = (target) => !target ? null : (agents.find((a) => target[0] === "@" ? a.address === target.slice(1) : a.bot === target) || {}).address;
+const see = (target) => at(target) ? `<button data-see="${esc(target)}">${T("Open chat", "看对话")}</button>` : "";
+const field = (id, hint) => `<textarea class="own" rows="2" data-own="${esc(id)}" placeholder="${esc(hint)}">${esc(writing.get(id))}</textarea>`;
+const press = (what, id, words, main) => `<button data-do="${what}" data-id="${esc(id)}"${main ? ' class="main"' : ""}>${words}</button>`;
+
+function askCard(a) {
+  const own = writing.has(a.id);
+  return `<div class="box2 ask${doing.has(a.id) ? " doing" : ""}"><div class="by">${esc(a.bot)}<span>${esc(ago(a.asked_at))}</span>${see(a.bot)}</div><div class="q">${esc(a.question)}</div>${a.why ? `<div class="s2">${esc(a.why)}</div>` : ""}${a.file ? `<div class="s2">${esc(a.file)}</div>` : ""}
+    ${(a.options || []).map((o, n) => `<button class="opt" data-do="answer" data-id="${esc(a.id)}" data-text="${esc(o)}">${esc(o)}${n === 0 && a.options.length > 1 ? `<em>${T("Suggested", "推荐")}</em>` : ""}</button>`).join("")}
+    ${own ? field(a.id, T("Your answer", "你的回答")) : ""}<div class="act">${own ? press("unwrite", a.id, T("Cancel", "取消")) + press("answer", a.id, T("Send", "发送"), true) : press("write", a.id, T("Your own words…", "自己写…")) + press("dismiss", a.id, T("Never mind", "不用管"))}</div></div>`;
+}
+
+const DOT = { stuck: "look", look: "look", going: "going", fresh: "good", over: "" };
+const item = (id, dot, name, under, right) => `<button class="item" data-item="${esc(id)}"><span class="dot ${dot}"></span><span class="t">${esc(name)}<small>${esc(under)}</small></span><em>${esc(right)}</em></button>`;
+
+function jobRow(j) {
+  const p = place(j), row = item(j.id, DOT[p], j.title, [how(j), j.doer].filter(Boolean).join(" · "), ago(j.moved_at));
+  if (unfolded !== j.id) return row;
+  const own = writing.has(j.id), said = (title, text) => `<h4>${title}</h4><div>${esc(text)}</div>`;
+  const check = !j.command ? T("No check", "没有检查") : j.command_was ? T("Its check was changed", "检查改过") : j.ended_by ? T("Its check passed", "检查通过") : T("Checked once handed in", "交上来以后自动检查");
+  const wrong = press("write", j.id, T("Not right…", "不对…"));
+  const acts = own ? press("unwrite", j.id, T("Cancel", "取消")) + press("back", j.id, T("Send", "发送"), true)
+    : j.state === "showing" ? wrong + press("ok", j.id, T("Take it", "收下"), true) : j.state === "done" ? wrong : j.state === "open" ? press("drop", j.id, T("Call it off", "不做了")) : "";
+  const act = (own ? field(j.id, T("What is not right? In a line", "哪里不对？一句话就行")) : "") + (acts ? `<div class="act">${acts}</div>` : "");
+  // To judge it, right under what came of it.
+  return `${row}<div class="more${doing.has(j.id) ? " doing" : ""}">${j.result && j.state !== "open" ? said(T("What came of it", "结果"), j.result) + (j.file ? `<code>${esc(j.file)}</code>` : "") : ""}${j.state !== "open" ? act : ""}${said(T("Done when", "怎么算做好"), j.good)}<div class="s2 by">${check}<span></span>${see(j.target)}</div>${j.command ? `<code>${esc(j.command)}</code>` : ""}${said(T("Your words", "你的原话"), j.said)}
+    <h4>${T("What happened", "经过")}</h4>${log.map((e) => `<div class="log"><span>${esc(happened(e))}</span><em>${esc(ago(e.at))}</em></div>`).join("")}${j.state === "open" ? act : ""}</div>`;
+}
+
+const section = (title, rows) => rows.length ? `<div class="sec">${title}</div><div class="box2">${rows.join("")}</div>` : "";
+function jobsPart(waits) {
+  const of = (p) => matters.jobs.filter((j) => place(j) === p), look = of("look"), going = of("going");
+  const past = of("over").map(jobRow).concat(matters.asks.filter((a) => a.state !== "open").map((a) => item(a.id, "", a.question, [a.answer || T("Put away", "放下了"), a.bot].join(" · "), ago(a.closed_at))));
+  const sum = [[waits, T("Need your word", "等你定")], [look.length, T("For you to look at", "等你看")], [going.length, T("Under way", "在办")]].filter(([n]) => n).map(([n, s]) => `${s} ${n}`).join(" · ");
+  return `<div class="sum">${sum || T("Nothing needs your word", "没有等你定的事")}</div>`
+    + (waits ? `<div class="sec">${T("Needs your word", "等你定")}</div>` : "")
+    + matters.asks.filter((a) => a.state === "open").map(askCard).join("") + of("stuck").map((j) => `<div class="box2">${jobRow(j)}</div>`).join("")
+    + section(T("For you to look at", "等你看"), look.map(jobRow)) + section(T("Just done", "刚办完"), of("fresh").map(jobRow)) + section(T("Under way", "在办"), going.map(jobRow))
+    + (past.length ? `<div class="box2" style="margin-top:16px"><button class="item" data-over="1"><span class="t">${T("Over", "办完的")}</span><em>${past.length} ${over ? "▾" : "›"}</em></button>${over ? past.join("") : ""}</div>` : "");
+}
+
+// Named by its first words, up to where it goes into how.
+const named = (content) => { const first = content.split("\n")[0].trim(), m = first.slice(4).search(/[：（，。；]|[:,;] | \(/); return m < 0 ? first : first.slice(0, m + 4); };
+const RUN = { waiting: ["Waits for its bot", "等 bot 空下来"], lost: ["May not have arrived", "可能没送到"], open: ["Given to its bot", "已交给 bot"], quiet: ["No result told yet", "还没报结果"], silent: ["Never said what came of it", "没有下文"], failed: ["Didn't work", "没做成"], nothing: ["Nothing new", "没有新东西"], done: ["Has a result", "有结果"] };
+const runWord = (s) => RUN[s] ? T(...RUN[s]) : T("No result yet", "还没有结果");
+function scheduledPart() {
+  const all = new Map(), of = (r, id) => all.get(id) || all.set(id, { id, bot: r.bot, name: named(r.content), content: r.content, runs: [], next: null }).get(id);
+  for (const r of matters.runs) of(r, r.reminder).runs.push(r);
+  for (const r of matters.reminders) of(r, r.id).next = r.next_fire_at;
+  const tells = (r) => ["done", "failed", "quiet", "silent", "lost"].includes(r.state);
+  const results = [], others = [];
+  for (const t of all.values()) {
+    const n = t.runs.findIndex(tells), r = t.runs[n];
+    // A result stays a day, though nothing is new since.
+    (r && (n === 0 || (r.state === "done" && Date.now() < Date.parse(r.due_at) + DAY)) ? results : others).push({ ...t, r });
+  }
+  const more = (t, r) => unfolded !== t.id ? "" : `<div class="more">${r && r.said ? `<div>${esc(r.said)}</div>` : ""}${r && r.file ? `<code>${esc(r.file)}</code>` : ""}${t.next ? `<h4>${T("Next", "下次")}</h4><div>${esc(ago(t.next))}</div>` : ""}<h4>${T("What it does", "做什么")}</h4><div>${esc(t.content)}</div></div>`;
+  const rows = (list, last) => list.map((t) => { const r = last ? t.r : t.runs[0]; return item(t.id, last ? (r.state === "done" ? "good" : r.state === "failed" ? "bad" : "look") : "", t.name, last && r.said ? r.said.split("\n")[0] : [t.bot, runWord(r && r.state)].join(" · "), last ? ago(r.due_at) : ago(t.next)) + more(t, r); });
+  return section(T("Latest results", "最近结果"), rows(results, true)) + section(results.length ? T("The others", "其他") : T("All", "全部"), rows(others, false))
+    + section(T("Watched for", "在盯着"), matters.waits.map((w) => item(w.id, "going", w.what, w.bot, T("till ", "等到 ") + ago(w.until)) + (unfolded === w.id ? `<div class="more"><h4>${T("Once it comes", "等到了就")}</h4><div>${esc(w.then)}</div></div>` : "")))
+    || `<div class="sum">${T("Nothing is scheduled", "没有定时任务")}</div>`;
+}
+
+const waiting = () => matters.asks.filter((a) => a.state === "open").length + matters.jobs.filter((j) => place(j) === "stuck").length;
+function drawMatters() {
+  if (!matters) return;
+  const waits = waiting();
+  const n = waits ? `<b>${waits}</b>` : "";
+  document.title = waits ? `(${waits}) Yonder` : "Yonder";
+  for (const b of document.querySelectorAll(".tasks")) b.innerHTML = T("Tasks", "任务") + n;
+  $("parts").innerHTML = [["jobs", T("Jobs", "事项") + n], ["scheduled", T("Scheduled", "定时任务")]].map(([p, s]) => `<button data-part="${p}"${p === part ? ' class="on"' : ""}>${s}</button>`).join("");
+  // What is being written goes on where it was.
+  const typing = document.activeElement && document.activeElement.dataset.own, caret = typing && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
+  $("matters").innerHTML = part === "jobs" ? jobsPart(waits) : scheduledPart();
+  const own = typing && $("matters").querySelector(`[data-own="${CSS.escape(typing)}"]`);
+  if (own) { own.focus(); own.setSelectionRange(...caret); }
+}
+
+// Around the page, the Mac app (mac/main.swift): told how much waits, for
+// its badge, and what is new, for its notifications; a press on one is
+// `reveal`.
+const shell = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.yonder;
+function news(a, b) {
+  const find = (list, x) => list.find((y) => y.id === x.id) || {};
+  return b.asks.filter((x) => x.state === "open" && !find(a.asks, x).id).map((x) => ({ id: x.id, title: T(`${x.bot} needs you`, `${x.bot} 等你定`), body: x.question }))
+    .concat(b.runs.filter((x) => ["done", "failed"].includes(x.state) && find(a.runs, x).state !== x.state).map((x) => ({ id: x.reminder, title: `${x.bot} · ${named(x.content)}`, body: x.said || runWord(x.state) })))
+    .concat(b.jobs.filter((x) => { const y = find(a.jobs, x); return ["stuck", "look", "fresh"].includes(place(x)) && (y.state !== x.state || y.needs_owner !== x.needs_owner); }).map((x) => ({ id: x.id, title: `${x.title} · ${how(x)}`, body: x.result || "" })));
+}
+async function reveal(id) {
+  part = id[0] === "R" ? "scheduled" : "jobs";
+  unfolded = id[0] === "Q" ? null : id;
+  over ||= matters.jobs.some((j) => j.id === id && place(j) === "over");
+  $("app").classList.add("tasking");
+  if (id[0] === "J") await readLog(id);
+  drawMatters();
+}
+
+async function readMatters() {
+  try {
+    const res = await fetch("/api/matters"), text = await res.text();
+    if (!res.ok || text === was) return;
+    was = text;
+    const before = matters;
+    matters = JSON.parse(text);
+    if (shell) shell.postMessage({ waits: waiting(), news: before ? news(before, matters) : [] });
+    if (unfolded && unfolded[0] === "J") await readLog(unfolded);
+    drawMatters();
+  } catch { /* What was read stays. */ }
+}
+async function readLog(id) {
+  const res = await fetch("/api/job?id=" + encodeURIComponent(id));
+  if (res.ok && unfolded === id) log = (await res.json()).log;
+}
+
+async function decide(what, id, text) {
+  if (doing.has(id)) return;
+  doing.add(id);
+  drawMatters();
+  try {
+    await post("/api/do", { what, id, text });
+    writing.delete(id);
+  } catch (e) {
+    alert(T("Not done: ", "没办成：") + (e.message || e));
+  }
+  doing.delete(id);
+  was = "";
+  await readMatters();
+}
+
+$("matters").oninput = (e) => { if (e.target.dataset.own) writing.set(e.target.dataset.own, e.target.value); };
+$("matters").onclick = async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const { see, item, id, text } = b.dataset, what = b.dataset.do;
+  if (see) return showing(see);
+  if (b.dataset.over) over = !over;
+  else if (item) {
+    unfolded = unfolded === item ? null : item;
+    log = [];
+    const job = unfolded && matters.jobs.find((j) => j.id === item);
+    // Its session beside it, while there is one.
+    if (job) { if (at(job.target) && !narrow()) showing(job.target); await readLog(item); }
+  } else if (what === "write") { writing.set(id, ""); drawMatters(); return $("matters").querySelector(`[data-own="${CSS.escape(id)}"]`).focus(); }
+  else if (what === "unwrite") writing.delete(id);
+  else if (what === "drop" && !confirm(T("Call it off? Whoever is at it stops; what is changed stays as it is.", "不做了？做它的会停下，已经改了的保持原样。"))) return;
+  else if (what) {
+    const words = text ?? writing.get(id) ?? "";
+    if ((what === "answer" || what === "back") && !words.trim()) return;
+    return decide(what, id, words);
+  }
+  drawMatters();
+};
+const narrow = () => matchMedia("(max-width: 1080px)").matches;
+const showing = (target) => { const t = at(target); $("app").classList.remove("tasking"); if (t && t !== on) talkTo(t); };
+$("parts").onclick = (e) => { const b = e.target.closest("button"); if (b) { part = b.dataset.part; unfolded = null; drawMatters(); } };
+$("tasks-title").textContent = T("Tasks", "任务");
+$("untask").innerHTML = I.close;
+$("untask").onclick = () => $("app").classList.remove("tasking");
+for (const b of document.querySelectorAll(".tasks")) { b.textContent = T("Tasks", "任务"); b.onclick = () => $("app").classList.add("tasking"); }
+// By name where it has one: its terminal changes as it starts again.
+const who = (t) => { const a = agents.find((a) => a.address === t); return a && a.bot || "@" + t; };
+
 let last = 0;
 setInterval(() => {
   if (document.hidden) return;
   const a = agents.find((a) => a.address === on), every = a && a.status === "working" ? 2000 : 6000;
   if (on && Date.now() - last >= every) { last = Date.now(); read(false); }
 }, 500);
-setInterval(() => { if (!document.hidden) list(); }, 5000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { list(); read(false); } });
+setInterval(() => { if (!document.hidden) { list(); readMatters(); } }, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { list(); read(false); readMatters(); } });
 
 none();
-list().then(() => { const t = decodeURIComponent(location.hash.slice(1)); if (t && agents.some((a) => a.address === t)) talkTo(t); });
+// With whom it was left, else the first bot; a phone starts at the list.
+list().then(() => {
+  const t = decodeURIComponent(location.hash.slice(1)), bot = agents.find((a) => a.bot);
+  const first = agents.some((a) => a.address === t) ? t : matchMedia("(max-width: 760px)").matches ? null : at(localStorage.getItem("yonder.on")) || (bot && bot.address);
+  if (first) talkTo(first);
+  readMatters();
+});
 </script>
 </body>
 </html>

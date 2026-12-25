@@ -9,7 +9,7 @@
 - **任务**：owner 交出去的事（事项）由 Yonder 跟到做完：派给 worker、跑检查、没过退回去、卡住了找人；定时任务的结果、bot 在等什么、要 owner 定的事（请示）也在这里。在手机上看、在手机上答，有新的就通知。
 - **个人微信**：bot 绑定个人微信，owner 在微信里说的话投进它的终端，pi、codex、agy 那一轮的回答自动发回；收发文字、图片和文件，`/new`、`/stop` 这类命令在微信里直接用。
 - **手机 app**（Android）：经 SSH 连上电脑的 herdr，每个 bot 一行，点进去就是和它的对话，没在跑的一键起；也能看所有 agent、接着在终端里干活。
-- **网页**：`config.toml` 里写 `[web] listen = "<tailscale ip -4>:4200"`，daemon 就在 tailnet 上提供一个页面：在跑的 agent（bot 在前），点开是对话，能发消息、停止、看每一步；手机、平板、别的电脑的浏览器都能开。不要令牌，连得上 tailnet 的就当是你。
+- **网页**：`config.toml` 里写 `[web] listen = "<tailscale ip -4>:4200"`，daemon 就在 tailnet 上提供一个页面：在跑的 agent（bot 在前），点开是对话，能发消息、停止、看每一步；右边是任务，能答请示、收下或退回事项；手机、平板、别的电脑的浏览器都能开。不要令牌，连得上 tailnet 的就当是你。Mac 上 `sh mac/build.sh --install` 把它装成一个 app，带角标和系统通知。
 
 代码即文档：做什么看代码和测试，为什么这样做看 [`docs/adr/`](docs/adr/)。
 

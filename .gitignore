@@ -2,6 +2,7 @@
 target/
 app/target/
 app/.nsh/
+mac/out/
 *.apk
 *.profraw
 
