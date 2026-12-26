@@ -115,7 +115,8 @@ button.group-head:hover { color: var(--muted); }
 .reply td, .reply th { border-bottom: 1px solid var(--border); padding: 6px 12px 6px 0; text-align: left; vertical-align: top; }
 .reply th { color: var(--muted); font-weight: 600; font-size: 13px; }
 .reply a { color: var(--accent); text-decoration: none; } .reply a:hover { text-decoration: underline; }
-.reply .file { text-decoration: underline; text-decoration-color: var(--input); text-underline-offset: 3px; }
+.reply button.file { font: inherit; color: inherit; padding: 0; text-align: left; cursor: pointer; } .reply button.file:hover, .reply button.file:hover code { color: var(--accent); }
+.reply .file, .reply .file code { text-decoration: underline; text-decoration-color: var(--input); text-underline-offset: 3px; }
 
 .chip { display: inline-flex; gap: 6px; align-items: center; color: var(--dim); font-size: 13px; padding: 3px 10px 3px 6px; margin: 2px 0 2px -6px; border-radius: 999px; }
 .chip:hover { color: var(--muted); background: var(--hover); }
@@ -226,7 +227,8 @@ button.group-head:hover { color: var(--muted); }
 #sheet pre { background: var(--canvas); border: 1px solid var(--border); padding: 10px 14px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; font-family: var(--mono); font-size: 12px; line-height: 1.55; margin: 0; }
 #sheet.pic { padding: 0; background: rgba(0,0,0,.85); } #sheet.pic .box { background: none; border: 0; box-shadow: none; padding: 0; width: auto; max-width: 100vw; max-height: 100vh; border-radius: 0; } #sheet.pic img { display: block; max-width: 96vw; max-height: 96vh; cursor: zoom-in; } #sheet.pic img.full { max-width: none; max-height: none; cursor: zoom-out; } #sheet.pic #close { position: fixed; color: #fff; }
 #sheet pre.failed { color: var(--blocked); }
-.ln { display: block; } .del { color: var(--removed); background: var(--removed-row); } .add { color: var(--added); background: var(--added-row); }
+.ln { display: block; } .ln.at { background: var(--selected); } #sheet-box h3.path { font-family: var(--mono); text-transform: none; letter-spacing: 0; word-break: break-all; margin-right: 32px; }
+.del { color: var(--removed); background: var(--removed-row); } .add { color: var(--added); background: var(--added-row); }
 
 /* Narrower, the third is a press away, over the others. */
 @media (max-width: 1080px) {
@@ -308,17 +310,24 @@ let agents = [], unlisted = "…";
 let on = null, rows = [], cursor = null, cut = false, guessed = false, path = null, pending = [], opened = new Set(), busy = false, failed = null;
 let idleOpen = localStorage.getItem("yonder.idle") === "1";
 
+// What the words shown name: a page by its address, a file as null.
+let names = {};
+const isNamed = (name) => Object.hasOwn(names, name);
 function inline(s) {
-  return s.split(/(`[^`\n]+`)/).map((part, i) => {
-    if (i % 2) return "<code>" + esc(part.slice(1, -1)) + "</code>";
-    let h = esc(part);
-    h = h.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-    h = h.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, text, url) => {
-      const u = url.replace(/&amp;/g, "&");
-      return /^https?:\/\//.test(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${text}</a>` : `<span class="file" title="${esc(u)}">${text}</span>`;
+  // Code is set aside, so what is around it (bold, a link) is read whole;
+  // in a link it is only code.
+  const codes = [], shown = (n) => "<code>" + esc(codes[n]) + "</code>";
+  return esc(s.replace(/[\0\x01]/g, "").replace(/`([^`\n]+)`/g, (m, code) => `\0${codes.push(code) - 1}\0`))
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, words, url) => {
+      const u = url.replace(/&amp;/g, "&"), text = words.replace(/\0/g, "\x01");
+      return /^https?:\/\//.test(u) ? `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${text}</a>` : isNamed(u) ? `<button class="file" data-file="${esc(u)}">${text}</button>` : `<span class="file" title="${esc(u)}">${text}</span>`;
+    })
+    .replace(/\x01(\d+)\x01/g, (m, n) => shown(n))
+    .replace(/\0(\d+)\0/g, (m, n) => {
+      const page = isNamed(codes[n]) ? names[codes[n]] : undefined;
+      return page ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">${shown(n)}</a>` : page === null ? `<button class="file" data-file="${esc(codes[n])}">${shown(n)}</button>` : shown(n);
     });
-    return h;
-  }).join("");
 }
 
 // Markdown as agents write it: fences, headings, quotes, rules, lists,
@@ -554,6 +563,13 @@ function handed() {
 }
 let cards = "";
 
+// What tools did, the three that matter most (as the phone says it).
+const DID = {
+  edited: [["edited 1 file", "edited # files"], "改了 # 个文件"], ran: [["ran 1 command", "ran # commands"], "跑了 # 条命令"], read: [["read 1 file", "read # files"], "看了 # 个文件"],
+  searched: [["searched once", "searched # times"], "搜了 # 次"], web: [["looked online once", "looked online # times"], "上网查了 # 次"], agents: [["used 1 agent", "used # agents"], "用了 # 个 agent"],
+};
+const didSaid = (did) => (did || []).filter(([d]) => DID[d]).slice(0, 3).map(([d, n]) => T(DID[d][0][n === 1 ? 0 : 1], DID[d][1]).replace("#", n)).join(T(", ", "、"));
+
 // What is said, as rows: a turn's tools folded between its words.
 function drawRows(keepAt) {
   const box = $("rows"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 48, height = box.scrollHeight;
@@ -570,10 +586,10 @@ function drawRows(keepAt) {
     switch (said(r)) {
       case "you": out.push(you(r, v)); break;
       case "told": out.push(told(r, v)); break;
-      case "reply": out.push(`<div class="reply">${md(v)}</div>`); break;
+      case "reply": names = r.names || {}; out.push(`<div class="reply">${md(v)}</div>`); names = {}; break;
       case "tools": {
         const open = opened.has(r.id), n = v.length, failed = v.filter((c) => c.error).length;
-        out.push(`<button class="chip${open ? " open" : ""}" data-open="${esc(r.id)}"><span class="chev">${I.chevron}</span>${n} ${T(n === 1 ? "step" : "steps", "步")}${failed ? ` · <span class="bad">${failed} ${T("failed", "失败")}</span>` : ""}${v.some((c) => c.result === null) ? " · …" : ""}</button>`);
+        out.push(`<button class="chip${open ? " open" : ""}" data-open="${esc(r.id)}"><span class="chev">${I.chevron}</span>${esc(didSaid(r.did) || `${n} ${T(n === 1 ? "step" : "steps", "步")}`)}${failed ? ` · <span class="bad">${failed} ${T("failed", "失败")}</span>` : ""}${v.some((c) => c.result === null) ? " · …" : ""}</button>`);
         if (open) out.push(`<div class="steps">` + v.map((c) => `<button class="call${c.error ? " failed" : ""}" data-call="${esc(c.id)}"><span class="n">${esc(c.name)}</span><span class="s">${esc(c.said)}</span></button>`).join("") + `</div>`);
         break;
       }
@@ -588,6 +604,7 @@ function drawRows(keepAt) {
   if (!rows.length && !pending.length) out.push(`<div class="empty">${failed ? `<b>${T("Can't show it as a conversation", "没法显示成对话")}</b><br>${esc(failed)}` : path === null ? T("Nothing said yet", "还没说过话") : ""}</div>`);
   $("inner").innerHTML = out.join("");
   for (const b of $("inner").querySelectorAll("[data-open]")) b.onclick = () => { const id = b.dataset.open; opened.has(id) ? opened.delete(id) : opened.add(id); drawRows(true); };
+  for (const b of $("inner").querySelectorAll("[data-file]")) b.onclick = () => openFile(b.dataset.file);
   for (const b of $("inner").querySelectorAll("[data-call]")) b.onclick = () => step(b.dataset.call);
   for (const b of $("inner").querySelectorAll("[data-job]")) b.onclick = () => { reveal(b.dataset.job); if (!narrow() && partsOf(b.dataset.job).length) openBoard(b.dataset.job); };
   if ($("earlier")) $("earlier").onclick = () => read(true);
@@ -736,6 +753,34 @@ function enlarge(src) {
   $("sheet").className = "pic";
   $("sheet").style.display = "flex";
 }
+
+// A file it names: its text (at the line named), its picture, or what the
+// folder holds.
+async function openFile(name) {
+  $("sheet-box").innerHTML = `<div class="empty" style="margin:40px 0">…</div>`;
+  $("sheet").className = "";
+  $("sheet").style.display = "flex";
+  const url = feedUrl({ name }).replace("/api/feed", "/api/file");
+  try {
+    const res = await fetch(url), f = await res.json();
+    if (!res.ok) throw new Error(unopened(f.error));
+    if (f.picture) return enlarge(url + "&raw=1");
+    const head = `<h3 class="path">${esc(f.path)}</h3>`;
+    if (f.entries) $("sheet-box").innerHTML = head + `<pre>${esc(f.entries.join("\n"))}</pre>`;
+    else if (!f.line && /\.(md|markdown)$/i.test(f.path)) $("sheet-box").innerHTML = head + `<div class="reply">${md(f.text)}</div>`;
+    else $("sheet-box").innerHTML = head + `<pre class="source">${f.text.replace(/\n$/, "").split("\n").map((l, i) => `<span class="ln${i + 1 === f.line ? " at" : ""}">${esc(l) || " "}</span>`).join("")}</pre>`;
+    const at = $("sheet-box").querySelector(".at");
+    if (at) at.scrollIntoView({ block: "center" });
+    else $("sheet-box").scrollTop = 0;
+  } catch (e) {
+    $("sheet-box").innerHTML = `<h3 class="path">${esc(name)}</h3><div class="s2">${esc(e.message || e)}</div>`;
+  }
+}
+const unopened = (e) => {
+  const many = /^many (\d+)$/.exec(e);
+  if (many) return T(`${many[1]} files are named so`, `有 ${many[1]} 个文件叫这个名字`);
+  return { "nowhere": T("No such file on its computer", "它所在的电脑上没有这个文件"), "no text": T("Not text, or too large to show", "不是文本，或者太大，没法显示"), "no picture": T("Can't show this picture", "没法显示这张图"), "a picture elsewhere": T("A picture on another machine: see it on the phone", "图片在另一台机器上，请在手机上看") }[e] || e;
+};
 
 // A step, whole: what it was given and gave back (not in the rows).
 async function step(id) {

@@ -23,6 +23,14 @@ pub fn answer(hc: &HcBots, stop: &AtomicBool, asked: &Asked) -> Vec<Out> {
     }
 }
 
+/// What `sh -c <script> sh <args>` printed where `terminal` is.
+pub fn sh(hc: &HcBots, stop: &AtomicBool, terminal: &str, script: &str, args: &[String]) -> Result<String, String> {
+    match terminal.split_once('/') {
+        Some((on, _)) => There { hc, on: on.to_owned() }.sh(script, args),
+        None => Here { hc, stop, read: None }.sh(script, args),
+    }
+}
+
 struct Here<'a> {
     hc: &'a HcBots,
     stop: &'a AtomicBool,

@@ -987,6 +987,10 @@ while IFS= read -r m; do
     /tree) tree;;
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
     link) printf '# Linked here\n' > "$HOME/linked notes.md"; reply "See [the notes](file://$HOME/linked%20notes.md#L1).";;
+    names) mkdir -p "$HOME/named"; printf 'one\ntwo\n' > "$HOME/named/plan-of-it.txt"
+       add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"n1","name":"write","arguments":{"path":"'"$HOME"'/named/plan-of-it.txt","content":"x"}},{"type":"toolCall","id":"n2","name":"bash","arguments":{"command":"ls"}}]}'
+       add '{"role":"toolResult","toolCallId":"n1","content":[{"type":"text","text":"ok"}]}'; add '{"role":"toolResult","toolCallId":"n2","content":[{"type":"text","text":"ok"}]}'
+       reply 'Wrote `plan-of-it.txt:2`, not `gone-from-here.md`; drew `~/named/drawn.png`; run `ls -l`.';;
     told) t='<hc from=\"t9 ivy\">all done</hc>'; printf 'e%s|%s|%s\n' "$((n+1))" "$p" "ivy" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$t\"}]}"; reply "Thanks ivy";;
     long) you long; say working; t='It begins `tail_f`'; i=0; while [ $i -lt 60 ]; do i=$((i+1)); t="$t\\n\\nLine $i of it"; done; reply "$t"; say idle;;
     /name\ *) printf '{"type":"session_info","id":"i%s","parentId":"%s","name":"%s"}\n' "$n" "$p" "${m#/name }" >> "$f";;
@@ -1116,7 +1120,7 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     // The turn done: its last words, the way there folded; opened, its
     // step, whole, on a page of its own.
     assert_eq!(app.screen().count("label:bash echo hi"), Ok(0), "folded");
-    app.press("label:1 step").unwrap();
+    app.press("label:ran 1 command").unwrap();
     app.press("label:bash echo hi").unwrap();
     app.wait_for_within("id:step-input", SLOW).unwrap();
     app.wait_for_within("text:echo hi", SLOW).unwrap();
@@ -1260,6 +1264,27 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.press("text:the notes").unwrap();
     // At the line linked: its source, not the preview.
     app.wait_for_within("text:# Linked here", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+
+    // So does one it only names, as code: the one it wrote by that name;
+    // none there, that is said. What it did is counted.
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "names" })).await.unwrap();
+    });
+    app.wait_for_within("text:plan-of-it.txt:2", SLOW).unwrap();
+    app.wait_for_within("label:edited 1 file, ran 1 command", SLOW).unwrap();
+    app.press("text:gone-from-here.md").unwrap();
+    app.wait_for_within("text:No such file on its computer", SLOW).unwrap();
+    app.press("text:plan-of-it.txt:2").unwrap();
+    app.wait_for_within("text:/two/", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    // A picture is shown, not its bytes.
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png"), session.path("named/drawn.png")).unwrap();
+    app.press("text:~/named/drawn.png").unwrap();
+    app.wait_for_within("id:picture", SLOW).unwrap();
     app.back().unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
 

@@ -4,7 +4,8 @@
 //! message sent to it as the phone sends one (`hc send`, as Yonder, not
 //! as a terminal), its turn stopped (`hc interrupt`). Beside it, what
 //! waits for the owner, what they handed over and what goes off by itself
-//! (ADR 0060, 0063), answered and judged there as on the phone.
+//! (ADR 0060, 0063), answered and judged there as on the phone. A file
+//! an agent names in its words opens (ADR 0067); no other does.
 //!
 //! It listens only on this computer's own address or the tailnet's
 //! (Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48), with no token:
@@ -20,8 +21,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use herdc_transcript::Harness;
-use herdc_transcript::feed::{Asked, Cursor};
+use herdc_transcript::did::did;
+use herdc_transcript::feed::{Asked, Cursor, Out};
+use herdc_transcript::named::{self, Found, Named};
+use herdc_transcript::{Harness, Line, Said};
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -37,6 +40,8 @@ const PAGE: &str = include_str!("web/index.html");
 const BODY_MOST: usize = 256 << 10;
 /// A picture shown on it, at most.
 const PICTURE_MOST: u64 = 16 << 20;
+/// A file's text shown on it, at most.
+const TEXT_MOST: u64 = 1 << 20;
 /// What is over is shown for so many days, as on the phone.
 const DAYS: i64 = 14;
 /// Requests answered at once; more are told to come back.
@@ -142,9 +147,10 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
             Ok(text) => Response::from_string(text).with_header(header("Content-Type", "application/x-ndjson")).with_header(header("Cache-Control", "no-store")),
             Err(e) => json_of(502, &json!({"error": e})),
         },
+        (Method::Get, "/api/file") => file(web, &q).unwrap_or_else(|(code, why)| json_of(code, &json!({"error": why}))),
         (Method::Get, "/api/matters") => answer(matters(web)),
         (Method::Get, "/api/picture") => match picture(web, q.get("id").map_or("", String::as_str)) {
-            Some((mime, bytes)) => Response::from_data(bytes).with_header(header("Content-Type", mime)).with_header(header("X-Content-Type-Options", "nosniff")).with_header(header("Cache-Control", "no-store")),
+            Some((mime, bytes)) => shown(mime, bytes),
             None => plain(404, "no picture"),
         },
         (Method::Get, "/api/job") => answer(job(web, q.get("id").map_or("", String::as_str))),
@@ -221,8 +227,32 @@ fn agents(web: &Web) -> Result<Value, String> {
 }
 
 /// `yonder feed`'s answer for terminal `t`, what it runs and where read
-/// from its record (`hc get`).
+/// from its record (`hc get`); with a reply, what it names (the page a
+/// name is, or null for a file), with tools, what they did.
 fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
+    let (asked, _) = asked(web, q)?;
+    let told = |o: &Out| {
+        let more = match o {
+            Out::Row(Line { said: Said::Reply(words), .. }) => {
+                let names: HashMap<String, Option<String>> = named::names(words).into_iter().map(|(name, is)| (name, if let Named::Page(url) = is { Some(url) } else { None })).collect();
+                Some(("names", json!(names)))
+            }
+            Out::Row(Line { said: Said::Tools(calls), .. }) => Some(("did", json!(did(calls)))),
+            _ => None,
+        };
+        let mut row = serde_json::to_string(o).unwrap_or_default();
+        if let Some((what, v)) = more
+            && row.pop().is_some()
+        {
+            row += &format!(",\"{what}\":{v}}}");
+        }
+        row + "\n"
+    };
+    Ok(crate::feed::answer(&hc(web), web.stop, &asked).iter().map(told).collect())
+}
+
+/// What `q` asks of terminal `t`, and the folder its agent is in.
+fn asked(web: &Web, q: &HashMap<String, String>) -> Result<(Asked, String), String> {
     let t = q.get("t").filter(|t| !t.is_empty()).ok_or("no terminal (t=)")?;
     let hc = hc(web);
     let r = hc.record(t).map_err(|e| e.to_string())?;
@@ -238,8 +268,75 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
         call: q.get("call").filter(|c| !c.is_empty()).cloned(),
         last: q.get("last").is_some_and(|l| l == "1"),
     };
-    let outs = crate::feed::answer(&hc, web.stop, &asked);
-    Ok(outs.iter().map(|o| serde_json::to_string(o).unwrap_or_default() + "\n").collect())
+    Ok((asked, of("/foreground/cwd").or_else(|| of("/cwd")).unwrap_or("/").to_owned()))
+}
+
+/// The file terminal `t`'s agent names `name` in the conversation the page
+/// shows (`cursor`): its text, a folder's entries, or that it is a picture
+/// (its bytes with `raw=1`). What it doesn't name there isn't given.
+fn file(web: &Web, q: &HashMap<String, String>) -> Result<Answer, (u16, String)> {
+    let failed = |e: String| (502, e);
+    let name = q.get("name").map_or("", String::as_str);
+    let (mut asked, cwd) = asked(web, q).map_err(failed)?;
+    // All the page has, told again from where it begins.
+    asked.cursor = asked.cursor.map(|c| Cursor { whole: 0, total: 0, rows: Vec::new(), ..c });
+    (asked.earlier, asked.last, asked.call) = (false, false, None);
+    let hc = hc(web);
+    let rows: Vec<Line> = crate::feed::answer(&hc, web.stop, &asked).into_iter().filter_map(|o| if let Out::Row(l) = o { Some(l) } else { None }).collect();
+    let is = rows.iter().find_map(|l| if let Said::Reply(words) = &l.said { named::names(words).remove(name) } else { None });
+    let Some(Named::File(path, line)) = is else { return Err((404, "not named".into())) };
+    let sh = |script: &str, args: &[String]| crate::feed::sh(&hc, web.stop, &asked.terminal, script, args);
+    let out = sh(named::FIND, &[vec![cwd, path.clone()], named::used(&rows, &path)].concat()).map_err(failed)?;
+    let at = match named::found(&out) {
+        Found::At(at) => named::tidied(&at),
+        Found::Many(n) => return Err((404, format!("many {n}"))),
+        Found::Nowhere => return Err((404, "nowhere".into())),
+    };
+    if at.ends_with('/') {
+        let entries = sh("ls -1Ap -- \"$1\" | head -n 500", std::slice::from_ref(&at)).map_err(failed)?;
+        return Ok(json_of(200, &json!({"path": at, "entries": entries.lines().collect::<Vec<_>>()})));
+    }
+    let here = !asked.terminal.contains('/');
+    if let Some(mime) = mime(&at) {
+        if q.get("raw").is_none_or(|r| r != "1") {
+            return if here { Ok(json_of(200, &json!({"path": at, "picture": true}))) } else { Err((404, "a picture elsewhere".into())) };
+        }
+        let bytes = bytes(&at, PICTURE_MOST).filter(|_| here).ok_or((404, "no picture".to_owned()))?;
+        return Ok(shown(mime, bytes));
+    }
+    let text = if here {
+        bytes(&at, TEXT_MOST).and_then(|b| String::from_utf8(b).ok())
+    } else {
+        let most = (TEXT_MOST + 1).to_string();
+        Some(sh("head -c \"$2\" -- \"$1\"", &[at.clone(), most]).map_err(failed)?).filter(|t| t.len() as u64 <= TEXT_MOST)
+    };
+    let text = text.filter(|t| !t.contains('\0')).ok_or((404, "no text".to_owned()))?;
+    Ok(json_of(200, &json!({"path": at, "line": line, "text": text})))
+}
+
+/// All of a file, if it is one and no larger than `most`.
+fn bytes(path: &str, most: u64) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    std::fs::File::open(path).ok()?.take(most + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= most).then_some(bytes)
+}
+
+/// What kind of picture `file` is, by its name.
+fn mime(file: &str) -> Option<&'static str> {
+    match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+fn shown(mime: &str, bytes: Vec<u8>) -> Answer {
+    Response::from_data(bytes).with_header(header("Content-Type", mime)).with_header(header("X-Content-Type-Options", "nosniff")).with_header(header("Cache-Control", "no-store"))
 }
 
 fn matters(web: &Web) -> Result<Value, StoreError> {
@@ -253,19 +350,10 @@ fn job(web: &Web, id: &str) -> Result<Value, StoreError> {
     Ok(json!({"job": store.job(id, when::now())?, "log": store.job_log(id)?}))
 }
 
-/// The picture handed in with a job; no other file is shown.
+/// The picture handed in with a job; no other file by this way.
 fn picture(web: &Web, id: &str) -> Option<(&'static str, Vec<u8>)> {
     let file = Store::open(&web.home).ok()?.job(id, when::now()).ok()?.file?;
-    let mime = match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        "gif" => "image/gif",
-        _ => return None,
-    };
-    let mut bytes = Vec::new();
-    std::fs::File::open(file).ok()?.take(PICTURE_MOST + 1).read_to_end(&mut bytes).ok()?;
-    (bytes.len() as u64 <= PICTURE_MOST).then_some((mime, bytes))
+    Some((mime(&file)?, bytes(&file, PICTURE_MOST)?))
 }
 
 /// What the owner says of an ask or a job: `{"what", "id", "text"}`.

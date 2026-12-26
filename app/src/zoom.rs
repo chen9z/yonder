@@ -2,6 +2,7 @@
 //! kept on the phone, the same for every conversation.
 
 use crate::spot::Spot;
+use crate::theme;
 use nsh_base::{TextViewPart, TextViewParts};
 use nsh_core::element::ClaimRequest;
 use nsh_core::prelude::*;
@@ -53,6 +54,8 @@ pub fn parts(scale: Signal<f32>) -> TextViewParts {
         (P::TableHeaderCell, 13.0, 21.5),
     ];
     let sized = sized.into_iter().fold(TextViewParts::new(), |all, (part, size, line)| all.part(part, move |s| s.text_size(of(px(size), scale)).line_height(of(px(line), scale))));
+    // The copy button floats over the code: a ground of its own.
+    let sized = sized.part(P::CodeBlockHeader, |s| s.bg(theme::POPOVER).rounded(px(6.0)));
     // In a line of text: its height is the line's.
     [P::Code, P::Keyboard, P::Small].into_iter().fold(sized, |all, part| all.part(part, move |s| s.text_size(of(px(13.0), scale))))
 }

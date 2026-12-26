@@ -350,7 +350,7 @@ fn happened(e: &Entry, part: bool) -> String {
 const PICTURE_MOST: usize = 6 << 20;
 
 /// What kind of picture `file` is, by its name.
-fn picture_of(file: &str) -> Option<&'static str> {
+pub fn picture_of(file: &str) -> Option<&'static str> {
     match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
@@ -360,24 +360,29 @@ fn picture_of(file: &str) -> Option<&'static str> {
     }
 }
 
+/// The picture at `file` on computer `on`, and how many times as wide as
+/// high; None till it is here, `Some(None)` where it can't be shown.
+fn loaded(live: Live, on: Option<String>, file: String) -> Signal<Option<Option<(String, f32)>>> {
+    let shown = signal(None);
+    let mime = picture_of(&file).unwrap_or_default();
+    spawn(async move {
+        let Ok(there) = live.there(on) else { return shown.set(Some(None)) };
+        let most = PICTURE_MOST.to_string();
+        let ran = off(async move { there.run(&["head", "-c", &most, &file], None, Duration::from_secs(30)).await }).await;
+        let picture = ran.and_then(Result::ok).filter(|ran| ran.ok() && ran.stdout.len() < PICTURE_MOST).and_then(|ran| {
+            let (w, h) = nsh_core::platform::clipboard::image_size(&ran.stdout).filter(|(w, h)| *w > 0 && *h > 0)?;
+            Some((nsh_core::platform::clipboard::data_uri(mime, &ran.stdout), w as f32 / h as f32))
+        });
+        shown.set(Some(picture));
+    });
+    shown
+}
+
 /// The picture at `file` on the computer, as wide as there is room;
 /// nothing till it is here, nor where it can't be shown.
 fn picture(live: Live, file: String) -> impl IntoElement {
-    let shown = signal(None::<(String, f32)>);
-    let mime = picture_of(&file).unwrap_or_default();
-    spawn(async move {
-        let Ok(there) = live.there(None) else { return };
-        let most = PICTURE_MOST.to_string();
-        let ran = off(async move { there.run(&["head", "-c", &most, &file], None, Duration::from_secs(30)).await }).await;
-        if let Some(Ok(ran)) = ran
-            && ran.ok()
-            && ran.stdout.len() < PICTURE_MOST
-            && let Some((w, h)) = nsh_core::platform::clipboard::image_size(&ran.stdout).filter(|(w, h)| *w > 0 && *h > 0)
-        {
-            shown.set(Some((nsh_core::platform::clipboard::data_uri(mime, &ran.stdout), w as f32 / h as f32)));
-        }
-    });
-    dynamic(move || match shown.get() {
+    let shown = loaded(live, None, file);
+    dynamic(move || match shown.get().flatten() {
         Some((uri, wide)) => {
             let whole = Arc::new((uri.clone(), wide));
             view()
@@ -393,9 +398,23 @@ fn picture(live: Live, file: String) -> impl IntoElement {
     })
 }
 
-/// A picture by itself, as wide or as high as the screen; two fingers
-/// make it larger.
+/// A picture by itself.
 pub fn picture_page(picture: &(String, f32)) -> nsh_core::element::NavPage {
+    ui::page("").child(whole(picture))
+}
+
+/// The picture file at `file` on computer `on`, by itself.
+pub fn picture_file(live: Live, on: Option<String>, name: String, file: String) -> nsh_core::element::NavPage {
+    let shown = loaded(live, on, file);
+    ui::page(name).child(dynamic(move || match shown.get() {
+        Some(Some(picture)) => whole(&picture).into_element(),
+        Some(None) => text(t!("Cannot preview this file (binary, too large, or unreadable)")).p(px(32.0)).text_size(theme::CALLOUT).text_color(theme::MUTED).text_center().into_element(),
+        None => view().into_element(),
+    }))
+}
+
+/// A picture as wide or as high as the screen; two fingers make it larger.
+fn whole(picture: &(String, f32)) -> impl IntoElement {
     let (uri, wide) = picture.clone();
     // Under the header.
     let room = || {
@@ -406,14 +425,13 @@ pub fn picture_page(picture: &(String, f32)) -> nsh_core::element::NavPage {
         let (w, h) = room();
         w.min(h * wide)
     };
-    ui::page("").child(
-        scroll()
-            .flex_1()
-            .zoom_range(1.0, 6.0)
-            .center_content(true)
-            .test_id("picture")
-            .child(view().min_h(move || px(room().1)).items_center().justify_center().child(image(uri).w(move || px(width())).h(move || px(width() / wide)).object_fit(ResizeMode::Contain))),
-    )
+    scroll()
+        .flex_1()
+        .zoom_range(1.0, 6.0)
+        .center_content(true)
+        .mb(move || safe_area().bottom)
+        .test_id("picture")
+        .child(view().min_h(move || px(room().1)).items_center().justify_center().child(image(uri).w(move || px(width())).h(move || px(width() / wide)).object_fit(ResizeMode::Contain)))
 }
 
 /// What a part's second line says; `all`, the parts beside it.

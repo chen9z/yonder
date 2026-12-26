@@ -2349,6 +2349,21 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     let pi = home.join(".pi/agent/sessions/--work-nova--");
     std::fs::create_dir_all(&pi).unwrap();
     std::fs::write(pi.join("2026-11-05T17-59-33-091Z_01a1.jsonl"), "{\"type\":\"message\",\"id\":\"1\",\"parentId\":null,\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n").unwrap();
+    // What it did and says: files it names, one of them only by its name.
+    std::fs::create_dir_all(l.0.join("dir")).unwrap();
+    std::fs::write(l.0.join("dir/plan.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(l.0.join("dir/shot.png"), "a shot").unwrap();
+    std::fs::write(l.0.join("dir/other.txt"), "not named").unwrap();
+    std::fs::write(home.join("raw.md"), [0u8, 1, 2]).unwrap();
+    let dir = l.0.join("dir").display().to_string();
+    let step = |id: &str, name: &str, args: serde_json::Value| serde_json::json!({"type": "toolCall", "id": id, "name": name, "arguments": args});
+    let said = format!("Changed `plan.txt:2`, see `{dir}/shot.png`, `{dir}/`, `~/raw.md`, `gone.md`, `10.0.0.5:80/x` and [it](file://{dir}/plan.txt). `/etc/hosts x`");
+    let turns: String = [
+        serde_json::json!({"type": "message", "id": "2", "parentId": "1", "message": {"role": "assistant", "stopReason": "toolUse", "content": [step("c1", "edit", serde_json::json!({"path": format!("{dir}/plan.txt")})), step("c2", "bash", serde_json::json!({"command": "ls"})), step("c3", "bash", serde_json::json!({"command": "ls"}))]}}),
+        serde_json::json!({"type": "message", "id": "3", "parentId": "2", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": said}]}}),
+    ].iter().map(|v| format!("{v}\n")).collect();
+    let file = pi.join("2026-11-05T17-59-33-091Z_01a1.jsonl");
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap() + &turns).unwrap();
     let state = home.join(".local/state/herdr-core/default");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::write(state.join("terminals.json"), r#"{"terminals":{"1":{"address":"t9","pid":4242,"resume":{"words":{"1":{"record":{"argv":["pi","--session","01a1"],"gone_since":null}}}}}}}"#).unwrap();
@@ -2395,6 +2410,24 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     let (code, feed) = get("/api/feed?t=t9", &at);
     assert_eq!(code, 200, "{feed}");
     assert!(feed.contains(r#""said":{"k":"you","v":{"text":"hi","images":0}}"#), "{feed}");
+
+    // What tools did, and what its words name; a file named opens, at its
+    // line, no other of the disk does.
+    let row = |kind: &str| -> serde_json::Value { feed.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).find(|v| v["said"]["k"] == kind).unwrap() };
+    assert_eq!(row("tools")["did"], serde_json::json!([["edited", 1], ["ran", 2]]));
+    let names = row("reply")["names"].clone();
+    assert_eq!((names["10.0.0.5:80/x"].as_str(), names.get("plan.txt:2"), names.as_object().unwrap().len()), (Some("http://10.0.0.5:80/x"), Some(&serde_json::Value::Null), 7), "{names}");
+    let open = |name: &str, more: &str| get(&format!("/api/file?t=t9&name={}{more}", name.replace('/', "%2F")), &at);
+    let opened = |name: &str| -> serde_json::Value { let (code, v) = open(name, ""); assert_eq!(code, 200, "{name}: {v}"); serde_json::from_str(&v).unwrap() };
+    assert_eq!(opened("plan.txt:2"), serde_json::json!({"path": format!("{dir}/plan.txt"), "line": 2, "text": "one\ntwo\n"}));
+    assert_eq!(opened(&format!("file://{dir}/plan.txt"))["text"], "one\ntwo\n");
+    assert_eq!(opened(&format!("{dir}/"))["entries"], serde_json::json!(["other.txt", "plan.txt", "shot.png"]));
+    assert_eq!(opened(&format!("{dir}/shot.png"))["picture"], true);
+    assert_eq!(open(&format!("{dir}/shot.png"), "&raw=1"), (200, "a shot".to_owned()));
+    for (name, why) in [("gone.md", "nowhere"), ("~/raw.md", "no text"), ("/etc/hosts", "not named"), ("plan.txt", "not named"), (&format!("{dir}/other.txt"), "not named"), ("10.0.0.5:80/x", "not named")] {
+        let (code, v) = open(name, "");
+        assert_eq!((code, serde_json::from_str::<serde_json::Value>(&v).unwrap()["error"].as_str()), (404, Some(why)), "{name}");
+    }
 
     // Only what it said last, for the list.
     let (code, last) = get("/api/feed?t=t9&last=1", &at);

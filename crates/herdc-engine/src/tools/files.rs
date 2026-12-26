@@ -1,7 +1,8 @@
 //! The files mod: a folder's entries, the git marks of its files, and a
 //! file's text to preview (herdr-app `defaults/mods/files/main.js`).
 
-use super::{cut, There};
+use super::{cut, There, TIMEOUT};
+use herdc_transcript::named::{self, Found};
 use std::collections::HashMap;
 
 /// At most this many entries of one folder, and of the whole tree.
@@ -112,6 +113,15 @@ impl Preview {
             Preview::Unreadable => Some("Cannot preview this file (binary, too large, or unreadable)"),
         }
     }
+}
+
+/// Where the file an agent in `cwd` names `path` is, those it `used` by
+/// that name first.
+pub async fn find(there: &There, cwd: &str, path: &str, used: &[String]) -> Result<Found, String> {
+    let mut argv = vec!["sh", "-c", named::FIND, "sh", cwd, path];
+    argv.extend(used.iter().map(String::as_str));
+    let ran = there.run(&argv, None, TIMEOUT).await?;
+    if ran.ok() { Ok(named::found(&ran.out())) } else { Err(String::from_utf8_lossy(&ran.stderr).trim().to_owned()) }
 }
 
 pub async fn preview(there: &There, path: &str) -> Preview {

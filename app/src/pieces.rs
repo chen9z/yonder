@@ -3,7 +3,8 @@
 //! the screen, so points from the top of a long one mean another place
 //! each time it is made.
 
-use nsh_base::text_view::{Block, Document, TextView};
+use herdc_engine::tools::transcript::named::{named, Named};
+use nsh_base::text_view::{Block, Document, Inline, TextView};
 use nsh_core::prelude::*;
 
 /// Characters a reply has at least to be cut, and a piece.
@@ -56,13 +57,13 @@ impl Piece {
 /// `words` as pieces, cut between blocks: a short one whole, and one with
 /// footnotes (numbered through it).
 pub fn of(words: &str) -> Vec<Piece> {
-    let whole = || vec![Piece::Whole(words.to_owned().into())];
-    if words.chars().count() < LONG {
-        return whole();
+    let short = words.chars().count() < LONG;
+    if short && !words.contains('`') {
+        return vec![Piece::Whole(words.to_owned().into())];
     }
-    let doc = TextView::parse(words.to_owned(), None, None);
-    if !doc.footnotes.is_empty() {
-        return whole();
+    let (doc, linked) = parsed(words);
+    if short || !doc.footnotes.is_empty() {
+        return vec![if linked { Piece::Blocks(doc) } else { Piece::Whole(words.to_owned().into()) }];
     }
     let mut pieces: Vec<Vec<Block>> = Vec::new();
     let mut long = PIECE;
@@ -81,6 +82,55 @@ pub fn of(words: &str) -> Vec<Piece> {
         }
     }
     pieces.into_iter().map(|blocks| Piece::Blocks(Document::new(blocks))).collect()
+}
+
+/// `words` with the files and pages their code names as links to them (as
+/// they are written: `crate::files::Press` finds them), and whether there
+/// are any.
+pub fn parsed(words: &str) -> (Document, bool) {
+    let mut doc = TextView::parse(words.to_owned(), None, None);
+    let mut any = link_blocks(&mut doc.blocks);
+    for note in &mut doc.footnotes {
+        any |= link_blocks(&mut note.children);
+    }
+    (doc, any)
+}
+
+fn link_blocks(blocks: &mut [Block]) -> bool {
+    let mut any = false;
+    for block in blocks {
+        any |= match block {
+            Block::Paragraph { content, .. } | Block::Heading { content, .. } => link_code(content),
+            Block::Blockquote { children, .. } => link_blocks(children),
+            Block::List { items, .. } => items.iter_mut().fold(false, |any, i| link_blocks(&mut i.children) | any),
+            Block::Table(table) => table.head.iter_mut().chain(table.rows.iter_mut().flatten()).fold(false, |any, c| link_code(&mut c.content) | any),
+            Block::Details { summary, children, .. } => link_code(summary) | link_blocks(children),
+            _ => false,
+        };
+    }
+    any
+}
+
+fn link_code(inlines: &mut [Inline]) -> bool {
+    let mut any = false;
+    for inline in inlines {
+        any |= match inline {
+            Inline::Code { code } => match named(code) {
+                Some(is) => {
+                    let url = match is {
+                        Named::Page(url) => url,
+                        Named::File(..) => code.trim().to_owned(),
+                    };
+                    *inline = Inline::Link { url, title: None, content: vec![inline.clone()] };
+                    true
+                }
+                None => false,
+            },
+            Inline::Strong { content } | Inline::Emphasis { content } | Inline::Strikethrough { content } | Inline::Underline { content } => link_code(content),
+            _ => false,
+        };
+    }
+    any
 }
 
 #[cfg(test)]
@@ -105,5 +155,32 @@ mod tests {
         assert_eq!(more[..pieces.len() - 1], pieces[..pieces.len() - 1]);
         // Footnotes are numbered through it: whole.
         assert_eq!(of(&format!("{long}see[^1]\n\n[^1]: here")).len(), 1);
+    }
+
+    #[test]
+    fn code_that_names_a_file_or_a_page_is_a_link_to_it() {
+        fn urls(inlines: &[Inline], out: &mut Vec<String>) {
+            for i in inlines {
+                match i {
+                    Inline::Link { url, .. } => out.push(url.clone()),
+                    Inline::Strong { content } => urls(content, out),
+                    _ => {}
+                }
+            }
+        }
+        let (doc, linked) = parsed("See `src/a.rs:12` and **`~/b.md`**, not `ls -l` nor [`c.md`](https://example.com).\n\n| `10.0.0.5:80/x` |\n|---|\n| `d.md` |\n\n- `e.md`\n");
+        assert!(linked);
+        let mut all = Vec::new();
+        for b in &doc.blocks {
+            match b {
+                Block::Paragraph { content, .. } => urls(content, &mut all),
+                Block::Table(t) => t.head.iter().chain(t.rows.iter().flatten()).for_each(|c| urls(&c.content, &mut all)),
+                Block::List { items, .. } => items.iter().flat_map(|i| &i.children).for_each(|b| if let Block::Paragraph { content, .. } = b { urls(content, &mut all) }),
+                _ => {}
+            }
+        }
+        assert_eq!(all, ["src/a.rs:12", "~/b.md", "https://example.com", "http://10.0.0.5:80/x", "d.md", "e.md"]);
+        assert!(matches!(of("In `a.rs`")[..], [Piece::Blocks(_)]));
+        assert_eq!(of("Run `ls`"), [Piece::Whole("Run `ls`".into())]);
     }
 }

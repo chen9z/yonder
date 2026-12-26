@@ -17,8 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+pub mod did;
 pub mod feed;
 pub mod locate;
+pub mod named;
 
 /// Lines read first: the end of a long session, not all of it.
 pub const TAIL: usize = 800;

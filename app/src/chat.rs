@@ -8,6 +8,7 @@
 //! Pi's own commands are offered as `/` is written; a message of yours
 //! is edited by going back to before it ([`transcript::rewind`]).
 
+use crate::files::Press;
 use crate::i18n::t;
 use crate::later::{Later, State, Why};
 use crate::live::{off, Live};
@@ -16,11 +17,12 @@ use crate::prefs::Prefs;
 use crate::spot::{self, Go, Newest, Spot};
 use crate::{reminders, theme, ui};
 use herdc_engine::tools::There;
+use herdc_engine::tools::transcript::did::{did, Did};
 use herdc_engine::tools::transcript::feed::{Out, Shown};
 use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, NotSent, Question, Said};
 use herdc_engine::{Note, Viewer};
 use herdc_term::{Key, Mods};
-use nsh_base::text_view;
+use nsh_base::{text_view, TextViewCodeAction, TextViewLinkPressEvent};
 use nsh_core::element::{NavPage, TextSelectionEvent};
 use nsh_core::prelude::*;
 use std::cell::RefCell;
@@ -232,10 +234,10 @@ fn shown_there(name: &str, rest: &str) -> bool {
 enum Item {
     Time(String, u64),
     Said(Line),
-    /// A turn's work before its last words, folded: how many steps, how
+    /// A turn's work before its last words, folded: what was done, how
     /// many words on the way, how long (ms, 0: not known), and whether
     /// it is open.
-    Worked { key: String, steps: usize, words: usize, ms: u64, open: bool },
+    Worked { key: String, did: Vec<(Did, usize)>, words: usize, ms: u64, open: bool },
 }
 
 impl Item {
@@ -253,9 +255,9 @@ fn starts_turn(s: &Said) -> bool {
     matches!(s, Said::You { .. } | Said::Told { .. })
 }
 
-/// Steps folded: the row they are one of, how many, the words among them,
-/// how long they took.
-type Fold = (String, usize, usize, u64);
+/// Steps folded: the row they are one of, what they did, the words among
+/// them, how long they took.
+type Fold = (String, Vec<(Did, usize)>, usize, u64);
 
 /// Each line's fold, if it is in one, and each fold by its first line
 /// ([`items`]).
@@ -270,7 +272,7 @@ fn folds(lines: &[Line], going: bool) -> (Vec<Option<String>>, std::collections:
             let words = (begin..end).rev().find(|&i| matches!(lines[i].said, Said::Reply(_))).unwrap_or(end);
             let on_the_way: Vec<usize> = (begin..words).filter(|&i| matches!(lines[i].said, Said::Reply(_) | Said::Tools(_))).collect();
             if let Some(&first) = on_the_way.first() {
-                let steps = on_the_way.iter().map(|&i| match &lines[i].said { Said::Tools(calls) => calls.len(), _ => 0 }).sum();
+                let did = did(on_the_way.iter().filter_map(|&i| match &lines[i].said { Said::Tools(calls) => Some(calls), _ => None }).flatten());
                 let words = on_the_way.len() - on_the_way.iter().filter(|&&i| matches!(lines[i].said, Said::Tools(_))).count();
                 let from = if begin > b { lines[b].at } else { lines[first].at };
                 let to = lines[begin..end].iter().map(|l| l.at).max().unwrap_or(0);
@@ -279,7 +281,7 @@ fn folds(lines: &[Line], going: bool) -> (Vec<Option<String>>, std::collections:
                 for &i in &on_the_way {
                     folded[i] = Some(key.clone());
                 }
-                folds.insert(first, (key, steps, words, ms));
+                folds.insert(first, (key, did, words, ms));
             }
         }
         b = end.max(b + 1);
@@ -313,10 +315,10 @@ fn items(lines: &[Line], open: &HashSet<String>, going: bool) -> Vec<Item> {
         }
     };
     for (i, l) in lines.iter().enumerate() {
-        if let Some((key, steps, words, ms)) = folds.remove(&i) {
+        if let Some((key, did, words, ms)) = folds.remove(&i) {
             time(&mut out, &key, l.at);
             let open = open.contains(&key);
-            out.push(Item::Worked { key, steps, words, ms, open });
+            out.push(Item::Worked { key, did, words, ms, open });
         }
         if folded[i].as_ref().is_some_and(|k| !open.contains(k)) {
             continue;
@@ -903,7 +905,15 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                     .gap(px(14.0))
                                     .child(when(move || cut.get(), move || before(loading, earlier)))
                                     .child({
-                                        let (edit, on, whose) = (edit.clone(), machine_of(&live, &address), address.clone());
+                                        let (edit, whose) = (edit.clone(), address.clone());
+                                        // A file it names: in its folder, or one it used.
+                                        let link = crate::files::press_named(live.clone(), machine_of(&live, &address), {
+                                            let whose = address.clone();
+                                            move |path| {
+                                                let folder = world.with_untracked(|v| v.terminal(&whose).and_then(|t| t["folder"].as_str().map(str::to_owned)));
+                                                (folder.unwrap_or_else(|| "/".into()), lines.with_untracked(|l| transcript::named::used(l, path)))
+                                            }
+                                        });
                                         let going = computed(move || matches!(status.get(), "working" | "blocked"));
                                         let (spot, find_sent, row) = (spot.clone(), find_sent.clone(), row.clone());
                                         each(
@@ -942,7 +952,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                                 let key = i.with_untracked(Item::key);
                                                 let under = key.clone();
                                                 let here = computed(move || handed.with(|h| h.get(&under).cloned()).map(|ids| jobs.with(|j| j.iter().filter(|j| ids.contains(&j.id)).cloned().collect::<Vec<_>>())).unwrap_or_default());
-                                                row(key).child(item(i, edit.clone(), on.clone(), opened)).child(when(move || here.with(|j| !j.is_empty()), move || {
+                                                row(key).child(item(i, edit.clone(), link.clone(), opened)).child(when(move || here.with(|j| !j.is_empty()), move || {
                                                     view().pt(px(12.0)).gap(px(8.0)).child(each(move || here.get(), |j| j.id.clone(), |j, _| crate::jobs::in_talk(j)))
                                                 }))
                                             },
@@ -1738,8 +1748,8 @@ fn missing(title: String, why: String) -> impl IntoElement {
 }
 
 /// A row: the time, or what was said.
-/// `on`: the computer it runs on (None: the core's).
-fn item(i: ReadSignal<Item>, edit: Edit, on: Option<String>, opened: Signal<HashSet<String>>) -> impl IntoElement {
+/// `link`: what a press on a link in it does.
+fn item(i: ReadSignal<Item>, edit: Edit, link: Press, opened: Signal<HashSet<String>>) -> impl IntoElement {
     match i.get_untracked() {
         Item::Time(_, at) => text(time_of(at)).self_center().pt(px(4.0)).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::DIM).into_element(),
         Item::Worked { key, .. } => worked(i, key, opened).into_element(),
@@ -1749,23 +1759,46 @@ fn item(i: ReadSignal<Item>, edit: Edit, on: Option<String>, opened: Signal<Hash
                 Item::Time(id, at) => Line { id, said: Said::Stopped, at },
                 Item::Worked { key, .. } => Line { id: key, said: Said::Stopped, at: 0 },
             });
-            said(line, edit, on).into_element()
+            said(line, edit, link).into_element()
         }
     }
 }
 
-/// A turn's way to its last words, folded: how long, how many steps; a
+/// What tools did, in words, the three that matter most: `edited 2 files,
+/// ran 5 commands`.
+fn did_said(did: &[(Did, usize)]) -> String {
+    let said = |&(did, n): &(Did, usize)| match (did, n) {
+        (Did::Edited, 1) => t!("edited 1 file").to_owned(),
+        (Did::Edited, n) => t!("edited {} files", n),
+        (Did::Ran, 1) => t!("ran 1 command").to_owned(),
+        (Did::Ran, n) => t!("ran {} commands", n),
+        (Did::Read, 1) => t!("read 1 file").to_owned(),
+        (Did::Read, n) => t!("read {} files", n),
+        (Did::Searched, 1) => t!("searched once").to_owned(),
+        (Did::Searched, n) => t!("searched {} times", n),
+        (Did::Web, 1) => t!("looked online once").to_owned(),
+        (Did::Web, n) => t!("looked online {} times", n),
+        (Did::Agents, 1) => t!("used 1 agent").to_owned(),
+        (Did::Agents, n) => t!("used {} agents", n),
+        (Did::Other, 1) => t!("1 step").to_owned(),
+        (Did::Other, n) => t!("{} steps", n),
+    };
+    // Steps of no known kind say nothing beside those of one.
+    let known = did.iter().filter(|(d, _)| did.len() == 1 || *d != Did::Other);
+    known.take(3).map(said).collect::<Vec<_>>().join(t!(", "))
+}
+
+/// A turn's way to its last words, folded: how long, what was done; a
 /// tap opens it, or folds it again.
 fn worked(i: ReadSignal<Item>, key: String, opened: Signal<HashSet<String>>) -> impl IntoElement {
     let open = move || matches!(i.get(), Item::Worked { open: true, .. });
     let said = move || match i.get() {
-        // Its steps; with none, the words it said on the way.
-        Item::Worked { steps, words, ms, .. } => {
-            let what = match (steps, words) {
-                (1, _) => t!("1 step").to_owned(),
-                (0, 1) => t!("1 message").to_owned(),
-                (0, n) => t!("{} messages", n),
-                (n, _) => t!("{} steps", n),
+        // What it did; nothing, the words it said on the way.
+        Item::Worked { did, words, ms, .. } => {
+            let what = match words {
+                _ if !did.is_empty() => did_said(&did),
+                1 => t!("1 message").to_owned(),
+                n => t!("{} messages", n),
             };
             if ms == 0 { what } else { format!("{} · {what}", t!("Worked {}", worked_for(ms))) }
         }
@@ -1774,6 +1807,7 @@ fn worked(i: ReadSignal<Item>, key: String, opened: Signal<HashSet<String>>) -> 
     view()
         .flex_row()
         .self_start()
+        .max_w(percentage(1.0))
         .items_center()
         .gap(px(6.0))
         .h(px(28.0))
@@ -1793,14 +1827,14 @@ fn worked(i: ReadSignal<Item>, key: String, opened: Signal<HashSet<String>>) -> 
             });
         })
         .child(ui::chevron(open, 13.0))
-        .child(text(said).text_size(theme::FOOTNOTE).text_color(theme::DIM))
+        .child(text(said).flex_shrink(1.0).text_size(theme::FOOTNOTE).text_color(theme::DIM).number_of_lines(1))
 }
 
 /// Words another agent sent it through hc: on the left, under who sent
 /// them (its name and program's icon, as the core lists it: by its
 /// address, or by its name once that terminal is gone), not the person's
 /// bubble. Long ones show their start, the rest a tap away.
-fn told(from: String, on: Option<String>, words: impl Fn() -> String + Clone + 'static) -> View {
+fn told(from: String, link: Press, words: impl Fn() -> String + Clone + 'static) -> View {
     let (address, named) = from.split_once(char::is_whitespace).map_or((from.clone(), String::new()), |(a, n)| (a.to_owned(), n.trim().to_owned()));
     let record = crate::live::live().and_then(|l| {
         l.view.with_untracked(|v| v.terminal(&address).or_else(|| v.terminals.iter().find(|t| !named.is_empty() && t["name"] == named.as_str())).cloned())
@@ -1860,8 +1894,8 @@ fn told(from: String, on: Option<String>, words: impl Fn() -> String + Clone + '
             })
             .child(
                 text_view()
-                    .markdown(move || Some(SharedString::from(shown())))
-                    .on_link_press(crate::files::press_link(on.clone(), None))
+                    .document(move || Some(crate::pieces::parsed(&shown()).0))
+                    .on_link_press(move |e: &TextViewLinkPressEvent| link(e))
                     .text_size(crate::zoom::of(theme::ROW, scale))
                     .line_height(crate::zoom::of(px(22.0), scale))
                     .text_color(theme::FOREGROUND),
@@ -1929,7 +1963,7 @@ fn grouped(n: u64) -> String {
 }
 
 /// One thing said.
-fn said(l: Memo<Line>, edit: Edit, on: Option<String>) -> impl IntoElement {
+fn said(l: Memo<Line>, edit: Edit, link: Press) -> impl IntoElement {
     let kind = computed(move || l.with(|l| std::mem::discriminant(&l.said)));
     dynamic(move || {
         let _ = kind.get();
@@ -1939,9 +1973,9 @@ fn said(l: Memo<Line>, edit: Edit, on: Option<String>) -> impl IntoElement {
                 let edit = move |text| edit(l.with_untracked(|l| l.id.clone()), text);
                 you(move || l.with(|l| match &l.said { Said::You { text, .. } => text.clone(), _ => String::new() }), move || l.with(|l| match &l.said { Said::You { images, .. } => *images, _ => 0 }), edit).into_element()
             }
-            Said::Reply(_) => reply(l, on.clone()).into_element(),
+            Said::Reply(_) => reply(l, link.clone()).into_element(),
             Said::Tools(_) => tools(move || l.with(|l| match &l.said { Said::Tools(calls) => calls.clone(), _ => Vec::new() })).into_element(),
-            Said::Told { from: Some(from), .. } => told(from, on.clone(), move || l.with(|l| match &l.said { Said::Told { text, .. } => text.clone(), _ => String::new() })).into_element(),
+            Said::Told { from: Some(from), .. } => told(from, link.clone(), move || l.with(|l| match &l.said { Said::Told { text, .. } => text.clone(), _ => String::new() })).into_element(),
             // hc's own news (one it started ended): a quiet line.
             Said::Told { from: None, text: news } => text(news)
                 .self_center()
@@ -1983,7 +2017,7 @@ fn said(l: Memo<Line>, edit: Edit, on: Option<String>) -> impl IntoElement {
 /// The agent's words, as they read (some selected by holding them), and
 /// under them the presses that copy them whole, as written, and that
 /// quote them in what is written.
-fn reply(l: Memo<Line>, on: Option<String>) -> impl IntoElement {
+fn reply(l: Memo<Line>, link: Press) -> impl IntoElement {
     let scale = use_context::<Prefs>().expect("prefs").text;
     let picked = use_context::<Picked>().expect("a conversation").0;
     // Gone with its words selected, nothing says they no longer are.
@@ -1997,7 +2031,7 @@ fn reply(l: Memo<Line>, on: Option<String>) -> impl IntoElement {
     let pieces = computed(move || l.with(|l| match &l.said { Said::Reply(words) => crate::pieces::of(words), _ => Vec::new() }));
     let laid = use_context::<PieceLaid>();
     let piece = move |i: usize| {
-        let (on, laid) = (on.clone(), laid.clone());
+        let (link, laid) = (link.clone(), laid.clone());
         let this = computed(move || pieces.with(|p| p.get(i).cloned()));
         view()
             .mt(move || px(if i == 0 { 0.0 } else { this.with(|p| p.as_ref().map_or(0.0, crate::pieces::Piece::over)) * scale.get() }))
@@ -2008,7 +2042,8 @@ fn reply(l: Memo<Line>, on: Option<String>) -> impl IntoElement {
                 text_view()
                     .markdown(move || this.with(|p| p.as_ref().and_then(crate::pieces::Piece::markdown)))
                     .document(move || this.with(|p| p.as_ref().and_then(crate::pieces::Piece::document)))
-                    .on_link_press(crate::files::press_link(on, None))
+                    .on_link_press(move |e: &TextViewLinkPressEvent| link(e))
+                    .code_block_actions(vec![TextViewCodeAction { id: "copy".into(), label: Some(t!("Copy").into()) }])
                     .text_size(crate::zoom::of(theme::ROW, scale))
                     .line_height(crate::zoom::of(px(23.0), scale))
                     .text_color(theme::FOREGROUND),
@@ -2383,15 +2418,7 @@ fn tools(calls: impl Fn() -> Vec<Call> + Copy + 'static) -> impl IntoElement {
         let calls = calls();
         match calls.as_slice() {
             [one] => format!("{} {}", one.name, one.said),
-            many => {
-                let mut names: Vec<&str> = Vec::new();
-                for c in many {
-                    if !names.contains(&c.name.as_str()) {
-                        names.push(&c.name);
-                    }
-                }
-                format!("{} · {}", t!("{} steps", many.len()), names.join(", "))
-            }
+            many => did_said(&did(many)),
         }
     };
     view()
@@ -2871,7 +2898,7 @@ mod tests {
         let keys = |open: &HashSet<String>, going| items(&turn, open, going).iter().map(Item::key).collect::<Vec<_>>();
         assert_eq!(keys(&HashSet::new(), false), ["time:q", "q", "worked:r1", "r2", "h", "r3"]);
         match &items(&turn, &HashSet::new(), false)[2] {
-            Item::Worked { steps, words, ms, open, .. } => assert_eq!((*steps, *words, *ms, *open), (2, 1, 120 * s, false)),
+            Item::Worked { did, words, ms, open, .. } => assert_eq!((did.as_slice(), *words, *ms, *open), (&[(Did::Ran, 2)][..], 1, 120 * s, false)),
             _ => panic!("not folded"),
         }
         // Opened, all of it is there, under its row.

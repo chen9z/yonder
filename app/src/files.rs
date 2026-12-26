@@ -7,11 +7,15 @@ use crate::live::{off, Live};
 use crate::nav::{self, Route};
 use crate::{theme, ui};
 use herdc_engine::tools::files::{self, Listing, Preview, PER_FOLDER, TOTAL};
+use herdc_engine::tools::transcript::named::{leads, linked, tidied, Found, Named};
 use herdc_engine::tools::Place;
+use herdc_engine::Note;
 use nsh_base::{editor, text_view, EditorScrollBeyond, TextViewLinkPressEvent};
 use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::time::Duration;
 
 /// How often the tree is read again (the desktop also watches local
@@ -275,57 +279,6 @@ pub fn route(place: Place, path: String, line: Option<u32>) -> Route {
     }
 }
 
-/// A link to a file's path and line (`#L12`, `#L12-L20`: 12): `file://`,
-/// a path from `/` as codex writes them, or one from `base` (the folder
-/// of the file the link is in); None for another link.
-pub fn linked(url: &str, base: Option<&str>) -> Option<(String, Option<u32>)> {
-    let (rest, base) = match url.strip_prefix("file://") {
-        Some(rest) => (rest.strip_prefix("localhost").unwrap_or(rest), None),
-        None if url.starts_with("//") || url.starts_with('#') || has_scheme(url) => return None,
-        None => (url, base),
-    };
-    let (path, at) = rest.split_once('#').unwrap_or((rest, ""));
-    let line = at.strip_prefix('L').and_then(|l| l.split('-').next()?.parse().ok()).filter(|n| *n > 0);
-    let path = unescaped(path)?;
-    let path = match base {
-        Some(base) if !path.starts_with('/') => format!("{base}/{path}"),
-        _ => path,
-    };
-    path.starts_with('/').then(|| (tidied(&path), line))
-}
-
-/// `https:`, `mailto:`: a URL's scheme first.
-fn has_scheme(url: &str) -> bool {
-    url.split_once(':').is_some_and(|(s, _)| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)))
-}
-
-/// `path` (from `/`) without `.`, `..` and empty steps; a folder's `/` at
-/// the end kept.
-fn tidied(path: &str) -> String {
-    let mut steps = Vec::new();
-    for step in path.split('/') {
-        match step {
-            "" | "." => {}
-            ".." => {
-                steps.pop();
-            }
-            step => steps.push(step),
-        }
-    }
-    let end = if path.ends_with('/') && !steps.is_empty() { "/" } else { "" };
-    format!("/{}{end}", steps.join("/"))
-}
-
-/// `%XX` as the byte it stands for; None when that isn't UTF-8.
-fn unescaped(s: &str) -> Option<String> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut bytes = s.bytes();
-    while let Some(b) = bytes.next() {
-        out.push(if b == b'%' { u8::from_str_radix(std::str::from_utf8(&[bytes.next()?, bytes.next()?]).ok()?, 16).ok()? } else { b });
-    }
-    String::from_utf8(out).ok()
-}
-
 /// A press on a link in what computer `on` wrote (in folder `base`, for a
 /// file's): a file of its opens on its page here, a folder on Files;
 /// another link outside the app.
@@ -337,11 +290,54 @@ pub fn press_link(on: Option<String>, base: Option<String>) -> impl Fn(&TextView
     }
 }
 
-/// One file's text; Markdown is shown as it reads (its source a press away).
+/// A press on a link in a conversation.
+pub type Press = Rc<dyn Fn(&TextViewLinkPressEvent)>;
+
+/// [`Press`] for what an agent on computer `on` wrote: a file it names is
+/// looked for there, `whence` (its folder, and those it used by that name)
+/// said as it is pressed.
+pub fn press_named(live: Live, on: Option<String>, whence: impl Fn(&str) -> (String, Vec<String>) + 'static) -> Press {
+    let looking = Rc::new(Cell::new(false));
+    Rc::new(move |e| {
+        let (path, line) = match leads(&e.url) {
+            Some(Named::Page(url)) => return drop(open_url(url)),
+            Some(Named::File(path, line)) => (path, line),
+            None => return,
+        };
+        if looking.replace(true) {
+            return;
+        }
+        let (live, on, looking, (cwd, used)) = (live.clone(), on.clone(), looking.clone(), whence(&path));
+        live.clone().outlive(async move {
+            let found = match live.there(on.clone()) {
+                Ok(there) => {
+                    let path = path.clone();
+                    off(async move { files::find(&there, &cwd, &path, &used).await }).await.unwrap_or_else(|| Err(String::new()))
+                }
+                Err(e) => Err(e),
+            };
+            looking.set(false);
+            match found {
+                Ok(Found::At(at)) => nav::push(route(Place { on, folder: "/".into() }, tidied(&at), line)),
+                Ok(Found::Many(n)) => live.say(Note::info(t!("{} files are named so", n), path)),
+                Ok(Found::Nowhere) => live.say(Note::info(t!("No such file on its computer"), path)),
+                // No `sh` there: its own page says what of it.
+                Err(_) if path.starts_with('/') => nav::push(route(Place { on, folder: "/".into() }, path, line)),
+                Err(e) => live.say(Note::error(t!("Can't look for it"), e)),
+            }
+        });
+    })
+}
+
+/// One file's text, or the picture it is; Markdown is shown as it reads (its source a press away).
 /// At `line`, its source opens there, the line marked.
 pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> NavPage {
-    let shown = signal(None::<Preview>);
     let full = format!("{}/{path}", place.folder);
+    if crate::jobs::picture_of(&path).is_some() {
+        let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
+        return crate::jobs::picture_file(live, place.on, name, full);
+    }
+    let shown = signal(None::<Preview>);
     let (on, base) = (place.on.clone(), full.rsplit_once('/').map(|(folder, _)| folder.to_owned()));
     {
         spawn(async move {
@@ -448,35 +444,6 @@ pub fn code_line(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_file_link_is_its_path_and_line() {
-        let linked = |url| linked(url, None);
-        assert_eq!(linked("file:///work/nova/my%20notes.md"), Some(("/work/nova/my notes.md".to_owned(), None)));
-        assert_eq!(linked("file://localhost/work/a.rs#L832-L836"), Some(("/work/a.rs".to_owned(), Some(832))));
-        assert_eq!(linked("file:///work/a.rs#top"), Some(("/work/a.rs".to_owned(), None)));
-        assert_eq!(linked("/work/nova/a.md#L3"), Some(("/work/nova/a.md".to_owned(), Some(3))), "codex's");
-        assert_eq!(linked("https://example.com/a.md"), None);
-        assert_eq!(linked("//example.com/a.md"), None, "a host's, without a scheme");
-        assert_eq!(linked("docs/adr/"), None, "not from the root");
-        assert_eq!(linked("file://gpu-box/work/a.rs"), None, "another host's");
-        assert_eq!(linked("file:///work/%ff"), None, "not UTF-8");
-        assert_eq!(linked("file:///work/%4"), None, "cut short");
-    }
-
-    #[test]
-    fn a_link_in_a_file_is_from_its_folder() {
-        let linked = |url| linked(url, Some("/work/nova/docs"));
-        assert_eq!(linked("adr/0001.md#L2"), Some(("/work/nova/docs/adr/0001.md".to_owned(), Some(2))));
-        assert_eq!(linked("../README.md"), Some(("/work/nova/README.md".to_owned(), None)));
-        assert_eq!(linked("./adr/"), Some(("/work/nova/docs/adr/".to_owned(), None)));
-        assert_eq!(linked("../../../../x"), Some(("/x".to_owned(), None)));
-        assert_eq!(linked("/etc/hosts"), Some(("/etc/hosts".to_owned(), None)));
-        assert_eq!(linked("file://gpu-box/a.md"), None);
-        assert_eq!(linked("mailto:ops@example.com"), None);
-        assert_eq!(linked("#usage"), None);
-        assert_eq!(super::linked("adr/0001.md", None), None, "nothing to be from");
-    }
 
     #[test]
     fn a_path_from_the_root_opens_in_its_own_folder() {
