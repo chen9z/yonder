@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::Serialize;
 use yonder_model::envelope;
 
-use crate::flight::{Edge, JOB, Kind};
+use crate::flight::{DELIVERY, Edge, JOB, Kind};
 use crate::matters::{ANSWERS, AT_ONCE, words};
 use crate::store::{Result, Store, StoreError, next_id};
 use crate::waits::{Found, Look};
@@ -747,6 +747,17 @@ impl Store {
         Ok(())
     }
 
+    /// What waited for a busy bot or terminal and is no longer so, never to
+    /// be sent: to do a job, or put its parts together, when it was handed
+    /// in or is over (it would be done again). Not `lost`: surely nothing
+    /// went. Which.
+    pub fn take_back(&mut self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "DELETE FROM deliveries WHERE state = ?1 AND message_id IN (SELECT ?2 || l.job || '/' || l.id FROM job_log l JOIN jobs j ON j.id = l.job WHERE l.what IN ('given', 'gathered') AND j.state <> ?3) RETURNING message_id",
+        )?;
+        Ok(stmt.query_map([DELIVERY.start, ANSWERS, JOB.start], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Whether `bot` waits for something itself: an answer of the owner's,
     /// or what it told Yonder to look for.
     pub fn awaits(&self, bot: &str) -> Result<bool> {
@@ -1241,6 +1252,38 @@ mod tests {
 
     /// One that could not be given is its lead's to give, and not tried
     /// again by itself.
+    #[test]
+    fn what_waited_till_its_job_was_over_is_not_sent() {
+        let (mut s, dir) = store("what_waited_till_its_job_was_over_is_not_sent");
+        let nova = Doer { name: "nova".into(), target: "nova".into(), ours: false, told: false };
+        let whole = s.add_job(&new(Judge::Owner, ""), T0).unwrap().id;
+        s.give_job(&whole, &nova, T0).unwrap();
+        let a = s.add_job(&part(&whole, "a", &[]), T0).unwrap().id;
+        s.give_job(&a, &at("t5"), T0).unwrap();
+        s.hand_in(&a, "x", None, T0).unwrap();
+        s.ok_job(&a, By::Lead, None, T0).unwrap();
+        s.move_parts(T0).unwrap();
+        assert!(s.take_back().unwrap().is_empty(), "it is still to be done");
+        // Handed in all the same, before nova was idle.
+        s.hand_in(&whole, "up", None, T0).unwrap();
+        s.tell_job(&whole, ("ops", None), "which size?", T0).unwrap();
+        assert_eq!(s.take_back().unwrap().len(), 2);
+        let text = told(&mut s, "nova");
+        assert!(!text.contains("end=given") && !text.contains("end=parts") && text.contains("which size?"), "{text}");
+        // Sent back, it is told so; called off, that too.
+        s.send_back(&whole, By::Owner, "too small", T0).unwrap();
+        assert!(s.take_back().unwrap().is_empty());
+        assert!(told(&mut s, "nova").contains("too small"));
+        s.give_job(&whole, &nova, T0).unwrap();
+        s.add_to_job(&whole, "and blue", T0).unwrap();
+        s.drop_job(&whole, T0).unwrap();
+        assert_eq!(s.take_back().unwrap().len(), 1);
+        let text = told(&mut s, "nova");
+        assert!(text.contains("end=added") && text.contains("end=dropped") && !text.contains("end=given"), "{text}");
+        assert_eq!((s.pending().unwrap(), s.lost().unwrap()), (0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_part_that_can_t_be_given_is_its_lead_s() {
         let (mut s, dir) = store("a_part_that_can_t_be_given_is_its_lead_s");

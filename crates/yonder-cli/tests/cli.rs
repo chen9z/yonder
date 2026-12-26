@@ -390,6 +390,12 @@ fn a_job_goes_from_the_owner_s_words_to_its_check() {
     assert_eq!(matters()["jobs"][0]["state"], "showing");
     assert!(stderr(&l.run(&["job", "ok", "J-0002"])).starts_with("own_job: "));
     assert!(l.ok(&["job", "ok", "J-0002", "--owner"]).starts_with("J-0002  done (owner)"));
+    // It was over before the bot was idle: it isn't told to do it now, but
+    // is of one that is still to be done.
+    assert!(new(&["--give", "me"]).status.success());
+    l.round(now + 60, "t9");
+    assert!(!l.sent().contains("id=J-0002 end=given") && l.sent().contains("id=J-0003 end=given"), "{}", l.sent());
+    assert!(l.ok(&["ctl", "status"]).contains("lost deliveries: 0"));
     let own = l.cmd(&["job", "new", "x", "--said", "y", "--good", "z", "--give", "me"]).env("YONDER_BOT", "").env("HC_TERMINAL_ID", "t7").output().unwrap();
     assert!(own.status.success(), "{}", stderr(&own));
     let job = matters()["jobs"][0].clone();

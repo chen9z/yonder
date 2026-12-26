@@ -344,6 +344,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     /// `batch_bytes`, the bot waited for longest first; the rest goes in
     /// later rounds.
     fn deliver(&mut self, now: i64) -> Result<(), StoreError> {
+        for what in self.store.take_back()? {
+            (self.log)(&format!("not sending {what}: its job was handed in or is over"));
+        }
         for (bot, waiting) in self.store.pending_bots()? {
             if self.stopping() {
                 break;
