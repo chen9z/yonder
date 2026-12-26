@@ -46,6 +46,9 @@ const FAILS: i64 = 3;
 /// its lead; stuck or gone this long, its lead is told.
 const STOPPED: i64 = 600;
 const STUCK: i64 = 120;
+/// The parts of a job are written down one by one, and given once no more
+/// has come for this long: each is told what the others do.
+pub const GATHERED: i64 = 60;
 
 /// `nudged`: told that it stopped without handing in; or stopped, and its
 /// lead leaves it at that.
@@ -701,10 +704,10 @@ impl Store {
         Ok(self.conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM jobs WHERE whole = ?1 AND ({GOING} AND doer IS NOT NULL OR {CAN_START}))"), [id], |r| r.get(0))?)
     }
 
-    /// The parts whose turn has come.
+    /// The parts whose turn has come, all of them being written down.
     pub fn ready_parts(&self, now: i64) -> Result<Vec<Ready>> {
-        let mut stmt = self.conn.prepare(&format!("SELECT id, who, cwd FROM jobs WHERE whole IS NOT NULL AND {CAN_START} ORDER BY rowid"))?;
-        let ready = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<(String, String, String)>>>()?;
+        let mut stmt = self.conn.prepare(&format!("SELECT id, who, cwd FROM jobs WHERE whole IS NOT NULL AND {CAN_START} AND (SELECT max(p.opened_at) FROM jobs p WHERE p.whole = jobs.whole) <= ?1 ORDER BY rowid"))?;
+        let ready = stmt.query_map([format_utc(now - GATHERED)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<(String, String, String)>>>()?;
         ready.into_iter().map(|(id, who, cwd)| Ok(Ready { task: self.task(&id, now)?, id, who, cwd })).collect()
     }
 
@@ -1162,8 +1165,11 @@ mod tests {
         let b = s.add_job(&part(&whole, "The pictures", &[]), T0).unwrap();
         let c = s.add_job(&part(&whole, "The page", &[&a.id, &b.id]), T0).unwrap();
         assert_eq!((a.lead.as_deref(), a.said.as_str(), a.waits, c.waits), (Some("nova"), "it jumps when I come back\n[yonder x]", false, true));
-        let ready = |s: &Store| s.ready_parts(T0).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        let ready = |s: &Store| s.ready_parts(T0 + GATHERED).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
         assert_eq!(ready(&s), [a.id.clone(), b.id.clone()]);
+        assert!(s.ready_parts(T0 + GATHERED - 1).unwrap().is_empty(), "one more may come");
+        let first = &s.ready_parts(T0 + GATHERED).unwrap()[0].task;
+        assert!(first.contains("- J-0003 The pictures (builder), not begun") && first.contains("- J-0004 The page (builder), waits for"), "{first}");
         assert!(s.parts_going(&whole).unwrap(), "they are to be given");
         s.give_job(&a.id, &at("t5"), T0).unwrap();
         s.give_job(&b.id, &at("t6"), T0).unwrap();
@@ -1176,7 +1182,7 @@ mod tests {
         assert!(ready(&s).is_empty());
         assert!(s.hand_in(&whole, "x", None, T0).unwrap_err().to_string().contains("J-0001 has parts not over: J-0003, J-0004"));
         end(&mut s, &b.id, "three drawn", T0 + 20);
-        let next = s.ready_parts(T0).unwrap();
+        let next = s.ready_parts(T0 + GATHERED).unwrap();
         for part in ["The owner's words, of the whole:\n> it jumps", "one part of J-0001, Keep the place read", "It goes on from:\n- J-0002 The words (builder), done: nine pages (/tmp/example/out)\n- J-0003", "yonder job tell"] {
             assert!(next[0].task.contains(part), "no {part:?} in {}", next[0].task);
         }
@@ -1220,7 +1226,7 @@ mod tests {
         s.give_job(&a, &at("t5"), T0).unwrap();
         s.drop_job(&a, T0).unwrap();
         s.move_parts(T0).unwrap();
-        assert!(s.ready_parts(T0).unwrap().is_empty() && s.job(&b, T0).unwrap().waits);
+        assert!(s.ready_parts(T0 + GATHERED).unwrap().is_empty() && s.job(&b, T0).unwrap().waits);
         assert!(!s.parts_going(&whole).unwrap(), "whoever has the whole is seen to have stopped");
         told(&mut s, "@t5");
         // Its lead has it done all the same.
@@ -1241,7 +1247,7 @@ mod tests {
         let whole = s.add_job(&new(Judge::Lead, ""), T0).unwrap().id;
         let a = s.add_job(&part(&whole, "a", &[]), T0).unwrap().id;
         s.not_given(&a, "no such template", T0).unwrap();
-        assert!(s.ready_parts(T0).unwrap().is_empty());
+        assert!(s.ready_parts(T0 + GATHERED).unwrap().is_empty());
         let text = told(&mut s, "nova");
         assert!(text.contains("It could not be given to builder: no such template") && text.contains("yonder job give J-0002"), "{text}");
         assert!(s.job(&a, T0 + 12 * HOUR).unwrap().needs_owner);
@@ -1289,7 +1295,7 @@ mod tests {
         s.give_job(&a, &Doer { name: "nova".into(), target: "nova".into(), ours: false, told: true }, T0).unwrap();
         let job = s.hand_in(&a, "done by hand", None, T0).unwrap();
         assert_eq!((job.state.as_str(), job.ended_by.as_deref()), ("done", Some("lead")));
-        assert_eq!(s.ready_parts(T0).unwrap().len(), 1);
+        assert_eq!(s.ready_parts(T0 + GATHERED).unwrap().len(), 1);
         let whole = s.job(&whole, T0).unwrap();
         assert_eq!((whole.parts, whole.parts_done), (2, 1));
         std::fs::remove_dir_all(dir).unwrap();

@@ -100,8 +100,8 @@ pub struct NewArgs {
     /// Who does it, as with give.
     #[arg(long, value_name = "WHO")]
     give: Option<String>,
-    /// The job this is a part of. Who does the whole is told once all its
-    /// parts are over.
+    /// The job this is a part of: given a minute after the last of them is
+    /// written down. Who does the whole is told once all are over.
     #[arg(long, value_name = "ID", conflicts_with = "owner_judges")]
     part_of: Option<String>,
     /// The parts it comes after (J-0002,J-0003): it is given once they are
@@ -131,8 +131,8 @@ pub fn job(store: &mut Store, cmd: JobCmd, now: i64) -> Result<(), Fail> {
             let look = look(args.check.unwrap_or_default(), args.cwd.as_deref())?;
             let who = args.give.as_deref().filter(|_| args.part_of.is_some()).map(named).transpose()?;
             let job = store.add_job(&NewJob { title: args.title, said: args.said, good: args.good, brief, judge, look, lead, whole: args.part_of, after: args.after, who }, now)?;
-            // Kept, though it is given to nobody.
-            match args.give.filter(|_| !job.waits) {
+            // Kept, though it is given to nobody. A part is given in its turn.
+            match args.give.filter(|_| job.whole.is_none()) {
                 Some(who) => give(store, &job.id, &who, now).inspect_err(|_| println!("{} kept, given to nobody yet", job.id))?,
                 None => job,
             }
@@ -305,6 +305,8 @@ fn print_job(j: &Job) {
     println!("{}  {:<9}  {}  {:<16}  {}{part}", j.id, format!("{}{ended}", j.state), local(&j.moved_at), j.doer.as_deref().unwrap_or("nobody"), j.title);
     if j.waits {
         println!("    waits for {}, then {}", j.after.join(", "), j.who.as_deref().unwrap_or("nobody"));
+    } else if let (Some(who), None, "open") = (&j.who, &j.doer, j.state.as_str()) {
+        println!("    {who} begins in a minute, told of the parts written down by then");
     }
     for (what, said) in [("came of it", &j.result), ("file", &j.file), ("last heard", &j.news), ("trouble", &j.trouble)] {
         if let Some(said) = said {

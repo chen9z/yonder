@@ -349,7 +349,7 @@ fn a_job_goes_from_the_owner_s_words_to_its_check() {
     let l = Ledger::new("a_job_goes_from_the_owner_s_words_to_its_check");
     l.nova();
     worker(&l, "builder", "name = \"builder\"\ndescription = \"writes code\"\nharness = \"pi\"\n");
-    let new = |more: &[&str]| l.cmd(&[&["job", "new", "Keep the place", "--said", "it jumps when I come back", "--good", "the same line is on top"], more].concat()).current_dir(&l.0).output().unwrap();
+    let new = |more: &[&str]| l.cmd(&[&["job", "new", "Keep the place", "--said", "it jumps when I come back", "--good", "the same line is on top"], more].concat()).env("HC_TERMINAL_ID", "t9").current_dir(&l.0).output().unwrap();
     let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
     let now = when::now();
     std::fs::write(l.0.join("brief.md"), "start at spot.rs").unwrap();
@@ -421,7 +421,6 @@ fn a_job_in_parts_goes_on_by_itself() {
     made(&["The words", "--part-of", "J-0001", "--good", "nine of them", "--check", "test -e words", "--give", "builder"]);
     let third = made(&["The page", "--part-of", "J-0001", "--good", "both on it", "--after", "J-0002", "--give", "builder"]);
     assert!(third.contains("waits for J-0002"), "{third}");
-    assert!(l.sent().contains("as t50") && !l.sent().contains("as t51"), "{}", l.sent());
     assert_eq!((&job("J-0003")["waits"], &job("J-0003")["after"], &job("J-0003")["whole"]), (&true.into(), &serde_json::json!(["J-0002"]), &"J-0001".into()));
     for (args, why) in [
         (vec!["job", "new", "x", "--good", "y"], "--said"),
@@ -434,6 +433,10 @@ fn a_job_in_parts_goes_on_by_itself() {
     // Rounds go by: nothing begins before its turn, and whoever waits for
     // the parts to put them together isn't told it stopped.
     l.round(now + 15, "t9");
+    assert!(!l.sent().contains(">>> run"), "more parts may come: {}", l.sent());
+    l.round(now + 75, "t9");
+    assert!(l.sent().contains("as t50") && l.sent().contains("- J-0003 The page (builder), waits for J-0002"), "{}", l.sent());
+    l.round(now + 90, "t9");
     l.round(now + 1300, "t9");
     assert!(!l.sent().contains("as t51") && !l.sent().contains("id=J-0003"), "{}", l.sent());
     std::fs::write(l.0.join("words"), "").unwrap();

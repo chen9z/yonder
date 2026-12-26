@@ -117,7 +117,7 @@ run)
         shift
     done
     printf 't%s\n%s\n' "$n" "$label" > "$dir/t$n"
-    log ">>> run $2 in $cwd as t$n"
+    log ">>> run $2 in $cwd as t$n${HC_TERMINAL_ID:+ from $HC_TERMINAL_ID}"
     log "$3"
     printf '{"address":"t%s"}\n' "$n"
     ;;

@@ -134,10 +134,16 @@ impl Hc {
     /// would arrive as a message.
     fn call(&self, args: &[&str], timeout: Duration) -> Result<Vec<u8>, SendError> {
         let mut command = Command::new(&self.bin);
-        command.args(args).env_remove("HC_TERMINAL_ID").env_remove("HC_TERMINAL_SOCKET").env_remove("HC_SCOPE");
+        command.args(args);
+        as_yonder(&mut command);
         let run = capture(command, timeout, MAX_REPLY, self.stop, true);
         outcome(args[0], &self.bin, run)
     }
+}
+
+/// hc run with `command` doesn't know the terminal it is run in.
+fn as_yonder(command: &mut Command) {
+    command.env_remove("HC_TERMINAL_ID").env_remove("HC_TERMINAL_SOCKET").env_remove("HC_SCOPE");
 }
 
 /// How a run of hc went: never started, or refused with an error kind of
@@ -357,8 +363,11 @@ impl HcBots {
     fn call_max(&self, args: &[&str], input: Option<Vec<u8>>, timeout: Duration, max: usize) -> Result<Vec<u8>, HcFail> {
         let mut command = Command::new(&self.bin);
         command.args(args);
-        let run = capture_input(command, input, timeout, max, self.stop, true);
-        said(args[0], &self.bin, run, max)
+        self.run(command, args[0], input, timeout, max)
+    }
+
+    fn run(&self, command: Command, verb: &str, input: Option<Vec<u8>>, timeout: Duration, max: usize) -> Result<Vec<u8>, HcFail> {
+        said(verb, &self.bin, capture_input(command, input, timeout, max, self.stop, true), max)
     }
 
     /// `hc file read --json --on <on> <path> --offset <offset> [--limit
@@ -415,10 +424,14 @@ impl HcBots {
     /// Starts `worker` in `cwd` with `task`, labelled as at job `job`, a
     /// terminal of its own that ends with nobody else's; its address, and
     /// whether the task went in (hc doesn't type one into a harness that
-    /// never says it is ready).
+    /// never says it is ready). As Yonder, not as the terminal this is run
+    /// in: hc would have it report there too (hc 0.1.23, 2026-12-26).
     pub fn start_worker(&self, worker: &str, job: &str, cwd: &str, task: &str) -> Result<(String, bool), HcFail> {
         let label = format!("yonder.job={job}");
-        let out = self.call(&["run", "--json", "--bg", "--no-parent", "--cwd", cwd, "--label", &label, "--", worker, task], None, SEND_TIMEOUT)?;
+        let mut command = Command::new(&self.bin);
+        command.args(["run", "--json", "--bg", "--no-parent", "--cwd", cwd, "--label", &label, "--", worker, task]);
+        as_yonder(&mut command);
+        let out = self.run(command, "run", None, SEND_TIMEOUT, MAX_REPLY)?;
         let at = json_line(&out, "address").and_then(|a| a.as_str().map(String::from)).ok_or_else(|| HcFail::Other(format!("hc run: no address in {:?}", first_line(&out))))?;
         Ok((at, json_line(&out, "first_message").is_none_or(|m| m["sent"] != false)))
     }

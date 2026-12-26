@@ -2380,8 +2380,11 @@ fn a_large_job_is_shown_as_one_with_its_parts_on_a_board() {
     for (title, more) in [("The words", &[][..]), ("The pictures", &[]), ("Put it up", &["--after", "J-0002,J-0003"])] {
         run(&nova, &[&["job", "new", title, "--part-of", "J-0001", "--good", "it is there", "--give", "builder"], more].concat());
     }
+    for part in ["J-0002", "J-0003"] {
+        run(&nova, &["job", "give", part, "builder"]);
+    }
     turn(&mut app);
-    // One thing under way, not four; its parts begin at once, but the last.
+    // One thing under way, not four; the last has yet to begin.
     app.wait_for_within("id:bot-how >> text:/ · 1 under way$/", SLOW).unwrap();
     app.wait_for_within("id:talk-job:J-0001 >> text:0 of 3 done", SLOW).unwrap();
     assert_eq!(app.screen().count("id:talk-job:J-0002"), Ok(0));
