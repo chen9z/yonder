@@ -2414,6 +2414,7 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     // What tools did, and what its words name; a file named opens, at its
     // line, no other of the disk does.
     let row = |kind: &str| -> serde_json::Value { feed.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).find(|v| v["said"]["k"] == kind).unwrap() };
+    assert_eq!(row("you")["posts"], serde_json::json!([{ "what": "typed", "title": "", "said": "", "body": "hi" }]));
     assert_eq!(row("tools")["did"], serde_json::json!([["edited", 1], ["ran", 2]]));
     let names = row("reply")["names"].clone();
     assert_eq!((names["10.0.0.5:80/x"].as_str(), names.get("plan.txt:2"), names.as_object().unwrap().len()), (Some("http://10.0.0.5:80/x"), Some(&serde_json::Value::Null), 7), "{names}");

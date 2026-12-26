@@ -1,6 +1,5 @@
 //! The home page, under every other: whom to talk to (the bots, those at
-//! work on jobs, the other agents), and at its foot the way to the spaces,
-//! to a terminal, and to the settings. The app
+//! work on jobs, the other agents), and the spaces, each a tab. The app
 //! opens on a conversation, not on it.
 
 use crate::i18n::t;
@@ -26,18 +25,47 @@ struct Group {
     spaces: Vec<SpaceView>,
 }
 
+/// The home page's tabs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Home {
+    #[default]
+    Agents,
+    Spaces,
+}
+
+/// The tab shown.
+fn shown() -> Signal<Home> {
+    global::<Home>()
+}
+
 /// `page`'s way back as what it is: to the list of conversations.
 pub fn with_menu(page: nsh_core::element::NavPage) -> nsh_core::element::NavPage {
-    page.header_back_visible(false).header_left(ui::icon_button("menu", t!("Conversations"), nav::home).test_id("menu"))
+    let back = || {
+        shown().set(Home::Agents);
+        nav::home();
+    };
+    page.header_back_visible(false).header_left(ui::icon_button("menu", t!("Conversations"), back).test_id("menu"))
 }
 
 pub fn home_page(live: Live) -> impl IntoElement {
     let world = live.view;
+    let tab = shown();
+    // Reordering the spaces: their handles show, and Done ends it.
+    let reorder = signal(false);
+    effect(move || if tab.get() != Home::Spaces { reorder.set(false) });
+    // Sideways, the tabs are smaller (no words under them).
+    let wide = computed(|| {
+        let w = window();
+        w.width.0 > w.height.0
+    });
+    // Agents that need you, else that are done, in the color of what they
+    // are.
+    let waiting = computed(move || world.with(|v| agents::waiting(v, |_| false)));
     let rows = bots::rows(&live);
     let any_bots = computed(move || rows.with(|r| !r.is_empty()));
     let at_work = jobs::at_work(&live);
     // Those with a row of their own already.
-    let shown = computed(move || {
+    let listed = computed(move || {
         let mut shown = at_work.with(|j| jobs::terminals(j));
         shown.extend(world.with(|v| v.terminals.iter().filter(|t| bots::bot_of(t).is_some()).filter_map(|t| t["address"].as_str().map(str::to_owned)).collect::<Vec<_>>()));
         shown
@@ -61,68 +89,85 @@ pub fn home_page(live: Live) -> impl IntoElement {
         });
     }
     crate::lasts::follow(live.clone(), || lifecycle() == nsh_core::platform::Lifecycle::Active && nav::routes().with_untracked(|r| r.0.is_empty()));
-    let (its_bots, workers, others) = (live.clone(), live.clone(), live.clone());
+    let list = {
+        let live = live.clone();
+        move || {
+            let (its_bots, workers, others) = (live.clone(), live.clone(), live.clone());
+            // Scrolled, a row swiped open closes.
+            scroll().flex_1().on_scroll(agents::on_scrolled()).child(
+                view()
+                    .pb(px(16.0))
+                    .test_id("home")
+                    .child(when(move || any_bots.get(), move || bots::bots_card(its_bots.clone(), rows)))
+                    .child(jobs::workers(workers, at_work))
+                    .child(agents::agents_section(others, false, move || any_bots.get(), move |at| listed.with(|s| s.contains(at)))),
+            )
+        }
+    };
+    let its_spaces = live.clone();
     view()
         .flex_1()
         .bg(theme::CHROME)
         .pl(move || safe_area().left)
         .pr(move || safe_area().right)
-        .child(top_bar(&live))
+        .child(top_bar(&live, tab, reorder))
         .child(workspace::link_banner(live))
-        // Scrolled, a row swiped open closes.
-        .child(scroll().flex_1().on_scroll(agents::on_scrolled()).child(
-            view()
-                .pb(px(16.0))
-                .test_id("home")
-                .child(when(move || any_bots.get(), move || bots::bots_card(its_bots.clone(), rows)))
-                .child(jobs::workers(workers, at_work))
-                .child(agents::agents_section(others, false, move || any_bots.get(), move |at| shown.with(|s| s.contains(at)))),
-        ))
-        .child(foot())
+        .child(dynamic(move || match tab.get() {
+            Home::Agents => list().into_element(),
+            Home::Spaces => scroll().flex_1().child(view().pb(px(16.0)).child(spaces(its_spaces.clone(), reorder))).into_element(),
+        }))
+        .child(
+            view().items_center().pt(px(4.0)).pb(move || ui::bottom_inset() + px(if wide.get() { 2.0 } else { 6.0 })).child(
+                view()
+                    .flex_row()
+                    .p(px(4.0))
+                    .rounded(px(32.0))
+                    .bg(theme::RAISED)
+                    .border_1()
+                    .border_color(theme::BORDER)
+                    .child(home_tab(t!("Agents"), "inbox", tab, Home::Agents, Some(waiting), wide))
+                    .child(home_tab(t!("Spaces"), "spaces", tab, Home::Spaces, None, wide)),
+            ),
+        )
 }
 
-/// What the page's name says, and what waits for the person.
-fn top_bar(live: &Live) -> impl IntoElement {
+fn home_tab(label: &'static str, icon: &'static str, tab: Signal<Home>, mine: Home, badge: Option<Memo<(usize, &'static str)>>, wide: Memo<bool>) -> impl IntoElement {
+    let active = move || tab.get() == mine;
+    let ink = move || if active() { theme::ACCENT } else { theme::MUTED };
+    let count = move || badge.map_or(0, |b| b.get().0);
+    let color = move || badge.map_or(theme::BLOCKED, |b| theme::status(b.get().1));
+    view()
+        .w(px(82.0))
+        .h(move || px(if wide.get() { 38.0 } else { 50.0 }))
+        .rounded(px(25.0))
+        .items_center()
+        .justify_center()
+        .gap(px(2.0))
+        .role(AccessibilityRole::Tab)
+        .label(move || if count() == 0 { label.to_owned() } else { format!("{label} · {}", count()) })
+        .test_id(if mine == Home::Agents { "tab-agents" } else { "tab-spaces" })
+        .accessibility_state(move || AccessibilityState { selected: active(), ..Default::default() })
+        .bg(move || if active() { theme::now(theme::CHROME) } else { Hsla::transparent_black() })
+        .active(|s| s.scale(0.94))
+        .transition()
+        .duration(ui::QUICK)
+        .on_press(move || if tab.get_untracked() != mine {
+            ui::smoothly();
+            tab.set(mine);
+        })
+        .child(dynamic(move || ui::glyph(icon, 22.0, ink()).into_element()))
+        .child(when(move || !wide.get(), move || text(label).max_w(px(76.0)).text_size(theme::SMALL).font_weight(FontWeight::MEDIUM).text_color(move || theme::now(ink())).number_of_lines(1)))
+        .child(when(move || count() > 0, move || ui::badge(count, move || theme::now(color())).left(px(50.0)).top(px(1.0))))
+}
+
+/// The tab's name, and what is reached from both. (The agents' sort, the
+/// computer's connection, machines, commands, leaving: in Settings.)
+fn top_bar(live: &Live, tab: Signal<Home>, reorder: Signal<bool>) -> impl IntoElement {
+    let (new_space, tasks) = (live.clone(), live.clone());
     ui::top_bar()
         .border_b(px(0.0))
-        .child(text(t!("Conversations")).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1))
-        .child(matters::over_button(live))
-}
-
-/// The other places, always in reach of a thumb. (The agents' sort, the
-/// computer's connection, machines, commands, leaving: in Settings.)
-fn foot() -> impl IntoElement {
-    let to = |icon: &'static str, said: &'static str, label: &'static str, route: Route| {
-        view()
-            .flex_1()
-            .h(px(52.0))
-            .items_center()
-            .justify_center()
-            .gap(px(3.0))
-            .active(|s| s.bg(theme::HOVER))
-            .role(AccessibilityRole::Button)
-            .label(label)
-            .on_press(move || nav::push(route.clone()))
-            .child(ui::glyph(icon, 18.0, theme::MUTED))
-            .child(text(said).text_size(theme::SMALL).text_color(theme::MUTED).number_of_lines(1))
-    };
-    view()
-        .flex_row()
-        .pb(move || safe_area().bottom)
-        .border_t_1()
-        .border_color(theme::BORDER)
-        .child(to("terminal", t!("Terminals and spaces"), t!("Spaces"), Route::Spaces))
-        .child(to("search", t!("Search"), t!("Jump to a terminal"), Route::Search))
-        .child(to("settings", t!("Settings"), t!("Settings"), Route::Settings))
-}
-
-/// The spaces, grouped by machine; reordering them, their handles show,
-/// and Done ends it.
-pub fn spaces_page(live: Live) -> nsh_core::element::NavPage {
-    let reorder = signal(false);
-    let new_space = live.clone();
-    ui::page(t!("Spaces"))
-        .header_right(when(move || reorder.get(), move || {
+        .child(text(move || if tab.get() == Home::Spaces { t!("Spaces") } else { t!("Agents") }).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1))
+        .child(when(move || reorder.get(), move || {
             view()
                 .px(px(14.0))
                 .h(px(40.0))
@@ -138,8 +183,16 @@ pub fn spaces_page(live: Live) -> nsh_core::element::NavPage {
                 })
                 .child(text(t!("Done")).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::ACCENT))
         })
-        .otherwise(move || new_space_button(new_space.clone())))
-        .child(scroll().flex_1().child(view().pb(ui::bottom_inset).child(spaces(live, reorder))))
+        .otherwise(move || {
+            let new_space = new_space.clone();
+            view()
+                .flex_row()
+                .items_center()
+                .child(when(move || tab.get() == Home::Spaces, move || new_space_button(new_space.clone())))
+                .child(ui::icon_button("search", t!("Jump to a terminal"), || nav::push(Route::Search)))
+                .child(ui::icon_button("settings", t!("Settings"), || nav::push(Route::Settings)))
+                .child(matters::over_button(&tasks))
+        }))
 }
 
 /// A section's heading, with what it offers on the right.

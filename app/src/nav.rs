@@ -39,8 +39,6 @@ pub enum Route {
     /// A picture, as large as wanted: its data and its width over its
     /// height.
     Picture(Arc<(String, f32)>),
-    /// The spaces, by machine.
-    Spaces,
     /// Another machine for the computer to reach.
     AddMachine,
     /// A terminal's text, to select from.

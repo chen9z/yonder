@@ -95,6 +95,13 @@ button.group-head:hover { color: var(--muted); }
 .card .body { white-space: pre-wrap; word-break: break-word; color: var(--muted); }
 .card.short .body { max-height: 4.9em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
 
+.post { margin: 16px 0; max-width: 620px; border-radius: 12px; background: var(--raised); border: 1px solid var(--border); overflow: hidden; }
+.post .top { display: block; width: 100%; padding: 10px 14px; text-align: left; } .post .top:hover { background: var(--hover); }
+.post .head { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; } .post .head b { flex: 1; font-weight: 600; } .post .head time { color: var(--dim); } .post .wrong .head { color: var(--working); }
+.post .chev { color: var(--dim); transition: transform .15s; } .post .chev.open { transform: rotate(90deg); }
+.post .title, .post .said { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 4px; word-break: break-word; } .post .title { font-weight: 500; } .post .said { color: var(--muted); font-size: 14px; -webkit-line-clamp: 3; white-space: pre-wrap; }
+.post .reply { margin: 0; padding: 10px 14px 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 14px; }
+
 .handed { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 480px; margin: 12px 0; padding: 9px 14px; border-radius: 12px; background: var(--raised); text-align: left; font-size: 14.5px; font-weight: 500; }
 .handed:hover { background: var(--selected); }
 .handed span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -287,6 +294,9 @@ const I = {
   tasks: icon('<path d="M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M12 6h8M12 12h8M12 18h8"/>', 20, 1.8),
   close: icon('<path d="M6 6l12 12M18 6L6 18"/>', 18),
   wechat: icon('<path d="M21 12a8 8 0 0 1-11.5 7.2L4 20l1.1-4.4A8 8 0 1 1 21 12z"/>', 12),
+  clock: icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', 12),
+  words: icon('<path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM8 8h8M8 12h5"/>', 12),
+  job: icon('<path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/>', 12),
   bell: icon('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>', 12),
   from: icon('<path d="M4 4v7a4 4 0 0 0 4 4h12M15 10l5 5-5 5"/>', 12),
 };
@@ -389,23 +399,18 @@ function when(ms) {
 // The time of today, else the day.
 const day = (ms) => new Date(ms).toDateString() === new Date().toDateString() ? when(ms) : when(ms).split(" ")[0];
 
-// What Yonder typed in (`[yonder kind=... id=...]` and a body), told
-// apart from what the owner typed: each envelope its own part.
-function envelopes(text) {
-  const parts = [];
-  for (const line of String(text).split("\n")) {
-    const head = line.match(/^\[yonder ([^\]]*)\]\s*$/);
-    if (head) {
-      const fields = {};
-      for (const f of head[1].split(/\s+/)) { const at = f.indexOf("="); if (at > 0) fields[f.slice(0, at)] = f.slice(at + 1); }
-      parts.push({ fields, body: [] });
-    } else {
-      if (!parts.length) parts.push({ fields: null, body: [] });
-      parts[parts.length - 1].body.push(line.replace(/^(\s*)\\\[yonder/, "$1[yonder"));
-    }
-  }
-  return parts.map((p) => ({ fields: p.fields, body: p.body.join("\n").trim() }));
-}
+// What Yonder typed in is told apart from the owner's words by the server
+// (`posts`, herdc-transcript/src/post.rs); what each is, as the phone says.
+const POST = {
+  message: ["From WeChat", "来自微信"], command: ["From WeChat", "来自微信"], reminder: ["Scheduled", "定时任务", "bell"],
+  came: ["It has come", "等到了", "clock"], not_come: ["It has not come", "没等到", "clock", 1], unclear: ["Can't tell if it has come", "看不出等到没有", "clock", 1],
+  answer: ["Your answer", "你的回答", "words"], put_away: ["Put away, no answer", "你收起了，没回答", "words"],
+  given: ["A job for it", "交给它的事项", "job"], back: ["Sent back", "退回", "job", 1], failed: ["Check failed", "检查没过", "job", 1], parts: ["All its parts are done", "几份都办完了", "job"],
+  stopped: ["Asked to hand it in", "提醒它交活", "job", 1], added: ["You added", "你补充", "words"], dropped: ["Called off", "不做了", "job"], told: ["From another part", "做另一份的带话", "words"],
+  handed_in: ["Handed in, to look at", "交上来了，要它验收", "job"], trouble: ["To see how it goes", "要它去看看", "job", 1], other: ["Yonder", "Yonder", "job"],
+};
+const own = (p) => ["typed", "message", "command"].includes(p.what);
+const postName = (p) => POST[p.what] ? T(POST[p.what][0], POST[p.what][1]) : "";
 
 // As the app names them: its own name, else its folder's.
 const folder = (a) => (a.cwd || "").replace(/\/+$/, "").split("/").pop();
@@ -467,7 +472,7 @@ const plain = (text) => text.split("\n").map((l) => l.replace(/^\s*(#+|>|[-*])\s
 function preview(l) {
   const v = l.said.v;
   switch (said(l)) {
-    case "you": { const p = envelopes(v.text).pop() || { body: "" }; return (p.fields ? "" : T("You: ", "你：")) + plain(p.body); }
+    case "you": { const p = (l.posts || []).at(-1); return !p ? "" : own(p) ? T("You: ", "你：") + plain(p.body) : [postName(p), plain(p.title || p.said)].filter(Boolean).join(" · "); }
     case "told": { const from = (v.from || "").trim(), at = from.indexOf(" "); return (from ? from.slice(at + 1) + ": " : "") + plain(v.text); }
     case "reply": return plain(v);
     case "failed": return T("Failed: ", "出错了：") + plain(v);
@@ -523,22 +528,15 @@ const long = (text) => text.split("\n").length > 3 || text.length > 240;
 // What the owner and Yonder typed: the owner's own as a bubble, a
 // message from WeChat with where it came from, a reminder as a card.
 function you(r, v) {
-  const out = [];
-  envelopes(v.text).forEach((p, n) => {
-    const id = `${r.id}:${n}`, f = p.fields, kind = f && f.kind;
-    if (kind === "remind") {
-      const open = opened.has(id), what = f.trigger && f.trigger !== "time" ? T("check changed", "检查有变化") : "";
-      out.push(`<div class="card${long(p.body) && !open ? " short" : ""}" data-open="${esc(id)}"><div class="head">${I.bell}<b>${T("Reminder", "提醒")} ${esc(f.id || "")}</b>${what ? `· ${esc(what)}` : ""}</div><div class="body">${esc(p.body)}</div></div>`);
-    } else if (kind === "command") {
-      out.push(`<div class="you"><div class="label">${I.wechat}${T("From WeChat", "来自微信")}</div><div class="command">${esc(p.body)}</div></div>`);
-    } else if (kind) {
-      const at = f.at ? Date.parse(f.at) : NaN, label = kind === "message" ? T("From WeChat", "来自微信") : kind;
-      out.push(`<div class="you"><div class="label">${I.wechat}${esc(label)}${isNaN(at) ? "" : ` · ${esc(when(at))}`}</div><div class="bubble">${esc(p.body)}</div></div>`);
-    } else if (p.body) {
-      out.push(`<div class="you"><div class="bubble">${esc(p.body)}${v.images && n === 0 ? `<div class="note">🖼 ${v.images}</div>` : ""}</div></div>`);
+  return (r.posts || []).map((p, n) => {
+    const id = `${r.id}:${n}`, at = p.at || r.at;
+    if (own(p)) {
+      const from = p.what === "typed" ? "" : `<div class="label">${I.wechat}${esc(postName(p))}${at ? ` · ${esc(when(at))}` : ""}</div>`;
+      return `<div class="you">${from}<div class="${p.what === "command" ? "command" : "bubble"}">${esc(p.body)}${v.images && n === 0 ? `<div class="note">🖼 ${v.images}</div>` : ""}</div></div>`;
     }
-  });
-  return out.join("");
+    const open = opened.has(id), [, , icon, wrong] = POST[p.what] || POST.other;
+    return `<div class="post"><button class="top${wrong ? " wrong" : ""}" data-open="${esc(id)}" aria-expanded="${open}"><span class="head">${I[icon]}<b>${esc(postName(p))}</b><time>${at ? esc(when(at)) : ""}</time><span class="chev${open ? " open" : ""}">${I.chevron}</span></span>${p.title ? `<span class="title">${esc(p.title)}</span>` : ""}${p.said ? `<span class="said">${esc(p.said)}</span>` : ""}</button>${open ? `<div class="reply">${md(p.body)}</div>` : ""}</div>`;
+  }).join("");
 }
 
 function told(r, v) {

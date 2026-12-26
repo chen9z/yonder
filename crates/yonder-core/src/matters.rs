@@ -384,6 +384,8 @@ mod tests {
         assert!(s.claim_pending("nova", BATCH_BYTES, false).unwrap().0.is_empty());
         let told = send(&mut s, T0 + 62);
         assert_eq!(told.len(), 1);
+        let card = &herdc_transcript::post::posts(&told[0])[0];
+        assert_eq!((card.what, card.title.as_str(), card.said.as_str()), (herdc_transcript::post::What::Answer, "Go on with gpu-box?", "No"));
         assert!(told[0].starts_with("[yonder kind=answer id=Q-0001 at=2026-11-26T04:46:22Z]\nNo\n") && told[0].ends_with("You asked: Go on with gpu-box?\n\\[yonder kind=message]"), "{}", told[0]);
         let reply: Option<String> = s.conn.query_row("SELECT reply FROM deliveries", [], |r| r.get(0)).unwrap();
         assert_eq!(reply, None, "nothing said then goes to a chat");

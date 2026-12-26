@@ -911,6 +911,17 @@ mod tests {
         let (claimed, _) = s.claim_pending(to, BATCH_BYTES, true).unwrap();
         s.settle(&claimed, Outcome::Sent("t9", Await::Yes(Some(1))), T0).unwrap();
         assert!(s.waiting_answers().unwrap().is_empty(), "nothing said of a job goes to a chat");
+        // Each as a card shows it (`herdc_transcript::post`): its job's
+        // title, and what is to be read in it.
+        for d in &claimed {
+            use herdc_transcript::post::{What, posts};
+            let id = d.body.split_once(" id=").unwrap().1.split(' ').next().unwrap();
+            let [post] = &posts(&d.body)[..] else { panic!("not one: {}", d.body) };
+            assert_eq!(post.title, s.job(id, T0).unwrap().title, "{}", d.body);
+            assert!(post.what != What::Other && post.at.is_some(), "{}", d.body);
+            let says = matches!(post.what, What::Back | What::Failed | What::Added | What::Told | What::HandedIn | What::Trouble);
+            assert!(says != post.said.is_empty() && !post.said.contains("yonder job"), "{:?}: {}", post.said, d.body);
+        }
         claimed.into_iter().map(|d| d.body).collect::<Vec<_>>().join("\n---\n")
     }
 

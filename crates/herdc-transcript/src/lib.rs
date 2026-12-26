@@ -21,6 +21,7 @@ pub mod did;
 pub mod feed;
 pub mod locate;
 pub mod named;
+pub mod post;
 
 /// Lines read first: the end of a long session, not all of it.
 pub const TAIL: usize = 800;

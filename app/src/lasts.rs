@@ -241,7 +241,10 @@ pub fn follow(live: Live, looked: impl Fn() -> bool + 'static) {
 /// person's own said to be theirs.
 pub fn preview(line: &Line) -> String {
     match &line.said {
-        Said::You { text, .. } => t!("You: {}", plain(text)),
+        Said::You { text, .. } => match crate::posts::last(text) {
+            (true, words) => t!("You: {}", plain(&words)),
+            (false, what) => plain(&what),
+        },
         Said::Told { from: Some(from), text } => {
             let name = from.split_once(char::is_whitespace).map_or(from.as_str(), |(_, n)| n.trim());
             format!("{name}: {}", plain(text))

@@ -314,8 +314,11 @@ fn adds_a_computer_then_works_there() {
     app.wait_until("the named file's text", SLOW, |s| s.texts().concat().contains("hello from the phone")).unwrap();
     app.back().unwrap();
 
-    // Back home: the spaces, and no agents yet; a space opens again.
+    // Back home, where it was opened from: the spaces. No agents yet; a
+    // space opens again.
     app.press("label:Spaces and agents").unwrap();
+    app.wait_for_within("text:home", SLOW).unwrap();
+    app.press("id:tab-agents").unwrap();
     app.wait_for_within("text:No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.", SLOW).unwrap();
     // Or any terminal, found by its space's name: a tap shows it.
     app.press("label:Jump to a terminal").unwrap();
@@ -446,8 +449,7 @@ fn opens_again_on_the_computer_it_was_on_in_its_language() {
     app.wait_for_within("label:空间", SLOW).unwrap();
     app.press("label:空间").unwrap();
     app.wait_for_within("text:还没有空间", SLOW).unwrap();
-    // Its menu: leaving goes back to the computers, and stays there.
-    app.back().unwrap();
+    // In its settings: leaving goes back to the computers, and stays there.
     app.press("label:设置").unwrap();
     app.press("label:断开这台电脑").unwrap();
     app.wait_for_within("text:电脑", SLOW).unwrap();
@@ -986,6 +988,8 @@ while IFS= read -r m; do
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
+    posts) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=message id=7 at=2026-11-05T17:59:34Z via=wechat from=owner]\nbuy milk\n[yonder kind=remind id=R-0004 trigger=time due=2026-11-05T17:59:34Z]\nread the news\n\nHow to do it, as /tmp/r.md says now:\n\n## Look at the front page"}]}'; reply "Milk and news";;
+    came) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=wait id=W-0001 end=came at=2026-11-05T17:59:34Z]\nIt has come: the release is out\nYou were to: tell the owner"}]}'; say idle;;
     link) printf '# Linked here\n' > "$HOME/linked notes.md"; reply "See [the notes](file://$HOME/linked%20notes.md#L1).";;
     names) mkdir -p "$HOME/named"; printf 'one\ntwo\n' > "$HOME/named/plan-of-it.txt"
        add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"n1","name":"write","arguments":{"path":"'"$HOME"'/named/plan-of-it.txt","content":"x"}},{"type":"toolCall","id":"n2","name":"bash","arguments":{"command":"ls"}}]}'
@@ -1605,6 +1609,56 @@ fn opens_again_where_it_was_left() {
     app.wait_until("with nova", Duration::from_secs(45), |s| s.count("id:bot-title") == Ok(1) && s.count("id:conversation") == Ok(0) && place()["pages"] == serde_json::json!([{"bot": "nova"}])).unwrap();
 }
 
+/// What Yonder typed in is a card, what it is and its title, all of it a
+/// tap away; the person's own from elsewhere is theirs still; the list
+/// says the same. Home has two tabs, and the way to a terminal and to the
+/// settings from both.
+#[test]
+fn what_yonder_typed_in_is_a_card_and_home_has_two_tabs() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+
+    app.type_text("id:talk", "posts").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Milk and news", SLOW).unwrap();
+    let time = local_time(1_793_901_574);
+    app.wait_for("text:buy milk").unwrap();
+    app.wait_for(&format!("text:From WeChat · {time}")).unwrap();
+    app.wait_for("label:Scheduled: read the news").unwrap();
+    let screen = app.screen();
+    assert_eq!((screen.count("id:post"), screen.count("id:post-body")), (Ok(1), Ok(0)));
+    assert!(!screen.texts().concat().contains("[yonder"), "{:?}", screen.texts());
+    app.press("label:Scheduled: read the news").unwrap();
+    app.wait_until("all of it", SLOW, |s| s.count("id:post-body") == Ok(1) && s.texts().iter().any(|t| t.trim() == "Look at the front page")).unwrap();
+    app.press("label:Scheduled: read the news").unwrap();
+    app.wait_until("folded", SLOW, |s| s.count("id:post-body") == Ok(0)).unwrap();
+
+    app.type_text("id:talk", "came").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("label:It has come: the release is out", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("text:It has come · the release is out", SLOW).unwrap();
+
+    for (tab, other) in [("id:tab-agents", "id:tab-spaces"), ("id:tab-spaces", "id:tab-agents")] {
+        app.press(tab).unwrap();
+        app.wait_until("the tab", SLOW, |s| s.count("id:home") == Ok(usize::from(tab == "id:tab-agents")) && s.count(other) == Ok(1)).unwrap();
+        for (way, there) in [("label:Jump to a terminal", "id:search"), ("label:Settings", "text:Appearance")] {
+            app.press(way).unwrap();
+            app.wait_for_within(there, SLOW).unwrap();
+            app.back().unwrap();
+            app.wait_for_within(tab, SLOW).unwrap();
+        }
+    }
+}
+
 /// A reply quoted: its time and first sentence a line before what is
 /// written, once however often pressed. Phrases: what is written saved
 /// from the sheet, a message of yours saved by holding it, one chosen
@@ -2088,8 +2142,13 @@ fn out_of_sight_the_phone_tells_an_answer_and_a_question() {
     app.back().unwrap();
     app.wait_for_within("id:bot:nova", SLOW).unwrap();
     assert_eq!(app.screen().count("id:talk"), Ok(0));
+    app.press("id:tab-spaces").unwrap();
+    app.wait_until("the spaces", SLOW, |s| s.count("id:home") == Ok(0)).unwrap();
     app.engine().control().dispatch_event(ROOT_ID, EventKind::Notification, EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(second.id.as_str().into()))]));
     app.wait_for_within("id:conversation", SLOW).unwrap();
+    // Its way back is to the agents, whichever tab was left.
+    app.press("id:menu").unwrap();
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
 }
 
 /// What a bot asks and what came of its reminder are told out of sight as

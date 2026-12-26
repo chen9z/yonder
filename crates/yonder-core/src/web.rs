@@ -24,7 +24,7 @@ use std::time::Duration;
 use herdc_transcript::did::did;
 use herdc_transcript::feed::{Asked, Cursor, Out};
 use herdc_transcript::named::{self, Found, Named};
-use herdc_transcript::{Harness, Line, Said};
+use herdc_transcript::{Harness, Line, Said, post};
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
@@ -228,7 +228,8 @@ fn agents(web: &Web) -> Result<Value, String> {
 
 /// `yonder feed`'s answer for terminal `t`, what it runs and where read
 /// from its record (`hc get`); with a reply, what it names (the page a
-/// name is, or null for a file), with tools, what they did.
+/// name is, or null for a file), with tools, what they did, with the owner's
+/// words, which of them are Yonder's.
 fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
     let (asked, _) = asked(web, q)?;
     let told = |o: &Out| {
@@ -237,6 +238,7 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
                 let names: HashMap<String, Option<String>> = named::names(words).into_iter().map(|(name, is)| (name, if let Named::Page(url) = is { Some(url) } else { None })).collect();
                 Some(("names", json!(names)))
             }
+            Out::Row(Line { said: Said::You { text, .. }, .. }) => Some(("posts", json!(post::posts(text)))),
             Out::Row(Line { said: Said::Tools(calls), .. }) => Some(("did", json!(did(calls)))),
             _ => None,
         };

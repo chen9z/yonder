@@ -29,6 +29,7 @@ mod notes;
 mod phrases;
 mod pick;
 mod pieces;
+mod posts;
 mod prefs;
 mod quiet;
 mod redraw;
@@ -195,7 +196,6 @@ fn page(live: Live, route: Route, on_top: Memo<bool>) -> NavPage {
         Route::Matters => matters::over_page(live),
         Route::Job(id) => jobs::job_page(live, id),
         Route::Picture(picture) => jobs::picture_page(&picture),
-        Route::Spaces => home::spaces_page(live),
         Route::Search => search::search_page(live),
         Route::AddMachine => machines::add_machine_page(live),
         Route::Text(text) => terminal::text_page(live, text),

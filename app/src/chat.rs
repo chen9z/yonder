@@ -1968,7 +1968,10 @@ fn said(l: Memo<Line>, edit: Edit, link: Press) -> impl IntoElement {
     dynamic(move || {
         let _ = kind.get();
         match l.with_untracked(|l| l.said.clone()) {
-            Said::You { .. } => {
+            Said::You { text, .. } => {
+                if let Some(shown) = crate::posts::shown(&text, l.with_untracked(|l| l.at), &link) {
+                    return shown.into_element();
+                }
                 let edit = edit.clone();
                 let edit = move |text| edit(l.with_untracked(|l| l.id.clone()), text);
                 you(move || l.with(|l| match &l.said { Said::You { text, .. } => text.clone(), _ => String::new() }), move || l.with(|l| match &l.said { Said::You { images, .. } => *images, _ => 0 }), edit).into_element()
@@ -2300,7 +2303,7 @@ fn you(words: impl Fn() -> String + Clone + 'static, images: impl Fn() -> usize 
     )
 }
 
-fn bubble(words: impl Fn() -> String + 'static, images: impl Fn() -> usize + 'static) -> View {
+pub(crate) fn bubble(words: impl Fn() -> String + 'static, images: impl Fn() -> usize + 'static) -> View {
     let scale = use_context::<Prefs>().expect("prefs").text;
     view()
         .flex_shrink(1.0)
