@@ -327,6 +327,21 @@ fn items(lines: &[Line], open: &HashSet<String>, going: bool) -> Vec<Item> {
     out
 }
 
+/// Under which row each of `jobs` (its id, when it was handed over) shows:
+/// the last of the turn it was handed over in; not there, if that is
+/// further back than what is read. `open`: the folds opened.
+fn handed_over(lines: &[Line], jobs: &[(String, u64)], open: &HashSet<String>, going: bool) -> std::collections::HashMap<String, Vec<String>> {
+    let (folded, _) = folds(lines, going);
+    let mut under = std::collections::HashMap::<String, Vec<String>>::new();
+    for (id, at) in jobs {
+        let Some(said) = lines.iter().rposition(|l| l.at > 0 && l.at <= *at) else { continue };
+        let last = lines[said + 1..].iter().position(|l| starts_turn(&l.said)).map_or(lines.len(), |p| said + 1 + p) - 1;
+        let row = folded[last].clone().filter(|k| !open.contains(k)).unwrap_or_else(|| lines[last].id.clone());
+        under.entry(row).or_default().push(id.clone());
+    }
+    under
+}
+
 /// How long a turn worked: seconds, minutes, or hours and minutes.
 fn worked_for(ms: u64) -> String {
     let s = ms / 1000;
@@ -784,6 +799,19 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     });
     let offers = crate::terminal::Offers { stop: Some((working, stop)), attach: Some(attach(address.clone())), phrases: true };
     let asked = (live.clone(), address.clone(), name.clone());
+    let jobs = {
+        let address = address.clone();
+        crate::jobs::led_by(&live, move || world.with(|v| v.terminal(&address).and_then(crate::bots::bot_of).map(str::to_owned)))
+    };
+    let handed = computed(move || {
+        let when: Vec<(String, u64)> = jobs.with(|j| j.iter().filter_map(|j| Some((j.id.clone(), crate::reminders::ms_of(&j.opened_at)?))).collect());
+        if when.is_empty() {
+            return Default::default();
+        }
+        let last = lines.with(|l| l.last().map(|l| l.id.clone()));
+        let going = matches!(status.get(), "working" | "blocked") && done.get() != last;
+        lines.with(|l| opened.with(|o| handed_over(l, &when, o, going)))
+    });
     // Nothing read of it, what it asks shows, and what waits to go to it.
     let page = computed(move || match found.get() {
         Found::Looking | Found::Unwritten if waits.with(|w| !w.is_empty()) => Found::Read,
@@ -910,7 +938,14 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                                 rows
                                             },
                                             Item::key,
-                                            move |i, _| row(i.with_untracked(Item::key)).child(item(i, edit.clone(), on.clone(), opened)),
+                                            move |i, _| {
+                                                let key = i.with_untracked(Item::key);
+                                                let under = key.clone();
+                                                let here = computed(move || handed.with(|h| h.get(&under).cloned()).map(|ids| jobs.with(|j| j.iter().filter(|j| ids.contains(&j.id)).cloned().collect::<Vec<_>>())).unwrap_or_default());
+                                                row(key).child(item(i, edit.clone(), on.clone(), opened)).child(when(move || here.with(|j| !j.is_empty()), move || {
+                                                    view().pt(px(12.0)).gap(px(8.0)).child(each(move || here.get(), |j| j.id.clone(), |j, _| crate::jobs::in_talk(j)))
+                                                }))
+                                            },
                                         )
                                     })
                                     .child({
@@ -2728,6 +2763,20 @@ fn utc_offset(_: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_job_shows_under_the_turn_it_was_handed_over_in() {
+        let line = |id: &str, at: u64, said: Said| Line { id: id.into(), said, at };
+        let you = |s: &str| Said::You { text: s.into(), images: 0 };
+        let lines = [line("1", 10, you("fix it")), line("2", 20, Said::Reply("I hand it over".into())), line("3", 30, Said::Reply("handed over".into())), line("4", 40, you("and?")), line("5", 50, Said::Reply("wait".into()))];
+        let under = |at: u64, going: bool| handed_over(&lines, &[("J-1".into(), at)], &HashSet::new(), going).into_keys().next();
+        assert_eq!((under(25, false).as_deref(), under(35, false).as_deref(), under(99, true).as_deref()), (Some("3"), Some("3"), Some("5")));
+        assert_eq!(under(5, false), None, "further back than what is read");
+        // Its turn stopped with no last words: under its fold, or, opened, its last step.
+        let lines = [line("1", 10, you("fix it")), line("2", 20, Said::Tools(Vec::new()))];
+        let under = |open: &[&str]| handed_over(&lines, &[("J-1".into(), 25)], &open.iter().map(|o| (*o).to_owned()).collect(), false).into_keys().next();
+        assert_eq!((under(&[]).as_deref(), under(&["worked:2"]).as_deref()), (Some("worked:2"), Some("2")));
+    }
 
     #[test]
     fn a_reply_is_quoted_by_its_first_sentence_in_plain_words() {

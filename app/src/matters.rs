@@ -328,6 +328,20 @@ fn waits(live: &Live) -> Memo<Vec<Waits>> {
     })
 }
 
+/// The bots with an ask that waits for the person.
+pub fn asking(live: &Live) -> Memo<BTreeSet<String>> {
+    let (all, computer) = (all(), live.computer.id());
+    computed(move || all.with(|a| a.read.get(&computer).map(|m| m.asks.iter().filter(|a| a.state == "open").map(|a| a.bot.clone()).collect()).unwrap_or_default()))
+}
+
+/// Whether an ask is all there in a few lines: decided over the field of a
+/// conversation, not opened first. With a file to look at, it isn't.
+fn quick(a: &Ask) -> bool {
+    // As wide as so many letters; a Chinese character is two.
+    let fits = |s: &str, most: usize| !s.contains('\n') && s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>() <= most;
+    (1..=2).contains(&a.options.len()) && a.file.is_none() && fits(&a.question, 60) && a.options.iter().all(|o| fits(o, 12)) && a.why.as_deref().is_none_or(|w| fits(w, 80))
+}
+
 /// The bots stopped at a choice.
 fn blocked(rows: &[Row]) -> Vec<String> {
     rows.iter().filter(|r| r.found.as_ref().is_some_and(|f| f.status == "blocked")).map(|r| r.name.clone()).collect()
@@ -573,6 +587,8 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
     // Its own choice is under its conversation already.
     let first = computed(move || all.with(|w| w.iter().filter(|w| !matches!(w, Waits::Choice(b) if Some(b) == here.get().as_ref())).cloned().collect::<Vec<_>>()));
     let asks = computed(move || first.with(|w| w.iter().filter_map(|w| if let Waits::Ask(a) = w { Some(a.clone()) } else { None }).collect::<Vec<_>>()));
+    let (top, typing) = (computed(move || first.with(|w| w.first().cloned())), computed(|| keyboard_height().0 > 0.0));
+    let answers = live.clone();
     let open = signal(false);
     effect(move || if open.get() && asks.with(Vec::is_empty) { open.set(false) });
     let said = move || first.with(|w| match w.first() {
@@ -583,7 +599,13 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
     });
     let close = move || open.set(false);
     view()
-        .child(when(move || first.with(|w| !w.is_empty()) && keyboard_height().0 <= 0.0, move || {
+        .child(dynamic(move || {
+            let Some(top) = top.get().filter(|_| !typing.get()) else { return view().into_element() };
+            if let Waits::Ask(a) = &top
+                && quick(a)
+            {
+                return quick_card(answers.clone(), a.clone(), move || first.with(Vec::len), move || open.set(true)).into_element();
+            }
             view()
                 .flex_row()
                 .items_center()
@@ -609,6 +631,7 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
                 .child(view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(theme::WORKING))
                 .child(text(said).flex_1().text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND).number_of_lines(1))
                 .child(text(move || match first.with(Vec::len) { 0 | 1 => t!("Needs your word").to_owned(), n => format!("{} {n}", t!("Needs your word")) }).text_size(theme::CAPTION).text_color(theme::DIM))
+                .into_element()
         }))
         .child(ui::bottom_sheet().open(move || Some(open.get())).on_close(close).on_cancel(close).child(view().w_full().child(
             ui::sheet_panel().pb(move || px(safe_area().bottom.0 + 16.0)).child(ui::grabber().mb(px(12.0))).child(
@@ -618,6 +641,77 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
                 }))),
             ),
         )))
+}
+
+/// An ask that is [`quick`], over the field: its answers to press, and the
+/// way to its whole card (`more`).
+fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: impl Fn() + 'static) -> impl IntoElement {
+    /// Just come, it may be under a finger meant for what was there.
+    const SETTLED: Duration = Duration::from_millis(600);
+    let came = Instant::now();
+    let (all, id, world) = (going(), a.id.clone(), live.view);
+    let going = computed(move || all.with(|g| g.contains(&id)));
+    let off = move || going.get() || !world.with(|v| v.connected());
+    let several = a.options.len() > 1;
+    let answers = a.options.iter().enumerate().map(|(n, o)| {
+        let (live, id, said) = (live.clone(), a.id.clone(), o.clone());
+        choice(o.clone(), n == 0 && several, false).flex_1().justify_center().test_id(&format!("quick:{}:{}", a.id, n + 1)).disabled(off).on_press(move || if came.elapsed() >= SETTLED { answer(&live, &id, &said) })
+    });
+    view()
+        .mx(px(12.0))
+        .mb(px(6.0))
+        .p(px(14.0))
+        .gap(px(6.0))
+        .rounded(px(14.0))
+        .bg(theme::POPOVER)
+        .border_1()
+        .border_color(ui::faint(theme::WORKING))
+        .test_id("waits-strip")
+        .child(calls(t!("Needs your word"), {
+            let bot = a.bot.clone();
+            move || if count() > 1 { format!("{bot} · {}", t!("{} in all", count())) } else { bot.clone() }
+        }))
+        .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
+        .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED)))
+        .child(
+            view()
+                .flex_row()
+                .gap(px(8.0))
+                .pt(px(4.0))
+                .opacity(move || if off() { 0.5_f32 } else { 1.0 })
+                .children(answers)
+                .child(choice("…".into(), false, false).w(px(48.0)).justify_center().label(t!("In your own words…")).test_id(&format!("quick-more:{}", a.id)).on_press(more)),
+        )
+}
+
+/// An answer to press; the one its bot would pick stands out, and (with
+/// room) says so.
+fn choice(said: String, picked: bool, room: bool) -> View {
+    let ink = if picked { theme::ACCENT_FOREGROUND } else { theme::FOREGROUND };
+    view()
+        .flex_row()
+        .items_center()
+        .min_h(px(44.0))
+        .px(px(12.0))
+        .py(px(9.0))
+        .rounded(px(10.0))
+        .bg(if picked { theme::ACCENT } else { theme::RAISED })
+        .active(|s| s.opacity(0.7))
+        .role(AccessibilityRole::Button)
+        .label(said.clone())
+        .child(text(said).flex_shrink(1.0).map(|t| if room { t.flex_1() } else { t }).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(ink))
+        .children((picked && room).then(|| text(t!("Suggested")).text_size(theme::CAPTION).text_color(ink)))
+}
+
+/// What the person has to do with it, over a card: that, then `more`,
+/// quieter.
+pub fn calls(what: &'static str, more: impl Fn() -> String + 'static) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(text(what).text_size(theme::CAPTION).font_weight(FontWeight::SEMIBOLD).text_color(theme::WORKING))
+        .child(text(move || Some(more()).filter(|m| !m.is_empty()).map(|m| format!("· {m}")).unwrap_or_default()).flex_1().text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1))
 }
 
 fn page(live: Live) -> impl IntoElement {
@@ -680,17 +774,14 @@ fn jobs_part(live: Live, known: Memo<Matters>, waits: Memo<Vec<Waits>>, several:
     };
     let (look, fresh, going, over) = (of(Part::Look), of(Part::Fresh), of(Part::Going), of(Part::Over));
     let handled = computed(move || known.with(|m| m.asks.iter().filter(|a| a.state != "open").cloned().collect::<Vec<_>>()));
-    let rows = |title: &'static str, jobs: Memo<Vec<Job>>| when(move || jobs.with(|j| !j.is_empty()), move || view().child(ui::card_heading(title)).child(card(each(move || jobs.get(), |j| j.id.clone(), |j, n| jobs::job_row(j, move || n.get() > 0)))));
-    let counts = move || {
-        let n = [(waits.with(Vec::len), t!("Needs your word")), (look.with(Vec::len), t!("For you to look at")), (going.with(Vec::len), t!("Under way"))];
-        n.iter().filter(|(n, _)| *n > 0).map(|(n, said)| format!("{said} {n}")).collect::<Vec<_>>().join(" · ")
-    };
+    let unfolded = signal(BTreeSet::<&'static str>::new());
     view()
-        .child(when(move || waits.with(Vec::is_empty), || {
-            card(view().flex_row().items_center().gap(px(12.0)).px(px(16.0)).py(px(12.0)).child(mark(|| "answered".into())).child(text(t!("Nothing needs your word")).flex_1().text_size(theme::ROW).text_color(theme::MUTED))).mt(px(12.0)).test_id("nothing-waits")
-        })
-        .otherwise(move || view().child(text(counts).px(px(32.0)).pt(px(14.0)).text_size(theme::FOOTNOTE).text_color(theme::MUTED).test_id("counts")).child(ui::card_heading(t!("Needs your word")).pt(px(12.0)))))
-        .child(view().gap(px(10.0)).child(each(
+        .pt(px(12.0))
+        .gap(px(10.0))
+        .child(when(move || waits.with(Vec::is_empty) && look.with(Vec::is_empty), || {
+            card(view().flex_row().items_center().gap(px(12.0)).px(px(16.0)).py(px(12.0)).child(mark(|| "answered".into())).child(text(t!("Nothing needs your word")).flex_1().text_size(theme::ROW).text_color(theme::MUTED))).test_id("nothing-waits")
+        }))
+        .child(each(
             move || waits.get(),
             |w| match w {
                 Waits::Ask(a) => a.id.clone(),
@@ -700,19 +791,50 @@ fn jobs_part(live: Live, known: Memo<Matters>, waits: Memo<Vec<Waits>>, several:
             move |w, _| match w.get_untracked() {
                 Waits::Ask(a) => ask_card(live.clone(), a, || {}).into_element(),
                 Waits::Job(j) => card(jobs::job_row(signal(j).read_only(), || false)).into_element(),
-                Waits::Choice(b) => at_a_choice(live.computer.id(), b).into_element(),
+                Waits::Choice(b) => at_a_choice(b).into_element(),
             },
-        )))
-        .child(rows(t!("For you to look at"), look))
-        .child(rows(t!("Just done"), fresh))
-        .child(rows(t!("Under way"), going))
-        .child(when(move || over.with(|o| !o.is_empty()) || handled.with(|h| !h.is_empty()), move || {
-            view().child(ui::card_heading(t!("Over"))).child(card(
-                view()
-                    .child(each(move || over.get(), |j| j.id.clone(), |j, n| jobs::job_row(j, move || n.get() > 0)))
-                    .child(each(move || handled.get(), |a| a.id.clone(), move |a, n| handled_row(a, move || n.get() > 0 || over.with(|o| !o.is_empty()), several, open))),
-            ))
+        ))
+        .child(each(move || look.get(), |j| j.id.clone(), |j, _| jobs::look_card(j)))
+        .child(when(move || fresh.with(|j| !j.is_empty()), move || card(each(move || fresh.get(), |j| j.id.clone(), |j, n| jobs::job_row(j, move || n.get() > 0)))))
+        .child(fold("going", "clock", t!("Under way"), move || going.with(Vec::len), unfolded, move || each(move || going.get(), |j| j.id.clone(), |j, _| jobs::job_row(j, || true)).into_element()))
+        .child(fold("over", "check", t!("Over"), move || over.with(Vec::len) + handled.with(Vec::len), unfolded, move || {
+            view()
+                .child(each(move || over.get(), |j| j.id.clone(), |j, _| jobs::job_row(j, || true)))
+                .child(each(move || handled.get(), |a| a.id.clone(), move |a, _| handled_row(a, || true, several, open)))
+                .into_element()
         }))
+}
+
+/// What needs nothing of the person, in a line: how many; pressed, which.
+/// None: not there.
+fn fold(id: &'static str, icon: &'static str, title: &'static str, count: impl Fn() -> usize + Copy + 'static, unfolded: Signal<BTreeSet<&'static str>>, rows: impl Fn() -> AnyElement + Copy + 'static) -> impl IntoElement {
+    let open = move || unfolded.with(|u| u.contains(id));
+    when(move || count() > 0, move || {
+        card(
+            view()
+                .child(
+                    view()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(12.0))
+                        .px(px(16.0))
+                        .h(px(52.0))
+                        .active(|s| s.bg(theme::HOVER))
+                        .role(AccessibilityRole::Button)
+                        .label(move || format!("{title} · {}", count()))
+                        .test_id(&format!("fold:{id}"))
+                        .on_press(move || {
+                            ui::smoothly();
+                            unfolded.update(|u| if !u.remove(id) { u.insert(id); })
+                        })
+                        .child(view().w(px(28.0)).items_center().child(ui::glyph(icon, 16.0, theme::DIM)))
+                        .child(text(title).flex_1().text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED))
+                        .child(text(move || count().to_string()).text_size(theme::FOOTNOTE).text_color(theme::DIM))
+                        .child(ui::chevron(open, 14.0)),
+                )
+                .child(when(open, rows)),
+        )
+    })
 }
 
 /// What came of what goes off by itself, and when it does next.
@@ -759,19 +881,6 @@ fn mark(state: impl Fn() -> String + 'static) -> impl IntoElement {
     })
 }
 
-/// Who (needing an answer), and when, over what they say.
-fn by(computer: &str, bot: String, when: String) -> View {
-    let prefs = use_context::<crate::prefs::Prefs>().expect("prefs");
-    let (computer, whose) = (computer.to_owned(), bot.clone());
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .child(crate::face::face(move || prefs.face(&computer, &whose), || Some("blocked"), 22.0))
-        .child(text(bot).flex_1().text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED).number_of_lines(1))
-        .child(text(when).text_size(theme::CAPTION).text_color(theme::DIM))
-}
-
 /// Opens `bot`'s conversation: at its `newest` words, else where it was left.
 fn see(live: &Live, bot: &str, newest: bool) {
     if let Some(found) = live.view.with_untracked(|v| crate::bots::find(v, bot)).filter(|f| f.talks) {
@@ -807,9 +916,12 @@ fn see_button(live: &Live, bot: &str, newest: bool, first: impl Fn() + 'static) 
 }
 
 /// A bot stopped at a choice: its page has it.
-fn at_a_choice(computer: String, bot: String) -> impl IntoElement {
+fn at_a_choice(bot: String) -> impl IntoElement {
     let id = format!("at-a-choice:{bot}");
-    card(view().px(px(16.0)).py(px(12.0)).gap(px(4.0)).child(by(&computer, bot.clone(), String::new())).child(text(t!("It waits in its terminal for you to choose")).text_size(theme::ROW).text_color(theme::FOREGROUND)))
+    card(view().px(px(16.0)).py(px(12.0)).gap(px(4.0)).child(calls(t!("Needs your word"), {
+        let bot = bot.clone();
+        move || bot.clone()
+    })).child(text(t!("It waits in its terminal for you to choose")).text_size(theme::ROW).text_color(theme::FOREGROUND)))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .test_id(&id)
@@ -824,25 +936,7 @@ fn ask_card(live: Live, a: Ask, first: impl Fn() + 'static) -> impl IntoElement 
     let off = move || going.get() || !world.with(|v| v.connected());
     let options = a.options.iter().enumerate().map(|(n, o)| {
         let (live, id, said) = (live.clone(), a.id.clone(), o.clone());
-        view()
-            .min_h(px(44.0))
-            .px(px(12.0))
-            .py(px(9.0))
-            .rounded(px(10.0))
-            .bg(theme::RAISED)
-            .border_1()
-            .border_color(theme::BORDER)
-            .active(|s| s.bg(theme::HOVER))
-            .role(AccessibilityRole::Button)
-            .label(o.clone())
-            .test_id(&format!("answer:{}:{}", a.id, n + 1))
-            .disabled(off)
-            .on_press(move || answer(&live, &id, &said))
-            .flex_row()
-            .items_center()
-            .child(text(o.clone()).flex_1().text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND))
-            // The one its bot would pick.
-            .children((n == 0 && a.options.len() > 1).then(|| text(t!("Suggested")).text_size(theme::CAPTION).text_color(theme::MUTED)))
+        choice(o.clone(), n == 0 && a.options.len() > 1, true).test_id(&format!("answer:{}:{}", a.id, n + 1)).disabled(off).on_press(move || answer(&live, &id, &said))
     });
     let (own, own_id, away, away_id) = (live.clone(), a.id.clone(), live.clone(), a.id.clone());
     let write = move || {
@@ -861,7 +955,10 @@ fn ask_card(live: Live, a: Ask, first: impl Fn() + 'static) -> impl IntoElement 
             .p(px(16.0))
             .gap(px(10.0))
             .test_id(&format!("ask:{}", a.id))
-            .child(by(&live.computer.id(), a.bot.clone(), at(&a.asked_at)).child(see_button(&live, &a.bot, true, || {})))
+            .child(calls(t!("Needs your word"), {
+                let said = format!("{} · {}", a.bot, at(&a.asked_at));
+                move || said.clone()
+            }))
             .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true))
             .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true)))
             .children(a.file.clone().map(|f| file_button(f, None, || {})))
@@ -873,13 +970,28 @@ fn ask_card(live: Live, a: Ask, first: impl Fn() + 'static) -> impl IntoElement 
                     .child(
                         view()
                             .flex_row()
-                            .gap(px(8.0))
-                            .child(ui::ghost_button(t!("In your own words…"), write).flex_1().border_color(theme::POPOVER).disabled(off).test_id(&format!("own-words:{}", a.id)))
-                            .child(ui::ghost_button(t!("Never mind"), move || act(&away, &away_id, format!("ask dismiss {}", quoted(&away_id)))).flex_1().border_color(theme::POPOVER).disabled(off).test_id(&format!("put-away:{}", a.id))),
+                            .items_center()
+                            .justify_between()
+                            .child(quiet(t!("In your own words…"), write).disabled(off).test_id(&format!("own-words:{}", a.id)))
+                            .child(quiet(t!("Never mind"), move || act(&away, &away_id, format!("ask dismiss {}", quoted(&away_id)))).disabled(off).test_id(&format!("put-away:{}", a.id)))
+                            .child(see_button(&live, &a.bot, true, || {})),
                     ),
             )
             .child(when(move || going.get(), || text(t!("Sending…")).text_size(theme::CAPTION).text_color(theme::MUTED))),
     )
+}
+
+/// A press among others that does less than they do.
+fn quiet(said: &'static str, press: impl Fn() + 'static) -> View {
+    view()
+        .h(px(36.0))
+        .hit_slop(ui::reach(36.0))
+        .justify_center()
+        .role(AccessibilityRole::Button)
+        .label(said)
+        .active(|s| s.opacity(0.6))
+        .on_press(press)
+        .child(text(said).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED))
 }
 
 /// A row of a card: how it is, `title`, `second` under it, `side` on its
@@ -1129,6 +1241,16 @@ mod tests {
         let (asks, runs) = news(&was, &now);
         assert_eq!((asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), runs.iter().map(|r| r.id).collect::<Vec<_>>()), (vec!["Q-0002"], vec![1, 5]));
         assert_eq!(news(&now, &now), (vec![], vec![]));
+    }
+
+    #[test]
+    fn only_what_is_all_there_is_decided_over_the_field() {
+        let ask = |question: &str, options: &[&str]| Ask { question: question.into(), options: options.iter().map(|o| (*o).to_owned()).collect(), ..Ask::default() };
+        assert!(quick(&ask("新版更好，要不要合并？", &["合并", "先不"])) && quick(&ask("Go on?", &["Yes"])));
+        assert!(!quick(&ask("Go on?", &[])) && !quick(&ask("Which?", &["a", "b", "c"])));
+        assert!(!quick(&ask("Go on?", &["Yes, but only the first half of it", "No"])) && !quick(&ask(&"长".repeat(31), &["好", "不"])) && !quick(&ask("One\ntwo", &["Yes"])));
+        assert!(!quick(&Ask { file: Some("/tmp/a.md".into()), ..ask("Go on?", &["Yes"]) }));
+        assert!(!quick(&Ask { why: Some("w".repeat(81)), ..ask("Go on?", &["Yes"]) }));
     }
 
     #[test]

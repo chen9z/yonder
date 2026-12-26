@@ -1,5 +1,6 @@
 //! The home page, under every other: whom to talk to (the bots, those at
-//! work on jobs, the other agents), and the way to the spaces. The app
+//! work on jobs, the other agents), and at its foot the way to the spaces,
+//! to a terminal, and to the settings. The app
 //! opens on a conversation, not on it.
 
 use crate::i18n::t;
@@ -59,6 +60,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
             }
         });
     }
+    crate::lasts::follow(live.clone(), || lifecycle() == nsh_core::platform::Lifecycle::Active && nav::routes().with_untracked(|r| r.0.is_empty()));
     let (its_bots, workers, others) = (live.clone(), live.clone(), live.clone());
     view()
         .flex_1()
@@ -70,25 +72,48 @@ pub fn home_page(live: Live) -> impl IntoElement {
         // Scrolled, a row swiped open closes.
         .child(scroll().flex_1().on_scroll(agents::on_scrolled()).child(
             view()
-                .pb(move || ui::bottom_inset() + px(16.0))
+                .pb(px(16.0))
                 .test_id("home")
                 .child(when(move || any_bots.get(), move || bots::bots_card(its_bots.clone(), rows)))
                 .child(jobs::workers(workers, at_work))
-                .child(agents::agents_section(others, false, move |at| shown.with(|s| s.contains(at))))
-                .child(ui::card(vec![ui::action_row(t!("Spaces"), ui::Act::Go, || nav::push(Route::Spaces)).label(t!("Spaces"))]).mt(px(22.0))),
+                .child(agents::agents_section(others, false, move || any_bots.get(), move |at| shown.with(|s| s.contains(at)))),
         ))
+        .child(foot())
 }
 
-/// The computer's name and what's done from here.
+/// What the page's name says, and what waits for the person.
 fn top_bar(live: &Live) -> impl IntoElement {
     ui::top_bar()
         .border_b(px(0.0))
-        .child(text(live.computer.name.clone()).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1))
+        .child(text(t!("Conversations")).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1))
         .child(matters::over_button(live))
-        .child(ui::icon_button("search", t!("Jump to a terminal"), || nav::push(Route::Search)))
-        // The rest (the agents' sort, the computer's connection, machines,
-        // commands, leaving) in Settings.
-        .child(ui::icon_button("settings", t!("Settings"), || nav::push(Route::Settings)))
+}
+
+/// The other places, always in reach of a thumb. (The agents' sort, the
+/// computer's connection, machines, commands, leaving: in Settings.)
+fn foot() -> impl IntoElement {
+    let to = |icon: &'static str, said: &'static str, label: &'static str, route: Route| {
+        view()
+            .flex_1()
+            .h(px(52.0))
+            .items_center()
+            .justify_center()
+            .gap(px(3.0))
+            .active(|s| s.bg(theme::HOVER))
+            .role(AccessibilityRole::Button)
+            .label(label)
+            .on_press(move || nav::push(route.clone()))
+            .child(ui::glyph(icon, 18.0, theme::MUTED))
+            .child(text(said).text_size(theme::SMALL).text_color(theme::MUTED).number_of_lines(1))
+    };
+    view()
+        .flex_row()
+        .pb(move || safe_area().bottom)
+        .border_t_1()
+        .border_color(theme::BORDER)
+        .child(to("terminal", t!("Terminals and spaces"), t!("Spaces"), Route::Spaces))
+        .child(to("search", t!("Search"), t!("Jump to a terminal"), Route::Search))
+        .child(to("settings", t!("Settings"), t!("Settings"), Route::Settings))
 }
 
 /// The spaces, grouped by machine; reordering them, their handles show,

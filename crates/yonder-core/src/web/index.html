@@ -30,7 +30,7 @@
     --shadow: 0 8px 30px rgba(0,0,0,.5);
   }
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--input) transparent; }
 html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
 button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; padding: 0; }
 svg { display: block; }
@@ -38,32 +38,33 @@ svg { display: block; }
 
 /* The agents, beside. */
 #side { width: 288px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--chrome); border-right: 1px solid var(--border); }
-.brand { display: flex; align-items: center; gap: 10px; padding: 18px 18px 10px; }
+.brand { display: flex; align-items: center; gap: 10px; padding: 16px 16px 10px 18px; }
 .logo { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); color: var(--bg); display: grid; place-items: center; }
-.brand b { font-size: 16px; letter-spacing: -.01em; }
-.brand .count { margin-left: auto; color: var(--dim); font-size: 12px; }
-#list { flex: 1; overflow-y: auto; padding: 4px 10px 18px; }
-.group { margin-top: 14px; }
-.group-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 4px 8px; color: var(--dim); font-size: 12px; font-weight: 600; letter-spacing: .02em; border-radius: 6px; }
-.group-head:hover { color: var(--muted); }
-.group-head .chev { transition: transform .15s; }
-.group.folded .chev { transform: rotate(-90deg); }
-.group.folded .rows { display: none; }
-.group-head .n { margin-left: auto; font-weight: 400; }
-.agent { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 7px 8px; border-radius: 8px; min-height: 36px; }
+.brand b { font-size: 17px; letter-spacing: -.01em; }
+#find { flex: 1; min-width: 0; margin-left: 8px; padding: 4px 10px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--fg); font: inherit; font-size: 13px; text-align: right; outline: 0; }
+#find:focus { text-align: left; background: var(--bg); border-color: var(--input); }
+#find::placeholder { color: var(--dim); }
+#list { flex: 1; overflow-y: auto; padding: 0 8px 18px; }
+.group-head { display: flex; align-items: center; gap: 6px; padding: 4px 10px; margin-top: 12px; color: var(--dim); font-size: 12px; font-weight: 600; border-radius: 6px; }
+.group-head span { font-weight: 400; }
+button.group-head:hover { color: var(--muted); }
+.agent { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 8px 10px; border-radius: 10px; min-height: 60px; }
 .agent:hover { background: var(--hover); }
 .agent.on { background: var(--selected); }
-.agent .name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.agent.bot .name { font-weight: 600; }
+.face { position: relative; width: 38px; height: 38px; flex-shrink: 0; }
+.face svg { width: 100%; height: 100%; }
+.badge { width: 28px; height: 28px; margin: 0 5px; border-radius: 8px; flex-shrink: 0; display: grid; place-items: center; color: #fff; font-size: 12px; font-weight: 700; }
+.two { flex: 1; min-width: 0; line-height: 1.4; }
+.two .name { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.two small { display: block; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.two small.working { color: var(--working); } .two small.blocked { color: var(--blocked); } .two small.new { color: var(--fg); }
 .agent .tab { color: var(--dim); font-weight: 400; }
-.agent .meta { margin-left: auto; color: var(--dim); font-size: 12px; white-space: nowrap; flex-shrink: 0; }
-.agent.child { padding-left: 26px; min-height: 32px; font-size: 14px; }
-.agent.child .name { font-weight: 400; color: var(--muted); }
-.agent.child.on .name { color: var(--fg); }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex-shrink: 0; }
+.agent .meta { color: var(--dim); font-size: 12px; white-space: nowrap; flex-shrink: 0; }
+.agent .meta.asks { color: var(--working); font-weight: 600; }
+.dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--idle); flex-shrink: 0; }
 .dot.working { background: var(--working); box-shadow: 0 0 0 3px color-mix(in srgb, var(--working) 22%, transparent); }
 .dot.blocked { background: var(--blocked); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blocked) 22%, transparent); }
-.state .dot.done { background: var(--done); }
+.dot.done, .dot.unread { background: var(--done); }
 .side-empty { color: var(--dim); padding: 24px 10px; font-size: 14px; }
 
 /* The conversation. */
@@ -71,11 +72,10 @@ svg { display: block; }
 #top { display: flex; align-items: center; gap: 10px; padding: 12px 20px; min-height: 60px; border-bottom: 1px solid var(--border); }
 #back { display: none; width: 34px; height: 34px; margin-left: -8px; border-radius: 8px; color: var(--muted); place-items: center; }
 #back:hover { background: var(--hover); }
-.who { min-width: 0; }
-#title { font-weight: 600; font-size: 17px; display: flex; align-items: center; gap: 10px; }
-.state { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; color: var(--muted); padding: 2px 9px 2px 8px; border-radius: 999px; background: var(--raised); }
-.state.working { color: var(--working); } .state.blocked { color: var(--blocked); }
-#sub { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.who { min-width: 0; display: flex; align-items: baseline; gap: 10px; }
+#title { font-weight: 600; font-size: 17px; white-space: nowrap; }
+#sub { color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#sub.blocked { color: var(--blocked); }
 #rows { flex: 1; overflow-y: auto; padding: 20px 20px 32px; }
 #rows .inner { max-width: 760px; margin: 0 auto; }
 .empty { color: var(--dim); text-align: center; margin-top: 28vh; font-size: 14px; }
@@ -94,6 +94,11 @@ svg { display: block; }
 .card .head b { color: var(--fg); font-weight: 600; }
 .card .body { white-space: pre-wrap; word-break: break-word; color: var(--muted); }
 .card.short .body { max-height: 4.9em; overflow: hidden; -webkit-mask-image: linear-gradient(#000 60%, transparent); mask-image: linear-gradient(#000 60%, transparent); }
+
+.handed { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 480px; margin: 12px 0; padding: 9px 14px; border-radius: 12px; background: var(--raised); text-align: left; font-size: 14.5px; font-weight: 500; }
+.handed:hover { background: var(--selected); }
+.handed span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.handed em { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; font-style: normal; font-weight: 400; } .handed em.good { color: var(--added); } .handed em.look { color: var(--working); }
 
 .reply { margin: 12px 0; word-break: break-word; }
 .reply > :first-child { margin-top: 0; } .reply > :last-child { margin-bottom: 0; }
@@ -142,28 +147,41 @@ svg { display: block; }
 
 /* What waits for the owner, what they handed over, what goes off by itself. */
 #jobs { width: 340px; flex-shrink: 0; display: flex; flex-direction: column; background: var(--canvas); border-left: 1px solid var(--border); }
-#jobs .jh { display: flex; align-items: center; min-height: 60px; padding: 0 20px; font-weight: 600; font-size: 17px; }
-#jobs .jh button { margin-left: auto; display: none; color: var(--muted); }
-#parts { display: flex; margin: 0 14px; padding: 3px; border-radius: 10px; background: var(--raised); }
-#parts button { flex: 1; padding: 4px 0; border-radius: 8px; color: var(--muted); font-size: 14px; font-weight: 600; }
-#parts button.on { background: var(--pop); color: var(--fg); }
-@media (prefers-color-scheme: dark) { #parts button.on { background: var(--selected); } }
+#jobs .jh { display: flex; align-items: center; gap: 14px; min-height: 60px; padding: 0 14px 0 20px; }
+#tasks-title { flex: 1; font-weight: 600; font-size: 17px; }
+#parts { display: flex; gap: 14px; }
+#parts button { color: var(--dim); font-size: 13.5px; }
+#parts button:hover, #untask:hover { color: var(--muted); }
+#parts button.on { color: var(--fg); font-weight: 600; }
+#untask { color: var(--dim); }
 #parts b, .tasks b { color: var(--blocked); margin-left: 5px; }
+/* Nothing in it needs the owner: a strip, pressed open. */
+#strip { display: none; }
+@media (min-width: 1081px) {
+  #app.quiet #jobs { width: 56px; } #app.quiet #jobs > :not(#strip) { display: none; }
+  #app.quiet #strip { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; padding-top: 20px; color: var(--muted); font-size: 12px; }
+  #app.quiet #strip:hover { background: var(--hover); }
+  #strip small { color: var(--dim); font-size: 12px; }
+}
 #matters { flex: 1; overflow-y: auto; padding: 4px 14px 24px; }
 .sec { margin: 16px 6px 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
-.sum { margin: 10px 6px 0; color: var(--muted); font-size: 13px; }
-.box2 { background: var(--pop); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; margin-bottom: 8px; }
-.ask { padding: 12px 14px; }
+.sum { margin: 10px 6px; color: var(--muted); font-size: 13px; }
+.box2 { background: var(--pop); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; margin-bottom: 10px; }
+.ask { padding: 14px 16px; }
+.look { display: block; width: 100%; text-align: left; } .look:hover { background: var(--hover); }
 .by { display: flex; color: var(--dim); font-size: 12px; } .by span { margin-left: auto; }
+.by b { color: var(--working); font-weight: 600; margin-right: 4px; }
 .by button { color: var(--accent); margin-left: 10px; }
-.q { font-weight: 600; margin: 3px 0; word-break: break-word; }
+.q { font-weight: 600; font-size: 16px; line-height: 1.4; margin: 3px 0; word-break: break-word; }
 .s2 { color: var(--muted); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
-.opt { display: flex; align-items: center; width: 100%; text-align: left; padding: 6px 12px; margin-top: 6px; border: 1px solid var(--border); border-radius: 9px; background: var(--raised); font-size: 14px; font-weight: 500; }
-.opt em { margin-left: auto; padding-left: 8px; color: var(--dim); font-size: 12px; font-style: normal; font-weight: 400; white-space: nowrap; }
-.opt:hover, .act button:hover { border-color: var(--input); }
+.opt { display: flex; align-items: center; width: 100%; text-align: left; padding: 9px 14px; margin-top: 8px; border-radius: 10px; background: var(--raised); font-size: 14.5px; font-weight: 500; }
+.opt em { margin-left: auto; padding-left: 8px; font-size: 12px; font-style: normal; white-space: nowrap; }
+.opt.pick, .act button.main { background: var(--accent); color: var(--bg); }
+.opt:hover, .act button.main:hover { opacity: .85; } .act button:hover { border-color: var(--input); }
+.quiets { display: flex; justify-content: space-between; margin-top: 10px; } .quiets button { color: var(--muted); font-size: 13px; } .quiets button:hover { color: var(--fg); } .quiets button[data-see] { color: var(--accent); }
 .act { display: flex; gap: 8px; margin-top: 10px; }
 .act button { flex: 1; padding: 6px; border: 1px solid var(--border); border-radius: 9px; font-size: 14px; font-weight: 500; }
-.act button.main { flex: 2; background: var(--solid); color: var(--solid-fg); }
+.act button.main { flex: 2; border-color: transparent; }
 .doing { opacity: .5; pointer-events: none; }
 .own { width: 100%; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--input); border-radius: 9px; background: var(--bg); color: var(--fg); font: inherit; font-size: 14px; resize: vertical; }
 .item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 14px; }
@@ -173,7 +191,9 @@ svg { display: block; }
 .item small { display: block; color: var(--muted); font-size: 12.5px; font-weight: 400; }
 .item > em { color: var(--dim); font-size: 12px; font-style: normal; white-space: nowrap; }
 .dot.good { background: var(--added); } .dot.bad { background: var(--blocked); } .dot.look { background: var(--working); } .dot.going { background: var(--accent); }
-.more { padding: 2px 14px 14px; }
+.more { padding: 2px 16px 16px; }
+.more img { display: block; max-width: 100%; max-height: 420px; margin-top: 10px; border-radius: 10px; }
+.more .past { display: flex; align-items: center; width: 100%; gap: 8px; margin-top: 12px; color: var(--muted); font-size: 13px; text-align: left; } .more .past span { flex: 1; } .past:hover { color: var(--fg); }
 .more h4 { margin: 10px 0 2px; color: var(--dim); font-size: 12px; font-weight: 600; }
 .more div { font-size: 14px; white-space: pre-wrap; word-break: break-word; }
 .more .log { display: flex; gap: 10px; color: var(--muted); font-size: 13px; } .more .log span { flex: 1; min-width: 0; font-size: 13px; } .more .log em { color: var(--dim); font-size: 12px; font-style: normal; }
@@ -194,10 +214,10 @@ svg { display: block; }
 @media (max-width: 1080px) {
   #jobs { position: fixed; inset: 0 0 0 auto; width: min(380px, 100%); z-index: 2; box-shadow: var(--shadow); display: none; }
   #app.tasking #jobs { display: flex; }
-  #jobs .jh button, #top .tasks { display: block; }
+  #top .tasks { display: block; }
 }
 @media (max-width: 760px) {
-  .brand .count { display: none; } .brand .tasks { display: block; }
+  .brand .tasks { display: block; margin-left: 0; }
   #jobs { width: 100%; border-left: 0; }
   #side { width: 100%; border-right: 0; }
   #app.talking #side { display: none; } #app:not(.talking) #main { display: none; }
@@ -212,7 +232,7 @@ svg { display: block; }
 <body>
 <div id="app">
   <nav id="side">
-    <div class="brand"><span class="logo" id="logo"></span><b>Yonder</b><span class="count" id="count"></span><button class="tasks"></button></div>
+    <div class="brand"><span class="logo" id="logo"></span><b>Yonder</b><input id="find" type="search" autocomplete="off" spellcheck="false"><button class="tasks"></button></div>
     <div id="list"></div>
   </nav>
   <main id="main">
@@ -221,8 +241,8 @@ svg { display: block; }
     <form id="compose"><div class="field"><textarea id="text" rows="1"></textarea><button id="stop" class="round" type="button"></button><button id="send" class="round" type="submit" disabled></button></div></form>
   </main>
   <aside id="jobs">
-    <div class="jh"><span id="tasks-title"></span><button id="untask" aria-label="close"></button></div>
-    <div id="parts"></div>
+    <button id="strip"></button>
+    <div class="jh"><span id="tasks-title"></span><div id="parts"></div><button id="untask" aria-label="close"></button></div>
     <div id="matters"></div>
   </aside>
 </div>
@@ -243,6 +263,7 @@ const I = {
   back: icon('<path d="M15 6l-6 6 6 6"/>', 22, 2.2),
   send: icon('<path d="M12 19V5M6 11l6-6 6 6"/>', 18, 2.4),
   stop: '<svg width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor"/></svg>',
+  tasks: icon('<path d="M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M12 6h8M12 12h8M12 18h8"/>', 20, 1.8),
   close: icon('<path d="M6 6l12 12M18 6L6 18"/>', 18),
   wechat: icon('<path d="M21 12a8 8 0 0 1-11.5 7.2L4 20l1.1-4.4A8 8 0 1 1 21 12z"/>', 12),
   bell: icon('<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/>', 12),
@@ -261,11 +282,12 @@ const harness = (h) => HARNESS[h] || h || "";
 const STATE = { working: ["Working", "工作中"], blocked: ["Needs you", "等你"], done: ["Done", "完成"], idle: ["Idle", "空闲"] };
 const stateWord = (s) => STATE[s] ? T(...STATE[s]) : s || "";
 
-let agents = [];
+// Those running; and, with none, why (not read yet, or not readable).
+let agents = [], unlisted = "…";
 // The one talked to, and its conversation as told (rows, cursor) and what
 // was sent and doesn't show yet.
 let on = null, rows = [], cursor = null, cut = false, guessed = false, path = null, pending = [], opened = new Set(), busy = false, failed = null;
-const folded = new Set(JSON.parse(localStorage.getItem("yonder.folded") || "[]"));
+let idleOpen = localStorage.getItem("yonder.idle") === "1";
 
 function inline(s) {
   return s.split(/(`[^`\n]+`)/).map((part, i) => {
@@ -336,6 +358,9 @@ function when(ms) {
   return d.toDateString() === now.toDateString() ? time : `${d.getMonth() + 1}/${d.getDate()} ${time}`;
 }
 
+// The time of today, else the day.
+const day = (ms) => new Date(ms).toDateString() === new Date().toDateString() ? when(ms) : when(ms).split(" ")[0];
+
 // What Yonder typed in (`[yonder kind=... id=...]` and a body), told
 // apart from what the owner typed: each envelope its own part.
 function envelopes(text) {
@@ -358,52 +383,107 @@ function envelopes(text) {
 const folder = (a) => (a.cwd || "").replace(/\/+$/, "").split("/").pop();
 const title = (a) => a.bot || a.name || a.template || folder(a) || harness(a.harness);
 
-// The agents as a tree: the bots first, each with what it started; the
-// rest by the space they show in, each with what it started.
-function tree() {
-  const here = new Set(agents.map((a) => a.address)), kids = new Map(), top = [];
-  for (const a of agents) {
-    if (a.parent && here.has(a.parent) && a.parent !== a.address) (kids.get(a.parent) || kids.set(a.parent, []).get(a.parent)).push(a);
-    else top.push(a);
+// A bot's face, as the phone gives them (app/src/face.rs): each a shape
+// and a color not used yet, kept.
+const SHAPES = [['<circle cx="24" cy="24" r="22"/>', 0], ['<rect x="3" y="3" width="42" height="42" rx="14"/>', 0], ['<path d="M24 7.5 38.3 15.75v16.5L24 40.5 9.7 32.25v-16.5z" stroke="currentColor" stroke-linejoin="round" stroke-width="9"/>', 0], ['<path d="M13 41a11 11 0 0 1-3.5-21.4A15 15 0 0 1 38 17.5 12 12 0 0 1 35.5 41z"/>', 4]];
+const COLORS = ["#3b7cf0", "#ee7327", "#2a9f63", "#8b5cf6", "#e04f96", "#1296a5", "#dc4545", "#bf8a0c"];
+const faces = JSON.parse(localStorage.getItem("yonder.faces") || "[]");
+function face(bot) {
+  if (!faces.includes(bot)) {
+    faces.push(...agents.map((a) => a.bot).filter((b) => b && !faces.includes(b)).sort());
+    localStorage.setItem("yonder.faces", JSON.stringify(faces));
   }
-  const groups = new Map();
-  const add = (key, name, a) => (groups.get(key) || groups.set(key, { key, name, list: [] }).get(key)).list.push(a);
-  for (const a of top) {
-    if (a.bot) { add("bots", T("Bots", "Bots"), a); continue; }
-    const machine = a.address.includes("/") ? a.address.split("/")[0] : "";
-    const space = (a.where || "").split(" / ")[0];
-    const name = [machine, space || T("Not in a window", "不在窗口里")].filter(Boolean).join(" · ");
-    add("space:" + name, name, a);
-  }
-  return { groups: [...groups.values()], kids };
+  const n = faces.indexOf(bot), [shape, down] = SHAPES[n % SHAPES.length];
+  return `<span class="face"><svg viewBox="0 0 48 48" fill="currentColor" style="color:${COLORS[n % COLORS.length]}">${shape}<path d="M19 19.5 17.5 27.5M31.5 19.5 30 27.5" transform="translate(0 ${down})" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="4.6"/></svg></span>`;
 }
+const badge = (name) => `<span class="badge" style="background:${COLORS[[...name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 997, 7) % COLORS.length]}">${esc([...name][0] || "").toUpperCase()}</span>`;
 
-// Its tab too when another in its group has its name.
-function row(a, child, twin) {
-  const tab = (a.where || "").split(" / ")[1];
-  return `<button class="agent${a.bot ? " bot" : ""}${child ? " child" : ""}${on === a.address ? " on" : ""}" data-t="${esc(a.address)}" title="${esc([title(a), harness(a.harness), a.where, a.address, stateWord(a.status)].filter(Boolean).join(" · "))}">
-    <span class="dot ${esc(a.status || "")}"></span><span class="name">${esc(title(a))}${twin && tab ? `<span class="tab"> · ${esc(tab)}</span>` : ""}</span><span class="meta">${esc(harness(a.harness))}</span></button>`;
-}
-
-function drawList() {
-  const { groups, kids } = tree();
-  const working = agents.filter((a) => a.status === "working").length;
-  $("count").textContent = agents.length ? (working ? T(`${working} working`, `${working} 个在工作`) : T(`${agents.length} agents`, `${agents.length} 个 agent`)) : "";
-  const twins = (list, a) => list.filter((b) => title(b) === title(a)).length > 1;
-  const branch = (a, list) => row(a, false, twins(list, a)) + under(a);
-  const under = (a) => { const ks = kids.get(a.address) || []; return ks.map((k) => row(k, true, twins(ks, k)) + under(k)).join(""); };
-  $("list").innerHTML = groups.map((g) => {
-    const n = g.list.reduce((s, a) => s + 1 + (kids.get(a.address) || []).length, 0);
-    return `<div class="group${folded.has(g.key) ? " folded" : ""}"><button class="group-head" data-g="${esc(g.key)}"><span class="chev">${I.down}</span>${esc(g.name)}<span class="n">${n}</span></button><div class="rows">${g.list.map((a) => branch(a, g.list)).join("")}</div></div>`;
-  }).join("") || `<div class="side-empty">${T("No agents running", "没有在跑的 agent")}</div>`;
-  for (const b of $("list").querySelectorAll(".agent")) b.onclick = () => talkTo(b.dataset.t);
-  for (const b of $("list").querySelectorAll(".group-head")) b.onclick = () => {
-    const g = b.dataset.g;
-    folded.has(g) ? folded.delete(g) : folded.add(g);
-    localStorage.setItem("yonder.folded", JSON.stringify([...folded]));
-    drawList();
+// What each said last, by terminal: asked again when its turn or how it
+// is changed, and now and then while it works. And the last of a bot's
+// that was seen, by its name.
+const lasts = new Map(), seen = JSON.parse(localStorage.getItem("yonder.seen") || "{}");
+let asking = false;
+async function readLasts() {
+  if (asking) return;
+  asking = true;
+  const state = (a) => `${a.turn} ${a.status}`;
+  const due = agents.filter((a) => a.bot || !a.address.includes("/")).filter((a) => { const l = lasts.get(a.address); return !l || l.state !== state(a) || (a.status === "working" && Date.now() - l.at > 9000); });
+  const one = async () => {
+    for (let a; (a = due.shift());) {
+      const was = lasts.get(a.address), now = { state: state(a), at: Date.now(), line: was && was.line };
+      try {
+        const res = await fetch("/api/feed?" + new URLSearchParams({ t: a.address, last: "1" }));
+        if (res.ok) now.line = (await res.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o.type === "row").pop() || now.line;
+      } catch { /* What was read stays. */ }
+      lasts.set(a.address, now);
+      if (a.bot && now.line && !(a.bot in seen)) see1(a.bot, now.line.id);
+      if ((was && was.line || {}).id !== (now.line || {}).id || !was) drawList();
+    }
   };
+  await Promise.all([one(), one(), one(), one()]);
+  asking = false;
 }
+function see1(bot, id) {
+  if (seen[bot] === id) return;
+  seen[bot] = id;
+  localStorage.setItem("yonder.seen", JSON.stringify(seen));
+}
+const lastOf = (a) => (lasts.get(a.address) || {}).line;
+const unread = (a) => { const l = lastOf(a); return !!a.bot && !!l && said(l) !== "you" && seen[a.bot] !== l.id; };
+
+// On one line, without markdown's marks.
+const plain = (text) => text.split("\n").map((l) => l.replace(/^\s*(#+|>|[-*])\s+/, "").replace(/!?\[([^\]]*)\]\([^)]*\)?/g, "$1").replace(/\*\*|__|`/g, "")).join(" ").replace(/\s+/g, " ").trim();
+function preview(l) {
+  const v = l.said.v;
+  switch (said(l)) {
+    case "you": { const p = envelopes(v.text).pop() || { body: "" }; return (p.fields ? "" : T("You: ", "你：")) + plain(p.body); }
+    case "told": { const from = (v.from || "").trim(), at = from.indexOf(" "); return (from ? from.slice(at + 1) + ": " : "") + plain(v.text); }
+    case "reply": return plain(v);
+    case "failed": return T("Failed: ", "出错了：") + plain(v);
+    case "stopped": return T("Stopped", "已停止");
+  }
+  return "";
+}
+
+const jobs = () => matters ? matters.jobs : [];
+const jobOf = (a) => jobs().find((j) => j.ours && j.target === "@" + a.address && ["stuck", "going"].includes(place(j)));
+const asks = (bot) => !!matters && matters.asks.some((x) => x.state === "open" && x.bot === bot);
+
+// Its tab too when another has its name.
+function row(a, twin) {
+  const tab = (a.where || "").split(" / ")[1], l = lastOf(a), job = jobOf(a), busy = a.status === "working" || a.status === "blocked", fresh = unread(a);
+  const under = job ? job.title : a.bot && busy || !l ? stateWord(a.status) || harness(a.harness) : preview(l);
+  const meta = a.bot && asks(a.bot) ? `<span class="meta asks">${T("Needs your word", "等你定")}</span>`
+    : busy ? `<span class="dot ${esc(a.status)}"></span>` : fresh || a.status === "done" && !a.bot ? `<span class="dot unread"></span>` : `<span class="meta">${l && l.at ? esc(day(l.at)) : ""}</span>`;
+  return `<button class="agent${on === a.address ? " on" : ""}" data-t="${esc(a.address)}" title="${esc(about(a))}">${a.bot ? face(a.bot) : badge(title(a))}<span class="two"><span class="name">${esc(title(a))}${twin && tab && !a.bot ? `<span class="tab"> · ${esc(tab)}</span>` : ""}</span><small class="${a.bot && busy ? esc(a.status) : fresh ? "new" : ""}">${esc(under)}</small></span>${meta}</button>`;
+}
+const about = (a) => [title(a), harness(a.harness), a.where, a.address, stateWord(a.status)].filter(Boolean).join(" · ");
+
+// As the phone's (app/src/home.rs): the bots, those at work on jobs, the
+// others by how they are, the idle ones folded.
+function drawList() {
+  const wanted = $("find").value.trim().toLowerCase();
+  const all = agents.filter((a) => about(a).toLowerCase().includes(wanted)).sort((a, b) => ((lastOf(b) || {}).at || 0) - ((lastOf(a) || {}).at || 0));
+  const others = all.filter((a) => !a.bot && !jobOf(a)), twins = (a) => agents.filter((b) => title(b) === title(a)).length > 1;
+  const of = (list) => list.map((a) => row(a, twins(a))).join(""), is = (...s) => others.filter((a) => s.includes(a.status));
+  const part = (name, list) => list.length ? `<div class="group-head">${name}<span>${list.length}</span></div>${of(list)}` : "";
+  const idle = others.filter((a) => !["blocked", "done", "working"].includes(a.status)), open = idleOpen || !!wanted;
+  $("list").innerHTML = of(all.filter((a) => a.bot)) + part(T("At work on jobs", "正在做事项的"), all.filter((a) => !a.bot && jobOf(a)))
+    + part(T("Needs you", "等你"), is("blocked")) + part(T("Done", "完成"), is("done")) + part(T("Working", "工作中"), is("working"))
+    + (idle.length ? `<button class="group-head" id="idle">${T("Idle", "空闲")}<span>${idle.length}</span>${open ? I.down : I.chevron}</button>${open ? of(idle) : ""}` : "")
+    || `<div class="side-empty">${esc(unlisted || (wanted ? T("None by that name", "没有叫这个的") : T("No agents running", "没有在跑的 agent")))}</div>`;
+  for (const b of $("list").querySelectorAll(".agent")) b.onclick = () => { $("find").value = ""; talkTo(b.dataset.t); };
+  if ($("idle")) $("idle").onclick = () => { idleOpen = !idleOpen; localStorage.setItem("yonder.idle", idleOpen ? "1" : "0"); drawList(); };
+}
+$("find").placeholder = /Mac/.test(navigator.platform) ? T("⌘K Search", "⌘K 搜索") : T("Search", "搜索");
+$("find").oninput = drawList;
+$("find").onkeydown = (e) => {
+  if (e.isComposing || e.keyCode === 229) return;
+  const first = $("list").querySelector(".agent");
+  if (e.key === "Enter" && first) first.click();
+  else if (e.key === "Escape") { $("find").value = ""; drawList(); $("find").blur(); }
+};
+document.addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); $("find").focus(); $("find").select(); } });
 
 const said = (r) => r.said.k;
 const startsTurn = (r) => said(r) === "you" || said(r) === "told";
@@ -436,6 +516,22 @@ function told(r, v) {
   return `<div class="card${long(v.text) && !open ? " short" : ""}" data-open="${esc(r.id)}"><div class="head">${I.from}${who}</div><div class="body">${esc(v.text)}</div></div>`;
 }
 
+// The jobs handed over in this conversation, each under the last row of
+// the turn it was handed over in (its lead's, or its doer's).
+function handed() {
+  const a = agents.find((a) => a.address === on), under = new Map();
+  for (const j of jobs()) {
+    if (!a || !(a.bot && [j.lead, j.target].includes(a.bot) || j.target === "@" + a.address)) continue;
+    const opened = Date.parse(j.opened_at);
+    let n = rows.findLastIndex((r) => r.at && r.at <= opened);
+    if (n < 0) continue;
+    while (n + 1 < rows.length && !startsTurn(rows[n + 1])) n++;
+    under.set(n, (under.get(n) || "") + `<button class="handed" data-job="${esc(j.id)}"><span>${esc(j.title)}</span><em class="${DOT[place(j)] || (j.state === "done" ? "good" : "")}">${esc(how(j))}${I.chevron}</em></button>`);
+  }
+  return under;
+}
+let cards = "";
+
 // What is said, as rows: a turn's tools folded between its words.
 function drawRows(keepAt) {
   const box = $("rows"), atEnd = box.scrollTop + box.clientHeight >= box.scrollHeight - 48, height = box.scrollHeight;
@@ -443,6 +539,8 @@ function drawRows(keepAt) {
   if (guessed) out.push(`<div class="guessed">${T("Guessed: this pi never said which session it's in; this is the one its folder wrote last", "推测：这个 pi 没报过在用哪份会话，这是它目录里最近写过的那份")}</div>`);
   if (cut) out.push(`<button id="earlier">${T("Show earlier messages", "显示更早的消息")}</button>`);
   let last = 0;
+  const under = handed();
+  cards = JSON.stringify([...under]);
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i], v = r.said.v;
     if (r.at && startsTurn(r) && r.at - last > APART) out.push(`<div class="mark">${esc(when(r.at))}</div>`);
@@ -462,12 +560,14 @@ function drawRows(keepAt) {
       case "stopped": out.push(`<div class="mark">${T("Stopped", "已停止")}</div>`); break;
       case "changed": out.push(`<div class="mark">${esc(v.k)}: ${esc(v.v)}</div>`); break;
     }
+    if (under.has(i)) out.push(under.get(i));
   }
   for (const p of pending) out.push(`<div class="you pending"><div class="bubble">${esc(p.text)}</div><div class="note">${p.went ? T("Sent", "已发送") : T("Sending…", "发送中…")}</div></div>`);
   if (!rows.length && !pending.length) out.push(`<div class="empty">${failed ? `<b>${T("Can't show it as a conversation", "没法显示成对话")}</b><br>${esc(failed)}` : path === null ? T("Nothing said yet", "还没说过话") : ""}</div>`);
   $("inner").innerHTML = out.join("");
   for (const b of $("inner").querySelectorAll("[data-open]")) b.onclick = () => { const id = b.dataset.open; opened.has(id) ? opened.delete(id) : opened.add(id); drawRows(true); };
   for (const b of $("inner").querySelectorAll("[data-call]")) b.onclick = () => step(b.dataset.call);
+  for (const b of $("inner").querySelectorAll("[data-job]")) b.onclick = () => reveal(b.dataset.job);
   if ($("earlier")) $("earlier").onclick = () => read(true);
   // Earlier rows put above: what was shown stays where it was.
   if (keepAt === "earlier") box.scrollTop = box.scrollHeight - height + box.scrollTop;
@@ -513,6 +613,8 @@ async function read(earlier) {
     pending = pending.filter((p) => !(p.went && rows.some((r) => said(r) === "you" && r.said.v.text === p.text.trim() && !p.known.has(r.id))) && Date.now() - p.at < 120000);
     if (changed || earlier) drawRows(earlier ? "earlier" : false);
     head();
+    const a = agents.find((a) => a.address === on), end = rows.findLast((r) => ["you", "told", "reply", "failed", "stopped"].includes(said(r)));
+    if (a && a.bot && end && !document.hidden && seen[a.bot] !== end.id) { see1(a.bot, end.id); drawList(); }
   } catch (e) {
     if (t !== on) return;
     // What was read stays.
@@ -524,12 +626,15 @@ async function read(earlier) {
   }
 }
 
-// The header: its name, what it is doing, what and where it runs.
+// The header: its name, how it is, and its jobs.
 function head() {
   const a = agents.find((a) => a.address === on);
   if (!a) { $("title").textContent = on || ""; $("sub").textContent = ""; return; }
-  $("title").innerHTML = `<span>${esc(title(a))}</span>${a.status ? `<span class="state ${esc(a.status)}"><span class="dot ${esc(a.status)}"></span>${esc(stateWord(a.status))}</span>` : ""}`;
-  $("sub").textContent = [harness(a.harness), a.where, a.address].filter(Boolean).join(" · ");
+  const mine = jobs().filter((j) => a.bot ? [j.lead, j.target].includes(a.bot) : j.target === "@" + a.address), of = (p) => mine.filter((j) => place(j) === p).length;
+  $("title").textContent = title(a);
+  $("title").title = about(a);
+  $("sub").className = a.status === "blocked" ? "blocked" : "";
+  $("sub").textContent = [stateWord(a.status) || harness(a.harness), of("look") && T(`${of("look")} to look at`, `${of("look")} 件等你看`), of("going") && T(`${of("going")} under way`, `${of("going")} 件在办`)].filter(Boolean).join(" · ");
   $("text").placeholder = T(`Message ${title(a)}`, `发消息给 ${title(a)}`);
   $("stop").style.display = a.status === "working" ? "grid" : "none";
 }
@@ -622,16 +727,24 @@ async function list() {
     const v = await res.json();
     if (!res.ok) throw new Error(v.error);
     agents = v.agents;
+    unlisted = "";
     drawList();
     if (on) head();
+    readLasts();
   } catch (e) {
-    $("list").innerHTML = `<div class="side-empty">${esc(e.message || e)}</div>`;
+    // Those read before stay.
+    unlisted = String(e.message || e);
+    drawList();
   }
 }
 
 // The third column, as the phone's Tasks page has it (app/src/matters.rs,
 // jobs.rs): `yonder matters --json`, read again and drawn when it changed.
-let matters = null, was = "", part = "jobs", unfolded = null, log = [], over = false;
+let matters = null, was = "", part = "jobs", unfolded = null, log = [], logged = false;
+// Its folds opened; and whether it is open though nothing in it needs the
+// owner, or shut though something does (what did then).
+const shown = new Set();
+let wide = false, shutOn = null;
 // Being done, by id; and what is being written, by id.
 const doing = new Set(), writing = new Map();
 const DAY = 24 * 3600 * 1000;
@@ -677,18 +790,20 @@ const see = (target) => at(target) ? `<button data-see="${esc(target)}">${T("Ope
 const field = (id, hint) => `<textarea class="own" rows="2" data-own="${esc(id)}" placeholder="${esc(hint)}">${esc(writing.get(id))}</textarea>`;
 const press = (what, id, words, main) => `<button data-do="${what}" data-id="${esc(id)}"${main ? ' class="main"' : ""}>${words}</button>`;
 
+const by = (what, ...more) => `<div class="by"><b>${what}</b>${esc(["", ...more.filter(Boolean)].join(" · "))}</div>`;
+
 function askCard(a) {
   const own = writing.has(a.id);
-  return `<div class="box2 ask${doing.has(a.id) ? " doing" : ""}"><div class="by">${esc(a.bot)}<span>${esc(ago(a.asked_at))}</span>${see(a.bot)}</div><div class="q">${esc(a.question)}</div>${a.why ? `<div class="s2">${esc(a.why)}</div>` : ""}${a.file ? `<div class="s2">${esc(a.file)}</div>` : ""}
-    ${(a.options || []).map((o, n) => `<button class="opt" data-do="answer" data-id="${esc(a.id)}" data-text="${esc(o)}">${esc(o)}${n === 0 && a.options.length > 1 ? `<em>${T("Suggested", "推荐")}</em>` : ""}</button>`).join("")}
-    ${own ? field(a.id, T("Your answer", "你的回答")) : ""}<div class="act">${own ? press("unwrite", a.id, T("Cancel", "取消")) + press("answer", a.id, T("Send", "发送"), true) : press("write", a.id, T("Your own words…", "自己写…")) + press("dismiss", a.id, T("Never mind", "不用管"))}</div></div>`;
+  return `<div class="box2 ask${doing.has(a.id) ? " doing" : ""}">${by(T("Needs your word", "等你定"), a.bot, ago(a.asked_at))}<div class="q">${esc(a.question)}</div>${a.why ? `<div class="s2">${esc(a.why)}</div>` : ""}${a.file ? `<div class="s2">${esc(a.file)}</div>` : ""}
+    ${(a.options || []).map((o, n) => { const pick = n === 0 && a.options.length > 1; return `<button class="opt${pick ? " pick" : ""}" data-do="answer" data-id="${esc(a.id)}" data-text="${esc(o)}">${esc(o)}${pick ? `<em>${T("Suggested", "推荐")}</em>` : ""}</button>`; }).join("")}
+    ${own ? field(a.id, T("Your answer", "你的回答")) + `<div class="act">${press("unwrite", a.id, T("Cancel", "取消")) + press("answer", a.id, T("Send", "发送"), true)}</div>` : `<div class="quiets">${press("write", a.id, T("Your own words…", "自己写…")) + press("dismiss", a.id, T("Never mind", "不用管")) + see(a.bot)}</div>`}</div>`;
 }
 
 const DOT = { stuck: "look", look: "look", going: "going", fresh: "good", over: "" };
 const item = (id, dot, name, under, right) => `<button class="item" data-item="${esc(id)}"><span class="dot ${dot}"></span><span class="t">${esc(name)}<small>${esc(under)}</small></span><em>${esc(right)}</em></button>`;
 
 function jobRow(j) {
-  const p = place(j), row = item(j.id, DOT[p], j.title, [how(j), j.doer].filter(Boolean).join(" · "), ago(j.moved_at));
+  const p = place(j), row = p === "look" ? `<button class="ask look" data-item="${esc(j.id)}">${by(T("For you to look at", "等你看"), j.doer, ago(j.moved_at))}<div class="q">${esc(j.title)}</div>${unfolded === j.id ? "" : `<div class="s2">${esc(j.result || "")}</div>`}</button>` : item(j.id, DOT[p], j.title, [how(j), j.doer].filter(Boolean).join(" · "), ago(j.moved_at));
   if (unfolded !== j.id) return row;
   const own = writing.has(j.id), said = (title, text) => `<h4>${title}</h4><div>${esc(text)}</div>`;
   const check = !j.command ? T("No check", "没有检查") : j.command_was ? T("Its check was changed", "检查改过") : j.ended_by ? T("Its check passed", "检查通过") : T("Checked once handed in", "交上来以后自动检查");
@@ -696,21 +811,21 @@ function jobRow(j) {
   const acts = own ? press("unwrite", j.id, T("Cancel", "取消")) + press("back", j.id, T("Send", "发送"), true)
     : j.state === "showing" ? wrong + press("ok", j.id, T("Take it", "收下"), true) : j.state === "done" ? wrong : j.state === "open" ? press("drop", j.id, T("Call it off", "不做了")) : "";
   const act = (own ? field(j.id, T("What is not right? In a line", "哪里不对？一句话就行")) : "") + (acts ? `<div class="act">${acts}</div>` : "");
+  const picture = j.file && /\.(png|jpe?g|webp|gif)$/i.test(j.file) ? `<img src="/api/picture?id=${esc(j.id)}&at=${esc(j.moved_at)}" onerror="this.remove()">` : "";
+  const past = j.back ? T(`Sent back ${j.back} times`, `退回改过 ${j.back} 次`) : T(`${log.length} steps`, `${log.length} 步`);
   // To judge it, right under what came of it.
-  return `${row}<div class="more${doing.has(j.id) ? " doing" : ""}">${j.result && j.state !== "open" ? said(T("What came of it", "结果"), j.result) + (j.file ? `<code>${esc(j.file)}</code>` : "") : ""}${j.state !== "open" ? act : ""}${said(T("Done when", "怎么算做好"), j.good)}<div class="s2 by">${check}<span></span>${see(j.target)}</div>${j.command ? `<code>${esc(j.command)}</code>` : ""}${said(T("Your words", "你的原话"), j.said)}
-    <h4>${T("What happened", "经过")}</h4>${log.map((e) => `<div class="log"><span>${esc(happened(e))}</span><em>${esc(ago(e.at))}</em></div>`).join("")}${j.state === "open" ? act : ""}</div>`;
+  return `${row}<div class="more${doing.has(j.id) ? " doing" : ""}">${j.result && j.state !== "open" ? `<div>${esc(j.result)}</div>` + picture + (j.file ? `<code>${esc(j.file)}</code>` : "") : ""}${j.state !== "open" ? act : ""}${said(T("Your words", "你的原话"), j.said)}${said(T("Done when", "怎么算做好"), j.good)}<div class="s2 by">${check}<span></span>${see(j.target)}</div>${j.command ? `<code>${esc(j.command)}</code>` : ""}
+    <button class="past" data-past="1">${T("What happened", "经过")}<span>${past}</span>${logged ? I.down : I.chevron}</button>${(logged ? log : []).map((e) => `<div class="log"><span>${esc(happened(e))}</span><em>${esc(ago(e.at))}</em></div>`).join("")}${j.state === "open" ? act : ""}</div>`;
 }
 
 const section = (title, rows) => rows.length ? `<div class="sec">${title}</div><div class="box2">${rows.join("")}</div>` : "";
-function jobsPart(waits) {
-  const of = (p) => matters.jobs.filter((j) => place(j) === p), look = of("look"), going = of("going");
+const fold = (id, name, rows) => rows.length ? `<div class="box2"><button class="item" data-fold="${id}"><span class="t">${name}</span><em>${rows.length}</em>${shown.has(id) ? I.down : I.chevron}</button>${shown.has(id) ? rows.join("") : ""}</div>` : "";
+function jobsPart() {
+  const of = (p) => matters.jobs.filter((j) => place(j) === p), box = (j) => `<div class="box2">${jobRow(j)}</div>`;
   const past = of("over").map(jobRow).concat(matters.asks.filter((a) => a.state !== "open").map((a) => item(a.id, "", a.question, [a.answer || T("Put away", "放下了"), a.bot].join(" · "), ago(a.closed_at))));
-  const sum = [[waits, T("Need your word", "等你定")], [look.length, T("For you to look at", "等你看")], [going.length, T("Under way", "在办")]].filter(([n]) => n).map(([n, s]) => `${s} ${n}`).join(" · ");
-  return `<div class="sum">${sum || T("Nothing needs your word", "没有等你定的事")}</div>`
-    + (waits ? `<div class="sec">${T("Needs your word", "等你定")}</div>` : "")
-    + matters.asks.filter((a) => a.state === "open").map(askCard).join("") + of("stuck").map((j) => `<div class="box2">${jobRow(j)}</div>`).join("")
-    + section(T("For you to look at", "等你看"), look.map(jobRow)) + section(T("Just done", "刚办完"), of("fresh").map(jobRow)) + section(T("Under way", "在办"), going.map(jobRow))
-    + (past.length ? `<div class="box2" style="margin-top:16px"><button class="item" data-over="1"><span class="t">${T("Over", "办完的")}</span><em>${past.length} ${over ? "▾" : "›"}</em></button>${over ? past.join("") : ""}</div>` : "");
+  return (needs().length ? "" : `<div class="sum">${T("Nothing needs your word", "没有等你定的事")}</div>`)
+    + matters.asks.filter((a) => a.state === "open").map(askCard).join("") + of("stuck").map(box).join("") + of("look").map(box).join("") + of("fresh").map(box).join("")
+    + fold("going", T("Under way", "在办"), of("going").map(jobRow)) + fold("over", T("Over", "办完的"), past);
 }
 
 // Named by its first words, up to where it goes into how.
@@ -736,16 +851,24 @@ function scheduledPart() {
 }
 
 const waiting = () => matters.asks.filter((a) => a.state === "open").length + matters.jobs.filter((j) => place(j) === "stuck").length;
+// What the owner has to decide, or to look at.
+const needs = () => matters.asks.filter((a) => a.state === "open").map((a) => a.id).concat(matters.jobs.filter((j) => ["stuck", "look"].includes(place(j))).map((j) => j.id));
 function drawMatters() {
   if (!matters) return;
+  const need = needs();
+  // Shut, something new opens it.
+  if (shutOn && need.some((id) => !shutOn.includes(id))) shutOn = null;
+  $("app").classList.toggle("quiet", !wide && (!need.length || !!shutOn) && !writing.size);
+  const going = matters.jobs.filter((j) => place(j) === "going").length;
+  $("strip").innerHTML = `${I.tasks}${T("Tasks", "任务")}${going ? `<small>${T(`${going} on`, `在办 ${going}`)}</small>` : ""}`;
   const waits = waiting();
   const n = waits ? `<b>${waits}</b>` : "";
   document.title = waits ? `(${waits}) Yonder` : "Yonder";
   for (const b of document.querySelectorAll(".tasks")) b.innerHTML = T("Tasks", "任务") + n;
-  $("parts").innerHTML = [["jobs", T("Jobs", "事项") + n], ["scheduled", T("Scheduled", "定时任务")]].map(([p, s]) => `<button data-part="${p}"${p === part ? ' class="on"' : ""}>${s}</button>`).join("");
+  $("parts").innerHTML = [["jobs", T("Jobs", "事项") + n], ["scheduled", T("Scheduled", "定时")]].map(([p, s]) => `<button data-part="${p}"${p === part ? ' class="on"' : ""}>${s}</button>`).join("");
   // What is being written goes on where it was.
   const typing = document.activeElement && document.activeElement.dataset.own, caret = typing && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
-  $("matters").innerHTML = part === "jobs" ? jobsPart(waits) : scheduledPart();
+  $("matters").innerHTML = part === "jobs" ? jobsPart() : scheduledPart();
   const own = typing && $("matters").querySelector(`[data-own="${CSS.escape(typing)}"]`);
   if (own) { own.focus(); own.setSelectionRange(...caret); }
 }
@@ -763,7 +886,10 @@ function news(a, b) {
 async function reveal(id) {
   part = id[0] === "R" ? "scheduled" : "jobs";
   unfolded = id[0] === "Q" ? null : id;
-  over ||= matters.jobs.some((j) => j.id === id && place(j) === "over");
+  const j = matters.jobs.find((j) => j.id === id);
+  if (j) shown.add(place(j));
+  wide = true;
+  logged = false;
   $("app").classList.add("tasking");
   if (id[0] === "J") await readLog(id);
   drawMatters();
@@ -779,6 +905,9 @@ async function readMatters() {
     if (shell) shell.postMessage({ waits: waiting(), news: before ? news(before, matters) : [] });
     if (unfolded && unfolded[0] === "J") await readLog(unfolded);
     drawMatters();
+    drawList();
+    if (on) head();
+    if (on && rows.length && JSON.stringify([...handed()]) !== cards) drawRows();
   } catch { /* What was read stays. */ }
 }
 async function readLog(id) {
@@ -807,10 +936,13 @@ $("matters").onclick = async (e) => {
   if (!b) return;
   const { see, item, id, text } = b.dataset, what = b.dataset.do;
   if (see) return showing(see);
-  if (b.dataset.over) over = !over;
+  const { fold } = b.dataset;
+  if (fold) shown.has(fold) ? shown.delete(fold) : shown.add(fold);
+  else if (b.dataset.past) logged = !logged;
   else if (item) {
     unfolded = unfolded === item ? null : item;
     log = [];
+    logged = false;
     const job = unfolded && matters.jobs.find((j) => j.id === item);
     // Its session beside it, while there is one.
     if (job) { if (at(job.target) && !narrow()) showing(job.target); await readLog(item); }
@@ -829,7 +961,8 @@ const showing = (target) => { const t = at(target); $("app").classList.remove("t
 $("parts").onclick = (e) => { const b = e.target.closest("button"); if (b) { part = b.dataset.part; unfolded = null; drawMatters(); } };
 $("tasks-title").textContent = T("Tasks", "任务");
 $("untask").innerHTML = I.close;
-$("untask").onclick = () => $("app").classList.remove("tasking");
+$("untask").onclick = () => { $("app").classList.remove("tasking"); wide = false; shutOn = needs(); drawMatters(); };
+$("strip").onclick = () => { wide = true; shutOn = null; drawMatters(); };
 for (const b of document.querySelectorAll(".tasks")) { b.textContent = T("Tasks", "任务"); b.onclick = () => $("app").classList.add("tasking"); }
 // By name where it has one: its terminal changes as it starts again.
 const who = (t) => { const a = agents.find((a) => a.address === t); return a && a.bot || "@" + t; };

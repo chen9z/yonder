@@ -594,8 +594,8 @@ fn edits_a_saved_connection_only_after_it_works() {
     app.press("text:Test and save").unwrap();
     // Saved once it works, and back (its own field says Mini before that).
     app.wait_until("saved and back", SLOW, |s| s.count("id:display name") == Ok(0)).unwrap();
-    app.wait_for_within("text:Mini", SLOW).unwrap();
-    assert_eq!(saved()[0]["name"], "Mini");
+    app.wait_until("its new name kept", SLOW, |_| saved()[0]["name"] == "Mini").unwrap();
+    app.wait_for_within("id:home", SLOW).unwrap();
     app.press("label:Spaces").unwrap();
     // Connected again under its new name, spaces can be made.
     app.wait_until("connected again", SLOW, |s| s.enabled("label:New space") == Ok(true)).unwrap();
@@ -1086,7 +1086,11 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     // as it wrote them down, with the step it took and the time.
     app.wait_for_within("id:conversation", SLOW).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
-    app.wait_for_within("label:Send a picture", SLOW).unwrap();
+    app.press("id:add").unwrap();
+    app.wait_for_within("id:pick-picture", SLOW).unwrap();
+    app.wait_for_within("id:pick-phrases", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_until("the sheet gone", SLOW, |s| s.count("id:pick-picture") == Ok(0)).unwrap();
     app.type_text("id:talk", "hello").unwrap();
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Sending…", SLOW).unwrap();
@@ -1196,7 +1200,8 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
 
     // A picture goes beside it, its path in what is written.
     app.on_pick(|_| vec![nsh_core::picker::PickedFile::new("shot.png", "image/png", nsh_core::ImageData::new(b"\x89PNG".to_vec()))]);
-    app.press("id:attach").unwrap();
+    app.press("id:add").unwrap();
+    pick(&mut app, "picture");
     app.wait_until("its path written", SLOW, |s| s.input_text("id:talk").ok().flatten().is_some_and(|t| t.ends_with("shot.png"))).unwrap();
     let path = app.screen().input_text("id:talk").unwrap().unwrap().to_owned();
     assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG");
@@ -1368,14 +1373,14 @@ fn a_bot_is_talked_to_from_the_home_page_and_started_from_there() {
     });
     app.wait_for_within("id:talk", SLOW).unwrap();
 
-    // Chosen in Settings: listed first, marked so.
+    // Chosen in Settings, and forgotten there while it does not run.
     app.back().unwrap();
     app.press("label:Settings").unwrap();
     app.wait_for_within("text:Talk to first", SLOW).unwrap();
     app.press("text:Talk to first").unwrap();
     pick(&mut app, "bot:nova");
     app.back().unwrap();
-    app.wait_for_within("text:First", SLOW).unwrap();
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
 
     // Ended and forgotten: gone, and the tab with it.
     runtime.block_on(async {
@@ -1510,7 +1515,6 @@ fn opens_on_the_bot_talked_to_first() {
     app.wait_for_within("id:talk", Duration::from_secs(45)).unwrap();
     app.back().unwrap();
     app.wait_for_within("id:bot:nova", SLOW).unwrap();
-    app.wait_for_within("text:First", SLOW).unwrap();
 }
 
 /// Opened again, the app is in the conversation it was last in, though it
@@ -1552,6 +1556,10 @@ fn opens_again_where_it_was_left() {
     let mut app = start();
     app.wait_for_within("id:bot-title", Duration::from_secs(45)).unwrap();
     app.back().unwrap();
+    // Beside bots, the idle ones are folded.
+    app.wait_for_within("label:Fold or unfold Idle", SLOW).unwrap();
+    assert_eq!(app.screen().count(&row), Ok(0));
+    app.press("label:Fold or unfold Idle").unwrap();
     app.wait_for_within(&row, SLOW).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:conversation", SLOW).unwrap();
@@ -1634,11 +1642,13 @@ fn a_reply_is_quoted_and_phrases_go_into_what_is_written() {
     // Saved from the field; chosen into an empty one, not sent.
     app.clear("id:talk").unwrap();
     app.type_text("id:talk", "run the tests").unwrap();
-    app.press("id:phrases").unwrap();
+    app.press("id:add").unwrap();
+    pick(&mut app, "phrases");
     pick(&mut app, "save");
     app.wait_until("the phrase kept", SLOW, |_| kept() == ["run the tests"]).unwrap();
     app.clear("id:talk").unwrap();
-    app.press("id:phrases").unwrap();
+    app.press("id:add").unwrap();
+    pick(&mut app, "phrases");
     pick(&mut app, "0");
     app.wait_until("the phrase in the field", SLOW, |s| written(s) == "run the tests").unwrap();
     // Not sent: sending empties the field.
@@ -1651,7 +1661,8 @@ fn a_reply_is_quoted_and_phrases_go_into_what_is_written() {
     app.wait_until("both kept", SLOW, |_| kept() == ["run the tests", "hello"]).unwrap();
 
     // Put away: the other stays.
-    app.press("id:phrases").unwrap();
+    app.press("id:add").unwrap();
+    pick(&mut app, "phrases");
     pick(&mut app, "remove");
     pick(&mut app, "0");
     app.wait_until("one put away", SLOW, |_| kept() == ["hello"]).unwrap();
@@ -2127,7 +2138,12 @@ fn what_a_bot_asks_is_told_and_answered_on_the_tasks_page() {
     app.engine().control().dispatch_event(ROOT_ID, EventKind::Notification, EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(ask.id.as_str().into()))]));
     app.wait_for_within("id:ask:Q-0001", SLOW).unwrap();
     app.wait_for_within("text:idle for 9 days", SLOW).unwrap();
+    // The one it would pick stands out.
+    app.wait_for_within("id:answer:Q-0001:1 >> text:Suggested", SLOW).unwrap();
     app.press("id:answer:Q-0001:2").unwrap();
+    app.wait_for_within("id:fold:over", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:handled:Q-0001"), Ok(0), "folded");
+    app.press("id:fold:over").unwrap();
     app.wait_for_within("id:handled:Q-0001", SLOW).unwrap();
     assert_eq!(app.screen().count("id:ask:Q-0001"), Ok(0));
     assert_eq!((&asks()[0]["answer"], &asks()[0]["sent"]), (&"Keep it".into(), &"pending".into()));
@@ -2215,6 +2231,8 @@ fn what_a_bot_asks_is_told_and_answered_on_the_tasks_page() {
     app.press("label:nova needs you, Go on?").unwrap();
     app.wait_for_within("id:ask:Q-0004", SLOW).unwrap();
     app.press("id:answer:Q-0004:1").unwrap();
+    app.wait_until("answered", SLOW, |s| s.count("id:ask:Q-0004") == Ok(0)).unwrap();
+    app.press("id:fold:over").unwrap();
     app.wait_for_within("id:handled:Q-0004", SLOW).unwrap();
     app.back().unwrap();
     app.wait_until("the conversation again", SLOW, |s| s.count("id:matters") == Ok(0) && s.count("id:conversation") == Ok(1)).unwrap();
@@ -2312,6 +2330,8 @@ fn from_what_a_bot_asks_to_its_conversation_and_back() {
     app.press("id:matters-over").unwrap();
     app.wait_for_within("id:put-away:Q-0001", SLOW).unwrap();
     app.press("id:put-away:Q-0001").unwrap();
+    app.wait_for_within("id:fold:over", SLOW).unwrap();
+    app.press("id:fold:over").unwrap();
     app.wait_for_within("id:handled:Q-0001", SLOW).unwrap();
     app.press("id:handled:Q-0001").unwrap();
     app.wait_for_within("id:matter", SLOW).unwrap();
@@ -2367,12 +2387,20 @@ fn what_is_handed_over_is_followed_and_judged() {
     // Over the conversation with nova, and at home; a bot has one row there,
     // not another among the agents (given time to show).
     turn(&mut app);
-    app.wait_for_within("id:bot-job:J-0001", SLOW).unwrap();
+    app.wait_for_within("id:bot-how >> text:/ · 1 under way$/", SLOW).unwrap();
+    // Where it was handed over, the way to it.
+    app.wait_for_within("id:talk-job:J-0001 >> text:Under way", SLOW).unwrap();
+    app.press("id:talk-job:J-0001").unwrap();
+    app.wait_for_within("id:job-page:J-0001", SLOW).unwrap();
+    app.back().unwrap();
     app.back().unwrap();
     app.wait_for_within("id:worker:J-0001", SLOW).unwrap();
     assert!(app.wait_for_within(&format!("id:agent:{}", out.nova), Duration::from_secs(1)).is_err());
     assert_eq!(app.screen().count("id:bot:nova"), Ok(1));
     app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:fold:going", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:job:J-0001"), Ok(0), "folded");
+    app.press("id:fold:going").unwrap();
     app.wait_for_within("id:job:J-0001 >> text:Under way · builder", SLOW).unwrap();
 
     // Done, its check says: told once, out of sight.
@@ -2387,14 +2415,19 @@ fn what_is_handed_over_is_followed_and_judged() {
     let done = told(app.screen()).remove(0);
     assert_eq!((done.title.as_str(), done.body.as_str()), ("Keep the place · Its check passed", "it stays"));
     app.set_environment("back", |e| e.lifecycle = Lifecycle::Active).unwrap();
-    app.wait_for_within("text:Just done", SLOW).unwrap();
+    app.wait_for_within("id:job:J-0001 >> text:/^Its check passed/", SLOW).unwrap();
 
     // Pressed: its page. Not right: back it goes, with what is wrong.
     app.engine().control().dispatch_event(ROOT_ID, EventKind::Notification, EventPayload::Map(vec![(NotificationEvent::PRESSED, PayloadValue::Str(done.id.as_str().into()))]));
     app.wait_for_within("id:job-page:J-0001", SLOW).unwrap();
-    for part in ["it stays", "it jumps when I come back", "the same line is on top", "Given to builder"] {
+    for part in ["it stays", "it jumps when I come back", "the same line is on top"] {
         app.wait_for_within(&format!("text:{part}"), SLOW).unwrap();
     }
+    // What happened, folded to a line.
+    assert_eq!(app.screen().count("text:Given to builder"), Ok(0));
+    app.wait_for_within("id:job-log", SLOW).unwrap();
+    app.press("id:job-log").unwrap();
+    app.wait_for_within("text:Given to builder", SLOW).unwrap();
     assert_eq!(app.screen().count("id:job-ok"), Ok(0), "nothing to take: its check did");
     app.press("id:job-back").unwrap();
     app.type_text("id:prompt", "it's still\njumping").unwrap();
@@ -2414,11 +2447,15 @@ fn what_is_handed_over_is_followed_and_judged() {
 
     // Only the person can tell: it waits for them, and is taken.
     yonder(&["job", "new", "Draw the icon", "--said", "a rounder one", "--good", "it looks right", "--owner-judges", "--lead", "nova", "--give", "nova"]);
-    run(&[("YONDER_BOT", "nova")], &["job", "done", "J-0002", "drawn"]);
+    // A picture handed in shows on its page.
+    let drawn = out.session.path("drawn.png");
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png"), &drawn).unwrap();
+    run(&[("YONDER_BOT", "nova")], &["job", "done", "J-0002", "drawn", "--file", drawn.to_str().unwrap()]);
     turn(&mut app);
-    app.wait_for_within("text:For you to look at", SLOW).unwrap();
+    app.wait_for_within("id:job:J-0002 >> text:drawn", SLOW).unwrap();
     app.press("id:job:J-0002").unwrap();
     app.wait_for_within("id:job-ok", SLOW).unwrap();
+    app.wait_for_within("id:job-picture", SLOW).unwrap();
     app.press("id:job-ok").unwrap();
     app.wait_until("taken", SLOW, |s| s.count("id:job-ok") == Ok(0) && s.count("text:/You took it/") != Ok(0)).unwrap();
     assert_eq!(job("J-0002")["ended_by"], "owner");
@@ -2428,16 +2465,32 @@ fn what_is_handed_over_is_followed_and_judged() {
     // What waits for the person's word, over the field; answered there.
     app.press("id:bot:nova").unwrap();
     app.wait_for_within("id:conversation", SLOW).unwrap();
-    assert_eq!((app.screen().count("id:waits-strip"), app.screen().count("id:bot-job:J-0001")), (Ok(0), Ok(0)));
-    yonder(&["ask", "set", "Stop gpu-box?", "--option", "Stop it", "--option", "Keep it", "--to", "nova"]);
+    assert_eq!(app.screen().count("id:waits-strip"), Ok(0));
+    // Short, with two answers: decided there; just come, a tap meant for
+    // something else decides nothing.
+    yonder(&["ask", "set", "Stop gpu-box?", "--why", "idle for 9 days", "--option", "Stop it", "--option", "Keep it", "--to", "nova"]);
     turn(&mut app);
-    app.wait_for_within("id:waits-strip >> text:Stop gpu-box?", SLOW).unwrap();
+    app.wait_for_within("id:waits-strip >> text:idle for 9 days", SLOW).unwrap();
+    app.wait(Duration::from_millis(900)).unwrap();
+    app.press("id:quick:Q-0001:2").unwrap();
+    app.wait_until("answered", SLOW, |s| s.count("id:waits-strip") == Ok(0)).unwrap();
+    // More to it: opened, and decided on its card. At home, its bot's row
+    // says it waits.
+    yonder(&["ask", "set", "Which one?", "--option", "The first", "--option", "The second", "--option", "The third", "--to", "nova"]);
+    turn(&mut app);
+    app.wait_for_within("id:waits-strip >> text:Which one?", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:quick:Q-0002:1"), Ok(0));
+    app.back().unwrap();
+    app.wait_for_within("id:asks:nova", SLOW).unwrap();
+    app.press("id:bot:nova").unwrap();
+    app.wait_for_within("id:waits-strip", SLOW).unwrap();
     app.press("id:waits-strip").unwrap();
-    app.wait_for_within("id:answer:Q-0001:1 >> text:Suggested", SLOW).unwrap();
-    app.press("id:answer:Q-0001:2").unwrap();
-    app.wait_until("answered", SLOW, |s| s.count("id:waits-strip") == Ok(0) && s.count("id:ask:Q-0001") == Ok(0)).unwrap();
+    app.wait_for_within("id:answer:Q-0002:1 >> text:Suggested", SLOW).unwrap();
+    app.press("id:answer:Q-0002:3").unwrap();
+    app.wait_until("answered", SLOW, |s| s.count("id:waits-strip") == Ok(0) && s.count("id:ask:Q-0002") == Ok(0)).unwrap();
     let asks = serde_json::from_str::<serde_json::Value>(&yonder(&["matters", "--json"])).unwrap()["asks"].clone();
-    assert_eq!(asks[0]["answer"], "Keep it");
+    let answer = |id: &str| asks.as_array().unwrap().iter().find(|a| a["id"] == id).unwrap()["answer"].clone();
+    assert_eq!([answer("Q-0001"), answer("Q-0002")], ["Keep it", "The third"]);
 
     // Nobody leads this one, so no bot is told and stops: it is read as
     // the one at it does. (Nova has its answer first.)
@@ -2704,6 +2757,8 @@ fn the_list_shows_what_each_bot_said_last_newest_first_and_what_is_unread() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let nova = agent_in_a_space(&runtime, &session, FAKE_PI);
     let ops = agent_in_a_space(&runtime, &session, FAKE_CODEX);
+    // No bot: a row too, with what it said last.
+    let other = agent_in_a_space(&runtime, &session, &FAKE_PI.replacen("--fake--", "--other--", 1).replacen("_fake.jsonl", "_other.jsonl", 1));
     runtime.block_on(async {
         let core = session.connect().await;
         for (address, bot) in [(&nova, "nova"), (&ops, "ops")] {
@@ -2749,6 +2804,10 @@ fn the_list_shows_what_each_bot_said_last_newest_first_and_what_is_unread() {
     app.wait_for_within("id:bot:ops >> text:Done with check", SLOW).unwrap();
     app.wait_for_within("id:unread:ops", SLOW).unwrap();
     app.wait_until("ops first", SLOW, |s| first(s).as_deref() == Some("Done with check")).unwrap();
+    runtime.block_on(async {
+        session.connect().await.call("terminal.send", serde_json::json!({ "terminal": other, "text": "more" })).await.unwrap();
+    });
+    app.wait_for_within(&format!("id:agent:{other} >> text:Done with more"), SLOW).unwrap();
     // Each has a face of its own; held, another is chosen, and kept.
     let faces = || {
         let prefs: serde_json::Value = serde_json::from_str(&storage.entries()["prefs"]).unwrap();
@@ -2773,6 +2832,7 @@ fn the_list_shows_what_each_bot_said_last_newest_first_and_what_is_unread() {
     // Started again, the computer gone: the list as it was.
     app.set_environment("background", |e| e.lifecycle = nsh_core::platform::Lifecycle::Background).unwrap();
     app.wait_until("kept", SLOW, |_| storage.entries().get("bot-lasts").is_some_and(|l| l.contains("Done with check") && l.contains("Done with hello"))).unwrap();
+    assert!(!storage.entries()["bot-lasts"].contains("Done with more"), "only the bots' are kept");
     drop(app);
     runtime.shutdown_background();
     let mut app = start();

@@ -1,6 +1,6 @@
-//! What each bot said last, for the home page: asked of Yonder on the
-//! computer (`yonder feed --last`, every bot running in one go) while the
-//! tab is looked at, and kept on the phone, so the list shows it before
+//! What each bot, and each other agent, said last, for the home page:
+//! asked of Yonder on the computer (`yonder feed --last`, all that is due
+//! in one go) while the page is looked at. The bots' is kept on the phone, so the list shows it before
 //! the computer is reached; and the last of it seen (the bot's
 //! conversation on screen), so what came since is unread.
 
@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 const LASTS: &str = "bot-lasts";
 const READ: &str = "bot-read";
 
-/// Asked again this often, or as soon as a bot's turn or status changes;
-/// more often while one works.
+/// One is asked again this often, or as soon as its turn or status
+/// changes; more often while it works.
 const EVERY: Duration = Duration::from_secs(15);
 const WORKING: Duration = Duration::from_secs(4);
 
@@ -51,13 +51,19 @@ fn lasts() -> Signal<Lasts> {
     all
 }
 
+/// What an agent that is no bot goes by here: its terminal, on `computer`
+/// itself (another machine's takes too long to ask). Not kept.
+fn agent(address: &str) -> String {
+    format!("@{address}")
+}
+
 /// Bot `bot` on computer `computer`.
 fn key(computer: &str, bot: &str) -> String {
     format!("{computer}\0{bot}")
 }
 
 fn keep(l: &Lasts) {
-    let said: Vec<(&String, String)> = l.said.iter().filter_map(|(k, s)| Some((k, s.told()?))).collect();
+    let said: Vec<(&String, String)> = l.said.iter().filter(|(k, _)| !k.contains("\0@")).filter_map(|(k, s)| Some((k, s.told()?))).collect();
     for (name, value) in [(LASTS, serde_json::to_string(&said)), (READ, serde_json::to_string(&l.read))] {
         if let Err(full) = Storage::set_item(name, value.unwrap_or_default()) {
             log::warn!("{name} not kept: {full:?}");
@@ -69,6 +75,11 @@ fn keep(l: &Lasts) {
 pub fn last(computer: &str, bot: &str) -> Option<Line> {
     let k = key(computer, bot);
     lasts().with(|l| l.said.get(&k).and_then(|s| s.rows.last().cloned()))
+}
+
+/// What the agent at `address` said last, on one line (followed).
+pub fn line_of(computer: &str, address: &str) -> Option<String> {
+    last(computer, &agent(address)).map(|l| preview(&l)).filter(|l| !l.is_empty())
 }
 
 /// Whether what `bot` said last came after the last seen of it: not the
@@ -121,53 +132,72 @@ fn answers(out: &str) -> Vec<String> {
     all
 }
 
-/// Keeps what the running bots said last up to date while the home page is
+/// One to ask what it said last.
+#[derive(Clone)]
+struct Asked {
+    /// A bot's name, or [`agent`].
+    who: String,
+    /// Its turn and its status: changed, it said something.
+    state: (u64, String),
+    args: Vec<String>,
+}
+
+/// The bots running, and the other agents with a row on the home page.
+fn all_of(v: &herdc_engine::View) -> Vec<Asked> {
+    v.terminals
+        .iter()
+        .filter(|t| t["state"] != "finished" && t["program"]["shell"] != true)
+        .filter_map(|t| {
+            let address = t["address"].as_str()?.to_owned();
+            let who = match crate::bots::bot_of(t) {
+                Some(bot) => bot.to_owned(),
+                None if !address.contains('/') && v.agents.iter().any(|a| a.address == address) => agent(&address),
+                None => return None,
+            };
+            let harness = crate::chat::harness_of(t)?;
+            let turn = t["turn"].as_u64().unwrap_or(0);
+            let mut args = vec!["--harness".to_owned(), harness.name().to_owned(), "--terminal".to_owned(), address, "--turn".to_owned(), turn.to_string()];
+            if let Some(pid) = t["pid"].as_u64() {
+                args.extend(["--pid".to_owned(), pid.to_string()]);
+            }
+            Some(Asked { who, state: (turn, t["status"].as_str().unwrap_or_default().to_owned()), args })
+        })
+        .collect()
+}
+
+/// Whether one that is so now, last asked `was`, is asked again.
+fn due(now: &(u64, String), was: Option<&((u64, String), Instant)>) -> bool {
+    was.is_none_or(|(state, at)| state != now || at.elapsed() >= if now.1 == "working" { WORKING } else { EVERY })
+}
+
+/// Keeps what they said last up to date while the home page is
 /// looked at (`looked`: nothing over it, the app in front).
 pub fn follow(live: Live, looked: impl Fn() -> bool + 'static) {
     let computer = live.computer.id();
     spawn(async move {
-        let mut was: Option<Vec<(String, u64, String)>> = None;
-        let mut last = Instant::now() - EVERY;
+        let mut was: BTreeMap<String, ((u64, String), Instant)> = BTreeMap::new();
         let mut looking = false;
         loop {
             let now_looking = looked();
-            let back = now_looking && !looking;
+            if now_looking && !looking {
+                was.clear();
+            }
             looking = now_looking;
-            // Each running bot's terminal, and how to ask for it.
-            let asked: Vec<(String, (u64, String), Vec<String>)> = live.view.with_untracked(|v| {
-                v.terminals
-                    .iter()
-                    .filter(|t| t["state"] != "finished" && t["program"]["shell"] != true)
-                    .filter_map(|t| {
-                        let bot = t["labels"][crate::bots::LABEL].as_str().filter(|b| !b.is_empty())?.to_owned();
-                        let harness = crate::chat::harness_of(t)?;
-                        let (address, turn) = (t["address"].as_str()?.to_owned(), t["turn"].as_u64().unwrap_or(0));
-                        let mut args = vec!["--harness".to_owned(), harness.name().to_owned(), "--terminal".to_owned(), address, "--turn".to_owned(), turn.to_string()];
-                        if let Some(pid) = t["pid"].as_u64() {
-                            args.extend(["--pid".to_owned(), pid.to_string()]);
-                        }
-                        Some((bot, (turn, t["status"].as_str().unwrap_or_default().to_owned()), args))
-                    })
-                    .collect()
-            });
-            let state: Vec<(String, u64, String)> = asked.iter().map(|(b, (turn, status), _)| (b.clone(), *turn, status.clone())).collect();
-            let every = if state.iter().any(|s| s.2 == "working") { WORKING } else { EVERY };
-            let due = back || was.as_ref() != Some(&state) || last.elapsed() >= every;
+            let mut asked = if looking { live.view.with_untracked(|v| all_of(v)) } else { Vec::new() };
+            asked.retain(|a| due(&a.state, was.get(&a.who)));
             let yonder = live.view.with_untracked(|v| crate::reminders::yonder_any(&v.templates));
-            if looking
-                && due
-                && !asked.is_empty()
+            if !asked.is_empty()
                 && let Some(yonder) = yonder
                 && let Ok(there) = live.there(None)
             {
-                (was, last) = (Some(state), Instant::now());
+                was.extend(asked.iter().map(|a| (a.who.clone(), (a.state.clone(), Instant::now()))));
                 let all = lasts();
                 let with_cursors: Vec<Vec<String>> = all.with_untracked(|l| {
                     asked
                         .iter()
-                        .map(|(bot, _, args)| {
-                            let mut args = args.clone();
-                            if let Some(c) = l.said.get(&key(&computer, bot)).and_then(|s| s.cursor.clone()) {
+                        .map(|a| {
+                            let mut args = a.args.clone();
+                            if let Some(c) = l.said.get(&key(&computer, &a.who)).and_then(|s| s.cursor.clone()) {
                                 args.extend(["--cursor".to_owned(), c]);
                             }
                             args
@@ -182,11 +212,11 @@ pub fn follow(live: Live, looked: impl Fn() -> bool + 'static) {
                         if got.len() == asked.len() {
                             let mut now = all.get_untracked();
                             let mut changed = false;
-                            for ((bot, _, _), answer) in asked.iter().zip(got) {
-                                let shown = now.said.entry(key(&computer, bot)).or_default();
+                            for (a, answer) in asked.iter().zip(got) {
+                                let shown = now.said.entry(key(&computer, &a.who)).or_default();
                                 match shown.take(&answer) {
                                     Ok(c) => changed |= c,
-                                    Err(e) => log::warn!("{bot}'s last line: {e}"),
+                                    Err(e) => log::debug!("{}'s last line: {e}", a.who),
                                 }
                             }
                             if changed {
@@ -195,10 +225,10 @@ pub fn follow(live: Live, looked: impl Fn() -> bool + 'static) {
                             }
                         } else {
                             let why = String::from_utf8_lossy(&ran.stderr).lines().next().unwrap_or_default().to_owned();
-                            log::warn!("bots' last lines: {} answers for {} bots {why}", got.len(), asked.len());
+                            log::warn!("last lines: {} answers for {} asked {why}", got.len(), asked.len());
                         }
                     }
-                    Some(Err(e)) => log::warn!("bots' last lines: {e}"),
+                    Some(Err(e)) => log::warn!("last lines: {e}"),
                     None => {}
                 }
             }
@@ -287,6 +317,15 @@ mod tests {
         assert_eq!(preview(&line("1", Said::Reply("## Done\n\n- **two** files, `a.rs`\n> ok".into()))), "Done two files, a.rs ok");
         assert_eq!(plain("go on\nplease"), "go on please");
         assert_eq!(preview(&line("1", Said::Told { from: Some("t9 ivy".into()), text: "all green".into() })), "ivy: all green");
+    }
+
+    #[test]
+    fn one_is_asked_again_when_it_moved_or_after_a_while() {
+        let (idle, works) = ((3, "idle".to_owned()), (3, "working".to_owned()));
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
+        assert!(due(&idle, None) && due(&idle, Some(&(works.clone(), ago(0)))) && due(&idle, Some(&((2, "idle".into()), ago(0)))));
+        assert!(!due(&idle, Some(&(idle.clone(), ago(5)))) && due(&idle, Some(&(idle.clone(), ago(16)))));
+        assert!(!due(&works, Some(&(works.clone(), ago(1)))) && due(&works, Some(&(works.clone(), ago(5)))));
     }
 
     #[test]

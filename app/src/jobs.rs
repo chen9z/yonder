@@ -5,7 +5,7 @@
 //! its lead; here the person looks, takes it, or says what is wrong.
 
 use crate::i18n::t;
-use crate::live::Live;
+use crate::live::{off, Live};
 use crate::matters::{self, at, body, card, file_button, row, small};
 use crate::nav::{self, Route};
 use crate::reminders::ms_of;
@@ -14,6 +14,7 @@ use crate::{agents, theme};
 use nsh_core::prelude::*;
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
@@ -36,6 +37,7 @@ pub struct Job {
     pub trouble: Option<String>,
     pub needs_owner: bool,
     pub back: i64,
+    pub opened_at: String,
     pub moved_at: String,
 }
 
@@ -170,10 +172,10 @@ pub fn terminals(jobs: &[Job]) -> BTreeSet<String> {
 pub fn workers(live: Live, jobs: Memo<Vec<Job>>) -> impl IntoElement {
     when(move || jobs.with(|j| !j.is_empty()), move || {
         let live = live.clone();
-        view().child(ui::card_heading(t!("At work on jobs"))).child(card(each(
+        view().child(ui::card_heading(t!("At work on jobs"))).child(view().mx(theme::INSET).child(each(
             move || jobs.get(),
             |j| j.id.clone(),
-            move |j, n| {
+            move |j, _| {
                 let live = live.clone();
                 let id = j.with_untracked(|j| j.id.clone());
                 row(
@@ -182,7 +184,7 @@ pub fn workers(live: Live, jobs: Memo<Vec<Job>>) -> impl IntoElement {
                     move || j.with(|j| j.who().to_owned()),
                     move || j.with(|j| j.title.clone()),
                     move || j.with(|j| at(&j.moved_at)),
-                    move || n.get() > 0,
+                    || false,
                     move || j.with_untracked(|j| if let Some(at) = j.terminal() { agents::open(&live, at) }),
                 )
             },
@@ -190,36 +192,73 @@ pub fn workers(live: Live, jobs: Memo<Vec<Job>>) -> impl IntoElement {
     })
 }
 
-/// The jobs `bot` leads or does, not over yet, over its conversation.
-pub fn of_bot(live: &Live, bot: &str) -> impl IntoElement {
-    let (all, bot) = (matters::jobs(live), bot.to_owned());
-    let mine = computed(move || all.with(|all| all.iter().filter(|j| [&j.lead, &j.target].iter().any(|b| b.as_deref() == Some(&bot)) && !matches!(j.part(0), Part::Over | Part::Fresh)).cloned().collect::<Vec<_>>()));
-    when(move || mine.with(|m| !m.is_empty()), move || {
-        scroll().horizontal().scrollbar(false).flex_grow(0.0).test_id("bot-jobs").child(view().flex_row().gap(px(8.0)).px(px(12.0)).pt(px(2.0)).pb(px(8.0)).child(each(
-            move || mine.get(),
-            |j| j.id.clone(),
-            |j, _| {
-                let id = j.with_untracked(|j| j.id.clone());
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.0))
-                    .h(px(32.0))
-                    .px(px(12.0))
-                    .rounded(px(16.0))
-                    .bg(theme::RAISED)
-                    .border_1()
-                    .border_color(theme::BORDER)
-                    .active(|s| s.bg(theme::HOVER))
-                    .role(AccessibilityRole::Button)
-                    .label(move || j.with(|j| format!("{}, {}", j.title, j.how())))
-                    .test_id(&format!("bot-job:{id}"))
-                    .on_press(move || nav::push(Route::Job(id.clone())))
-                    .child(ui::at_most(160.0, text(move || j.with(|j| j.title.clone())).text_size(theme::CALLOUT).text_color(theme::FOREGROUND).number_of_lines(1)))
-                    .child(ui::at_most(140.0, text(move || j.with(Job::how)).text_size(theme::CALLOUT).text_color(theme::MUTED).number_of_lines(1)))
-            },
-        )))
+/// The jobs `bot` leads or does: its conversation shows each where it was
+/// handed over.
+pub fn led_by(live: &Live, bot: impl Fn() -> Option<String> + 'static) -> Memo<Vec<Job>> {
+    let all = matters::jobs(live);
+    computed(move || {
+        let Some(bot) = bot() else { return Vec::new() };
+        all.with(|all| all.iter().filter(|j| [&j.lead, &j.target].iter().any(|b| b.as_deref() == Some(&bot))).cloned().collect())
     })
+}
+
+/// A job in the conversation it was handed over in: its name, how it is,
+/// a press from its page.
+pub fn in_talk(j: ReadSignal<Job>) -> impl IntoElement {
+    let id = j.with_untracked(|j| j.id.clone());
+    let press = id.clone();
+    let ink = move || j.with(|j| match j.mark() {
+        "done" => theme::now(theme::ADDED),
+        "quiet" => theme::now(theme::WORKING),
+        _ => theme::now(theme::DIM),
+    });
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(10.0))
+        .min_h(px(44.0))
+        .px(px(14.0))
+        .py(px(8.0))
+        .rounded(px(12.0))
+        .bg(theme::POPOVER)
+        .active(|s| s.bg(theme::HOVER))
+        .role(AccessibilityRole::Button)
+        .label(move || j.with(|j| format!("{}, {}", j.title, j.how())))
+        .test_id(&format!("talk-job:{id}"))
+        .on_press(move || nav::push(Route::Job(press.clone())))
+        .child(text(move || j.with(|j| j.title.clone())).flex_1().text_size(theme::ROW).text_color(theme::FOREGROUND).number_of_lines(1))
+        .child(ui::at_most(150.0, text(move || j.with(Job::how)).text_size(theme::FOOTNOTE).text_color(ink).number_of_lines(1)))
+        .child(ui::glyph("chevron-right", 13.0, theme::DIM))
+}
+
+/// How many of the jobs `bot` leads or does are for the person to look at,
+/// and how many are under way: under its name, over its conversation.
+pub fn of_bot(live: &Live, bot: &str) -> Memo<Option<String>> {
+    let (all, bot) = (matters::jobs(live), bot.to_owned());
+    computed(move || {
+        let count = |part| all.with(|all| all.iter().filter(|j| [&j.lead, &j.target].iter().any(|b| b.as_deref() == Some(&bot)) && j.part(0) == part).count());
+        let said = [(count(Part::Look), t!("{} to look at", count(Part::Look))), (count(Part::Going), t!("{} under way", count(Part::Going)))];
+        let said: Vec<String> = said.into_iter().filter(|(n, _)| *n > 0).map(|(_, s)| s).collect();
+        (!said.is_empty()).then(|| said.join(" · "))
+    })
+}
+
+/// A job to look at: its name, and what came of it.
+pub fn look_card(j: ReadSignal<Job>) -> impl IntoElement {
+    let id = j.with_untracked(|j| j.id.clone());
+    let press = id.clone();
+    card(
+        view()
+            .p(px(16.0))
+            .gap(px(4.0))
+            .child(matters::calls(t!("For you to look at"), move || j.with(|j| [j.who().to_owned(), at(&j.moved_at)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "))))
+            .child(text(move || j.with(|j| j.title.clone())).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(2))
+            .child(text(move || j.with(|j| j.result.clone().unwrap_or_default())).text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(2)),
+    )
+    .active(|s| s.bg(theme::HOVER))
+    .role(AccessibilityRole::Button)
+    .test_id(&format!("job:{id}"))
+    .on_press(move || nav::push(Route::Job(press.clone())))
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -256,7 +295,45 @@ fn happened(e: &Entry) -> String {
     if said.is_empty() { what.into() } else { format!("{what}: {said}") }
 }
 
-/// One job, whole; what the person can do about it is under it.
+/// The most of a picture that is fetched to be shown.
+const PICTURE_MOST: usize = 6 << 20;
+
+/// What kind of picture `file` is, by its name.
+fn picture_of(file: &str) -> Option<&'static str> {
+    match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+/// The picture at `file` on the computer, as wide as there is room;
+/// nothing till it is here, nor where it can't be shown.
+fn picture(live: Live, file: String) -> impl IntoElement {
+    let shown = signal(None::<(String, f32)>);
+    let mime = picture_of(&file).unwrap_or_default();
+    spawn(async move {
+        let Ok(there) = live.there(None) else { return };
+        let most = PICTURE_MOST.to_string();
+        let ran = off(async move { there.run(&["head", "-c", &most, &file], None, Duration::from_secs(30)).await }).await;
+        if let Some(Ok(ran)) = ran
+            && ran.ok()
+            && ran.stdout.len() < PICTURE_MOST
+            && let Some((w, h)) = nsh_core::platform::clipboard::image_size(&ran.stdout).filter(|(w, h)| *w > 0 && *h > 0)
+        {
+            shown.set(Some((nsh_core::platform::clipboard::data_uri(mime, &ran.stdout), w as f32 / h as f32)));
+        }
+    });
+    dynamic(move || match shown.get() {
+        Some((uri, wide)) => image(uri).w_full().aspect_ratio(wide).max_h(px(420.0)).rounded(px(10.0)).object_fit(ResizeMode::Contain).test_id("job-picture").into_element(),
+        None => view().into_element(),
+    })
+}
+
+/// One job, whole: what came of it first; what the person can do about it
+/// is under it.
 pub fn job_page(live: Live, id: String) -> nsh_core::element::NavPage {
     let jobs = matters::jobs(&live);
     let job = {
@@ -279,8 +356,12 @@ pub fn job_page(live: Live, id: String) -> nsh_core::element::NavPage {
             });
         });
     }
-    let (see, under) = (live.clone(), live);
-    let section = |title: &'static str, inside: View| card(view().p(px(16.0)).gap(px(6.0)).child(text(title).text_size(theme::CAPTION).text_color(theme::DIM)).child(inside)).mt(px(10.0));
+    let (see, see_it, under) = (live.clone(), live.clone(), live);
+    let told = signal(false);
+    // Beside what it is: quieter.
+    let line = |title: &'static str, inside: View| {
+        view().flex_row().gap(px(12.0)).px(px(24.0)).py(px(8.0)).child(text(title).w(px(76.0)).pt(px(2.0)).text_size(theme::FOOTNOTE).text_color(theme::DIM)).child(inside.flex_1())
+    };
     ui::page("")
         .header_right(dynamic(move || {
             let live = see.clone();
@@ -318,14 +399,33 @@ pub fn job_page(live: Live, id: String) -> nsh_core::element::NavPage {
                 .pb(px(16.0))
                 .test_id(&format!("job-page:{}", j.id))
                 .child(view().px(px(24.0)).pt(px(8.0)).gap(px(6.0)).child(text(j.title.clone()).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).selectable(true)).child(small(who)))
-                .children(result.map(|r| section(t!("What came of it"), view().gap(px(10.0)).child(body(r, theme::FOREGROUND)).children(j.file.clone().map(|f| file_button(f, None, || {}))))))
-                .child(section(t!("Done when"), view().gap(px(6.0)).child(body(j.good.clone(), theme::FOREGROUND)).child(small(check.into())).children(j.command.clone().map(|c| text(c).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).selectable(true)))))
-                .child(section(t!("Your words"), view().child(body(j.said.clone(), theme::FOREGROUND))))
-                .child(when(move || log.with(|l| !l.is_empty()), move || {
-                    section(t!("What happened"), view().gap(px(8.0)).child(each(move || log.get(), |e| format!("{e:?}"), |e, _| {
-                        let e = e.get_untracked();
-                        view().flex_row().gap(px(10.0)).child(small(happened(&e)).flex_1()).child(text(at(&e.at)).text_size(theme::CAPTION).text_color(theme::DIM))
-                    })))
+                .children(result.map(|r| {
+                    let file = j.file.clone();
+                    let shown = file.clone().filter(|f| picture_of(f).is_some());
+                    card(view().p(px(16.0)).gap(px(10.0)).child(body(r, theme::FOREGROUND)).children(shown.map(|f| picture(see_it.clone(), f))).children(file.map(|f| file_button(f, None, || {})))).mt(px(12.0)).mb(px(8.0))
+                }))
+                .child(line(t!("Your words"), view().child(body(j.said.clone(), theme::FOREGROUND))))
+                .child(line(t!("Done when"), view().gap(px(4.0)).child(body(j.good.clone(), theme::FOREGROUND)).child(small(check.into())).children(j.command.clone().map(|c| text(c).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).selectable(true)))))
+                .child(when(move || log.with(|l| !l.is_empty()), {
+                    let back = j.back;
+                    move || {
+                        let steps = move || if back > 0 { t!("Sent back {} times", back) } else { t!("{} steps", log.with(Vec::len)) };
+                        let head = line(t!("What happened"), view().flex_row().items_center().child(text(steps).text_size(theme::FOOTNOTE).text_color(theme::MUTED).flex_1()).child(ui::chevron(move || told.get(), 14.0)))
+                            .active(|s| s.bg(theme::HOVER))
+                            .role(AccessibilityRole::Button)
+                            .label(t!("What happened"))
+                            .test_id("job-log")
+                            .on_press(move || {
+                                ui::smoothly();
+                                told.update(|o| *o = !*o)
+                            });
+                        view().child(head).child(when(move || told.get(), move || {
+                            view().px(px(24.0)).pt(px(4.0)).gap(px(8.0)).child(each(move || log.get(), |e| format!("{e:?}"), |e, _| {
+                                let e = e.get_untracked();
+                                view().flex_row().gap(px(10.0)).child(small(happened(&e)).flex_1()).child(text(at(&e.at)).text_size(theme::CAPTION).text_color(theme::DIM))
+                            }))
+                        }))
+                    }
                 }))
                 .into_element()
         })))
@@ -367,7 +467,7 @@ fn what_to_do(live: Live, id: String, state: &str) -> View {
     };
     let bar = view().flex_row().gap(px(10.0)).px(theme::INSET).py(px(10.0)).opacity(move || if off() { 0.5_f32 } else { 1.0 });
     match state {
-        "showing" => bar.child(ui::ghost_button(t!("Not right…"), wrong).h(px(48.0)).flex_1().disabled(off).test_id("job-back")).child(ui::button(t!("Take it"), take).flex_grow(2.0).basis(px(0.0)).disabled(off).test_id("job-ok")),
+        "showing" => bar.child(ui::ghost_button(t!("Not right…"), wrong).h(px(48.0)).flex_1().disabled(off).test_id("job-back")).child(ui::button(t!("Take it"), take).flex_grow(2.0).basis(px(0.0)).disabled(off).bg(theme::ACCENT).test_id("job-ok")),
         "done" => bar.child(ui::ghost_button(t!("Not right…"), wrong).flex_1().disabled(off).test_id("job-back")),
         "open" => bar.child(ui::ghost_button(t!("Call it off"), drop).flex_1().disabled(off).test_id("job-drop")),
         _ => view(),

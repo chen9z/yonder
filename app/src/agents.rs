@@ -36,6 +36,9 @@ fn section(rank: u8) -> (&'static str, Option<&'static str>) {
     }
 }
 
+/// The id of Idle's section.
+const IDLE: &str = "sec-1";
+
 /// Idle agents shown before Show all, by priority.
 const IDLE_SHOWN: usize = 5;
 
@@ -191,7 +194,7 @@ fn lines(v: &herdc_engine::View, grouped: bool, folded: &[String], all: bool, he
 
 /// Whether the group just headed in `out` is Idle, by priority.
 fn id_is_idle(out: &[Line], grouped: bool) -> bool {
-    !grouped && matches!(out.last(), Some(Line::Heading { id, .. }) if id == "sec-1")
+    !grouped && matches!(out.last(), Some(Line::Heading { id, .. }) if id == IDLE)
 }
 
 /// A sub-agent: its depth under the agent, address, name and status word.
@@ -263,7 +266,8 @@ fn row_detail(a: &AgentView, view: &herdc_engine::View, listed: &[AgentView]) ->
     let live = title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
     // Pi's own title, `π - <its folder>`, says no more than Pi.
     let live = if title.starts_with("π - ") { "" } else { live };
-    let telling = !live.is_empty() && live != program_name && !title.starts_with(['~', '/']) && !live.contains('@') && !live.contains(":\\") && !program["key"].as_str().is_some_and(|k| live.eq_ignore_ascii_case(k));
+    // A command line says how it was started, not what it does.
+    let telling = !live.is_empty() && !live.contains(" --") && live != program_name && !title.starts_with(['~', '/']) && !live.contains('@') && !live.contains(":\\") && !program["key"].as_str().is_some_and(|k| live.eq_ignore_ascii_case(k));
     let named = tab.is_some_and(|t| t.named) && !many;
     if (!named || a.tab_name == program_name) && telling { live.into() } else if live.is_empty() && !named && !program_name.is_empty() { program_name.into() } else { a.tab_name.clone() }
 }
@@ -322,14 +326,15 @@ fn now_ms() -> u64 {
 
 /// The agents in a pane of their own, where showing one stays on the page.
 pub fn agent_list(live: Live) -> impl IntoElement {
-    scroll().flex_1().bg(theme::CANVAS).on_scroll(on_scrolled()).child(agents_section(live, true, |_| false))
+    scroll().flex_1().bg(theme::CANVAS).on_scroll(on_scrolled()).child(agents_section(live, true, || false, |_| false))
 }
 
 /// The agents section: its heading, with the sort, and the list.
-/// `inline`: in a pane, where showing one stays on the page. Those at
+/// `inline`: in a pane, where showing one stays on the page. `tucked`
+/// (followed): the idle ones are folded till pressed. Those at
 /// addresses `skip` says (followed) are not in it, nor is it there with
 /// none left but those.
-pub fn agents_section(live: Live, inline: bool, skip: impl Fn(&str) -> bool + Copy + 'static) -> impl IntoElement {
+pub fn agents_section(live: Live, inline: bool, tucked: impl Fn() -> bool + Copy + 'static, skip: impl Fn(&str) -> bool + Copy + 'static) -> impl IntoElement {
     let world = live.view;
     let grouped = use_context::<crate::prefs::Prefs>().unwrap().grouped;
     let folded = signal(Vec::<String>::new());
@@ -340,7 +345,14 @@ pub fn agents_section(live: Live, inline: bool, skip: impl Fn(&str) -> bool + Co
     let now = signal(now_ms());
     set_interval(std::time::Duration::from_secs(30), move || now.set(now_ms()));
     let lines = computed(move || {
-        let (grouped, folded, all) = (grouped.get(), folded.get(), all.get());
+        let (grouped, mut folded, all) = (grouped.get(), folded.get(), all.get());
+        // Pressed, it is the other way.
+        if tucked() {
+            match folded.iter().position(|f| f == IDLE) {
+                Some(at) => drop(folded.remove(at)),
+                None => folded.push(IDLE.into()),
+            }
+        }
         world.with(|v| held.with(|held| lines(v, grouped, &folded, all, held, skip)))
     });
     let fold = move |id: String| {
@@ -394,16 +406,13 @@ fn heading(l: ReadSignal<Line>, fold: impl Fn(String) + Copy + 'static) -> impl 
     .child(when(move || head.with(|h| !h.4 && !h.6), move || ui::status_mark(move || head.with(|h| h.5.filter(|s| *s != "idle")), || true)))
 }
 
-/// A row's piece of its group's card: the card's color, rounded where
-/// the card starts and ends, a line above it from the words on.
-fn on_card(edge: impl Fn() -> Edge + Copy + 'static, line: bool) -> View {
+/// A row's piece of its group: rounded where the group starts and ends.
+fn on_card(edge: impl Fn() -> Edge + Copy + 'static) -> View {
     view()
         .mx(theme::INSET)
-        .bg(theme::POPOVER)
         .overflow_hidden()
         .rounded_t(move || if edge().top { theme::CARD_RADIUS } else { px(0.0) })
         .rounded_b(move || if edge().bottom { theme::CARD_RADIUS } else { px(0.0) })
-        .child(when(move || line && !edge().top, || view().h(px(1.0)).ml(px(46.0)).bg(theme::BORDER)))
 }
 
 /// What a screen reader says of a row: what it is, where, and its status
@@ -480,8 +489,8 @@ async fn stop(live: Live, address: String) {
 }
 
 /// An agent's row: its space's mark (what runs on its corner), the space
-/// and what it does, where it is under them, how long since its status
-/// changed and that status. A tap shows it; a long press pins or stops it.
+/// and where it is, what it said last under them (else what it does), how
+/// long since its status changed and that status. A tap shows it; a long press pins or stops it.
 /// Pulled right, it pins (or unpins); pulled left, it opens on its buttons
 /// (pin, stop) and stays so: a swipe alone never stops an agent.
 fn agent_row(live: Live, l: ReadSignal<Line>, now: Signal<u64>, inline: bool, fold: impl Fn(String) + Copy + 'static) -> impl IntoElement {
@@ -505,6 +514,10 @@ fn agent_row(live: Live, l: ReadSignal<Line>, now: Signal<u64>, inline: bool, fo
     let said = {
         let elsewhere = elsewhere.clone();
         move || row.with(|r| r.as_ref().map(|r| spoken(&r.4, r.5.as_deref(), elsewhere().as_deref(), r.1)).unwrap_or_default())
+    };
+    let second = {
+        let computer = computer.clone();
+        computed(move || row.with(|r| r.as_ref().and_then(|r| crate::lasts::line_of(&computer, &r.0).or_else(|| r.5.clone()))))
     };
     let (press, hold, swiper, helped, menued, acted) = (live.clone(), live.clone(), live.clone(), live.clone(), live.clone(), live);
     // How far the row is pulled aside (left: open on its buttons), where it
@@ -548,7 +561,7 @@ fn agent_row(live: Live, l: ReadSignal<Line>, now: Signal<u64>, inline: bool, fo
     // A finger down here while another row is open: it only closes that
     // one (this tap shows nothing), as a tap anywhere else would.
     let ate = stored(false);
-    on_card(edge, true).child(
+    on_card(edge).child(
         view()
         // Pulled left: its buttons, under its right end.
         .child(when(move || pulled.get() < 0.0, move || {
@@ -608,16 +621,17 @@ fn agent_row(live: Live, l: ReadSignal<Line>, now: Signal<u64>, inline: bool, fo
             view()
                 .translate_x(move || px(pulled.get()))
                 .z_index(1)
-                .bg(move || if pulled.get() != 0.0 { theme::now(theme::POPOVER) } else { Hsla::transparent_black() })
+                .bg(move || if pulled.get() != 0.0 { theme::now(theme::CHROME) } else { Hsla::transparent_black() })
                 .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap(px(12.0))
                 .px(px(12.0))
-                .min_h(px(52.0))
+                .min_h(px(60.0))
                 .py(px(8.0))
-                .bg(move || if row.with(|r| r.as_ref().is_some_and(|r| r.2)) { theme::now(theme::SELECTED) } else { Hsla::transparent_black() })
+                // The one shown beside the list.
+                .bg(move || if inline && row.with(|r| r.as_ref().is_some_and(|r| r.2)) { theme::now(theme::SELECTED) } else { Hsla::transparent_black() })
                 .active(|s| s.bg(theme::HOVER))
                 .role(AccessibilityRole::Button)
                 .label(said)
@@ -747,7 +761,7 @@ fn agent_row(live: Live, l: ReadSignal<Line>, now: Signal<u64>, inline: bool, fo
                     view()
                         .flex_1()
                         .gap(px(2.0))
-                        // The space (or what it does, under its space's heading), then what it does, quieter.
+                        // The space (or what it does, under its space's heading), then where, when on another machine.
                         .child(
                             view()
                                 .flex_row()
@@ -764,17 +778,15 @@ fn agent_row(live: Live, l: ReadSignal<Line>, now: Signal<u64>, inline: bool, fo
                                         .number_of_lines(1),
                                 )
                                 .child(
-                                    text(move || row.with(|r| r.as_ref().and_then(|r| r.5.clone()).unwrap_or_default()))
+                                    text(move || elsewhere().unwrap_or_default())
                                         .flex_1()
-                                        .text_size(theme::CALLOUT)
-                                        .text_color(theme::MUTED)
+                                        .text_size(theme::CAPTION)
+                                        .text_color(theme::DIM)
                                         .number_of_lines(1),
                                 ),
                         )
-                        // Where, when on another machine.
-                        .child(dynamic(move || match elsewhere() {
-                            Some(machine) => text(machine).text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1).into_element(),
-                            None => view().into_element(),
+                        .child(when(move || second.with(Option::is_some), move || {
+                            text(move || second.get().unwrap_or_default()).text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(1)
                         })),
                 )
                 .child(when(move || row.with(|r| r.as_ref().is_some_and(|r| r.7 > 0)), move || {
@@ -807,7 +819,7 @@ fn more_row(l: ReadSignal<Line>, all: Signal<bool>) -> impl IntoElement {
         _ => Default::default(),
     });
     let said = move || more.with(|m| if m.1 { t!("Show less").to_owned() } else { t!("Show all {}", m.0) });
-    on_card(move || more.with(|m| m.2), true).child(
+    on_card(move || more.with(|m| m.2)).child(
         view()
             .flex_row()
             .items_center()
@@ -833,7 +845,7 @@ fn sub_row(live: Live, l: ReadSignal<Line>, inline: bool) -> impl IntoElement {
     });
     let edge = move || l.with(|l| match l { Line::Sub { edge, .. } => *edge, _ => Edge::default() });
     let address = move || sub.with_untracked(|s| s.as_ref().map(|s| s.0.address.clone()).unwrap_or_default());
-    on_card(edge, false).child(view()
+    on_card(edge).child(view()
         .flex_row()
         .items_center()
         .gap(px(8.0))

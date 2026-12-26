@@ -2326,6 +2326,11 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     assert_eq!(code, 200, "{feed}");
     assert!(feed.contains(r#""said":{"k":"you","v":{"text":"hi","images":0}}"#), "{feed}");
 
+    // Only what it said last, for the list.
+    let (code, last) = get("/api/feed?t=t9&last=1", &at);
+    assert_eq!(code, 200, "{last}");
+    assert_eq!(last.matches(r#""type":"row""#).count(), 1, "{last}");
+
     // Sent from another page, or not as JSON: nothing is sent.
     assert_eq!(post("/api/send", r#"{"t":"t9","text":"hello"}"#, &format!("{json}Origin: http://evil.example\r\n")).0, 403);
     assert_eq!(post("/api/send", r#"{"t":"t9","text":"hello"}"#, "Content-Type: text/plain\r\n").0, 403);
@@ -2339,7 +2344,16 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     for (title, judge) in [("Draw the icon", "--owner-judges"), ("Keep the place", "--owner-judges")] {
         l.ok(&["job", "new", title, "--said", "a rounder one", "--good", "it looks right", judge, "--give", "me"]);
     }
-    l.ok(&["job", "done", "J-0001", "drawn"]);
+    // The picture handed in, and nothing else of the disk.
+    let (drawn, notes) = (l.0.join("drawn.png"), l.0.join("notes.txt"));
+    std::fs::write(&drawn, "a picture").unwrap();
+    std::fs::write(&notes, "a secret").unwrap();
+    assert_eq!(get("/api/picture?id=J-0001", &at).0, 404);
+    l.ok(&["job", "done", "J-0001", "drawn", "--file", drawn.to_str().unwrap()]);
+    l.ok(&["job", "done", "J-0002", "kept", "--file", notes.to_str().unwrap()]);
+    assert_eq!(get("/api/picture?id=J-0001", &at), (200, "a picture".to_owned()));
+    assert_eq!((get("/api/picture?id=J-0002", &at).0, get("/api/picture?id=/etc/hosts", &at).0), (404, 404));
+    l.ok(&["job", "back", "J-0002", "--owner", "not yet"]);
     let matters = || -> serde_json::Value { serde_json::from_str(&get("/api/matters", &at).1).unwrap() };
     assert_eq!(matters(), serde_json::from_str::<serde_json::Value>(&l.ok(&["matters", "--json"])).unwrap());
     assert_eq!((&matters()["asks"][0]["state"], &matters()["jobs"].as_array().unwrap().len()), (&"open".into(), &2));

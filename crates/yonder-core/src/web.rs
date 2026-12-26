@@ -35,6 +35,8 @@ use crate::when;
 const PAGE: &str = include_str!("web/index.html");
 /// A message sent from the page, at most.
 const BODY_MOST: usize = 256 << 10;
+/// A picture shown on it, at most.
+const PICTURE_MOST: u64 = 16 << 20;
 /// What is over is shown for so many days, as on the phone.
 const DAYS: i64 = 14;
 /// Requests answered at once; more are told to come back.
@@ -141,6 +143,10 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
             Err(e) => json_of(502, &json!({"error": e})),
         },
         (Method::Get, "/api/matters") => answer(matters(web)),
+        (Method::Get, "/api/picture") => match picture(web, q.get("id").map_or("", String::as_str)) {
+            Some((mime, bytes)) => Response::from_data(bytes).with_header(header("Content-Type", mime)).with_header(header("X-Content-Type-Options", "nosniff")).with_header(header("Cache-Control", "no-store")),
+            None => plain(404, "no picture"),
+        },
         (Method::Get, "/api/job") => answer(job(web, q.get("id").map_or("", String::as_str))),
         (Method::Post, "/api/send" | "/api/stop" | "/api/do") => {
             let origin = header_of(&req, "Origin").map(str::to_owned);
@@ -230,7 +236,7 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
         cursor: q.get("cursor").and_then(|c| Cursor::decode(c)),
         earlier: q.get("earlier").is_some_and(|e| e == "1"),
         call: q.get("call").filter(|c| !c.is_empty()).cloned(),
-        last: false,
+        last: q.get("last").is_some_and(|l| l == "1"),
     };
     let outs = crate::feed::answer(&hc, web.stop, &asked);
     Ok(outs.iter().map(|o| serde_json::to_string(o).unwrap_or_default() + "\n").collect())
@@ -245,6 +251,21 @@ fn matters(web: &Web) -> Result<Value, StoreError> {
 fn job(web: &Web, id: &str) -> Result<Value, StoreError> {
     let store = Store::open(&web.home)?;
     Ok(json!({"job": store.job(id, when::now())?, "log": store.job_log(id)?}))
+}
+
+/// The picture handed in with a job; no other file is shown.
+fn picture(web: &Web, id: &str) -> Option<(&'static str, Vec<u8>)> {
+    let file = Store::open(&web.home).ok()?.job(id, when::now()).ok()?.file?;
+    let mime = match file.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => return None,
+    };
+    let mut bytes = Vec::new();
+    std::fs::File::open(file).ok()?.take(PICTURE_MOST + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= PICTURE_MOST).then_some((mime, bytes))
 }
 
 /// What the owner says of an ask or a job: `{"what", "id", "text"}`.

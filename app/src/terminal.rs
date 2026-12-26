@@ -651,11 +651,49 @@ pub struct Offers {
     /// While the first says it works and nothing is written, its button
     /// stops it instead.
     pub stop: Option<(Memo<bool>, Act)>,
-    /// Pictures to send: a button before the field, turning while they go.
+    /// Pictures to send, and whether they are going.
     pub attach: Option<(Signal<bool>, Act)>,
-    /// The person's phrases: a button before the field, its sheet chosen
-    /// from into what is written.
+    /// The person's phrases, chosen from into what is written.
     pub phrases: bool,
+}
+
+/// What can go into the field besides what is typed: pictures (turning
+/// while they go), the person's phrases.
+fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool) -> View {
+    let going = attach.as_ref().map(|a| a.0);
+    let busy = move || going.is_some_and(|b| b.get());
+    view()
+        .w(px(40.0))
+        .h(px(40.0))
+        .rounded(px(20.0))
+        .items_center()
+        .justify_center()
+        .active(|s| s.bg(theme::HOVER).scale(ui::PRESSED))
+        .transition()
+        .duration(ui::QUICK)
+        .role(AccessibilityRole::Button)
+        .label(t!("Add"))
+        .test_id("add")
+        .disabled(busy)
+        .on_press(move || {
+            use crate::pick::{self, Item};
+            let attach = attach.clone();
+            spawn(async move {
+                let mut items = Vec::new();
+                if attach.is_some() {
+                    items.push(Item::glyph("picture", t!("Send a picture"), "image"));
+                }
+                if phrases {
+                    items.push(Item::glyph("phrases", t!("Phrases"), "message-square-text"));
+                }
+                match (pick::one(t!("Add"), items).await.as_deref(), attach) {
+                    (Some("picture"), Some((_, attach))) => attach(),
+                    (Some("phrases"), _) => crate::phrases::choose().await,
+                    _ => {}
+                }
+            });
+        })
+        .child(dynamic(move || if busy() { ui::glyph("spinner", 18.0, theme::MUTED).animate_spin().into_element() } else { ui::glyph("plus", 22.0, theme::MUTED).into_element() }))
 }
 
 /// The field under an agent talked to (its terminal or its conversation):
@@ -700,50 +738,7 @@ pub fn talk_bar(placeholder: impl Fn() -> String + 'static, send: impl Fn(String
         .border_t(px(1.0))
         .border_color(theme::BORDER)
         .bg(theme::CHROME)
-        .child(match offers.attach.clone() {
-            None => view().into_element(),
-            Some((busy, attach)) => view()
-                .w(px(40.0))
-                .h(px(40.0))
-                .rounded(px(20.0))
-                .items_center()
-                .justify_center()
-                .active(|s| s.bg(theme::HOVER).scale(ui::PRESSED))
-                .transition()
-                .duration(ui::QUICK)
-                .role(AccessibilityRole::Button)
-                .label(t!("Send a picture"))
-                .test_id("attach")
-                .disabled(move || busy.get())
-                .on_press(move || attach())
-                .child(dynamic(move || if busy.get() {
-                    ui::glyph("spinner", 18.0, theme::MUTED).animate_spin().into_element()
-                } else {
-                    ui::glyph("image", 22.0, theme::MUTED).into_element()
-                }))
-                .into_element(),
-        })
-        .child(if offers.phrases {
-            view()
-                .w(px(40.0))
-                .h(px(40.0))
-                .rounded(px(20.0))
-                .items_center()
-                .justify_center()
-                .active(|s| s.bg(theme::HOVER).scale(ui::PRESSED))
-                .transition()
-                .duration(ui::QUICK)
-                .role(AccessibilityRole::Button)
-                .label(t!("Phrases"))
-                .test_id("phrases")
-                .on_press(|| {
-                    spawn(crate::phrases::choose());
-                })
-                .child(ui::glyph("message-square-text", 21.0, theme::MUTED))
-                .into_element()
-        } else {
-            view().into_element()
-        })
+        .child(if offers.attach.is_some() || offers.phrases { add(offers.attach.clone(), offers.phrases).into_element() } else { view().into_element() })
         .child(
             input()
                 .element_ref(&field)

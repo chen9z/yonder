@@ -136,8 +136,6 @@ pub fn chosen(live: &Live) -> Memo<Option<String>> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub name: String,
-    /// Talked to first.
-    pub first: bool,
     /// Running, and how.
     pub found: Option<Found>,
 }
@@ -154,7 +152,7 @@ pub fn listed(v: &View, seen: &[String], first: Option<&str>) -> Vec<Row> {
     names.sort();
     names.dedup();
     names.sort_by_key(|n| Some(n.as_str()) != first);
-    names.into_iter().map(|name| Row { first: Some(name.as_str()) == first, found: find(v, &name), name }).collect()
+    names.into_iter().map(|name| Row { found: find(v, &name), name }).collect()
 }
 
 /// The computer's bots, as the home page lists them (followed); how each
@@ -190,12 +188,11 @@ pub fn by_recent(mut rows: Vec<Row>, at: impl Fn(&str) -> u64) -> Vec<Row> {
     rows
 }
 
-/// The bots on the home page: a row for each, a tap from its page; what
-/// each said last kept up to date while it is looked at ([`crate::lasts`]).
+/// The bots on the home page: a row for each, a tap from its page.
 pub fn bots_card(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
     let computer = live.computer.id();
-    crate::lasts::follow(live, || lifecycle() == nsh_core::platform::Lifecycle::Active && nav::routes().with_untracked(|r| r.0.is_empty()));
-    view().mt(px(10.0)).mx(theme::INSET).rounded(theme::CARD_RADIUS).overflow_hidden().bg(theme::POPOVER).child(each(move || rows.get(), |r| r.name.clone(), move |r, n| row(computer.clone(), r, n)))
+    let asking = crate::matters::asking(&live);
+    view().mt(px(4.0)).mx(theme::INSET).rounded(theme::CARD_RADIUS).overflow_hidden().child(each(move || rows.get(), |r| r.name.clone(), move |r, _| row(computer.clone(), r, asking)))
 }
 
 /// The words for how a bot is.
@@ -235,10 +232,11 @@ fn portrait(computer: String, bot: String, found: Memo<Option<Found>>, size: f32
 }
 
 /// A bot's row: its face, its name, when it last said something and what
-/// (how it is, while it works or needs you, or nothing was said); what
-/// came since it was last seen stands out. A tap opens its page, a long
+/// (how it is, while it works or needs you, or nothing was said); that it
+/// asks for the person's word, instead of when; what came since it was
+/// last seen stands out. A tap opens its page, a long
 /// press offers another face.
-fn row(computer: String, r: ReadSignal<Row>, n: ReadSignal<usize>) -> impl IntoElement {
+fn row(computer: String, r: ReadSignal<Row>, asking: Memo<std::collections::BTreeSet<String>>) -> impl IntoElement {
     let name = move || r.with(|r| r.name.clone());
     let status = move || r.with(|r| said(r.found.as_ref()));
     let found = computed(move || r.with(|r| r.found.clone()));
@@ -263,14 +261,15 @@ fn row(computer: String, r: ReadSignal<Row>, n: ReadSignal<usize>) -> impl IntoE
     };
     let time = move || last.get().filter(|l| l.at > 0).map(|l| crate::chat::time_of(l.at)).unwrap_or_default();
     let bot = r.with_untracked(|r| r.name.clone());
+    let asks = computed(move || r.with(|r| asking.with(|a| a.contains(&r.name))));
     let (whose, held) = (computer.clone(), bot.clone());
     view()
         .flex_row()
         .items_center()
         .gap(px(16.0))
         .px(px(16.0))
-        .min_h(px(84.0))
-        .py(px(12.0))
+        .min_h(px(72.0))
+        .py(px(10.0))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .label(move || format!("{}, {}", name(), status()))
@@ -290,11 +289,15 @@ fn row(computer: String, r: ReadSignal<Row>, n: ReadSignal<usize>) -> impl IntoE
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
-                        .child(view().flex_1().flex_row().items_center().gap(px(6.0)).child(text(name).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)).child(when(
-                            move || r.with(|r| r.first),
-                            || text(t!("First")).px(px(6.0)).rounded(px(5.0)).bg(ui::faint(theme::ACCENT)).text_size(theme::SMALL).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT),
-                        )))
-                        .child(text(time).text_size(theme::CAPTION).text_color(move || if unread.get() { theme::now(theme::ACCENT) } else { theme::now(theme::DIM) }).test_id(&format!("bot-when:{bot}"))),
+                        .child(text(name).flex_1().text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
+                        .child(when(move || asks.get(), {
+                            let bot = bot.clone();
+                            move || text(t!("Needs your word")).text_size(theme::CAPTION).font_weight(FontWeight::SEMIBOLD).text_color(theme::WORKING).test_id(&format!("asks:{bot}"))
+                        })
+                        .otherwise({
+                            let bot = bot.clone();
+                            move || text(time).text_size(theme::CAPTION).text_color(move || if unread.get() { theme::now(theme::ACCENT) } else { theme::now(theme::DIM) }).test_id(&format!("bot-when:{bot}"))
+                        })),
                 )
                 .child(
                     view()
@@ -318,7 +321,6 @@ fn row(computer: String, r: ReadSignal<Row>, n: ReadSignal<usize>) -> impl IntoE
                         .child(when(move || busy.get() || how.get() == Some("done") && !unread.get(), move || ui::status_mark(move || how.get(), || true))),
                 ),
         )
-        .child(when(move || n.get() > 0, || view().absolute().top(px(0.0)).left(px(78.0)).right(px(0.0)).h(px(1.0)).bg(theme::BORDER)))
 }
 
 /// Bot `bot`'s page: the agents working for it, the conversation (or its
@@ -339,15 +341,15 @@ pub fn bot_page(live: Live, bot: String, on_top: Memo<bool>) -> nsh_core::elemen
     let name = bot.clone();
     let jobs = crate::jobs::of_bot(&live, &bot);
     let reminders = crate::reminders::strip(live.clone(), bot.clone());
-    ui::page(bot.clone()).map(|p| if nav::first() { crate::home::with_menu(p) } else { p }).header_title(switcher(live.clone(), bot.clone())).header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(when(move || turns.get(), crate::chat::turn_button))).child(view().flex_1().pb(ui::bottom_inset).child(jobs).child(reminders).child(dynamic(move || match page.get() {
+    ui::page(bot.clone()).map(|p| if nav::first() { crate::home::with_menu(p) } else { p }).header_title(switcher(live.clone(), bot.clone(), jobs)).header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(when(move || turns.get(), crate::chat::turn_button))).child(view().flex_1().pb(ui::bottom_inset).child(reminders).child(dynamic(move || match page.get() {
         Some(address) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks, on_top)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))
 }
 
-/// A bot's page's title: its name, a press from the others (a dot while
+/// A bot's page's title: its name, how it is and its `jobs`, a press from the others (a dot while
 /// one of them is done or needs you).
-fn switcher(live: Live, bot: String) -> impl IntoElement {
+fn switcher(live: Live, bot: String, jobs: Memo<Option<String>>) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
     let (world, id, first) = (live.view, live.computer.id(), chosen(&live));
     let all = computed(move || {
@@ -405,7 +407,7 @@ fn switcher(live: Live, bot: String) -> impl IntoElement {
         .child(
             view()
                 .child(ui::at_most(150.0, text(name).text_size(theme::BODY).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
-                .child(text(move || word(how.get()).to_owned()).text_size(theme::SMALL).line_height(px(14.0)).text_color(theme::MUTED).number_of_lines(1).test_id("bot-how")),
+                .child(view().test_id("bot-how").child(text(move || [Some(word(how.get()).to_owned()), jobs.get()].into_iter().flatten().collect::<Vec<_>>().join(" · ")).text_size(theme::SMALL).line_height(px(14.0)).text_color(theme::MUTED).number_of_lines(1))),
         )
         .child(ui::glyph("chevron-down", 14.0, theme::DIM))
         .child(when(move || calls.get().is_some(), move || ui::dot(move || calls.get())));
@@ -650,7 +652,7 @@ mod tests {
 
     #[test]
     fn what_said_something_last_comes_first_the_rest_as_they_were() {
-        let rows = |names: &[&str]| names.iter().map(|n| Row { name: (*n).into(), first: *n == "trainer", found: None }).collect::<Vec<_>>();
+        let rows = |names: &[&str]| names.iter().map(|n| Row { name: (*n).into(), found: None }).collect::<Vec<_>>();
         let names = |rows: Vec<Row>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
         let at = |bot: &str| match bot { "ops" => 300, "nova" => 100, _ => 0 };
         assert_eq!(names(by_recent(rows(&["trainer", "scout", "nova", "ops", "zed"]), at)), ["ops", "nova", "trainer", "scout", "zed"]);
@@ -684,11 +686,11 @@ mod tests {
     #[test]
     fn the_one_talked_to_first_is_listed_first_then_the_rest_by_name() {
         let v = View { terminals: vec![terminal("t1", "ops", "live", "codex", "codex"), terminal("t2", "nova", "live", "pi", "pi")], ..View::default() };
-        let names = |rows: Vec<Row>| rows.into_iter().map(|r| (r.name, r.first, r.found.is_some())).collect::<Vec<_>>();
+        let names = |rows: Vec<Row>| rows.into_iter().map(|r| (r.name, r.found.is_some())).collect::<Vec<_>>();
         // Seen before and not running: listed, not running; each once.
         let seen = ["trainer".to_owned(), "ops".to_owned()];
-        assert_eq!(names(listed(&v, &seen, Some("trainer"))), [("trainer".into(), true, false), ("nova".into(), false, true), ("ops".into(), false, true)]);
-        assert_eq!(names(listed(&v, &[], None)), [("nova".into(), false, true), ("ops".into(), false, true)]);
+        assert_eq!(names(listed(&v, &seen, Some("trainer"))), [("trainer".into(), false), ("nova".into(), true), ("ops".into(), true)]);
+        assert_eq!(names(listed(&v, &[], None)), [("nova".into(), true), ("ops".into(), true)]);
         assert!(listed(&View::default(), &[], None).is_empty());
     }
 
@@ -723,13 +725,13 @@ mod tests {
             templates: vec![template("nova", "exec '/tmp/example/yonder' bot exec nova"), template("ops", "exec '/tmp/example/yonder' worker exec ops")],
             ..View::default()
         };
-        let names = |rows: Vec<Row>| rows.into_iter().map(|r| (r.name, r.first)).collect::<Vec<_>>();
+        let names = |rows: Vec<Row>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
         let seen = ["ops".to_owned(), "trainer".to_owned()];
-        assert_eq!(names(listed(&v, &seen, Some("ops"))), [("nova".into(), false), ("trainer".into(), false)]);
+        assert_eq!(names(listed(&v, &seen, Some("ops"))), ["nova", "trainer"]);
         let old = [Lead { bot: "ops".into(), command: vec!["/tmp/example/yonder".into(), "bot".into(), "exec".into(), "ops".into()], space: Some("sp1".into()) }];
         assert_eq!(launch(&v, &old, "ops"), None);
         v.terminals.push(terminal("t1", "ops", "live", "pi", "pi"));
-        assert_eq!(names(listed(&v, &seen, None)), [("nova".into(), false), ("ops".into(), false), ("trainer".into(), false)]);
+        assert_eq!(names(listed(&v, &seen, None)), ["nova", "ops", "trainer"]);
     }
 
     /// A lead moved to workers/ is talked to first no longer, once the
