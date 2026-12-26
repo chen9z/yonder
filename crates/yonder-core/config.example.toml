@@ -13,3 +13,7 @@ tick_secs = 30                          # default 15
 
 [service]
 label = "dev.yonder.daemon"             # the launchd label
+
+[web]
+listen = "127.0.0.1:4200"               # default empty: no web page; else this computer's own or tailnet address
+lead = "nova"                           # default empty: none; the bot at the top of the page's list

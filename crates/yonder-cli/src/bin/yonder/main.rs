@@ -762,9 +762,10 @@ impl From<BotError> for Fail {
 fn serve(listen: &str) -> Result<(), Fail> {
     let home = yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?;
     let hc = hc_for(&home)?;
+    let lead = config_of(&home)?.web.lead;
     let server = yonder_core::web::listen(listen).map_err(|msg| Fail { code: "listen", msg, hint: "give this computer's own address (127.0.0.1) or its tailnet one (tailscale ip -4), with a port" })?;
     eprintln!("the web page is at http://{listen}");
-    yonder_core::web::serve(server, yonder_core::web::Web { hc: hc.bin, home, stop: &NEVER });
+    yonder_core::web::serve(server, yonder_core::web::Web { hc: hc.bin, home, lead, stop: &NEVER });
     Ok(())
 }
 
@@ -785,12 +786,16 @@ fn feed(args: FeedArgs) -> Result<(), Fail> {
     Ok(())
 }
 
+fn config_of(home: &std::path::Path) -> Result<Config, Fail> {
+    Config::load(&yonder_core::home::config_path(home)).map_err(|e| Fail { code: "config", msg: e.to_string(), hint: "fix the config file" })
+}
+
 /// hc as Yonder's home `home` configures it (its config, not one a
 /// profile's YONDER_HOME names); when that is `hc` from a PATH without it
 /// (an hc terminal has the core's short PATH), where hc is installed
 /// (`exec::installed_hc`).
 fn hc_for(home: &std::path::Path) -> Result<HcBots, Fail> {
-    let config = Config::load(&yonder_core::home::config_path(home)).map_err(|e| Fail { code: "config", msg: e.to_string(), hint: "fix the config file" })?;
+    let config = config_of(home)?;
     let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     let mut hc = HcBots { bin: Hc::bin(&config.hc.bin, &user_home), stop: &NEVER };
     if hc.bin.as_os_str() == "hc"

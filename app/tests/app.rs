@@ -3096,6 +3096,21 @@ fn the_list_shows_what_each_bot_said_last_newest_first_and_what_is_unread() {
     app.wait_for_within("id:bot:nova >> text:Done with hello", SLOW).unwrap();
     assert_eq!(first(app.screen()).as_deref(), Some("Done with check"));
     assert_eq!(app.screen().count("id:unread:ops"), Ok(0));
+
+    // nova chosen to talk to first: at the top, though ops spoke last.
+    drop(app);
+    let mut kept = storage.entries();
+    let mut prefs: serde_json::Value = serde_json::from_str(&kept["prefs"]).unwrap();
+    prefs["leads"] = serde_json::json!({ id: { "bot": "nova" } });
+    kept.insert("prefs".to_owned(), prefs.to_string());
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(MemoryStorage::new(kept));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for_within("id:bot-title", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:bot:ops >> text:Done with check", SLOW).unwrap();
+    app.wait_for_within("id:bot:nova >> text:Done with hello", SLOW).unwrap();
+    assert_eq!(first(app.screen()).as_deref(), Some("Done with hello"));
 }
 
 /// codex as far as the conversation sees it: a process named codex, no

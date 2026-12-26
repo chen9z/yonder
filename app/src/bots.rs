@@ -164,8 +164,9 @@ pub fn rows(live: &Live) -> Memo<Vec<Row>> {
         let id = id.clone();
         computed(move || {
             let seen: Vec<String> = prefs.bots(&id).into_iter().map(|b| b.bot).collect();
-            let rows = world.with(|v| listed(v, &seen, first.get().as_deref()));
-            by_recent(rows, |bot| crate::lasts::last(&id, bot).map_or(0, |l| l.at))
+            let first = first.get();
+            let rows = world.with(|v| listed(v, &seen, first.as_deref()));
+            by_recent(rows, first.as_deref(), |bot| crate::lasts::last(&id, bot).map_or(0, |l| l.at))
         })
     };
     effect(move || {
@@ -181,10 +182,10 @@ pub fn rows(live: &Live) -> Memo<Vec<Row>> {
     rows
 }
 
-/// `rows`, what said something last first (`at`: when, 0 not known);
-/// the rest after, as they were.
-pub fn by_recent(mut rows: Vec<Row>, at: impl Fn(&str) -> u64) -> Vec<Row> {
-    rows.sort_by_cached_key(|r| std::cmp::Reverse(at(&r.name)));
+/// `rows`: `first` (talked to first) at the top, then what said something
+/// last (`at`: when, 0 not known); the rest after, as they were.
+pub fn by_recent(mut rows: Vec<Row>, first: Option<&str>, at: impl Fn(&str) -> u64) -> Vec<Row> {
+    rows.sort_by_cached_key(|r| (Some(r.name.as_str()) != first, std::cmp::Reverse(at(&r.name))));
     rows
 }
 
@@ -655,7 +656,11 @@ mod tests {
         let rows = |names: &[&str]| names.iter().map(|n| Row { name: (*n).into(), found: None }).collect::<Vec<_>>();
         let names = |rows: Vec<Row>| rows.into_iter().map(|r| r.name).collect::<Vec<_>>();
         let at = |bot: &str| match bot { "ops" => 300, "nova" => 100, _ => 0 };
-        assert_eq!(names(by_recent(rows(&["trainer", "scout", "nova", "ops", "zed"]), at)), ["ops", "nova", "trainer", "scout", "zed"]);
+        let all = ["trainer", "scout", "nova", "ops", "zed"];
+        assert_eq!(names(by_recent(rows(&all), None, at)), ["ops", "nova", "trainer", "scout", "zed"]);
+        // The one talked to first stays at the top, whoever spoke last.
+        assert_eq!(names(by_recent(rows(&all), Some("nova"), at)), ["nova", "ops", "trainer", "scout", "zed"]);
+        assert_eq!(names(by_recent(rows(&all), Some("zed"), at)), ["zed", "ops", "nova", "trainer", "scout"]);
     }
 
     #[test]

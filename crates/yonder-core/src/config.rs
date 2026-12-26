@@ -24,6 +24,8 @@ pub struct Web {
     /// Where the daemon serves the web page (`100.x.y.z:4200`, on the
     /// tailnet: `web::listen`); empty: nowhere.
     pub listen: String,
+    /// The bot at the top of its list, whoever spoke last; empty: none.
+    pub lead: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -139,6 +141,7 @@ mod tests {
         assert_eq!(c.daemon.tick_secs, 30);
         assert!(!c.notify.local);
         assert_eq!(c.service.label, "dev.yonder.daemon");
+        assert_eq!((c.web.listen.as_str(), c.web.lead.as_str()), ("127.0.0.1:4200", "nova"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

@@ -2345,6 +2345,7 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     }
     let l = Ledger::new("serve");
     l.nova();
+    std::fs::write(l.0.join("config.toml"), "[web]\nlead = \"ops\"\n").unwrap();
     let home = l.0.join("home");
     let pi = home.join(".pi/agent/sessions/--work-nova--");
     std::fs::create_dir_all(&pi).unwrap();
@@ -2407,6 +2408,14 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     let agents: serde_json::Value = serde_json::from_str(&agents).unwrap();
     assert_eq!(agents["agents"][0]["address"], "t9");
     assert_eq!(agents["agents"][0]["bot"], "nova");
+    // The one the config puts at the top comes before nova once it runs.
+    bot(&l, "ops", "name = \"ops\"\ndescription = \"the homelab\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n");
+    std::fs::create_dir_all(l.0.join("hc/terms")).unwrap();
+    std::fs::write(l.0.join("hc/terms/t5"), "t5\nyonder.bot=ops\n").unwrap();
+    let agents: serde_json::Value = serde_json::from_str(&get("/api/agents", &at).1).unwrap();
+    let listed: Vec<_> = agents["agents"].as_array().unwrap().iter().map(|a| (a["bot"].as_str(), a["lead"] == true)).collect();
+    assert_eq!(listed, [(Some("ops"), true), (Some("nova"), false)]);
+    std::fs::remove_file(l.0.join("hc/terms/t5")).unwrap();
     let (code, feed) = get("/api/feed?t=t9", &at);
     assert_eq!(code, 200, "{feed}");
     assert!(feed.contains(r#""said":{"k":"you","v":{"text":"hi","images":0}}"#), "{feed}");

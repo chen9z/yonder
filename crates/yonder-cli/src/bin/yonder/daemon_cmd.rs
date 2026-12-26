@@ -120,7 +120,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
             match yonder_core::web::listen(&config.web.listen) {
                 Ok(server) => {
                     log.borrow_mut().line(&format!("the web page is at http://{}", config.web.listen));
-                    let web = yonder_core::web::Web { hc: hc_bin.clone(), home: dir.clone(), stop: &STOP };
+                    let web = yonder_core::web::Web { hc: hc_bin.clone(), home: dir.clone(), lead: config.web.lead.clone(), stop: &STOP };
                     std::thread::spawn(move || yonder_core::web::serve(server, web));
                     web_wait = None;
                 }

@@ -505,7 +505,7 @@ const about = (a) => [title(a), harness(a.harness), a.where, a.address, stateWor
 // others by how they are, the idle ones folded.
 function drawList() {
   const wanted = $("find").value.trim().toLowerCase();
-  const all = agents.filter((a) => about(a).toLowerCase().includes(wanted)).sort((a, b) => ((lastOf(b) || {}).at || 0) - ((lastOf(a) || {}).at || 0));
+  const all = agents.filter((a) => about(a).toLowerCase().includes(wanted)).sort((a, b) => !!b.lead - !!a.lead || ((lastOf(b) || {}).at || 0) - ((lastOf(a) || {}).at || 0));
   const others = all.filter((a) => !a.bot && !jobOf(a)), twins = (a) => agents.filter((b) => title(b) === title(a)).length > 1;
   const of = (list) => list.map((a) => row(a, twins(a))).join(""), is = (...s) => others.filter((a) => s.includes(state(a)));
   const part = (name, list) => list.length ? `<div class="group-head">${name}<span>${list.length}</span></div>${of(list)}` : "";
