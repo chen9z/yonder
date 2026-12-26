@@ -178,6 +178,9 @@ impl Deliver for Hc {
     fn end(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
+    fn give(&mut self, _: &crate::jobs::Ready) -> Result<crate::jobs::Doer, String> {
+        Err("not here".into())
+    }
     fn alive(&mut self, _: &str) -> Result<bool, String> {
         Ok(false)
     }

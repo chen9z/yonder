@@ -6,7 +6,7 @@
 //! keychain (`keychain`), the ledger (`store`, `firing` for what
 //! yonderd does to it, and `flight` for the state machines of what is
 //! sent out, `matters` for what came of reminders and what bots ask the
-//! owner, `waits` for what they wait for), times and repeat rules (`when`), running a
+//! owner, `waits` for what they wait for, `jobs` for what the owner hands over), times and repeat rules (`when`), running a
 //! command to its end or its deadline (`check_exec`), hc (`hc`),
 //! yonderd's rounds (`daemon`) and its launchd plist (`service`), masking secrets (`redact`), the config file
 //! (`config`) and personal WeChat (`wechat`, and `links` for what the

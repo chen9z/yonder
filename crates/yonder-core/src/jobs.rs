@@ -8,6 +8,11 @@
 //! told so once; one stuck, gone, or with no word for `WORD` is its lead's
 //! to see to, and the owner's (`needs_owner`) if the lead says nothing for
 //! as long, or there is none.
+//!
+//! A large one is in parts (ADR 0066): jobs of their own, each perhaps after
+//! others. One is given as soon as what it comes after is done, with what
+//! came of that; all done, whoever has the whole is told to put them
+//! together. The owner is shown the whole.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -55,6 +60,7 @@ const EXPIRED: Edge = JOB.edge("open", "expired", Kind::Timeout);
 const PASSED: Edge = JOB.edge("checking", "done", Kind::Said);
 const PASSED_SHOWN: Edge = JOB.edge("checking", "showing", Kind::Said);
 const FAILED: Edge = JOB.edge("checking", "open", Kind::Said);
+const WITH_WHOLE: Edge = JOB.edge("looking", "done", Kind::Said);
 const LEFT_TO_OWNER: Edge = JOB.edge("looking", "showing", Kind::Said);
 const LEAD_SILENT: Edge = JOB.edge("looking", "showing", Kind::Timeout);
 const UNSEEN: Edge = JOB.edge("showing", "done", Kind::Timeout);
@@ -90,6 +96,11 @@ pub struct NewJob {
     /// the job is done.
     pub look: Look,
     pub lead: Option<String>,
+    /// The job it is a part of, the parts of it this comes after, and who
+    /// is to do it then.
+    pub whole: Option<String>,
+    pub after: Vec<String>,
+    pub who: Option<String>,
 }
 
 /// Who does a job, and where they are told of it.
@@ -140,6 +151,25 @@ pub struct Job {
     pub back: i64,
     pub opened_at: String,
     pub moved_at: String,
+    pub whole: Option<String>,
+    pub after: Vec<String>,
+    /// What it comes after isn't done.
+    pub waits: bool,
+    /// Who is to do it then.
+    pub who: Option<String>,
+    /// How many parts it is in, those called off aside, and how many are
+    /// done.
+    pub parts: i64,
+    pub parts_done: i64,
+}
+
+/// A part whose turn has come.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ready {
+    pub id: String,
+    pub who: String,
+    pub cwd: String,
+    pub task: String,
 }
 
 /// Something that happened to a job.
@@ -185,7 +215,14 @@ impl Stands {
 }
 
 const COLS: &str = "id, title, said, good, brief, judge, command, command_was, cwd, lead, doer, target, ours, state, ended_by, result, file, news, trouble,
-    trouble IS NOT NULL AND state = 'open' AND (lead IS NULL OR trouble_at <= ?1), back, opened_at, moved_at";
+    trouble IS NOT NULL AND state = 'open' AND (lead IS NULL OR trouble_at <= ?1), back, opened_at, moved_at,
+    whole, (SELECT group_concat(after, ' ') FROM job_after WHERE job = jobs.id), state = 'open' AND doer IS NULL AND EXISTS (SELECT 1 FROM job_after a JOIN jobs b ON b.id = a.after WHERE a.job = jobs.id AND b.state NOT IN ('done', 'closed')), who,
+    (SELECT count(*) FROM jobs p WHERE p.whole = jobs.id AND p.state NOT IN ('dropped', 'expired')), (SELECT count(*) FROM jobs p WHERE p.whole = jobs.id AND p.state IN ('done', 'closed'))";
+
+/// Not over.
+const GOING: &str = "state IN ('open', 'checking', 'looking', 'showing')";
+/// Given to nobody yet, and all it comes after is done.
+const CAN_START: &str = "state = 'open' AND doer IS NULL AND who IS NOT NULL AND NOT EXISTS (SELECT 1 FROM job_after a JOIN jobs b ON b.id = a.after WHERE a.job = jobs.id AND b.state NOT IN ('done', 'closed'))";
 
 fn row(r: &Row) -> rusqlite::Result<Job> {
     Ok(Job {
@@ -212,11 +249,55 @@ fn row(r: &Row) -> rusqlite::Result<Job> {
         back: r.get(20)?,
         opened_at: r.get(21)?,
         moved_at: r.get(22)?,
+        whole: r.get(23)?,
+        after: r.get::<_, Option<String>>(24)?.unwrap_or_default().split_whitespace().map(String::from).collect(),
+        waits: r.get(25)?,
+        who: r.get(26)?,
+        parts: r.get(27)?,
+        parts_done: r.get(28)?,
     })
 }
 
 fn get(conn: &Connection, id: &str, now: i64) -> Result<Job> {
     conn.query_row(&format!("SELECT {COLS} FROM jobs WHERE id = ?2"), params![format_utc(now - WORD), id], row).optional()?.ok_or_else(|| StoreError::NotFound("job", id.into()))
+}
+
+/// The parts of job `whole`, as they were made.
+fn parts_of(conn: &Connection, whole: &str, now: i64) -> Result<Vec<Job>> {
+    let mut stmt = conn.prepare(&format!("SELECT {COLS} FROM jobs WHERE whole = ?2 ORDER BY rowid"))?;
+    Ok(stmt.query_map(params![format_utc(now - WORD), whole], row)?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What whoever has `job` is told of those around it: a part, of the whole
+/// and its other parts; the whole, of its parts. Empty for one alone.
+fn beside(conn: &Connection, job: &Job, now: i64) -> Result<String> {
+    let line = |p: &Job| {
+        let who = p.doer.as_deref().or(p.who.as_deref()).map(|w| format!(" ({w})")).unwrap_or_default();
+        let how = match (p.state.as_str(), &p.result) {
+            ("done" | "closed", Some(result)) => format!("done: {result}{}", p.file.as_ref().map(|f| format!(" ({f})")).unwrap_or_default()),
+            ("open", _) if p.waits => format!("waits for {}", p.after.join(", ")),
+            ("open", _) if p.doer.is_none() => "not begun".into(),
+            ("open", _) => "under way".into(),
+            ("dropped" | "expired", _) => "called off".into(),
+            _ => "handed in, being looked at".into(),
+        };
+        format!("- {} {}{who}, {how}", p.id, p.title)
+    };
+    let lines = |parts: Vec<&Job>| parts.into_iter().map(line).collect::<Vec<_>>().join("\n");
+    let Some(whole) = &job.whole else {
+        let parts = parts_of(conn, &job.id, now)?;
+        return Ok(if parts.is_empty() { String::new() } else { format!("Its parts:\n{}\nOne is not right: yonder job back <its id> '<what is wrong>'.", lines(parts.iter().collect())) });
+    };
+    let (of, parts) = (get(conn, whole, now)?, parts_of(conn, whole, now)?);
+    let (before, others): (Vec<&Job>, Vec<&Job>) = parts.iter().filter(|p| p.id != job.id).partition(|p| job.after.contains(&p.id));
+    let mut text = format!("It is one part of {whole}, {}: do this part only.", of.title);
+    if !before.is_empty() {
+        text += &format!("\nIt goes on from:\n{}", lines(before));
+    }
+    if !others.is_empty() {
+        text += &format!("\nThe other parts:\n{}", lines(others));
+    }
+    Ok(format!("{text}\nTo ask or tell whoever does one of them: yonder job tell <its id> '<what>'; {whole} is whoever puts them together."))
 }
 
 impl Job {
@@ -225,14 +306,20 @@ impl Job {
         self.lead.as_deref().filter(|l| Some(*l) != self.target.as_deref())
     }
 
+    fn going(&self) -> bool {
+        matches!(self.state.as_str(), "open" | "checking" | "looking" | "showing")
+    }
+
     fn want(&self, from: &'static str) -> Result<()> {
         if self.state == from { Ok(()) } else { Err(StoreError::WrongState { id: self.id.clone(), state: self.state.clone(), want: from }) }
     }
 
-    /// What whoever does it is given: all it takes to do it.
-    pub fn task(&self) -> String {
+    /// What whoever does it is given: all it takes to do it. `beside`:
+    /// those around it.
+    fn task(&self, beside: &str) -> String {
         let quoted = self.said.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
-        let mut text = format!("{}\n\nThe owner's words:\n{quoted}\n\nIt is done when: {}", self.title, self.good);
+        let of = if self.whole.is_some() { ", of the whole" } else { "" };
+        let mut text = format!("{}\n\nThe owner's words{of}:\n{quoted}\n\nIt is done when: {}", self.title, self.good);
         if let Some(command) = &self.command {
             text += &format!("\nYonder checks that, in {}: {command}", self.cwd);
         }
@@ -244,6 +331,9 @@ impl Job {
         }
         if let Some(news) = &self.news {
             text += &format!("\nLast heard of it: {news}");
+        }
+        if !beside.is_empty() {
+            text += &format!("\n\n{beside}");
         }
         format!("{text}\n\n{}", self.how())
     }
@@ -262,6 +352,13 @@ struct Change<'a> {
 }
 
 impl Change<'_> {
+    /// Just made: a word on the whole it is a part of.
+    fn opened(self) -> Result<Job> {
+        self.word()?;
+        self.tx.commit()?;
+        Ok(self.job)
+    }
+
     fn log(&self, what: &str, said: Option<&str>) -> Result<i64> {
         self.tx.execute("INSERT INTO job_log (job, at, what, said) VALUES (?1, ?2, ?3, ?4)", params![self.job.id, format_utc(self.now), what, said])?;
         Ok(self.tx.last_insert_rowid())
@@ -274,8 +371,10 @@ impl Change<'_> {
         self.word()
     }
 
-    /// Someone said how it is: the next word is due `WORD` from now.
+    /// Someone said how it is: the next word is due `WORD` from now, on
+    /// the whole it is a part of too.
     fn word(&self) -> Result<()> {
+        self.tx.execute("UPDATE jobs SET word_at = ?2, due_at = ?3 WHERE id = ?1", params![self.job.whole, format_utc(self.now), format_utc(self.now + WORD)])?;
         self.tx.execute(
             "UPDATE jobs SET word_at = ?2, due_at = ?3, trouble = NULL, trouble_at = NULL, stands = NULL, stands_since = NULL, nudged = 0 WHERE id = ?1",
             params![self.job.id, format_utc(self.now), format_utc(self.now + WORD)],
@@ -319,8 +418,10 @@ impl Change<'_> {
         self.go(edge)?;
         self.tx.execute("UPDATE jobs SET back = back + 1, ended_by = NULL, news = ?2 WHERE id = ?1", params![self.job.id, why])?;
         let Job { id, title, .. } = &self.job;
+        let beside = if self.job.whole.is_none() { beside(&self.tx, &self.job, self.now)? } else { String::new() };
+        let beside = if beside.is_empty() { beside } else { format!("{beside}\n\n") };
         match (&self.job.target, &self.job.lead) {
-            (Some(target), _) => self.tell(target, end, entry, &format!("{title}: not done yet.\n{why}\n\n{}", self.job.how())),
+            (Some(target), _) => self.tell(target, end, entry, &format!("{title}: not done yet.\n{why}\n\n{beside}{}", self.job.how())),
             (None, Some(lead)) => self.tell(lead, end, entry, &format!("{title}: not done yet.\n{why}\n\nThe session that did it is over: yonder job give {id} <who> hands it on, with all that was said.")),
             (None, None) => self.trouble("the session that did it is over", ""),
         }
@@ -339,7 +440,7 @@ impl Store {
     }
 
     pub fn add_job(&mut self, new: &NewJob, now: i64) -> Result<Job> {
-        let (title, said, good) = (words("the title", &new.title)?, words("the owner's words", &new.said)?, words("how it is done", &new.good)?);
+        let (title, good) = (words("the title", &new.title)?, words("how it is done", &new.good)?);
         let brief = new.brief.as_deref().map(|b| words("the brief", b)).transpose()?;
         let command = Some(new.look.command.trim()).filter(|c| !c.is_empty()).map(clean).transpose()?;
         if new.judge == Judge::Check && command.is_none() {
@@ -347,16 +448,44 @@ impl Store {
         }
         let at = format_utc(now);
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let whole = new.whole.as_deref().map(|w| get(&tx, w, now)).transpose()?;
+        let (said, lead) = match &whole {
+            // The owner's words are the whole's; whoever leads it sees to its parts.
+            Some(w) => {
+                w.want(JOB.start)?;
+                if w.whole.is_some() {
+                    return Err(StoreError::Part(format!("{} is a part itself, and has none", w.id)));
+                }
+                if new.judge == Judge::Owner {
+                    return Err(StoreError::Part("a part is not the owner's to judge: the whole is".into()));
+                }
+                (w.said.clone(), w.lead.clone().or_else(|| new.lead.clone()))
+            }
+            None => (words("the owner's words", &new.said)?, new.lead.clone()),
+        };
+        for after in &new.after {
+            if whole.is_none() || get(&tx, after, now)?.whole != new.whole {
+                return Err(StoreError::Part(format!("{after} is no part of the same job")));
+            }
+        }
         let id = next_id(&tx, "jobs", "J")?;
         tx.execute(
-            "INSERT INTO jobs (id, title, said, good, brief, judge, command, cwd, path, lead, state, due_at, opened_at, word_at, moved_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?13)",
-            params![id, title, said, good, brief, new.judge.word(), command, new.look.cwd, new.look.path, new.lead, JOB.start, format_utc(now + WORD), at],
+            "INSERT INTO jobs (id, title, said, good, brief, judge, command, cwd, path, lead, state, due_at, opened_at, word_at, moved_at, whole, who)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13, ?13, ?14, ?15)",
+            params![id, title, said, good, brief, new.judge.word(), command, new.look.cwd, new.look.path, lead, JOB.start, format_utc(now + WORD), at, new.whole, new.who],
         )?;
-        tx.execute("INSERT INTO job_log (job, at, what, said) VALUES (?1, ?2, 'opened', ?3)", params![id, at, said])?;
+        for after in &new.after {
+            tx.execute("INSERT OR IGNORE INTO job_after (job, after) VALUES (?1, ?2)", params![id, after])?;
+        }
+        tx.execute("INSERT INTO job_log (job, at, what, said) VALUES (?1, ?2, 'opened', ?3)", params![id, at, whole.is_none().then_some(&said)])?;
         let job = get(&tx, &id, now)?;
-        tx.commit()?;
-        Ok(job)
+        Change { tx, job, now }.opened()
+    }
+
+    /// What whoever does job `id` is given.
+    pub fn task(&self, id: &str, now: i64) -> Result<String> {
+        let job = get(&self.conn, id, now)?;
+        Ok(job.task(&beside(&self.conn, &job, now)?))
     }
 
     /// `doer` does it from now on, and is told, unless it was already.
@@ -366,7 +495,7 @@ impl Store {
             let entry = c.log("given", Some(&doer.name))?;
             c.tx.execute("UPDATE jobs SET doer = ?2, target = ?3, ours = ?4, failed = 0 WHERE id = ?1", params![id, doer.name, doer.target, doer.ours])?;
             c.word()?;
-            if doer.told { Ok(()) } else { c.tell(&doer.target, "given", entry, &c.job.task()) }
+            if doer.told { Ok(()) } else { c.tell(&doer.target, "given", entry, &c.job.task(&beside(&c.tx, &c.job, now)?)) }
         })?;
         Ok(job)
     }
@@ -375,10 +504,20 @@ impl Store {
     pub fn hand_in(&mut self, id: &str, said: &str, file: Option<&str>, now: i64) -> Result<Job> {
         let said = words("what came of it", said)?;
         let ((), job) = self.change(id, now, |c| {
+            let going: Vec<String> = parts_of(&c.tx, id, now)?.into_iter().filter(Job::going).map(|p| p.id).collect();
+            if !going.is_empty() {
+                return Err(StoreError::Part(format!("{id} has parts not over: {}", going.join(", "))));
+            }
             let entry = c.log("handed in", Some(&said))?;
             let lead = c.job.led().filter(|_| c.job.judge == "lead");
-            c.go(if c.job.command.is_some() { TO_CHECK } else if lead.is_some() { TO_LEAD } else { TO_OWNER })?;
+            // A part nobody else looks at is looked at with the whole.
+            let with_whole = c.job.whole.is_some() && c.job.command.is_none() && lead.is_none();
+            c.go(if c.job.command.is_some() { TO_CHECK } else if lead.is_some() || with_whole { TO_LEAD } else { TO_OWNER })?;
             c.tx.execute("UPDATE jobs SET result = ?2, file = ?3, news = NULL WHERE id = ?1", params![id, said, file])?;
+            if with_whole {
+                c.tx.execute("UPDATE jobs SET state = ?2, ended_by = 'lead' WHERE id = ?1 AND state = ?3", params![id, WITH_WHOLE.to, WITH_WHOLE.from])?;
+                return Ok(());
+            }
             let Some(lead) = lead.filter(|_| c.job.command.is_none()) else { return Ok(()) };
             let Job { title, said: words, good, doer, .. } = &c.job;
             let quoted = words.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
@@ -445,6 +584,9 @@ impl Store {
                 (_, "done") => JOB.edge("done", "open", Kind::Said),
                 _ => JOB.edge("looking", "open", Kind::Said),
             };
+            if let Some(whole) = c.job.whole.as_ref().map(|w| get(&c.tx, w, now)).transpose()?.filter(|w| w.state != JOB.start) {
+                return Err(StoreError::Part(format!("{id} is a part of {}, which is {}: send that back", whole.id, whole.state)));
+            }
             let entry = c.log("back", Some(&why))?;
             c.tx.execute("UPDATE jobs SET failed = 0 WHERE id = ?1", [id])?;
             let who = if by == By::Owner { "The owner says" } else { "Its lead says" };
@@ -468,6 +610,20 @@ impl Store {
             c.word()?;
             c.tx.execute("UPDATE jobs SET nudged = ?2 WHERE id = ?1", params![id, if c.job.trouble.is_some() { LEFT } else { nudged }])?;
             Ok(())
+        })?;
+        Ok(job)
+    }
+
+    /// `from` (a name, and the job it does) has something to say to whoever
+    /// does job `id`, or did while its terminal is there.
+    pub fn tell_job(&mut self, id: &str, from: (&str, Option<&str>), said: &str, now: i64) -> Result<Job> {
+        let said = words("what to tell", said)?;
+        let ((), job) = self.change(id, now, |c| {
+            let Some(target) = &c.job.target else { return Err(StoreError::Part(format!("nobody is at {id}"))) };
+            let (who, theirs) = from;
+            let entry = c.log("told", Some(&format!("{who}: {said}")))?;
+            let answer = theirs.map(|j| format!("\n\nAn answer, if it needs one: yonder job tell {j} '<what>'.")).unwrap_or_default();
+            c.tell(target, "told", entry, &format!("{}: {who}{} says:\n{said}{answer}", c.job.title, theirs.map(|j| format!(" ({j})")).unwrap_or_default()))
         })?;
         Ok(job)
     }
@@ -516,9 +672,10 @@ impl Store {
         Ok(job)
     }
 
-    /// The jobs not over, and those over since `since`, last moved first.
+    /// The jobs not over, and those over since `since`, last moved first;
+    /// the parts of each with it.
     pub fn jobs(&self, since: i64, now: i64) -> Result<Vec<Job>> {
-        let mut stmt = self.conn.prepare(&format!("SELECT {COLS} FROM jobs WHERE state IN ('open', 'checking', 'looking', 'showing') OR moved_at >= ?2 ORDER BY moved_at DESC, rowid DESC"))?;
+        let mut stmt = self.conn.prepare(&format!("SELECT {COLS} FROM jobs WHERE {GOING} OR moved_at >= ?2 OR whole IN (SELECT id FROM jobs WHERE {GOING} OR moved_at >= ?2) ORDER BY moved_at DESC, rowid DESC"))?;
         Ok(stmt.query_map(params![format_utc(now - WORD), format_utc(since)], row)?.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -531,10 +688,60 @@ impl Store {
         Ok(stmt.query_map([id], |r| Ok(Entry { at: r.get(0)?, what: r.get(1)?, said: r.get(2)? }))?.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The jobs somebody is to be at, and where.
+    /// The jobs somebody is to be at, and where: not the parts whose turn
+    /// has yet to come.
     pub fn open_jobs(&self) -> Result<Vec<(String, Option<String>)>> {
-        let mut stmt = self.conn.prepare("SELECT id, target FROM jobs WHERE state = 'open' ORDER BY rowid")?;
+        let mut stmt = self.conn.prepare("SELECT id, target FROM jobs WHERE state = 'open' AND NOT (doer IS NULL AND who IS NOT NULL AND whole IS NOT NULL) ORDER BY rowid")?;
         Ok(stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Whether somebody is at a part of job `id`, or is to be: whoever puts
+    /// them together has nothing to do till then.
+    pub fn parts_going(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM jobs WHERE whole = ?1 AND ({GOING} AND doer IS NOT NULL OR {CAN_START}))"), [id], |r| r.get(0))?)
+    }
+
+    /// The parts whose turn has come.
+    pub fn ready_parts(&self, now: i64) -> Result<Vec<Ready>> {
+        let mut stmt = self.conn.prepare(&format!("SELECT id, who, cwd FROM jobs WHERE whole IS NOT NULL AND {CAN_START} ORDER BY rowid"))?;
+        let ready = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<Vec<(String, String, String)>>>()?;
+        ready.into_iter().map(|(id, who, cwd)| Ok(Ready { task: self.task(&id, now)?, id, who, cwd })).collect()
+    }
+
+    /// Part `id` could not be given to who was to do it: its lead gives it
+    /// to someone.
+    pub fn not_given(&mut self, id: &str, why: &str, now: i64) -> Result<()> {
+        self.change(id, now, |c| {
+            let who = c.job.who.clone().unwrap_or_default();
+            c.tx.execute("UPDATE jobs SET who = NULL WHERE id = ?1", [id])?;
+            c.trouble("nobody was given it", &format!(" It could not be given to {who}: {why}"))
+        })?;
+        Ok(())
+    }
+
+    /// What goes on with jobs in parts: those of one called off are too;
+    /// all of one's parts over, whoever has it is told, once.
+    pub fn move_parts(&mut self, now: i64) -> Result<()> {
+        let ids = |conn: &Connection, sql: &str| -> Result<Vec<String>> { Ok(conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?) };
+        for id in ids(&self.conn, "SELECT p.id FROM jobs p JOIN jobs w ON w.id = p.whole WHERE p.state = 'open' AND w.state IN ('dropped', 'expired') ORDER BY p.rowid")? {
+            self.drop_job(&id, now)?;
+        }
+        let over = format!(
+            "SELECT w.id FROM jobs w JOIN (SELECT whole, max(moved_at) AS last, sum({GOING}) AS going, sum(state IN ('done', 'closed')) AS done FROM jobs WHERE whole IS NOT NULL GROUP BY whole) p ON p.whole = w.id
+             WHERE w.state = 'open' AND p.going = 0 AND p.done > 0 AND p.last > coalesce(w.parts_at, '') ORDER BY w.rowid"
+        );
+        for id in ids(&self.conn, &over)? {
+            self.change(&id, now, |c| {
+                c.tx.execute("UPDATE jobs SET parts_at = (SELECT max(moved_at) FROM jobs WHERE whole = ?1) WHERE id = ?1", [&id])?;
+                c.word()?;
+                let entry = c.log("gathered", None)?;
+                let Some(to) = c.job.target.as_ref().or(c.job.lead.as_ref()) else { return Ok(()) };
+                let Job { title, good, .. } = &c.job;
+                let quoted = c.job.said.lines().map(|l| format!("> {l}")).collect::<Vec<_>>().join("\n");
+                c.tell(to, "parts", entry, &format!("{title}: all its parts are over. Put them together, and see that the whole does what the owner said.\n\nThe owner's words:\n{quoted}\nIt is done when: {good}\n\n{}\n\n{}", beside(&c.tx, &c.job, now)?, c.job.how()))
+            })?;
+        }
+        Ok(())
     }
 
     /// Whether `bot` waits for something itself: an answer of the owner's,
@@ -571,7 +778,9 @@ impl Store {
                         c.tx.execute("UPDATE jobs SET nudged = ?2, stands_since = ?3 WHERE id = ?1", params![id, NUDGED, format_utc(now)])?;
                         let entry = c.log("nudged", None)?;
                         let target = c.job.target.as_deref().unwrap_or_default();
-                        return c.tell(target, "stopped", entry, &format!("{}: you stopped, and it is not handed in.\n\n{}", c.job.title, c.job.how()));
+                        let beside = if c.job.whole.is_none() { beside(&c.tx, &c.job, now)? } else { String::new() };
+                        let beside = if beside.is_empty() { beside } else { format!("{beside}\n\n") };
+                        return c.tell(target, "stopped", entry, &format!("{}: you stopped, and it is not handed in.\n\n{beside}{}", c.job.title, c.job.how()));
                     }
                     Stands::Stopped if long(STOPPED) && nudged == NUDGED => {
                         let last = c.job.news.as_ref().map(|n| format!(" It said last: {n}")).unwrap_or_default();
@@ -668,6 +877,7 @@ mod tests {
             judge,
             look: Look { command: command.into(), cwd: "/".into(), path: "/usr/bin:/bin".into() },
             lead: Some("nova".into()),
+            ..NewJob::default()
         }
     }
 
@@ -801,7 +1011,7 @@ mod tests {
         assert!(text.contains("The owner says: dark again") && text.contains("yonder job give J-0001"), "{text}");
         let back = s.job(&id, T0).unwrap();
         assert_eq!((back.state.as_str(), back.back, back.ended_by.as_deref()), ("open", 2, None));
-        assert!(back.task().contains("Handed in before: lighter\nLast heard of it: The owner says: dark again"));
+        assert!(s.task(&id, T0).unwrap().contains("Handed in before: lighter\nLast heard of it: The owner says: dark again"));
         // Long done, it is for good.
         s.give_job(&id, &at("t6"), T0).unwrap();
         s.hand_in(&id, "x", None, T0).unwrap();
@@ -913,7 +1123,7 @@ mod tests {
         let id = given(&mut s, Judge::Lead, "");
         s.add_to_job(&id, "on the tablet too", T0).unwrap();
         assert!(told(&mut s, "@t5").contains("over what they said before:\non the tablet too"));
-        assert!(s.job(&id, T0).unwrap().task().contains("> on the tablet too"));
+        assert!(s.task(&id, T0).unwrap().contains("> on the tablet too"));
         s.drop_job(&id, T0).unwrap();
         assert!(told(&mut s, "@t5").contains("undo nothing"));
         let job = s.say_job(&id, "spot.rs is changed", T0).unwrap();
@@ -932,6 +1142,156 @@ mod tests {
         assert!(matches!(s.add_job(&new(Judge::Check, " "), T0), Err(StoreError::Empty("the check"))));
         let secret = format!("curl -H 'Authorization: Bearer sk-{}'", "a1B2".repeat(12));
         assert!(matches!(s.add_job(&new(Judge::Check, &secret), T0), Err(StoreError::Secret(_))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn part(whole: &str, title: &str, after: &[&str]) -> NewJob {
+        let after = after.iter().map(|a| a.to_string()).collect();
+        NewJob { title: title.into(), said: String::new(), lead: None, whole: Some(whole.into()), after, who: Some("builder".into()), ..new(Judge::Lead, "") }
+    }
+
+    /// Two parts, and a third after both: each is given in its turn, with
+    /// what came before; all over, whoever has the whole is told, once.
+    #[test]
+    fn the_parts_of_a_job_go_one_after_another() {
+        let (mut s, dir) = store("the_parts_of_a_job_go_one_after_another");
+        let nova = Doer { name: "nova".into(), target: "nova".into(), ours: false, told: true };
+        let whole = s.add_job(&new(Judge::Owner, ""), T0).unwrap().id;
+        s.give_job(&whole, &nova, T0).unwrap();
+        let a = s.add_job(&part(&whole, "The words", &[]), T0).unwrap();
+        let b = s.add_job(&part(&whole, "The pictures", &[]), T0).unwrap();
+        let c = s.add_job(&part(&whole, "The page", &[&a.id, &b.id]), T0).unwrap();
+        assert_eq!((a.lead.as_deref(), a.said.as_str(), a.waits, c.waits), (Some("nova"), "it jumps when I come back\n[yonder x]", false, true));
+        let ready = |s: &Store| s.ready_parts(T0).unwrap().into_iter().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ready(&s), [a.id.clone(), b.id.clone()]);
+        assert!(s.parts_going(&whole).unwrap(), "they are to be given");
+        s.give_job(&a.id, &at("t5"), T0).unwrap();
+        s.give_job(&b.id, &at("t6"), T0).unwrap();
+        assert_eq!(s.open_jobs().unwrap().iter().map(|(id, _)| id).collect::<Vec<_>>(), [&whole, &a.id, &b.id], "nobody is to be at the third");
+        let end = |s: &mut Store, id: &str, said: &str, now: i64| {
+            s.hand_in(id, said, Some("/tmp/example/out"), now).unwrap();
+            s.ok_job(id, By::Lead, None, now).unwrap();
+        };
+        end(&mut s, &a.id, "nine pages", T0 + 10);
+        assert!(ready(&s).is_empty());
+        assert!(s.hand_in(&whole, "x", None, T0).unwrap_err().to_string().contains("J-0001 has parts not over: J-0003, J-0004"));
+        end(&mut s, &b.id, "three drawn", T0 + 20);
+        let next = s.ready_parts(T0).unwrap();
+        for part in ["The owner's words, of the whole:\n> it jumps", "one part of J-0001, Keep the place read", "It goes on from:\n- J-0002 The words (builder), done: nine pages (/tmp/example/out)\n- J-0003", "yonder job tell"] {
+            assert!(next[0].task.contains(part), "no {part:?} in {}", next[0].task);
+        }
+        told(&mut s, "nova");
+        s.move_parts(T0 + 20).unwrap();
+        assert_eq!(told(&mut s, "nova"), "", "one is left");
+        s.give_job(&c.id, &at("t7"), T0 + 20).unwrap();
+        end(&mut s, &c.id, "all on it", T0 + 30);
+        told(&mut s, "nova");
+        for now in [T0 + 30, T0 + 45] {
+            s.move_parts(now).unwrap();
+        }
+        let text = told(&mut s, "nova");
+        assert!(text.matches("all its parts are over").count() == 1 && text.contains("- J-0004 The page (builder), done: all on it") && text.contains("yonder job done J-0001"), "{text}");
+        assert!(!s.parts_going(&whole).unwrap());
+        // One of them sent back, it is told anew once that is over.
+        s.send_back(&c.id, By::Lead, "no title", T0 + 50).unwrap();
+        assert!(s.parts_going(&whole).unwrap());
+        end(&mut s, &c.id, "with a title", T0 + 60);
+        told(&mut s, "nova");
+        s.move_parts(T0 + 60).unwrap();
+        assert!(told(&mut s, "nova").contains("done: with a title"));
+        s.hand_in(&whole, "the page is up", None, T0 + 70).unwrap();
+        assert_eq!(state(&s, &whole), "showing");
+        assert!(s.send_back(&b.id, By::Owner, "x", T0 + 75).unwrap_err().to_string().contains("J-0001, which is showing: send that back"));
+        // What the owner finds goes to whoever has the whole, with its parts.
+        s.send_back(&whole, By::Owner, "the second picture", T0 + 80).unwrap();
+        let text = told(&mut s, "nova");
+        assert!(text.contains("The owner says: the second picture") && text.contains("- J-0003 The pictures (builder), done: three drawn"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Called off, the whole takes its parts with it; one part called off
+    /// lets nothing after it begin, and holds up nobody's being told.
+    #[test]
+    fn parts_end_with_the_whole_and_one_called_off_starts_nothing() {
+        let (mut s, dir) = store("parts_end_with_the_whole_and_one_called_off_starts_nothing");
+        let whole = s.add_job(&new(Judge::Lead, ""), T0).unwrap().id;
+        let a = s.add_job(&part(&whole, "a", &[]), T0).unwrap().id;
+        let b = s.add_job(&part(&whole, "b", &[&a]), T0).unwrap().id;
+        s.give_job(&a, &at("t5"), T0).unwrap();
+        s.drop_job(&a, T0).unwrap();
+        s.move_parts(T0).unwrap();
+        assert!(s.ready_parts(T0).unwrap().is_empty() && s.job(&b, T0).unwrap().waits);
+        assert!(!s.parts_going(&whole).unwrap(), "whoever has the whole is seen to have stopped");
+        told(&mut s, "@t5");
+        // Its lead has it done all the same.
+        s.give_job(&b, &at("t6"), T0).unwrap();
+        assert!(s.parts_going(&whole).unwrap());
+        s.drop_job(&whole, T0).unwrap();
+        s.move_parts(T0).unwrap();
+        assert_eq!(state(&s, &b), "dropped");
+        assert!(told(&mut s, "@t6").contains("undo nothing"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// One that could not be given is its lead's to give, and not tried
+    /// again by itself.
+    #[test]
+    fn a_part_that_can_t_be_given_is_its_lead_s() {
+        let (mut s, dir) = store("a_part_that_can_t_be_given_is_its_lead_s");
+        let whole = s.add_job(&new(Judge::Lead, ""), T0).unwrap().id;
+        let a = s.add_job(&part(&whole, "a", &[]), T0).unwrap().id;
+        s.not_given(&a, "no such template", T0).unwrap();
+        assert!(s.ready_parts(T0).unwrap().is_empty());
+        let text = told(&mut s, "nova");
+        assert!(text.contains("It could not be given to builder: no such template") && text.contains("yonder job give J-0002"), "{text}");
+        assert!(s.job(&a, T0 + 12 * HOUR).unwrap().needs_owner);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_part_is_of_one_open_job_and_after_parts_of_the_same() {
+        let (mut s, dir) = store("a_part_is_of_one_open_job_and_after_parts_of_the_same");
+        let whole = s.add_job(&new(Judge::Lead, ""), T0).unwrap().id;
+        let other = s.add_job(&new(Judge::Lead, ""), T0).unwrap().id;
+        let a = s.add_job(&part(&whole, "a", &[]), T0).unwrap().id;
+        let mut refused = |new: NewJob| s.add_job(&new, T0).unwrap_err().to_string();
+        assert_eq!(refused(part(&a, "x", &[])), "J-0003 is a part itself, and has none");
+        assert_eq!(refused(part(&other, "x", &[&a])), "J-0003 is no part of the same job");
+        assert_eq!(refused(NewJob { whole: None, said: "y".into(), ..part(&whole, "x", &[&a]) }), "J-0003 is no part of the same job");
+        assert_eq!(refused(NewJob { judge: Judge::Owner, ..part(&whole, "x", &[]) }), "a part is not the owner's to judge: the whole is");
+        s.drop_job(&whole, T0).unwrap();
+        assert!(matches!(s.add_job(&part(&whole, "x", &[]), T0), Err(StoreError::WrongState { .. })));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Those at parts of the same whole talk through Yonder.
+    #[test]
+    fn whoever_does_a_part_is_told_what_another_says() {
+        let (mut s, dir) = store("whoever_does_a_part_is_told_what_another_says");
+        let id = given(&mut s, Judge::Lead, "");
+        s.tell_job(&id, ("ops", Some("J-0009")), "which size?", T0).unwrap();
+        let text = told(&mut s, "@t5");
+        assert!(text.contains("end=told") && text.contains("ops (J-0009) says:\nwhich size?") && text.contains("yonder job tell J-0009"), "{text}");
+        assert_eq!(s.job_log(&id).unwrap().last().unwrap().said.as_deref(), Some("ops: which size?"));
+        let none = s.add_job(&new(Judge::Lead, ""), T0).unwrap().id;
+        assert!(s.tell_job(&none, ("ops", None), "x", T0).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What whoever leads the whole does of it is looked at with the whole:
+    /// the owner is not shown a part.
+    #[test]
+    fn a_part_its_lead_does_is_not_shown_to_the_owner() {
+        let (mut s, dir) = store("a_part_its_lead_does_is_not_shown_to_the_owner");
+        let whole = s.add_job(&new(Judge::Lead, ""), T0).unwrap().id;
+        let a = s.add_job(&part(&whole, "a", &[]), T0).unwrap().id;
+        s.add_job(&part(&whole, "b", &[&a]), T0).unwrap();
+        s.give_job(&a, &Doer { name: "nova".into(), target: "nova".into(), ours: false, told: true }, T0).unwrap();
+        let job = s.hand_in(&a, "done by hand", None, T0).unwrap();
+        assert_eq!((job.state.as_str(), job.ended_by.as_deref()), ("done", Some("lead")));
+        assert_eq!(s.ready_parts(T0).unwrap().len(), 1);
+        let whole = s.job(&whole, T0).unwrap();
+        assert_eq!((whole.parts, whole.parts_done), (2, 1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

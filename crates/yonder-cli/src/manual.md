@@ -141,6 +141,11 @@ keeps their words and follows it to its end, so nobody has to ask:
 - The owner says in chat: more on it, `job add`; it is not right, `job
   back --owner`; no more of it, `job drop`.
 - One you do yourself: `job done J-0001 '<what came of it>' --file <it>`.
+- Too large for one worker: the whole `--give me`, then each part with
+  `--part-of J-0001 --good '...' --after J-0002,J-0003 --give <who>`. It
+  begins by itself once those are done, with what came of them; two that
+  change the same files go one after the other. `end=parts`: put
+  them together and hand it in. `job tell J-0002 '...'` asks who does one.
 
 ## What the owner sees
 

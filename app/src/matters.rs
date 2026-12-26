@@ -102,9 +102,9 @@ struct Matters {
 
 impl Matters {
     /// Whether an answer or a reminder has yet to reach its bot, or a
-    /// job's check runs.
+    /// job moves by itself.
     fn on_its_way(&self) -> bool {
-        self.asks.iter().any(|a| matches!(a.sent.as_deref(), Some("pending" | "sending"))) || self.runs.iter().any(|r| r.state == "waiting") || self.jobs.iter().any(|j| j.state == "checking")
+        self.asks.iter().any(|a| matches!(a.sent.as_deref(), Some("pending" | "sending"))) || self.runs.iter().any(|r| r.state == "waiting") || self.jobs.iter().any(Job::moves)
     }
 }
 
@@ -769,7 +769,7 @@ fn jobs_part(live: Live, known: Memo<Matters>, waits: Memo<Vec<Waits>>, several:
     let of = move |part: Part| {
         computed(move || {
             let now = crate::chat::now_ms();
-            known.with(|m| m.jobs.iter().filter(|j| j.part(now) == part).cloned().collect::<Vec<_>>())
+            known.with(|m| m.jobs.iter().filter(|j| j.part(now) == part && !j.told_with_whole()).cloned().collect::<Vec<_>>())
         })
     };
     let (look, fresh, going, over) = (of(Part::Look), of(Part::Fresh), of(Part::Going), of(Part::Over));

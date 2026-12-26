@@ -399,6 +399,67 @@ fn a_job_goes_from_the_owner_s_words_to_its_check() {
     assert!(stderr(&l.run(&["job", "say", "J-0009", "x"])).starts_with("not_found: no job J-0009; see yonder job ls --all"));
 }
 
+/// A large one in parts, by the daemon alone: the second is given once the
+/// first is done, with what came of it; those at them talk; then whoever
+/// has the whole is told.
+#[test]
+fn a_job_in_parts_goes_on_by_itself() {
+    let l = Ledger::new("a_job_in_parts_goes_on_by_itself");
+    l.nova();
+    worker(&l, "builder", "name = \"builder\"\ndescription = \"writes code\"\nharness = \"pi\"\n");
+    let now = when::now();
+    let run = |args: &[&str]| l.cmd(args).current_dir(&l.0).output().unwrap();
+    let made = |args: &[&str]| {
+        let out = run(&[&["job", "new"], args].concat());
+        assert!(out.status.success(), "{}", stderr(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let jobs = || -> Vec<serde_json::Value> { serde_json::from_str::<serde_json::Value>(&l.ok(&["matters", "--json"])).unwrap()["jobs"].as_array().unwrap().clone() };
+    let job = |id: &str| jobs().into_iter().find(|j| j["id"] == id).unwrap();
+    let at = |t: &str, args: &[&str]| l.cmd(args).env("YONDER_BOT", "").env("YONDER_WORKER", "builder").env("HC_TERMINAL_ID", t).output().unwrap();
+    made(&["A page about it", "--said", "a page, with pictures", "--good", "it reads well", "--owner-judges", "--give", "me"]);
+    made(&["The words", "--part-of", "J-0001", "--good", "nine of them", "--check", "test -e words", "--give", "builder"]);
+    let third = made(&["The page", "--part-of", "J-0001", "--good", "both on it", "--after", "J-0002", "--give", "builder"]);
+    assert!(third.contains("waits for J-0002"), "{third}");
+    assert!(l.sent().contains("as t50") && !l.sent().contains("as t51"), "{}", l.sent());
+    assert_eq!((&job("J-0003")["waits"], &job("J-0003")["after"], &job("J-0003")["whole"]), (&true.into(), &serde_json::json!(["J-0002"]), &"J-0001".into()));
+    for (args, why) in [
+        (vec!["job", "new", "x", "--good", "y"], "--said"),
+        (vec!["job", "new", "x", "--said", "z", "--good", "y", "--after", "J-0002", "--give", "me"], "J-0002 is no part of the same job"),
+        (vec!["job", "new", "x", "--part-of", "J-0002", "--good", "y"], "J-0002 is a part itself"),
+        (vec!["job", "done", "J-0001", "x"], "J-0001 has parts not over: J-0002, J-0003"),
+    ] {
+        assert!(stderr(&run(&args)).contains(why), "{args:?}: {}", stderr(&run(&args)));
+    }
+    // Rounds go by: nothing begins before its turn, and whoever waits for
+    // the parts to put them together isn't told it stopped.
+    l.round(now + 15, "t9");
+    l.round(now + 1300, "t9");
+    assert!(!l.sent().contains("as t51") && !l.sent().contains("id=J-0003"), "{}", l.sent());
+    std::fs::write(l.0.join("words"), "").unwrap();
+    assert!(at("t50", &["job", "done", "J-0002", "nine words", "--file", l.0.join("words").to_str().unwrap()]).status.success());
+    // Its check in one round; the next is given in the one after.
+    l.round(now + 1315, "t9");
+    assert!(l.sent().contains("The words: you stopped") && !l.sent().contains("A page about it: you stopped"), "{}", l.sent());
+    l.round(now + 1330, "t9");
+    let sent = l.sent();
+    let given = sent.split(">>> run builder").nth(2).unwrap_or_else(|| panic!("not given: {sent}"));
+    for part in ["as t51", "one part of J-0001, A page about it", "- J-0002 The words (builder), done: nine words", "> a page, with pictures", "yonder job done J-0003"] {
+        assert!(given.contains(part), "no {part:?} in {given}");
+    }
+    assert_eq!((&job("J-0003")["target"], &job("J-0003")["waits"]), (&"@t51".into(), &false.into()));
+    // One asks the other, and is answered.
+    assert!(at("t51", &["job", "tell", "J-0002", "is the ninth right?"]).status.success());
+    l.round(now + 1345, "t9");
+    assert!(l.sent().contains("builder (J-0003) says:\nis the ninth right?\n\nAn answer, if it needs one: yonder job tell J-0003"), "{}", l.sent());
+    assert!(stderr(&at("t77", &["job", "tell", "J-0002", "x"])).starts_with("worker: builder has no part in the same job"));
+    assert!(at("t51", &["job", "done", "J-0003", "the page is up"]).status.success());
+    l.ok(&["job", "ok", "J-0003", "read it"]);
+    l.round(now + 1360, "t9");
+    l.round(now + 1375, "t9");
+    assert_eq!(l.sent().matches("all its parts are over").count(), 1, "{}", l.sent());
+}
+
 /// The daemon looks from a thread of its own: one that hangs holds up no
 /// message, and is ended with the daemon, as is all it started.
 #[test]
@@ -729,8 +790,8 @@ fn bot_new_in_a_new_home_keeps_it_the_owners() {
 fn the_manual_is_for_agents() {
     let l = Ledger::new("the_manual_is_for_agents");
     let manual = l.ok(&["manual"]);
-    assert!((30..=212).contains(&manual.lines().count()), "{} lines", manual.lines().count());
-    for said in ["[yonder kind=", "yonder remind set", "yonder wait set", "yonder job new", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
+    assert!((30..=216).contains(&manual.lines().count()), "{} lines", manual.lines().count());
+    for said in ["[yonder kind=", "yonder remind set", "yonder wait set", "yonder job new", "--part-of J-0001", "--to <bot>", "$YONDER_BOT", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
         assert!(manual.contains(said), "{said}");
     }
     for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu", "yonder worker run", "<worker> \"...\"", "<address>\n\"...\"", "remind set --check", "<payload"] {

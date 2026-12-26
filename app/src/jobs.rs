@@ -14,6 +14,7 @@ use crate::{agents, theme};
 use nsh_core::prelude::*;
 use serde::Deserialize;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -39,6 +40,24 @@ pub struct Job {
     pub back: i64,
     pub opened_at: String,
     pub moved_at: String,
+    /// The job it is a part of, the parts of that it comes after, and
+    /// who does it then.
+    pub whole: Option<String>,
+    pub after: Vec<String>,
+    pub waits: bool,
+    pub who: Option<String>,
+    /// How many parts it is in itself, and how many are done.
+    pub parts: i64,
+    pub parts_done: i64,
+}
+
+/// Where a part is on its whole's board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Column {
+    Doing,
+    Checked,
+    NotBegun,
+    Over,
 }
 
 /// Where a job is on the page.
@@ -66,13 +85,40 @@ impl Job {
         }
     }
 
+    /// A part is its lead's to see to: the person is shown the whole, and a
+    /// part only when it needs them.
+    pub fn told_with_whole(&self) -> bool {
+        self.whole.is_some() && !matches!(self.part(0), Part::Stuck | Part::Look)
+    }
+
+    /// Something is about to come of it by itself: its check runs, or its
+    /// turn has come and it is given.
+    pub fn moves(&self) -> bool {
+        self.state == "checking" || self.whole.is_some() && self.column() == Column::NotBegun && self.who.is_some() && !self.waits
+    }
+
+    fn column(&self) -> Column {
+        match self.state.as_str() {
+            "open" if self.doer.is_some() || self.trouble.is_some() => Column::Doing,
+            "open" => Column::NotBegun,
+            "checking" | "looking" | "showing" => Column::Checked,
+            _ => Column::Over,
+        }
+    }
+
+    /// Whether `bot` has to do with it, as its conversation says: a part
+    /// only with whoever does it.
+    fn is_of(&self, bot: &str) -> bool {
+        self.target.as_deref() == Some(bot) || self.whole.is_none() && self.lead.as_deref() == Some(bot)
+    }
+
     /// Its doer's terminal, unless that is a bot.
     fn terminal(&self) -> Option<&str> {
         self.target.as_deref()?.strip_prefix('@')
     }
 
     fn who(&self) -> &str {
-        self.doer.as_deref().unwrap_or_default()
+        self.doer.as_deref().or(self.who.as_deref()).unwrap_or_default()
     }
 
     /// How it is, in a few words.
@@ -81,6 +127,8 @@ impl Job {
         match (self.state.as_str(), self.ended_by.as_deref()) {
             ("open", _) => match &self.trouble {
                 Some(why) => trouble(why),
+                None if self.whole.is_some() && self.doer.is_none() => t!("Not begun").into(),
+                None if self.parts_done < self.parts => t!("{} of {} done", self.parts_done, self.parts),
                 None if self.back > 0 => t!("Being put right").into(),
                 None => t!("Under way").into(),
             },
@@ -113,7 +161,7 @@ impl Job {
         if was.map(is) == Some(is(self)) {
             return None;
         }
-        Some(self.part(u64::MIN)).filter(|p| matches!(p, Part::Stuck | Part::Look | Part::Fresh))
+        Some(self.part(u64::MIN)).filter(|p| matches!(p, Part::Stuck | Part::Look | Part::Fresh) && !self.told_with_whole())
     }
 
     /// What is told of it, now that it is so, that `was` had not: a title,
@@ -198,7 +246,7 @@ pub fn led_by(live: &Live, bot: impl Fn() -> Option<String> + 'static) -> Memo<V
     let all = matters::jobs(live);
     computed(move || {
         let Some(bot) = bot() else { return Vec::new() };
-        all.with(|all| all.iter().filter(|j| [&j.lead, &j.target].iter().any(|b| b.as_deref() == Some(&bot))).cloned().collect())
+        all.with(|all| all.iter().filter(|j| j.is_of(&bot)).cloned().collect())
     })
 }
 
@@ -236,7 +284,7 @@ pub fn in_talk(j: ReadSignal<Job>) -> impl IntoElement {
 pub fn of_bot(live: &Live, bot: &str) -> Memo<Option<String>> {
     let (all, bot) = (matters::jobs(live), bot.to_owned());
     computed(move || {
-        let count = |part| all.with(|all| all.iter().filter(|j| [&j.lead, &j.target].iter().any(|b| b.as_deref() == Some(&bot)) && j.part(0) == part).count());
+        let count = |part| all.with(|all| all.iter().filter(|j| j.is_of(&bot) && j.part(0) == part).count());
         let said = [(count(Part::Look), t!("{} to look at", count(Part::Look))), (count(Part::Going), t!("{} under way", count(Part::Going)))];
         let said: Vec<String> = said.into_iter().filter(|(n, _)| *n > 0).map(|(_, s)| s).collect();
         (!said.is_empty()).then(|| said.join(" · "))
@@ -273,10 +321,13 @@ struct Shown {
     log: Vec<Entry>,
 }
 
-/// A line of a job's log, in words.
-fn happened(e: &Entry) -> String {
+/// A line of a job's log, in words; `part`: of a part's.
+fn happened(e: &Entry, part: bool) -> String {
     let said = e.said.clone().unwrap_or_default();
     let what = match e.what.as_str() {
+        "opened" if part => return t!("Made a part").into(),
+        "gathered" => return t!("All its parts are over").into(),
+        "told" => return said,
         "opened" => return t!("You handed it over").into(),
         "given" => return t!("Given to {}", said),
         "trouble" => return trouble(&said),
@@ -327,8 +378,107 @@ fn picture(live: Live, file: String) -> impl IntoElement {
         }
     });
     dynamic(move || match shown.get() {
-        Some((uri, wide)) => image(uri).w_full().aspect_ratio(wide).max_h(px(420.0)).rounded(px(10.0)).object_fit(ResizeMode::Contain).test_id("job-picture").into_element(),
+        Some((uri, wide)) => {
+            let whole = Arc::new((uri.clone(), wide));
+            view()
+                .role(AccessibilityRole::Button)
+                .label(t!("Enlarge the picture"))
+                .test_id("job-picture")
+                .active(|s| s.opacity(0.8))
+                .on_press(move || nav::push(Route::Picture(whole.clone())))
+                .child(image(uri).w_full().aspect_ratio(wide).max_h(px(420.0)).rounded(px(10.0)).object_fit(ResizeMode::Contain))
+                .into_element()
+        }
         None => view().into_element(),
+    })
+}
+
+/// A picture by itself, as wide or as high as the screen; two fingers
+/// make it larger.
+pub fn picture_page(picture: &(String, f32)) -> nsh_core::element::NavPage {
+    let (uri, wide) = picture.clone();
+    // Under the header.
+    let room = || {
+        let (all, edges) = (window(), safe_area());
+        (all.width.0, (all.height.0 - edges.top.0 - edges.bottom.0 - 56.0).max(100.0))
+    };
+    let width = move || {
+        let (w, h) = room();
+        w.min(h * wide)
+    };
+    ui::page("").child(
+        scroll()
+            .flex_1()
+            .zoom_range(1.0, 6.0)
+            .center_content(true)
+            .test_id("picture")
+            .child(view().min_h(move || px(room().1)).items_center().justify_center().child(image(uri).w(move || px(width())).h(move || px(width() / wide)).object_fit(ResizeMode::Contain))),
+    )
+}
+
+/// What a part's second line says; `all`, the parts beside it.
+fn beside(j: &Job, all: &[Job]) -> String {
+    let undone = |id: &&String| all.iter().find(|p| p.id == **id).filter(|p| p.state != "done" && p.state != "closed");
+    let after: Vec<&str> = j.after.iter().filter_map(|id| undone(&id)).map(|p| p.title.as_str()).collect();
+    let how = match j.column() {
+        Column::NotBegun if !after.is_empty() => t!("After {}", after.join(t!(", "))),
+        Column::Over => [j.how(), j.result.clone().unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+        _ => j.how(),
+    };
+    if j.column() == Column::Over || j.who().is_empty() { how } else { format!("{} · {how}", j.who()) }
+}
+
+/// The parts of job `id`, by where they are; how far it is, over them.
+fn board(live: &Live, id: String) -> impl IntoElement {
+    let jobs = matters::jobs(live);
+    let parts = computed(move || {
+        let mut parts: Vec<Job> = jobs.with(|all| all.iter().filter(|j| j.whole.as_deref() == Some(&id)).cloned().collect());
+        parts.sort_by(|a, b| (a.id.len(), &a.id).cmp(&(b.id.len(), &b.id)));
+        parts
+    });
+    let column = move |which: Column, title: &'static str| {
+        let mine = computed(move || parts.with(|p| p.iter().filter(|j| j.column() == which).cloned().collect::<Vec<_>>()));
+        when(move || mine.with(|m| !m.is_empty()), move || {
+            view()
+                .child(text(move || format!("{title} {}", mine.with(Vec::len))).px(px(24.0)).pt(px(14.0)).pb(px(6.0)).text_size(theme::CAPTION).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED))
+                .child(card(each(move || mine.get(), |j| j.id.clone(), move |j, n| {
+                    let id = j.with_untracked(|j| j.id.clone());
+                    row(
+                        format!("part:{id}"),
+                        move || j.with(|j| if j.column() == Column::NotBegun { "nothing".to_owned() } else { j.mark().to_owned() }),
+                        move || j.with(|j| j.title.clone()),
+                        move || parts.with(|p| j.with(|j| beside(j, p))),
+                        move || j.with(|j| if j.column() == Column::NotBegun { String::new() } else { at(&j.moved_at) }),
+                        move || n.get() > 0,
+                        move || nav::push(Route::Job(id.clone())),
+                    )
+                })))
+        })
+    };
+    when(move || parts.with(|p| !p.is_empty()), move || {
+        let bar = each(
+            move || parts.with(|p| p.iter().filter(|j| !matches!(j.state.as_str(), "dropped" | "expired")).cloned().collect::<Vec<_>>()),
+            |j| j.id.clone(),
+            |j, _| {
+                let ink = move || {
+                    j.with(|j| match j.column() {
+                        _ if j.trouble.is_some() => theme::now(theme::WORKING),
+                        Column::Over => theme::now(theme::ADDED),
+                        Column::NotBegun => theme::now(theme::SELECTED),
+                        _ => theme::now(theme::ACCENT),
+                    })
+                };
+                view().flex_1().h(px(4.0)).rounded(px(2.0)).bg(ink)
+            },
+        );
+        view()
+            .pb(px(8.0))
+            .test_id("board")
+            .child(view().flex_row().gap(px(4.0)).px(px(24.0)).pt(px(14.0)).child(bar))
+            .child(column(Column::Doing, t!("Being done")))
+            .child(column(Column::Checked, t!("Being looked at")))
+            .child(column(Column::NotBegun, t!("Not begun")))
+            .child(column(Column::Over, t!("Finished")))
     })
 }
 
@@ -356,7 +506,7 @@ pub fn job_page(live: Live, id: String) -> nsh_core::element::NavPage {
             });
         });
     }
-    let (see, see_it, under) = (live.clone(), live.clone(), live);
+    let (see, see_it, on_board, under) = (live.clone(), live.clone(), live.clone(), live);
     let told = signal(false);
     // Beside what it is: quieter.
     let line = |title: &'static str, inside: View| {
@@ -386,7 +536,10 @@ pub fn job_page(live: Live, id: String) -> nsh_core::element::NavPage {
             let Some(j) = job.get() else {
                 return view().p(px(32.0)).child(small(t!("It is gone").into())).into_element();
             };
-            let who = [j.who().to_owned(), j.how(), at(&j.moved_at)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+            let beside = jobs.with_untracked(|all| beside(&j, all));
+            let whole = j.whole.as_ref().map(|w| (w.clone(), jobs.with_untracked(|all| all.iter().find(|j| j.id == *w).map(|j| j.title.clone())).unwrap_or_else(|| w.clone())));
+            let how = if j.column() == Column::NotBegun && !j.after.is_empty() { beside } else { [j.who().to_owned(), j.how()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ") };
+            let who = [how, at(&j.moved_at)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             let check = match (&j.command, j.ended_by.as_deref()) {
                 (None, _) => t!("No check"),
                 (Some(_), _) if j.command_was.is_some() => t!("Its check was changed"),
@@ -404,10 +557,20 @@ pub fn job_page(live: Live, id: String) -> nsh_core::element::NavPage {
                     let shown = file.clone().filter(|f| picture_of(f).is_some());
                     card(view().p(px(16.0)).gap(px(10.0)).child(body(r, theme::FOREGROUND)).children(shown.map(|f| picture(see_it.clone(), f))).children(file.map(|f| file_button(f, None, || {})))).mt(px(12.0)).mb(px(8.0))
                 }))
+                .child(board(&on_board, j.id.clone()))
+                .children(whole.map(|(id, title)| {
+                    line(t!("Part of"), view().child(text(title.clone()).text_size(theme::BODY).text_color(theme::ACCENT)))
+                        .active(|s| s.bg(theme::HOVER))
+                        .role(AccessibilityRole::Button)
+                        .label(format!("{} {title}", t!("Part of")))
+                        .test_id("job-whole")
+                        .mt(px(8.0))
+                        .on_press(move || nav::to(Route::Job(id.clone())))
+                }))
                 .child(line(t!("Your words"), view().child(body(j.said.clone(), theme::FOREGROUND))))
                 .child(line(t!("Done when"), view().gap(px(4.0)).child(body(j.good.clone(), theme::FOREGROUND)).child(small(check.into())).children(j.command.clone().map(|c| text(c).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).selectable(true)))))
                 .child(when(move || log.with(|l| !l.is_empty()), {
-                    let back = j.back;
+                    let (back, part) = (j.back, j.whole.is_some());
                     move || {
                         let steps = move || if back > 0 { t!("Sent back {} times", back) } else { t!("{} steps", log.with(Vec::len)) };
                         let head = line(t!("What happened"), view().flex_row().items_center().child(text(steps).text_size(theme::FOOTNOTE).text_color(theme::MUTED).flex_1()).child(ui::chevron(move || told.get(), 14.0)))
@@ -420,18 +583,19 @@ pub fn job_page(live: Live, id: String) -> nsh_core::element::NavPage {
                                 told.update(|o| *o = !*o)
                             });
                         view().child(head).child(when(move || told.get(), move || {
-                            view().px(px(24.0)).pt(px(4.0)).gap(px(8.0)).child(each(move || log.get(), |e| format!("{e:?}"), |e, _| {
+                            view().px(px(24.0)).pt(px(4.0)).gap(px(8.0)).child(each(move || log.get(), |e| format!("{e:?}"), move |e, _| {
                                 let e = e.get_untracked();
-                                view().flex_row().gap(px(10.0)).child(small(happened(&e)).flex_1()).child(text(at(&e.at)).text_size(theme::CAPTION).text_color(theme::DIM))
+                                view().flex_row().gap(px(10.0)).child(small(happened(&e, part)).flex_1()).child(text(at(&e.at)).text_size(theme::CAPTION).text_color(theme::DIM))
                             }))
                         }))
                     }
                 }))
                 .into_element()
         })))
-        .child(dynamic(move || match job.with(|j| j.as_ref().map(|j| (j.id.clone(), j.state.clone()))) {
-            Some((id, state)) => what_to_do(under.clone(), id, &state).into_element(),
-            None => view().into_element(),
+        .child(dynamic(move || match job.with(|j| j.as_ref().map(|j| (j.id.clone(), j.state.clone(), j.whole.is_some()))) {
+            // What is wrong with a part done is said of the whole.
+            Some((id, state, part)) if !(part && state == "done") => what_to_do(under.clone(), id, &state).into_element(),
+            _ => view().into_element(),
         })))
 }
 
@@ -506,5 +670,22 @@ mod tests {
         let stuck = Job { needs_owner: true, ..job("open", None) };
         assert_eq!(told(job("open", None), stuck.clone()), Some(Part::Stuck));
         assert_eq!(told(stuck.clone(), stuck), None);
+    }
+
+    /// A part is told of only when nobody else sees to it.
+    #[test]
+    fn a_part_is_told_of_with_its_whole() {
+        let part = |j: Job| Job { whole: Some("J-0009".into()), ..j };
+        let news = |now: Job| now.moved(Some(&part(job("open", None))));
+        assert_eq!(news(part(job("done", Some("check")))), None);
+        assert_eq!(news(part(Job { needs_owner: true, ..job("open", None) })), Some(Part::Stuck));
+        assert!(part(job("open", None)).told_with_whole() && !job("open", None).told_with_whole());
+        // Its lead's conversation tells of the whole, its doer's of the part.
+        let j = Job { target: Some("ops".into()), ..part(job("open", None)) };
+        assert_eq!((j.is_of("nova"), j.is_of("ops"), job("open", None).is_of("nova")), (false, true, true));
+        let given = Job { doer: Some("ops".into()), ..j.clone() };
+        let next = Job { who: Some("builder".into()), ..part(job("open", None)) };
+        assert!(next.moves() && !Job { waits: true, ..next.clone() }.moves() && !Job { doer: Some("builder".into()), ..next }.moves());
+        assert_eq!((j.column(), given.column(), part(job("looking", None)).column()), (Column::NotBegun, Column::Doing, Column::Checked));
     }
 }

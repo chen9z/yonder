@@ -23,6 +23,7 @@ use std::process::{Command, ExitStatus};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use crate::jobs::{Doer, Ready};
 use crate::check_exec::{CheckError, capture, capture_input};
 use crate::config::expand_home;
 
@@ -95,6 +96,8 @@ pub trait Deliver {
     fn alive(&mut self, at: &str) -> Result<bool, String>;
     /// Ends terminal `at`.
     fn end(&mut self, at: &str) -> Result<(), String>;
+    /// Has `part`'s doer do it: a worker is started for it.
+    fn give(&mut self, part: &Ready) -> Result<Doer, String>;
 }
 
 /// Why a send did not surely go through.
@@ -222,6 +225,21 @@ impl Deliver for Hc {
 
     fn end(&mut self, at: &str) -> Result<(), String> {
         self.call(&["kill", "--json", at], LOOK_TIMEOUT).map(drop).map_err(|e| e.to_string())
+    }
+
+    fn give(&mut self, part: &Ready) -> Result<Doer, String> {
+        use crate::bot::{Kind, find_in};
+        let (hc, Ready { id, who, cwd, task }) = (HcBots { bin: self.bin.clone(), stop: self.stop }, part);
+        if find_in(&self.home, Kind::Bot, who).is_ok() {
+            return Ok(Doer { name: who.clone(), target: who.clone(), ours: false, told: false });
+        }
+        if find_in(&self.home, Kind::Worker, who).is_err() {
+            return hc.doer_at(who);
+        }
+        // Started, and yonderd ended before it was written down: that one.
+        let there = hc.holders(&format!("yonder.job={id}"), None)?.into_iter().find(|h| !h.shell).map(|h| (h.address, true));
+        let (at, told) = there.map_or_else(|| hc.start_worker(who, id, cwd, task).map_err(|e| e.to_string()), Ok)?;
+        Ok(Doer { name: who.clone(), target: format!("@{at}"), ours: true, told })
     }
 }
 
@@ -403,6 +421,22 @@ impl HcBots {
         let out = self.call(&["run", "--json", "--bg", "--no-parent", "--cwd", cwd, "--label", &label, "--", worker, task], None, SEND_TIMEOUT)?;
         let at = json_line(&out, "address").and_then(|a| a.as_str().map(String::from)).ok_or_else(|| HcFail::Other(format!("hc run: no address in {:?}", first_line(&out))))?;
         Ok((at, json_line(&out, "first_message").is_none_or(|m| m["sent"] != false)))
+    }
+
+    /// Whoever is at the live terminal `at`, to do a job: a bot at its own
+    /// is that bot.
+    pub fn doer_at(&self, at: &str) -> Result<Doer, String> {
+        let t = self.record(at).map_err(|e| format!("{at}: {e}"))?;
+        if t["state"].as_str().is_some_and(|s| s != "live") {
+            return Err(format!("{at} is over"));
+        }
+        let text = |k: &str| t[k].as_str().filter(|s| !s.is_empty());
+        let address = text("address").unwrap_or(at);
+        if let Some(bot) = t["labels"][crate::bot::Kind::Bot.label_key()].as_str() {
+            return Ok(Doer { name: bot.into(), target: bot.into(), ours: false, told: false });
+        }
+        let runs = self.terminals().unwrap_or_default().into_iter().find(|l| l["address"] == address).and_then(|l| l["agent"].as_str().map(String::from));
+        Ok(Doer { name: text("name").map(String::from).or(runs).unwrap_or_else(|| address.into()), target: format!("@{address}"), ours: false, told: false })
     }
 
     /// Ends terminal `address`.

@@ -2355,6 +2355,72 @@ fn from_what_a_bot_asks_to_its_conversation_and_back() {
     app.wait_until("home", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:bot-title") == Ok(0)).unwrap();
 }
 
+/// A large one in parts is one thing to the person: over the conversation,
+/// on the Tasks page and in what they are told; its page is a board of its
+/// parts, each with a page of its own.
+#[test]
+fn a_large_job_is_shown_as_one_with_its_parts_on_a_board() {
+    let (mut app, out) = away_from_nova("Important");
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let run = |env: &[(&str, &str)], args: &[&str]| {
+        let ran = out.session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).envs(env.iter().copied()).current_dir(out.session.home()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    let yonder = |args: &[&str]| run(&[], args);
+    let turn = |app: &mut Headless| {
+        out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+        out.finish(app);
+    };
+    yonder(&["bot", "new", "nova", "--harness", "pi"]);
+    yonder(&["worker", "new", "builder", "--harness", "pi"]);
+    std::fs::write(out.session.root.join("config/herdr-core/templates/builder.md"), "---\nname: builder\ndescription: writes code\ncommand: printf '\\033]7501;state=working:app=example-agent\\033\\\\'; exec sleep 100000\n---\n").unwrap();
+    let nova = [("YONDER_BOT", "nova")];
+    run(&nova, &["job", "new", "A new page", "--said", "a page that explains it", "--good", "it reads well", "--owner-judges", "--give", "me"]);
+    for (title, more) in [("The words", &[][..]), ("The pictures", &[]), ("Put it up", &["--after", "J-0002,J-0003"])] {
+        run(&nova, &[&["job", "new", title, "--part-of", "J-0001", "--good", "it is there", "--give", "builder"], more].concat());
+    }
+    turn(&mut app);
+    // One thing under way, not four; its parts begin at once, but the last.
+    app.wait_for_within("id:bot-how >> text:/ · 1 under way$/", SLOW).unwrap();
+    app.wait_for_within("id:talk-job:J-0001 >> text:0 of 3 done", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:talk-job:J-0002"), Ok(0));
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("label:Under way · 1", SLOW).unwrap();
+    app.press("id:fold:going").unwrap();
+    app.wait_for_within("id:job:J-0001 >> text:0 of 3 done · nova", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:job:J-0002"), Ok(0));
+    app.press("id:job:J-0001").unwrap();
+    app.wait_for_within("id:board", SLOW).unwrap();
+    for part in ["text:Being done 2", "text:Not begun 1", "id:part:J-0002 >> text:builder · Under way", "id:part:J-0004 >> text:builder · After The words, The pictures"] {
+        app.wait_for_within(part, SLOW).unwrap();
+    }
+
+    // One done, of which the person is told nothing.
+    run(&[("YONDER_WORKER", "builder"), ("HC_TERMINAL_ID", yonder_target(&yonder, "J-0002").as_str())], &["job", "done", "J-0002", "nine of them"]);
+    turn(&mut app);
+    app.wait_for_within("text:Being looked at 1", SLOW).unwrap();
+    run(&nova, &["job", "ok", "J-0002"]);
+    turn(&mut app);
+    app.wait_for_within("id:part:J-0002 >> text:nova looked at it · nine of them", SLOW).unwrap();
+    app.wait_for_within("id:part:J-0004 >> text:builder · After The pictures", SLOW).unwrap();
+    app.wait_for_within("text:/^nova · 1 of 3 done · /", SLOW).unwrap();
+    assert!(told(app.screen()).is_empty(), "{:?}", told(app.screen()));
+
+    // A part's page, and back to the whole by its name; done, there is
+    // nothing to say of it here.
+    app.press("id:part:J-0002").unwrap();
+    app.wait_for_within("id:job-page:J-0002 >> text:nine of them", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:job-back"), Ok(0));
+    app.press("id:job-whole").unwrap();
+    app.wait_until("the whole again", SLOW, |s| s.count("id:job-page:J-0002") == Ok(0) && s.count("id:job-page:J-0001") == Ok(1)).unwrap();
+}
+
+fn yonder_target(yonder: &impl Fn(&[&str]) -> String, id: &str) -> String {
+    let all: serde_json::Value = serde_json::from_str(&yonder(&["matters", "--json"])).unwrap();
+    all["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).unwrap()["target"].as_str().unwrap().trim_start_matches('@').to_owned()
+}
+
 /// What was handed over: who has it over the conversation with the bot that
 /// leads it and on the home page; done by its check, told, and sent back
 /// from its page; called off. What only the person can judge waits for
@@ -2456,6 +2522,11 @@ fn what_is_handed_over_is_followed_and_judged() {
     app.press("id:job:J-0002").unwrap();
     app.wait_for_within("id:job-ok", SLOW).unwrap();
     app.wait_for_within("id:job-picture", SLOW).unwrap();
+    // Pressed, it is by itself, to be made larger.
+    app.press("id:job-picture").unwrap();
+    app.wait_for_within("id:picture", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_until("back at the job", SLOW, |s| s.count("id:picture") == Ok(0)).unwrap();
     app.press("id:job-ok").unwrap();
     app.wait_until("taken", SLOW, |s| s.count("id:job-ok") == Ok(0) && s.count("text:/You took it/") != Ok(0)).unwrap();
     assert_eq!(job("J-0002")["ended_by"], "owner");

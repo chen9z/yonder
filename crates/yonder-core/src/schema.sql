@@ -138,14 +138,23 @@ CREATE TABLE jobs (
     due_at          TEXT NOT NULL,             -- a word is due by then
     opened_at       TEXT NOT NULL,
     word_at         TEXT NOT NULL,             -- the last word on it
-    moved_at        TEXT NOT NULL              -- in its state since
+    moved_at        TEXT NOT NULL,             -- in its state since
+    whole           TEXT REFERENCES jobs(id),  -- the job it is a part of
+    who             TEXT,                      -- who is to do it, once what it comes after is done
+    parts_at        TEXT                       -- when the last of its parts ended, as told to who puts them together
+);
+
+CREATE TABLE job_after (
+    job             TEXT NOT NULL REFERENCES jobs(id),
+    after           TEXT NOT NULL REFERENCES jobs(id),  -- another part of the same whole
+    PRIMARY KEY (job, after)
 );
 
 CREATE TABLE job_log (
     id              INTEGER PRIMARY KEY,
     job             TEXT NOT NULL REFERENCES jobs(id),
     at              TEXT NOT NULL,
-    what            TEXT NOT NULL,             -- opened, given, said, added, handed in, passed, failed, back, done, dropped, trouble
+    what            TEXT NOT NULL,             -- opened, given, said, added, told, handed in, passed, failed, back, done, dropped, trouble, gathered
     said            TEXT
 );
 
@@ -161,5 +170,6 @@ CREATE INDEX idx_deliveries_run ON deliveries(run) WHERE run IS NOT NULL;
 CREATE INDEX idx_asks_state ON asks(state, asked_at);
 CREATE INDEX idx_waits_state ON waits(state, next_at);
 CREATE INDEX idx_jobs_state ON jobs(state);
+CREATE INDEX idx_jobs_whole ON jobs(whole) WHERE whole IS NOT NULL;
 CREATE INDEX idx_job_log ON job_log(job, id);
 CREATE INDEX idx_held_state ON held(state, bot, id);

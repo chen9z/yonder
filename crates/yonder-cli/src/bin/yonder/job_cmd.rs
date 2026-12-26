@@ -46,6 +46,9 @@ pub enum JobCmd {
         #[arg(long)]
         owner: bool,
     },
+    /// Say something to whoever does a job: to one at another part of the
+    /// same whole, a question.
+    Tell { id: String, said: String },
     /// Only the owner can tell whether it is done: show it to them.
     ToOwner { id: String },
     /// The owner said more on it: their words, which hold over earlier ones.
@@ -74,8 +77,8 @@ pub enum JobCmd {
 pub struct NewArgs {
     /// What it is, in a few words.
     title: String,
-    /// The owner's words, as they said them.
-    #[arg(long)]
+    /// The owner's words, as they said them (a part has the whole's).
+    #[arg(long, required_unless_present = "part_of", conflicts_with = "part_of", default_value = "", hide_default_value = true)]
     said: String,
     /// How it is known to be done.
     #[arg(long, value_name = "WHAT")]
@@ -97,6 +100,14 @@ pub struct NewArgs {
     /// Who does it, as with give.
     #[arg(long, value_name = "WHO")]
     give: Option<String>,
+    /// The job this is a part of. Who does the whole is told once all its
+    /// parts are over.
+    #[arg(long, value_name = "ID", conflicts_with = "owner_judges")]
+    part_of: Option<String>,
+    /// The parts it comes after (J-0002,J-0003): it is given once they are
+    /// done, with what came of them.
+    #[arg(long, value_name = "IDS", value_delimiter = ',', requires = "part_of", requires = "give")]
+    after: Vec<String>,
     /// The bot that sees to it. In a bot's terminal ($YONDER_BOT), that bot
     /// unless said otherwise.
     #[arg(long, value_name = "BOT")]
@@ -118,9 +129,10 @@ pub fn job(store: &mut Store, cmd: JobCmd, now: i64) -> Result<(), Fail> {
             };
             let brief = args.brief.as_deref().map(|f| if f == "-" { stdin() } else { std::fs::read_to_string(f).map_err(|e| bad_input(format!("{f}: {e}"), "give a text file, or - for stdin")) }).transpose()?;
             let look = look(args.check.unwrap_or_default(), args.cwd.as_deref())?;
-            let job = store.add_job(&NewJob { title: args.title, said: args.said, good: args.good, brief, judge, look, lead }, now)?;
+            let who = args.give.as_deref().filter(|_| args.part_of.is_some()).map(named).transpose()?;
+            let job = store.add_job(&NewJob { title: args.title, said: args.said, good: args.good, brief, judge, look, lead, whole: args.part_of, after: args.after, who }, now)?;
             // Kept, though it is given to nobody.
-            match args.give {
+            match args.give.filter(|_| !job.waits) {
                 Some(who) => give(store, &job.id, &who, now).inspect_err(|_| println!("{} kept, given to nobody yet", job.id))?,
                 None => job,
             }
@@ -139,6 +151,10 @@ pub fn job(store: &mut Store, cmd: JobCmd, now: i64) -> Result<(), Fail> {
             let by = by(store, &id, owner, now)?;
             let why = why.map_or_else(stdin, Ok)?;
             store.send_back(&id, by, &why, now)?
+        }
+        JobCmd::Tell { id, said } => {
+            let (who, theirs) = me(store, &id, now)?;
+            store.tell_job(&id, (&who, theirs.as_deref()), &said, now)?
         }
         JobCmd::ToOwner { id } => store.show_job(&id, now)?,
         JobCmd::Add { id, said } => store.add_to_job(&id, &said, now)?,
@@ -163,7 +179,7 @@ pub fn job(store: &mut Store, cmd: JobCmd, now: i64) -> Result<(), Fail> {
                 return Ok(());
             }
             print_job(&job);
-            println!("\n{}\n", job.task());
+            println!("\n{}\n", store.task(&id, now)?);
             for e in log {
                 println!("{}  {:<9}  {}", local(&e.at), e.what, e.said.as_deref().unwrap_or_default().replace('\n', "\n                             "));
             }
@@ -197,7 +213,7 @@ fn give(store: &mut Store, id: &str, who: &str, now: i64) -> Result<Job, Fail> {
     } else if is(Kind::Bot)? {
         Doer { name: who.into(), target: who.into(), ours: false, told: false }
     } else if is(Kind::Worker)? {
-        let (at, told) = hc.start_worker(who, id, &was.cwd, &was.task()).map_err(|e| Fail { code: "not_started", msg: e.to_string(), hint: "see yonder worker check --live" })?;
+        let (at, told) = hc.start_worker(who, id, &was.cwd, &store.task(id, now)?).map_err(|e| Fail { code: "not_started", msg: e.to_string(), hint: "see yonder worker check --live" })?;
         Doer { name: who.into(), target: format!("@{at}"), ours: true, told }
     } else {
         at_terminal(&hc, who)?
@@ -211,19 +227,36 @@ fn give(store: &mut Store, id: &str, who: &str, now: i64) -> Result<Job, Fail> {
 }
 
 fn at_terminal(hc: &yonder_core::hc::HcBots, at: &str) -> Result<Doer, Fail> {
-    let hint = "say a worker (yonder worker ls), a bot (yonder bot ls) or a live terminal (hc ls)";
-    let t = hc.record(at).map_err(|e| Fail { code: "no_doer", msg: format!("{at}: {e}"), hint })?;
-    if t["state"].as_str().is_some_and(|s| s != "live") {
-        return Err(Fail { code: "no_doer", msg: format!("{at} is over"), hint });
+    hc.doer_at(at).map_err(|msg| Fail { code: "no_doer", msg, hint: "say a worker (yonder worker ls), a bot (yonder bot ls) or a live terminal (hc ls)" })
+}
+
+/// `who` as Yonder finds them later: a bot or worker by name, `me` too, or
+/// a terminal that is there.
+fn named(who: &str) -> Result<String, Fail> {
+    let home = store::home_dir()?;
+    if who == "me" {
+        return var("YONDER_BOT").or_else(|| var("HC_TERMINAL_ID")).ok_or(Fail { code: "no_doer", msg: "this is no hc terminal".into(), hint: "say who: a worker, a bot or a terminal" });
     }
-    let text = |k: &str| t[k].as_str().filter(|s| !s.is_empty());
-    let address = text("address").unwrap_or(at);
-    // A bot at its own terminal is that bot.
-    if let Some(bot) = t["labels"][Kind::Bot.label_key()].as_str() {
-        return Ok(Doer { name: bot.into(), target: bot.into(), ours: false, told: false });
+    for kind in [Kind::Bot, Kind::Worker] {
+        if let Ok(b) = bot::find_in(&home, kind, who) {
+            return defs_cmd::valid(&b).map(|_| who.to_owned());
+        }
     }
-    let runs = hc.terminals().unwrap_or_default().into_iter().find(|l| l["address"] == address).and_then(|l| l["agent"].as_str().map(String::from));
-    Ok(Doer { name: text("name").map(String::from).or(runs).unwrap_or_else(|| address.into()), target: format!("@{address}"), ours: false, told: false })
+    at_terminal(&hc_for(&home)?, who).map(|_| who.to_owned())
+}
+
+/// Who says something to whoever does job `id`, and the job of theirs an
+/// answer goes to: one beside it, or the whole.
+fn me(store: &Store, id: &str, now: i64) -> Result<(String, Option<String>), Fail> {
+    let at = [var("YONDER_BOT"), var("HC_TERMINAL_ID").map(|t| format!("@{t}"))];
+    let to = store.job(id, now)?;
+    let family = |j: &Job| j.whole.clone().unwrap_or_else(|| j.id.clone()) == to.whole.clone().unwrap_or_else(|| to.id.clone());
+    let mine = store.jobs(now, now)?.into_iter().find(|j| j.id != id && j.target.is_some() && at.contains(&j.target) && family(j));
+    match (mine, var("YONDER_WORKER"), var("YONDER_BOT")) {
+        (Some(j), ..) => Ok((j.doer.unwrap_or_default(), Some(j.id))),
+        (None, Some(w), _) => Err(Fail { code: "worker", msg: format!("{w} has no part in the same job as {id}"), hint: "say it with yonder job say, on your own job" }),
+        (None, None, bot) => Ok((bot.unwrap_or_else(|| "The owner".into()), None)),
+    }
 }
 
 /// Whoever does a job doesn't say it is done, unless the owner said so.
@@ -268,7 +301,11 @@ pub fn look(command: String, cwd: Option<&Path>) -> Result<Look, Fail> {
 
 fn print_job(j: &Job) {
     let ended = j.ended_by.as_ref().map(|by| format!(" ({by})")).unwrap_or_default();
-    println!("{}  {:<9}  {}  {:<16}  {}", j.id, format!("{}{ended}", j.state), local(&j.moved_at), j.doer.as_deref().unwrap_or("nobody"), j.title);
+    let part = j.whole.as_ref().map(|w| format!(" (of {w})")).unwrap_or_default();
+    println!("{}  {:<9}  {}  {:<16}  {}{part}", j.id, format!("{}{ended}", j.state), local(&j.moved_at), j.doer.as_deref().unwrap_or("nobody"), j.title);
+    if j.waits {
+        println!("    waits for {}, then {}", j.after.join(", "), j.who.as_deref().unwrap_or("nobody"));
+    }
     for (what, said) in [("came of it", &j.result), ("file", &j.file), ("last heard", &j.news), ("trouble", &j.trouble)] {
         if let Some(said) = said {
             println!("    {what}: {said}");

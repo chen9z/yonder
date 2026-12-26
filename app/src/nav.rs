@@ -36,6 +36,9 @@ pub enum Route {
     Matters,
     /// One thing handed over, by its id ([`crate::jobs`]).
     Job(String),
+    /// A picture, as large as wanted: its data and its width over its
+    /// height.
+    Picture(Arc<(String, f32)>),
     /// The spaces, by machine.
     Spaces,
     /// Another machine for the computer to reach.
@@ -56,6 +59,7 @@ impl Route {
         match self {
             Route::Diff { changes, file, .. } => format!("Diff {} {file}", changes.root),
             Route::Text(text) => format!("Text {:p}", Arc::as_ptr(text)),
+            Route::Picture(picture) => format!("Picture {:p}", Arc::as_ptr(picture)),
             Route::Step(call, _) => format!("Step {:p}", Arc::as_ptr(call)),
             other => format!("{other:?}"),
         }

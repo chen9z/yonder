@@ -27,6 +27,10 @@ What fails its check, or falls short, comes back to you here. The rest of
 your report (how you know, what is at risk, what is worth keeping) goes in
 the file `--file` names.
 
+One part of a larger job names the others, and who does them. What only
+they know, ask them: `yonder job tell J-0003 'how wide is the picture?'`;
+the answer comes to you here. Do your own part, not theirs.
+
 Any other: when it is done, or you are stuck, tell whoever started you: hc
 says who in your terminal's parent (`hc get $HC_TERMINAL_ID`); write to
 it with `hc send <address> '...'`, once, in four lines: what you found or

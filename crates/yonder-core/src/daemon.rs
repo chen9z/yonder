@@ -216,6 +216,22 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     /// How those at the owner's jobs stand (`jobs`), and what goes on by
     /// itself; the terminals started for jobs long over are ended.
     fn watch_jobs(&mut self, now: i64) -> Result<(), StoreError> {
+        self.store.move_parts(now)?;
+        for part in self.store.ready_parts(now)? {
+            if self.stopping() {
+                return Ok(());
+            }
+            match self.to.give(&part) {
+                Ok(doer) => {
+                    (self.log)(&format!("gave {} to {} ({}): what it comes after is done", part.id, doer.name, doer.target));
+                    self.store.give_job(&part.id, &doer, now)?;
+                }
+                Err(e) => {
+                    (self.log)(&format!("{} was not given to {}: {e}", part.id, part.who));
+                    self.store.not_given(&part.id, &e, now)?;
+                }
+            }
+        }
         for (id, target) in self.store.open_jobs()? {
             if self.stopping() {
                 return Ok(());
@@ -229,7 +245,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                     Some("working") => Stands::Working,
                     Some("blocked") => Stands::Blocked,
                     Some("error") => Stands::Error,
-                    _ if self.store.awaits(target.as_deref().unwrap_or_default())? => Stands::Waiting,
+                    _ if self.store.awaits(target.as_deref().unwrap_or_default())? || self.store.parts_going(&id)? => Stands::Waiting,
                     _ => Stands::Stopped,
                 }),
             };
@@ -853,6 +869,9 @@ mod tests {
         fn end(&mut self, at: &str) -> Result<(), String> {
             self.keys.borrow_mut().push(format!("end {at}"));
             Ok(())
+        }
+        fn give(&mut self, part: &crate::jobs::Ready) -> Result<crate::jobs::Doer, String> {
+            Err(format!("no {} here", part.who))
         }
         fn alive(&mut self, at: &str) -> Result<bool, String> {
             Ok(self.live.borrow().iter().any(|t| t == at))
