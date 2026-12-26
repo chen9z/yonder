@@ -399,37 +399,40 @@ function face(bot) {
 const badge = (name) => `<span class="badge" style="background:${COLORS[[...name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 997, 7) % COLORS.length]}">${esc([...name][0] || "").toUpperCase()}</span>`;
 
 // What each said last, by terminal: asked again when its turn or how it
-// is changed, and now and then while it works. And the last of a bot's
-// that was seen, by its name.
+// is changed, and now and then while it works. And the last
+// of each that was seen, by its name or its terminal.
 const lasts = new Map(), seen = JSON.parse(localStorage.getItem("yonder.seen") || "{}");
 let asking = false;
 async function readLasts() {
   if (asking) return;
   asking = true;
-  const state = (a) => `${a.turn} ${a.status}`;
-  const due = agents.filter((a) => a.bot || !a.address.includes("/")).filter((a) => { const l = lasts.get(a.address); return !l || l.state !== state(a) || (a.status === "working" && Date.now() - l.at > 9000); });
+  const turned = (a) => `${a.turn} ${a.status}`;
+  const due = agents.filter((a) => a.bot || !a.address.includes("/")).filter((a) => { const l = lasts.get(a.address); return !l || l.state !== turned(a) || (a.status === "working" && Date.now() - l.at > 9000); });
   const one = async () => {
     for (let a; (a = due.shift());) {
-      const was = lasts.get(a.address), now = { state: state(a), at: Date.now(), line: was && was.line };
+      const was = lasts.get(a.address), now = { state: turned(a), at: Date.now(), line: was && was.line };
       try {
         const res = await fetch("/api/feed?" + new URLSearchParams({ t: a.address, last: "1" }));
         if (res.ok) now.line = (await res.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o.type === "row").pop() || now.line;
       } catch { /* What was read stays. */ }
       lasts.set(a.address, now);
-      if (a.bot && now.line && !(a.bot in seen)) see1(a.bot, now.line.id);
+      if (now.line && !(who(a.address) in seen)) saw(who(a.address), now.line.id);
       if ((was && was.line || {}).id !== (now.line || {}).id || !was) drawList();
     }
   };
   await Promise.all([one(), one(), one(), one()]);
   asking = false;
 }
-function see1(bot, id) {
-  if (seen[bot] === id) return;
-  seen[bot] = id;
+function saw(whom, id) {
+  if (seen[whom] === id) return;
+  for (const w in seen) if (w[0] === "@" && !agents.some((a) => "@" + a.address === w)) delete seen[w];
+  seen[whom] = id;
   localStorage.setItem("yonder.seen", JSON.stringify(seen));
 }
 const lastOf = (a) => (lasts.get(a.address) || {}).line;
-const unread = (a) => { const l = lastOf(a); return !!a.bot && !!l && said(l) !== "you" && seen[a.bot] !== l.id; };
+const unread = (a) => { const l = lastOf(a); return !!l && said(l) !== "you" && seen[who(a.address)] !== l.id; };
+// Done, to hc, is a turn over; to the owner, one not seen yet.
+const state = (a) => a.status === "done" && !unread(a) ? "idle" : a.status;
 
 // On one line, without markdown's marks.
 const plain = (text) => text.split("\n").map((l) => l.replace(/^\s*(#+|>|[-*])\s+/, "").replace(/!?\[([^\]]*)\]\([^)]*\)?/g, "$1").replace(/\*\*|__|`/g, "")).join(" ").replace(/\s+/g, " ").trim();
@@ -452,12 +455,12 @@ const asks = (bot) => !!matters && matters.asks.some((x) => x.state === "open" &
 // Its tab too when another has its name.
 function row(a, twin) {
   const tab = (a.where || "").split(" / ")[1], l = lastOf(a), job = jobOf(a), busy = a.status === "working" || a.status === "blocked", fresh = unread(a);
-  const under = job ? job.title : a.bot && busy || !l ? stateWord(a.status) || harness(a.harness) : preview(l);
+  const under = job ? job.title : a.bot && busy || !l ? stateWord(state(a)) || harness(a.harness) : preview(l);
   const meta = a.bot && asks(a.bot) ? `<span class="meta asks">${T("Needs your word", "等你定")}</span>`
-    : busy ? `<span class="dot ${esc(a.status)}"></span>` : fresh || a.status === "done" && !a.bot ? `<span class="dot unread"></span>` : `<span class="meta">${l && l.at ? esc(day(l.at)) : ""}</span>`;
+    : busy ? `<span class="dot ${esc(a.status)}"></span>` : fresh ? `<span class="dot unread"></span>` : `<span class="meta">${l && l.at ? esc(day(l.at)) : ""}</span>`;
   return `<button class="agent${on === a.address ? " on" : ""}" data-t="${esc(a.address)}" title="${esc(about(a))}">${a.bot ? face(a.bot) : badge(title(a))}<span class="two"><span class="name">${esc(title(a))}${twin && tab && !a.bot ? `<span class="tab"> · ${esc(tab)}</span>` : ""}</span><small class="${a.bot && busy ? esc(a.status) : fresh ? "new" : ""}">${esc(under)}</small></span>${meta}</button>`;
 }
-const about = (a) => [title(a), harness(a.harness), a.where, a.address, stateWord(a.status)].filter(Boolean).join(" · ");
+const about = (a) => [title(a), harness(a.harness), a.where, a.address, stateWord(state(a))].filter(Boolean).join(" · ");
 
 // As the phone's (app/src/home.rs): the bots, those at work on jobs, the
 // others by how they are, the idle ones folded.
@@ -465,9 +468,9 @@ function drawList() {
   const wanted = $("find").value.trim().toLowerCase();
   const all = agents.filter((a) => about(a).toLowerCase().includes(wanted)).sort((a, b) => ((lastOf(b) || {}).at || 0) - ((lastOf(a) || {}).at || 0));
   const others = all.filter((a) => !a.bot && !jobOf(a)), twins = (a) => agents.filter((b) => title(b) === title(a)).length > 1;
-  const of = (list) => list.map((a) => row(a, twins(a))).join(""), is = (...s) => others.filter((a) => s.includes(a.status));
+  const of = (list) => list.map((a) => row(a, twins(a))).join(""), is = (...s) => others.filter((a) => s.includes(state(a)));
   const part = (name, list) => list.length ? `<div class="group-head">${name}<span>${list.length}</span></div>${of(list)}` : "";
-  const idle = others.filter((a) => !["blocked", "done", "working"].includes(a.status)), open = idleOpen || !!wanted;
+  const idle = others.filter((a) => !["blocked", "done", "working"].includes(state(a))), open = idleOpen || !!wanted;
   $("list").innerHTML = of(all.filter((a) => a.bot)) + part(T("At work on jobs", "正在做事项的"), all.filter((a) => !a.bot && jobOf(a)))
     + part(T("Needs you", "等你"), is("blocked")) + part(T("Done", "完成"), is("done")) + part(T("Working", "工作中"), is("working"))
     + (idle.length ? `<button class="group-head" id="idle">${T("Idle", "空闲")}<span>${idle.length}</span>${open ? I.down : I.chevron}</button>${open ? of(idle) : ""}` : "")
@@ -614,7 +617,7 @@ async function read(earlier) {
     if (changed || earlier) drawRows(earlier ? "earlier" : false);
     head();
     const a = agents.find((a) => a.address === on), end = rows.findLast((r) => ["you", "told", "reply", "failed", "stopped"].includes(said(r)));
-    if (a && a.bot && end && !document.hidden && seen[a.bot] !== end.id) { see1(a.bot, end.id); drawList(); }
+    if (a && end && !document.hidden && seen[who(on)] !== end.id) { saw(who(on), end.id); drawList(); head(); }
   } catch (e) {
     if (t !== on) return;
     // What was read stays.
@@ -634,7 +637,7 @@ function head() {
   $("title").textContent = title(a);
   $("title").title = about(a);
   $("sub").className = a.status === "blocked" ? "blocked" : "";
-  $("sub").textContent = [stateWord(a.status) || harness(a.harness), of("look") && T(`${of("look")} to look at`, `${of("look")} 件等你看`), of("going") && T(`${of("going")} under way`, `${of("going")} 件在办`)].filter(Boolean).join(" · ");
+  $("sub").textContent = [stateWord(state(a)) || harness(a.harness), of("look") && T(`${of("look")} to look at`, `${of("look")} 件等你看`), of("going") && T(`${of("going")} under way`, `${of("going")} 件在办`)].filter(Boolean).join(" · ");
   $("text").placeholder = T(`Message ${title(a)}`, `发消息给 ${title(a)}`);
   $("stop").style.display = a.status === "working" ? "grid" : "none";
 }
