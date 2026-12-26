@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use herdc_transcript::did::did;
+use herdc_transcript::edits::{self, Row};
 use herdc_transcript::feed::{Asked, Cursor, Out};
 use herdc_transcript::named::{self, Found, Named};
 use herdc_transcript::{Harness, Line, Said, post};
@@ -147,6 +148,7 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
             Ok(text) => Response::from_string(text).with_header(header("Content-Type", "application/x-ndjson")).with_header(header("Cache-Control", "no-store")),
             Err(e) => json_of(502, &json!({"error": e})),
         },
+        (Method::Get, "/api/edits") => answer(edited(web, &q)),
         (Method::Get, "/api/file") => file(web, &q).unwrap_or_else(|(code, why)| json_of(code, &json!({"error": why}))),
         (Method::Get, "/api/matters") => answer(matters(web)),
         (Method::Get, "/api/picture") => match picture(web, q.get("id").map_or("", String::as_str)) {
@@ -253,6 +255,28 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
     Ok(crate::feed::answer(&hc(web), web.stop, &asked).iter().map(told).collect())
 }
 
+/// What the calls `q` names changed, file by file: each line and whether it
+/// went in (`+`), out (`-`) or stayed (`=`), a new place in the file `@`.
+fn edited(web: &Web, q: &HashMap<String, String>) -> Result<Value, String> {
+    let (asked, _) = asked(web, q)?;
+    let mut calls = Vec::new();
+    for o in crate::feed::answer(&hc(web), web.stop, &asked) {
+        match o {
+            Out::Call(c) => calls.push(c),
+            Out::Error { message, .. } => return Err(message),
+            _ => {}
+        }
+    }
+    let line = |r: &Row| match r {
+        Row::In(l) => json!(["+", l]),
+        Row::Out(l) => json!(["-", l]),
+        Row::Same(l) => json!(["=", l]),
+        Row::Apart => json!(["@", ""]),
+    };
+    let files: Vec<Value> = edits::files(&calls).iter().map(|f| json!({"path": f.path, "rows": f.rows.iter().map(line).collect::<Vec<_>>()})).collect();
+    Ok(json!({ "files": files }))
+}
+
 /// What `q` asks of terminal `t`, and the folder its agent is in.
 fn asked(web: &Web, q: &HashMap<String, String>) -> Result<(Asked, String), String> {
     let t = q.get("t").filter(|t| !t.is_empty()).ok_or("no terminal (t=)")?;
@@ -267,7 +291,7 @@ fn asked(web: &Web, q: &HashMap<String, String>) -> Result<(Asked, String), Stri
         turn: r["turn"].as_u64().unwrap_or(0),
         cursor: q.get("cursor").and_then(|c| Cursor::decode(c)),
         earlier: q.get("earlier").is_some_and(|e| e == "1"),
-        call: q.get("call").filter(|c| !c.is_empty()).cloned(),
+        calls: q.get("call").map(|c| c.split(',').filter(|c| !c.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
         last: q.get("last").is_some_and(|l| l == "1"),
     };
     Ok((asked, of("/foreground/cwd").or_else(|| of("/cwd")).unwrap_or("/").to_owned()))
@@ -282,7 +306,7 @@ fn file(web: &Web, q: &HashMap<String, String>) -> Result<Answer, (u16, String)>
     let (mut asked, cwd) = asked(web, q).map_err(failed)?;
     // All the page has, told again from where it begins.
     asked.cursor = asked.cursor.map(|c| Cursor { whole: 0, total: 0, rows: Vec::new(), ..c });
-    (asked.earlier, asked.last, asked.call) = (false, false, None);
+    (asked.earlier, asked.last, asked.calls) = (false, false, Vec::new());
     let hc = hc(web);
     let rows: Vec<Line> = crate::feed::answer(&hc, web.stop, &asked).into_iter().filter_map(|o| if let Out::Row(l) = o { Some(l) } else { None }).collect();
     let is = rows.iter().find_map(|l| if let Said::Reply(words) = &l.said { named::names(words).remove(name) } else { None });

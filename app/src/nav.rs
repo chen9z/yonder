@@ -46,6 +46,8 @@ pub enum Route {
     /// One step an agent took (a tool it used), whole: as the
     /// conversation has it, and how to ask for it whole (`yonder feed`).
     Step(Arc<herdc_engine::tools::transcript::Call>, Option<Arc<Vec<String>>>),
+    /// What a turn changed in files: how to ask for its edits whole.
+    Edited(Arc<Vec<String>>),
     /// The key bar's keys, to choose.
     KeyBar,
     /// Every terminal on every machine, found by typing.
@@ -59,6 +61,7 @@ impl Route {
             Route::Text(text) => format!("Text {:p}", Arc::as_ptr(text)),
             Route::Picture(picture) => format!("Picture {:p}", Arc::as_ptr(picture)),
             Route::Step(call, _) => format!("Step {:p}", Arc::as_ptr(call)),
+            Route::Edited(argv) => format!("Edited {:p}", Arc::as_ptr(argv)),
             other => format!("{other:?}"),
         }
     }

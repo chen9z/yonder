@@ -119,8 +119,8 @@ pub struct Asked {
     pub turn: u64,
     pub cursor: Option<Cursor>,
     pub earlier: bool,
-    /// One call, whole, instead of the rows: its id.
-    pub call: Option<String>,
+    /// These calls, whole, instead of the rows: their ids.
+    pub calls: Vec<String>,
     /// Only the last thing said ([`last_said`]), cut short: a list of
     /// conversations shows it. Its cursor has no rows: changed, it comes
     /// again.
@@ -202,7 +202,7 @@ fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor
     let total = src.lines(&path)?;
     if let Some(c) = &before
         && !asked.earlier
-        && asked.call.is_none()
+        && asked.calls.is_empty()
         && total == c.total
         && c.whole == c.total
     {
@@ -222,9 +222,10 @@ fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor
     let mut t = Transcript::new(asked.harness);
     t.take(&Read { text, first: start, lines: total });
     let rows = t.lines();
-    if let Some(id) = &asked.call {
-        let call = rows.iter().filter_map(|l| if let Said::Tools(calls) = &l.said { Some(calls) } else { None }).flatten().find(|c| c.id == *id);
-        return call.map(|c| vec![Out::Call(c.clone())]).ok_or_else(|| format!("no call {id} in the lines read"));
+    if !asked.calls.is_empty() {
+        let all = rows.iter().filter_map(|l| if let Said::Tools(calls) = &l.said { Some(calls) } else { None }).flatten();
+        let found: Vec<Out> = all.filter(|c| asked.calls.contains(&c.id)).map(|c| Out::Call(c.clone())).collect();
+        return if found.is_empty() { Err(format!("no call {} in the lines read", asked.calls.join(", "))) } else { Ok(found) };
     }
     let context = Some(t.context().unwrap_or_default());
     if asked.last {
@@ -392,7 +393,7 @@ mod tests {
     }
 
     fn asked(cursor: Option<&str>) -> Asked {
-        Asked { harness: Harness::Pi, terminal: "t7".into(), pid: Some(10), turn: 3, cursor: cursor.and_then(Cursor::decode), earlier: false, call: None, last: false }
+        Asked { harness: Harness::Pi, terminal: "t7".into(), pid: Some(10), turn: 3, cursor: cursor.and_then(Cursor::decode), earlier: false, calls: Vec::new(), last: false }
     }
 
     /// A pi that told the terminal of session a1, whose file is `path`.
@@ -528,11 +529,11 @@ mod tests {
         let crate::Said::Tools(calls) = &shown.rows[1].said else { panic!("{:?}", shown.rows) };
         assert_eq!((calls[0].said.as_str(), calls[0].input.as_str(), calls[0].result.as_deref()), ("df -h", "", Some("")));
         let mut one = asked(shown.cursor.as_deref());
-        one.call = Some("c1".into());
+        one.calls = vec!["c1".into()];
         let whole = answer(&mut src, &one);
         let Out::Call(call) = &whole[1] else { panic!("{whole:?}") };
         assert_eq!((call.input.as_str(), call.result.as_deref()), ("df -h", Some("90% used")));
-        one.call = Some("c9".into());
+        one.calls = vec!["c9".into()];
         assert!(matches!(&answer(&mut src, &one)[1], Out::Error { .. }));
     }
 

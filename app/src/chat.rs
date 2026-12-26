@@ -13,15 +13,16 @@ use crate::i18n::t;
 use crate::later::{Later, State, Why};
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
+use crate::panel::Panel;
 use crate::prefs::Prefs;
 use crate::spot::{self, Go, Newest, Spot};
 use crate::{reminders, theme, ui};
-use herdc_engine::tools::There;
+use herdc_engine::tools::{panel, There};
 use herdc_engine::tools::transcript::did::{did, Did};
+use herdc_engine::tools::transcript::edits;
 use herdc_engine::tools::transcript::feed::{Out, Shown};
 use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, NotSent, Question, Said};
 use herdc_engine::{Note, Viewer};
-use herdc_term::{Key, Mods};
 use nsh_base::{text_view, TextViewCodeAction, TextViewLinkPressEvent};
 use nsh_core::element::{NavPage, TextSelectionEvent};
 use nsh_core::prelude::*;
@@ -205,24 +206,60 @@ fn about(name: &str) -> &'static str {
         "session" => t!("This session's details"),
         "export" => t!("Save the session as a file"),
         "settings" => t!("Pi's settings"),
+        "clear" => t!("Start a new session"),
+        "status" => t!("This session, and what is left of its limits"),
+        "usage" => t!("What is left of its limits"),
+        "context" => t!("What fills its context"),
+        "tasks" => t!("What runs beside it"),
+        "review" => t!("Have the changes looked over"),
+        "skills" => t!("Its skills"),
         _ => t!("Load extensions and skills again"),
     }
 }
 
-/// A command of Pi's, written: its name and what follows it.
-fn command(text: &str) -> Option<(&str, &str)> {
+/// codex's and agy's own commands (0.177, 1.6) that show on their screens
+/// only: their sessions have nothing of them. Those the model is given
+/// (`/goal`, `/plan`), or that end the session, are none of these.
+const CODEX: &[&str] = &[
+    "model", "status", "usage", "resume", "review", "diff", "permissions", "skills", "mcp", "ps", "fast", "hooks", "plugins", "config", "memories", "approve", "agents", "theme", "fork", "rename", "pwd", "cd", "warnings", "export",
+];
+const AGY: &[&str] = &[
+    "model", "effort", "usage", "context", "tasks", "resume", "rewind", "diff", "permissions", "skills", "mcp", "credits", "help", "config", "agents", "artifact", "changelog", "rename", "fork", "open", "theme", "hooks",
+];
+
+/// Commands of theirs seen in the conversation, or as it begins anew.
+const TOLD: &[&str] = &["compact", "new", "clear"];
+
+fn offered_by(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::Pi => OFFERED,
+        Harness::Codex => &["compact", "new", "model", "status", "usage", "review", "resume", "skills"],
+        Harness::Agy => &["compact", "clear", "model", "usage", "context", "tasks", "resume", "skills"],
+        _ => &[],
+    }
+}
+
+/// A command of the harness's own, written: its name and what follows it.
+fn command(harness: Harness, text: &str) -> Option<(&str, &str)> {
     let said = text.trim().strip_prefix('/')?;
     if said.contains('\n') {
         return None;
     }
     let (name, rest) = said.split_once(' ').unwrap_or((said, ""));
-    PI.contains(&name).then_some((name, rest.trim()))
+    let own = match harness {
+        Harness::Pi => PI.contains(&name),
+        Harness::Codex => (CODEX.contains(&name) && (name != "review" || rest.trim().is_empty())) || TOLD.contains(&name),
+        Harness::Agy => AGY.contains(&name) || TOLD.contains(&name),
+        _ => false,
+    };
+    own.then_some((name, rest.trim()))
 }
 
-/// Whether what a command does shows only in its terminal: a list to
+/// Whether what a command does shows only on its screen: a list to
 /// choose from, what it says back.
-fn shown_there(name: &str, rest: &str) -> bool {
+fn shown_there(harness: Harness, name: &str, rest: &str) -> bool {
     match name {
+        _ if harness != Harness::Pi => !TOLD.contains(&name),
         "compact" | "new" | "name" | "clone" | "reload" => false,
         "model" | "thinking" => rest.is_empty(),
         _ => true,
@@ -238,6 +275,8 @@ enum Item {
     /// many words on the way, how long (ms, 0: not known), and whether
     /// it is open.
     Worked { key: String, did: Vec<(Did, usize)>, words: usize, ms: u64, open: bool },
+    /// Under a turn done: the files it changed, by which calls.
+    Edited { key: String, files: Vec<edits::Edit>, calls: Vec<String> },
 }
 
 impl Item {
@@ -245,7 +284,7 @@ impl Item {
         match self {
             Item::Time(id, _) => id.clone(),
             Item::Said(l) => l.id.clone(),
-            Item::Worked { key, .. } => key.clone(),
+            Item::Worked { key, .. } | Item::Edited { key, .. } => key.clone(),
         }
     }
 }
@@ -292,7 +331,7 @@ fn folds(lines: &[Line], going: bool) -> (Vec<Option<String>>, std::collections:
 /// The line row `row` was made of: its own, or the first of its steps.
 fn line_of(lines: &[Line], row: &str) -> Option<usize> {
     let id = row.strip_prefix("time:").unwrap_or(row);
-    let id = id.strip_prefix("worked:").unwrap_or(id);
+    let id = id.strip_prefix("worked:").or_else(|| id.strip_prefix("edited:")).unwrap_or(id);
     lines.iter().position(|l| l.id == id || matches!(&l.said, Said::Tools(calls) if calls.iter().any(|c| c.id == id)))
 }
 
@@ -314,17 +353,27 @@ fn items(lines: &[Line], open: &HashSet<String>, going: bool) -> Vec<Item> {
             last = at;
         }
     };
+    // The calls of the turn that edited files.
+    let mut edited: Vec<&Call> = Vec::new();
     for (i, l) in lines.iter().enumerate() {
+        match &l.said {
+            s if starts_turn(s) => edited.clear(),
+            Said::Tools(calls) => edited.extend(calls.iter().filter(|c| !c.edits.is_empty())),
+            _ => {}
+        }
+        let ends = lines.get(i + 1).map_or(!going, |n| starts_turn(&n.said));
+        let files = if ends && !edited.is_empty() { edits::totals(edited.iter().copied()) } else { Vec::new() };
+        let under = (!files.is_empty()).then(|| Item::Edited { key: format!("edited:{}", l.id), files, calls: edited.iter().map(|c| c.id.clone()).collect() });
         if let Some((key, did, words, ms)) = folds.remove(&i) {
             time(&mut out, &key, l.at);
             let open = open.contains(&key);
             out.push(Item::Worked { key, did, words, ms, open });
         }
-        if folded[i].as_ref().is_some_and(|k| !open.contains(k)) {
-            continue;
+        if folded[i].as_ref().is_none_or(|k| open.contains(k)) {
+            time(&mut out, &l.id, l.at);
+            out.push(Item::Said(l.clone()));
         }
-        time(&mut out, &l.id, l.at);
-        out.push(Item::Said(l.clone()));
+        out.extend(under);
     }
     out
 }
@@ -374,7 +423,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let waits_for_you = crate::matters::strip(live.clone(), address.clone());
     let lines = signal(Vec::<Line>::new());
     // Pi's status line, as last read; the folded turns opened.
-    let shows = signal(PiScreen::default());
+    let shows = signal(Screen::default());
     // What its context holds, as its session says.
     let context = signal(None::<transcript::Context>);
     let opened = signal(HashSet::<String>::new());
@@ -397,12 +446,14 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         let address = address.clone();
         computed(move || world.with(|v| v.agents.iter().find(|a| a.address == address).map_or("idle", |a| a.status)))
     };
-    // Whose session it is: only Pi's goes back to before a message and
-    // has its commands offered.
-    let pi = {
+    // Whose session it is: only Pi's goes back to before a message.
+    let harness = {
         let address = address.clone();
-        computed(move || world.with(|v| v.terminal(&address).and_then(harness_of)).is_none_or(|h| h == Harness::Pi))
+        computed(move || world.with(|v| v.terminal(&address).and_then(harness_of)).unwrap_or(Harness::Pi))
     };
+    let pi = computed(move || harness.get() == Harness::Pi);
+    // What a command opened on its screen, or something open there.
+    let panel = signal(None::<Panel>);
     let list = element_ref();
     let scale = use_context::<Prefs>().expect("prefs").text;
     provide_context(crate::zoom::parts(scale));
@@ -494,7 +545,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         let computer = live.computer.id();
         effect(move || lines.with(|l| untracked(|| crate::lasts::seen(&computer, &bot, l))));
     }
-    spawn(follow(live.clone(), address.clone(), on_top, Reading { lines, done, cut, guessed, found, sent, again, earlier, loading, shows, context, faced }, spot.clone(), held));
+    spawn(follow(live.clone(), address.clone(), on_top, Reading { lines, done, cut, guessed, found, sent, again, earlier, loading, shows, context, faced, panel }, spot.clone(), held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -612,7 +663,8 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                     Some((e, later))
                 }
             };
-            let command = (back.is_none() && pi.get_untracked()).then(|| command(&text).map(|(name, rest)| shown_there(name, rest))).flatten();
+            let whose = harness.get_untracked();
+            let command = (back.is_none()).then(|| command(whose, &text).map(|(name, rest)| shown_there(whose, name, rest))).flatten();
             if command.is_some() && busy {
                 crate::terminal::unsent(&text);
                 live.say(Note::info(t!("Still working"), t!("Commands go in once it's done.")));
@@ -631,13 +683,39 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                 ui::felt(ui::Felt::Sent);
                 return;
             }
+            // Room for what it opens.
+            if command == Some(true) {
+                dismiss_keyboard();
+            }
             let n = row_sent(&text, back.is_some(), command.is_some(), false, command.is_none());
             let (live, address) = (live.clone(), address.clone());
             crate::away::wrote(&live, &address);
             ui::felt(ui::Felt::Sent);
             owner.run(|| spawn(async move {
                 let (words, going) = (text.clone(), back.clone());
-                let went = match live.there(machine_of(&live, &address)) {
+                // Something open there would take the words: closed first.
+                let (open, stays) = (panel.get_untracked().is_some(), t!("Something is open in its terminal, and Esc didn't close it.").to_owned());
+                let on = live.there(machine_of(&live, &address));
+                let mut free = true;
+                if (open || command == Some(true)) && let Ok(there) = on.clone() {
+                    let address = address.clone();
+                    let before = off(async move {
+                        if open && !panel::close(&there, &address, whose).await.unwrap_or(false) {
+                            return None;
+                        }
+                        Some(transcript::screen(&there, &address).await.map(|s| panel::rows(&s)).unwrap_or_default())
+                    })
+                    .await
+                    .flatten();
+                    free = before.is_some();
+                    // Shown from here: hc says a command went in only some
+                    // seconds later (it waits for a turn to begin).
+                    if let Some(before) = before {
+                        panel.set((command == Some(true)).then(|| Panel { command: text.trim().to_owned(), before: Rc::new(before) }));
+                    }
+                }
+                let went = match on {
+                    Ok(_) if !free => Err(Failed::Refused(stays)),
                     Ok(there) => off(async move {
                         if let Some((e, later)) = going {
                             transcript::rewind(&there, &address, &e.text, later).await.map_err(|why| match why {
@@ -664,11 +742,12 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                             m.at = Instant::now();
                         }));
                         again.update(|a| *a += 1);
-                        // A command: what it shows is in its terminal, or
-                        // in the conversation as it changes; the line goes.
+                        // A command: what it shows is under the conversation,
+                        // or in it as it changes; the line goes.
                         if let Some(there) = command {
                             if there {
-                                talking().set(Talking(false));
+                                sent.update(|s| s.retain(|m| m.n != n));
+                                return;
                             }
                             off(tokio::time::sleep(COMMAND_SHOWN)).await;
                             sent.update(|s| s.retain(|m| m.n != n));
@@ -677,6 +756,9 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                     // Not sent: later, or back in the field, and why.
                     Err(not) => {
                         sent.update(|s| s.retain(|m| m.n != n));
+                        if free && command == Some(true) {
+                            panel.set(None);
+                        }
                         let kept = command.is_none() && match not {
                             Failed::NoLine => keep(&text, State::Waiting),
                             Failed::Unsure => keep(&text, State::Held(Why::Unsure)),
@@ -723,6 +805,18 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         });
     }
     let working = computed(move || status.get() == "working");
+    // At work or asking, what was open is answered: what comes of it shows
+    // as any turn's.
+    effect(move || {
+        let status = status.get();
+        if matches!(status, "working" | "blocked") {
+            panel.set(None);
+        }
+        // The next turn begins without what this one's screen showed.
+        if status != "working" && shows.with_untracked(|s| !s.above.is_empty()) {
+            shows.update(|s| s.above.clear());
+        }
+    });
     let stop: crate::terminal::Act = {
         let (live, address) = (live.clone(), address.clone());
         Rc::new(move || {
@@ -746,7 +840,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let going_on = computed(move || {
         let mut said = lines.with(|l| said_last(l));
         sent.with(|s| said.extend(s.iter().map(|m| m.text.clone())));
-        shows.with(|p| transcript::going(&p.above, &said, GOING))
+        shows.with(|p| panel::whole(&transcript::going(&p.above, &said, GOING), p.across))
     });
     // What it is doing now: the step it took last, not done yet.
     let doing = computed(move || {
@@ -761,7 +855,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         move || {
             if status.get() == "blocked" {
                 t!("Type an answer").to_owned()
-            } else if pi.get() {
+            } else if !offered_by(harness.get()).is_empty() {
                 t!("Message {} · / commands", name.clone())
             } else {
                 t!("Message {}", name.clone())
@@ -790,12 +884,12 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
             crate::terminal::rewrite(&text);
         })
     };
-    // Written `/` and some of a name: Pi's commands it may be.
+    // Written `/` and some of a name: the commands it may be.
     let offered = computed(move || {
         let written = crate::terminal::draft();
         let typed = written.strip_prefix('/').filter(|t| !t.contains(char::is_whitespace));
         match typed {
-            Some(typed) if pi.get() && editing.with(Option::is_none) && status.get() != "blocked" => OFFERED.iter().copied().filter(|c| c.starts_with(typed)).collect(),
+            Some(typed) if editing.with(Option::is_none) && status.get() != "blocked" => offered_by(harness.get()).iter().copied().filter(|c| c.starts_with(typed)).collect(),
             _ => Vec::new(),
         }
     });
@@ -814,10 +908,11 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         let going = matches!(status.get(), "working" | "blocked") && done.get() != last;
         lines.with(|l| opened.with(|o| handed_over(l, &when, o, going)))
     });
-    // Nothing read of it, what it asks shows, and what waits to go to it.
+    // Nothing read of it, what it asks or has open shows, and what waits
+    // to go to it.
     let page = computed(move || match found.get() {
         Found::Looking | Found::Unwritten if waits.with(|w| !w.is_empty()) => Found::Read,
-        _ if status.get() == "blocked" => Found::Read,
+        _ if status.get() == "blocked" || panel.with(Option::is_some) => Found::Read,
         found => found,
     });
     view()
@@ -971,7 +1066,14 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                         )
                                     })
                                     .child(each(move || waits.get(), |m| m.n, move |m, _| for_later(m, world, status)))
-                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, going_on, computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || !on_top.get()))),
+                                    .child(state(asked.0.clone(), asked.1.clone(), status, doing, began, going_on, computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || !on_top.get())))
+                                    .child({
+                                        let (live, address) = (asked.0.clone(), asked.1.clone());
+                                        dynamic(move || match panel.get().filter(|_| faced.get() && on_top.get()) {
+                                            Some(p) => crate::panel::card(live.clone(), address.clone(), harness.get_untracked(), p, panel).into_element(),
+                                            None => view().into_element(),
+                                        })
+                                    }),
                             )),
                     )
                     .child(when(move || away.get(), move || {
@@ -1026,18 +1128,22 @@ struct Reading {
     again: Signal<u32>,
     earlier: Signal<u32>,
     loading: Signal<bool>,
-    shows: Signal<PiScreen>,
+    shows: Signal<Screen>,
     context: Signal<Option<transcript::Context>>,
     faced: Memo<bool>,
+    /// What is open on its screen, or was said back there.
+    panel: Signal<Option<Panel>>,
 }
 
-/// What Pi's screen shows, as last read: its status line and, while it
-/// works, what is above its field ([`transcript::going`] of it is the turn
-/// going on). Not Pi: nothing (its screen isn't read).
+/// What the agent's screen shows, as last read: Pi's status line and, while
+/// it works, what is above its field ([`transcript::going`] of it is the
+/// turn going on).
 #[derive(Clone, Debug, Default, PartialEq)]
-struct PiScreen {
+struct Screen {
     footer: Option<transcript::Footer>,
     above: Vec<String>,
+    /// How wide it is.
+    across: usize,
 }
 
 /// The words of the last turn, as its terminal has them, and of the reply
@@ -1070,17 +1176,18 @@ fn said_last(lines: &[Line]) -> Vec<String> {
 /// How many lines of the turn going on are shown.
 const GOING: usize = 8;
 
-impl PiScreen {
+impl Screen {
     /// As `screen` shows it; a model not shown (its terminal too narrow,
     /// fitted to a phone) as it was `before`.
-    fn of(screen: &str, working: bool, before: &PiScreen) -> PiScreen {
-        let footer = transcript::footer(screen).map(|mut f| {
+    fn of(harness: Harness, screen: &str, working: bool, before: &Screen) -> Screen {
+        let footer = transcript::footer(screen).filter(|_| harness == Harness::Pi).map(|mut f| {
             if let Some(was) = before.footer.as_ref().filter(|_| f.model.is_empty()) {
                 (f.model, f.thinking) = (was.model.clone(), was.thinking.clone());
             }
             f
         });
-        PiScreen { footer, above: if working { transcript::above(screen) } else { Vec::new() } }
+        let (above, across) = if working { (panel::above(harness, screen), panel::across(screen)) } else { Default::default() };
+        Screen { footer, above, across }
     }
 }
 
@@ -1316,7 +1423,7 @@ fn feed_argv(line: &str, args: &[String]) -> Vec<String> {
 }
 
 /// Runs `argv` on the computer: what it printed, if it exited 0.
-async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> {
+pub async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> {
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
     let ran = there.run(&args, None, FEED_TIMEOUT).await?;
     if ran.ok() {
@@ -1331,7 +1438,7 @@ async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> 
 /// (`yonder feed`, [`herdc_transcript::feed`]): what changed since, earlier
 /// lines when asked, and the messages sent let go of once they show.
 async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spot: Rc<RefCell<Spot>>, mut held: Held) {
-    let Reading { lines, done, cut, guessed, found, sent, again, earlier, loading, shows, context, faced } = r;
+    let Reading { lines, done, cut, guessed, found, sent, again, earlier, loading, shows, context, faced, panel } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
     let mut fresh = false;
@@ -1359,7 +1466,7 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
         cut.set(held.shown.cut);
         context.set(held.shown.context.clone());
         guessed.set(held.shown.guessed);
-        shows.set(PiScreen { footer: held.footer.clone(), above: Vec::new() });
+        shows.set(Screen { footer: held.footer.clone(), ..Screen::default() });
         found.set(Found::Read);
     }
     let mut seen = (u64::MAX, String::new(), 0u32, None);
@@ -1430,10 +1537,19 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
         if due && let Ok((there, computer)) = there {
             seen = now;
             last = Instant::now();
-            // What Pi's screen shows (the others' aren't read).
+            // What its screen shows: at work, what it writes; at rest,
+            // whether something is open there.
             let (t, a) = (there.clone(), address.clone());
-            let now = if harness == Harness::Pi { reading(&address, "its screen", async move { transcript::screen(&t, &a).await }).await.map(|s| s.map(|s| shows.with_untracked(|before| PiScreen::of(&s, word == "working", before)))) } else { Some(Ok(PiScreen::default())) };
-            if let Some(Ok(now)) = now
+            let screen = if matches!(harness, Harness::Pi | Harness::Codex | Harness::Agy) { reading(&address, "its screen", async move { transcript::screen(&t, &a).await }).await.and_then(Result::ok) } else { None };
+            if let Some(screen) = &screen
+                && matches!(word.as_str(), "idle" | "done")
+                && panel.with_untracked(Option::is_none)
+                && panel::open(harness, screen, &[]).is_some()
+            {
+                panel.set(Some(Panel { command: String::new(), before: Rc::default() }));
+            }
+            let now = screen.map(|s| shows.with_untracked(|before| Screen::of(harness, &s, word == "working", before)));
+            if let Some(now) = now
                 && shows.with_untracked(|p| *p != now)
             {
                 held.footer = now.footer.clone();
@@ -1460,6 +1576,10 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
                     }
                     if held.shown.path != before {
                         fresh = true;
+                        // Another session chosen there: it shows itself.
+                        if before.is_some() {
+                            panel.set(None);
+                        }
                     }
                     let first = found.get_untracked() != Found::Read || std::mem::take(&mut fresh);
                     match held.shown.path.clone() {
@@ -1552,10 +1672,10 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
     }
 }
 
-/// Above the field, as `/` and a name are written: the commands of Pi's
-/// it may be, chosen into the field (those wanting words, with a space
-/// for them); a glyph says it shows in its terminal. Not a scroll: one
-/// takes the touch from the keyboard, which then closes, the press lost.
+/// Above the field, as `/` and a name are written: the commands it may
+/// be, chosen into the field (those wanting words, with a space for
+/// them). Not a scroll: one takes the touch from the keyboard, which then
+/// closes, the press lost.
 fn commands(offered: Memo<Vec<&'static str>>) -> impl IntoElement {
     let shown = move || {
         let most = if keyboard_height().0 > 0.0 { COMMANDS_SHOWN.0 } else { COMMANDS_SHOWN.1 };
@@ -1581,7 +1701,6 @@ fn commands(offered: Memo<Vec<&'static str>>) -> impl IntoElement {
                 .on_press(move || crate::terminal::rewrite(&if name == "name" { format!("/{name} ") } else { format!("/{name}") }))
                 .child(text(format!("/{name}")).text_size(theme::ROW).font_family(theme::MONO).text_color(theme::FOREGROUND))
                 .child(text(about(name)).flex_1().text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(1))
-                .child(if shown_there(name, "") { ui::glyph("terminal", 14.0, theme::DIM).into_element() } else { view().into_element() })
         }))
 }
 
@@ -1753,11 +1872,16 @@ fn item(i: ReadSignal<Item>, edit: Edit, link: Press, opened: Signal<HashSet<Str
     match i.get_untracked() {
         Item::Time(_, at) => text(time_of(at)).self_center().pt(px(4.0)).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::DIM).into_element(),
         Item::Worked { key, .. } => worked(i, key, opened).into_element(),
+        Item::Edited { .. } => dynamic(move || match i.get() {
+            Item::Edited { files, calls, .. } => crate::edited::card(&files, calls).into_element(),
+            _ => view().into_element(),
+        })
+        .into_element(),
         Item::Said(_) => {
             let line = computed(move || match i.get() {
                 Item::Said(l) => l,
                 Item::Time(id, at) => Line { id, said: Said::Stopped, at },
-                Item::Worked { key, .. } => Line { id: key, said: Said::Stopped, at: 0 },
+                Item::Worked { key, .. } | Item::Edited { key, .. } => Line { id: key, said: Said::Stopped, at: 0 },
             });
             said(line, edit, link).into_element()
         }
@@ -1923,7 +2047,7 @@ const TOLD_SHOWN: usize = 280;
 /// Over the field: the model (Pi's as its status line says, with how
 /// hard it thinks; else as its session does) and the tokens its context
 /// holds, as its last answer said.
-fn status_line(pi: Signal<PiScreen>, context: Signal<Option<transcript::Context>>) -> impl IntoElement {
+fn status_line(pi: Signal<Screen>, context: Signal<Option<transcript::Context>>) -> impl IntoElement {
     let model = move || {
         let on_screen = pi.with(|p| p.footer.as_ref().map(|f| [Some(f.model.clone()), f.thinking.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
         on_screen.filter(|m| !m.is_empty()).or_else(|| context.with(|c| c.as_ref().and_then(|c| c.model.clone()))).unwrap_or_default()
@@ -2476,11 +2600,15 @@ fn call_row(c: ReadSignal<Call>) -> impl IntoElement {
 
 /// A step, whole: asked for as the conversation was (`yonder feed --call`).
 fn step(c: &Call) {
-    let whole = ASKED.with(|a| a.borrow().clone()).map(|mut argv| {
-        argv.extend(["--call".to_owned(), c.id.clone()]);
-        Arc::new(argv)
-    });
-    nav::push(Route::Step(Arc::new(c.clone()), whole));
+    nav::push(Route::Step(Arc::new(c.clone()), whole(std::slice::from_ref(&c.id)).map(Arc::new)));
+}
+
+/// How `calls` are asked for whole, as the conversation was.
+pub fn whole(calls: &[String]) -> Option<Vec<String>> {
+    ASKED.with(|a| a.borrow().clone()).map(|mut argv| {
+        argv.extend(calls.iter().flat_map(|c| ["--call".to_owned(), c.clone()]));
+        argv
+    })
 }
 
 /// One step the agent took, on a page of its own: what the tool was
@@ -2569,7 +2697,7 @@ fn diff(input: &str) -> View {
 fn shown_going(going: Memo<Vec<String>>) -> impl IntoElement {
     dynamic(move || {
         going.get().into_iter().fold(view().test_id("going").pl(px(10.0)).border_l(px(2.0)).border_color(theme::BORDER).gap(px(1.0)), |v, line| {
-            v.child(text(if line.is_empty() { " ".to_owned() } else { line }).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).number_of_lines(2))
+            v.child(text(if line.is_empty() { " ".to_owned() } else { line }).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).number_of_lines(GOING as u32))
         })
         .into_element()
     })
@@ -2610,30 +2738,7 @@ fn state(live: Live, address: String, status: Memo<&'static str>, doing: Memo<Op
             let (asked, viewer, screen) = crate::terminal::question(live.engine.clone(), &address);
             let at = computed(move || asks.with(|a| screen.with(|s| crate::asked::now(s, a))));
             answering.replace(Some(viewer.clone()));
-            let keys = [("↑", t!("Up"), Key::Up), ("↓", t!("Down"), Key::Down), ("←", t!("Left"), Key::Left), ("→", t!("Right"), Key::Right), ("␣", t!("Space bar"), Key::Char(' ')), ("Tab", t!("Tab key"), Key::Tab), ("Esc", "Esc", Key::Escape), ("⏎", t!("Enter"), Key::Enter)];
-            let pressed = viewer;
-            let row = move || keys.iter().copied().fold(view().flex_row().gap(px(6.0)), |row, (face, said, key)| {
-                let viewer = &pressed;
-                let viewer = viewer.clone();
-                row.child(
-                    view()
-                        .flex_1()
-                        .h(px(38.0))
-                        .rounded(px(8.0))
-                        .items_center()
-                        .justify_center()
-                        .bg(theme::RAISED)
-                        .border_1()
-                        .border_color(theme::BORDER)
-                        .active(|s| s.bg(theme::HOVER).scale(ui::PRESSED))
-                        .transition()
-                        .duration(ui::QUICK)
-                        .role(AccessibilityRole::Button)
-                        .label(said)
-                        .on_press(move || viewer.key(key, Mods::NONE))
-                        .child(text(face).text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND)),
-                )
-            });
+            let row = move || crate::terminal::key_row(viewer.clone());
             view()
                 .gap(px(10.0))
                 .p(px(12.0))
@@ -2872,18 +2977,18 @@ mod tests {
     }
 
     fn step(id: &str) -> Said {
-        Said::Tools(vec![Call { id: id.into(), name: "bash".into(), said: "ls".into(), input: String::new(), diff: false, asks: Vec::new(), result: Some(String::new()), error: false }])
+        Said::Tools(vec![Call { id: id.into(), name: "bash".into(), said: "ls".into(), input: String::new(), edits: Vec::new(), diff: false, asks: Vec::new(), result: Some(String::new()), error: false }])
     }
 
     #[test]
     fn a_model_cut_off_pi_s_narrow_screen_is_kept_as_it_was() {
         let wide = "~/x\n↑76 14.1%/400k (auto)       remote/claude-opus-5-5 • high\n";
         let narrow = "~/x\n↑76 15.0%/400k (auto)  remot\n";
-        let before = PiScreen::of(wide, false, &PiScreen::default());
-        let now = PiScreen::of(narrow, false, &before).footer.unwrap();
+        let before = Screen::of(Harness::Pi, wide, false, &Screen::default());
+        let now = Screen::of(Harness::Pi, narrow, false, &before).footer.unwrap();
         assert_eq!((now.used, now.model.as_str(), now.thinking.as_deref()), (Some(15.0), "claude-opus-5-5", Some("high")));
         // Never seen whole: not known.
-        assert_eq!(PiScreen::of(narrow, false, &PiScreen::default()).footer.unwrap().model, "");
+        assert_eq!(Screen::of(Harness::Pi, narrow, false, &Screen::default()).footer.unwrap().model, "");
     }
 
     #[test]
@@ -2913,6 +3018,20 @@ mod tests {
         assert_eq!(rows, ["time:q", "q", "worked:r1", "r2", "h", "r3", "t3"]);
         assert_eq!(clock(65_000), "1:05");
         assert_eq!(clock(3_725_000), "1:02:05");
+    }
+
+    #[test]
+    fn a_command_is_its_own_harness_s() {
+        assert_eq!(command(Harness::Codex, "/model"), Some(("model", "")));
+        assert_eq!(command(Harness::Agy, "/usage "), Some(("usage", "")));
+        // Given to the model, or another's: a message.
+        for (whose, text) in [(Harness::Codex, "/review the last commit"), (Harness::Codex, "/goal ship it"), (Harness::Agy, "/plan it"), (Harness::Codex, "/context"), (Harness::Codex, "/tmp/x"), (Harness::Claude, "/model")] {
+            assert_eq!(command(whose, text), None, "{text}");
+        }
+        assert!(shown_there(Harness::Codex, "model", "") && !shown_there(Harness::Agy, "compact", ""));
+        for whose in [Harness::Pi, Harness::Codex, Harness::Agy] {
+            assert!(offered_by(whose).iter().all(|c| command(whose, &format!("/{c}")).is_some()));
+        }
     }
 
     #[test]

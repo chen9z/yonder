@@ -103,6 +103,12 @@ button.group-head:hover { color: var(--muted); }
 .post .reply { margin: 0; padding: 10px 14px 12px; border-top: 1px solid var(--border); color: var(--muted); font-size: 14px; }
 
 .handed { display: flex; align-items: center; gap: 12px; width: 100%; max-width: 480px; margin: 12px 0; padding: 9px 14px; border-radius: 12px; background: var(--raised); text-align: left; font-size: 14.5px; font-weight: 500; }
+.edited { display: block; max-width: 480px; margin: 10px 0; padding: 9px 14px; border: 1px solid var(--border); border-radius: 12px; text-align: left; font-size: 13.5px; }
+.edited:hover { background: var(--hover); }
+.edited div { display: flex; align-items: center; gap: 8px; } .edited div + div { margin-top: 4px; font-size: 12.5px; color: var(--muted); font-family: var(--mono); }
+.edited b { font-weight: 500; } .edited i { font-style: normal; color: var(--dim); font-family: inherit; }
+.edited .in, .edited .out, h3 .in, h3 .out { font-family: var(--mono); font-size: 12px; font-weight: 400; } .in { color: var(--added); } .out { color: var(--removed); }
+.ln.apart { border-top: 1px solid var(--border); margin: 6px 0; height: 0; }
 .handed:hover { background: var(--selected); }
 .handed span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .handed em { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; font-style: normal; font-weight: 400; } .handed em.good { color: var(--added); } .handed em.look { color: var(--working); }
@@ -560,6 +566,9 @@ function handed() {
   return under;
 }
 let cards = "";
+const atWork = () => agents.some((a) => a.address === on && (a.status === "working" || a.status === "blocked"));
+// Drawn again when what is under the rows changed.
+function fresher() { if (on && rows.length && JSON.stringify([atWork(), ...handed()]) !== cards) drawRows(); }
 
 // What tools did, the three that matter most (as the phone says it).
 const DID = {
@@ -567,6 +576,40 @@ const DID = {
   searched: [["searched once", "searched # times"], "搜了 # 次"], web: [["looked online once", "looked online # times"], "上网查了 # 次"], agents: [["used 1 agent", "used # agents"], "用了 # 个 agent"],
 };
 const didSaid = (did) => (did || []).filter(([d]) => DID[d]).slice(0, 3).map(([d, n]) => T(DID[d][0][n === 1 ? 0 : 1], DID[d][1]).replace("#", n)).join(T(", ", "、"));
+
+// What turns changed in files: under the last row of each turn done, its
+// files and by how much (a file said from the root and from the agent's
+// folder is one).
+const lines = (n, m) => (n ? `<span class="in">+${n}</span>` : "") + (m ? `<span class="out">−${m}</span>` : "");
+function changedIn(calls) {
+  const files = [], ends = (a, b) => !b.startsWith("/") && a.endsWith("/" + b.replace(/^\.\//, ""));
+  for (const e of calls.filter((c) => !c.error && c.result !== null).flatMap((c) => c.edits || [])) {
+    const had = files.find((f) => f.path === e.path || ends(f.path, e.path) || ends(e.path, f.path));
+    if (had) { had.added += e.added; had.removed += e.removed; } else files.push({ ...e });
+  }
+  return files;
+}
+function edited(calls) {
+  const files = changedIn(calls);
+  if (!files.length) return "";
+  const sum = (k) => files.reduce((n, f) => n + f[k], 0), name = (f) => esc(f.path.split("/").pop());
+  const head = files.length === 1 ? name(files[0]) : T(`Changed ${files.length} files`, `改了 ${files.length} 个文件`);
+  const each = files.length === 1 ? "" : files.slice(0, 3).map((f) => `<div>${name(f)} <i>${esc(f.path.split("/").slice(-2, -1)[0] || "")}</i>${lines(f.added, f.removed)}</div>`).join("") + (files.length > 3 ? `<div><i>${T(`and ${files.length - 3} more`, `还有 ${files.length - 3} 个`)}</i></div>` : "");
+  return `<button class="edited" data-edited="${esc(calls.map((c) => c.id).join(","))}"><div><b>${head}</b>${lines(sum("added"), sum("removed"))}</div>${each}</button>`;
+}
+async function openEdited(ids) {
+  $("sheet-box").innerHTML = `<div class="empty" style="margin:40px 0">…</div>`;
+  $("sheet").style.display = "flex";
+  try {
+    const res = await fetch(feedUrl({ call: ids }).replace("/api/feed", "/api/edits")), v = await res.json();
+    if (!res.ok) throw new Error(v.error);
+    const KIND = { "+": " add", "-": " del", "@": " apart", "=": "" }, count = (f, k) => f.rows.filter((r) => r[0] === k).length;
+    $("sheet-box").innerHTML = v.files.map((f) => `<h3 class="path">${esc(f.path)} ${lines(count(f, "+"), count(f, "-"))}</h3><pre>` + f.rows.map(([k, l]) => `<span class="ln${KIND[k]}">${k === "@" ? "" : `${k === "=" ? " " : k} ${esc(l)}`}</span>`).join("") + `</pre>`).join("");
+    $("sheet-box").scrollTop = 0;
+  } catch (e) {
+    $("sheet-box").textContent = String(e.message || e);
+  }
+}
 
 // What is said, as rows: a turn's tools folded between its words.
 function drawRows(keepAt) {
@@ -576,11 +619,14 @@ function drawRows(keepAt) {
   if (cut) out.push(`<button id="earlier">${T("Show earlier messages", "显示更早的消息")}</button>`);
   let last = 0;
   const under = handed();
-  cards = JSON.stringify([...under]);
+  cards = JSON.stringify([atWork(), ...under]);
+  let edits = [];
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i], v = r.said.v;
     if (r.at && startsTurn(r) && r.at - last > APART) out.push(`<div class="mark">${esc(when(r.at))}</div>`);
     if (r.at) last = r.at;
+    if (startsTurn(r)) edits = [];
+    if (said(r) === "tools") edits.push(...v.filter((c) => (c.edits || []).length));
     switch (said(r)) {
       case "you": out.push(you(r, v)); break;
       case "told": out.push(told(r, v)); break;
@@ -596,6 +642,7 @@ function drawRows(keepAt) {
       case "stopped": out.push(`<div class="mark">${T("Stopped", "已停止")}</div>`); break;
       case "changed": out.push(`<div class="mark">${esc(v.k)}: ${esc(v.v)}</div>`); break;
     }
+    if (rows[i + 1] ? startsTurn(rows[i + 1]) : !atWork()) out.push(edited(edits));
     if (under.has(i)) out.push(under.get(i));
   }
   for (const p of pending) out.push(`<div class="you pending"><div class="bubble">${esc(p.text)}</div><div class="note">${p.went ? T("Sent", "已发送") : T("Sending…", "发送中…")}</div></div>`);
@@ -603,6 +650,7 @@ function drawRows(keepAt) {
   $("inner").innerHTML = out.join("");
   for (const b of $("inner").querySelectorAll("[data-open]")) b.onclick = () => { const id = b.dataset.open; opened.has(id) ? opened.delete(id) : opened.add(id); drawRows(true); };
   for (const b of $("inner").querySelectorAll("[data-file]")) b.onclick = () => openFile(b.dataset.file);
+  for (const b of $("inner").querySelectorAll("[data-edited]")) b.onclick = () => openEdited(b.dataset.edited);
   for (const b of $("inner").querySelectorAll("[data-call]")) b.onclick = () => step(b.dataset.call);
   for (const b of $("inner").querySelectorAll("[data-job]")) b.onclick = () => { reveal(b.dataset.job); if (!narrow() && partsOf(b.dataset.job).length) openBoard(b.dataset.job); };
   if ($("earlier")) $("earlier").onclick = () => read(true);
@@ -804,6 +852,7 @@ async function list() {
     unlisted = "";
     drawList();
     if (on) head();
+    fresher();
     readLasts();
   } catch (e) {
     // Those read before stay.
@@ -1026,7 +1075,7 @@ async function readMatters() {
     drawMatters();
     drawList();
     if (on) head();
-    if (on && rows.length && JSON.stringify([...handed()]) !== cards) drawRows();
+    fresher();
   } catch { /* What was read stays. */ }
 }
 async function readLog(id) {

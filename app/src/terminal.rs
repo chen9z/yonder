@@ -833,11 +833,43 @@ const ASKED_ROWS: usize = 14;
 /// (nothing resized; too wide, it scrolls across). Keys go to it through
 /// the viewer given back, at once; its whole screen as text, followed.
 pub fn question(engine: Engine, address: &str) -> (Rc<dyn Fn() -> View>, Rc<Viewer>, Signal<String>) {
+    watched(engine, address, asked)
+}
+
+/// The keys that answer what a terminal shows, pressed there at once.
+pub fn key_row(viewer: Rc<Viewer>) -> View {
+    let keys = [("↑", t!("Up"), Key::Up), ("↓", t!("Down"), Key::Down), ("←", t!("Left"), Key::Left), ("→", t!("Right"), Key::Right), ("␣", t!("Space bar"), Key::Char(' ')), ("Tab", t!("Tab key"), Key::Tab), ("Esc", "Esc", Key::Escape), ("⏎", t!("Enter"), Key::Enter)];
+    keys.into_iter().fold(view().flex_row().gap(px(6.0)), |row, (face, said, key)| {
+        let viewer = viewer.clone();
+        row.child(
+            view()
+                .flex_1()
+                .h(px(38.0))
+                .rounded(px(8.0))
+                .items_center()
+                .justify_center()
+                .bg(theme::RAISED)
+                .border_1()
+                .border_color(theme::BORDER)
+                .active(|s| s.bg(theme::HOVER).scale(ui::PRESSED))
+                .transition()
+                .duration(ui::QUICK)
+                .role(AccessibilityRole::Button)
+                .label(said)
+                .on_press(move || viewer.key(key, Mods::NONE))
+                .child(text(face).text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND)),
+        )
+    })
+}
+
+/// What `part` takes of the terminal at `address`, drawn and followed as
+/// [`question`] says.
+pub fn watched(engine: Engine, address: &str, part: impl Fn(&Snapshot) -> Snapshot + 'static) -> (Rc<dyn Fn() -> View>, Rc<Viewer>, Signal<String>) {
     let viewer = {
         let _entered = link::runtime().enter();
         Rc::new(engine.viewer(address, Mode::Watch, untracked(theme::palette)))
     };
-    let shown = signal(Arc::new(asked(&viewer.snapshot())));
+    let shown = signal(Arc::new(part(&viewer.snapshot())));
     let screen = signal(viewer.snapshot().text());
     {
         let (viewer, mut changes) = (viewer.clone(), viewer.changes());
@@ -846,7 +878,7 @@ pub fn question(engine: Engine, address: &str) -> (Rc<dyn Fn() -> View>, Rc<View
                 next_frame().await;
                 changes.borrow_and_update();
                 let now = viewer.snapshot();
-                shown.set(Arc::new(asked(&now)));
+                shown.set(Arc::new(part(&now)));
                 let now = now.text();
                 if screen.with_untracked(|s| *s != now) {
                     screen.set(now);
@@ -869,6 +901,7 @@ pub fn question(engine: Engine, address: &str) -> (Rc<dyn Fn() -> View>, Rc<View
         .overflow_hidden()
         .bg(move || background.get())
         .on_layout(move |b: &Bounds<Points>| width.set(b.size.width.0 - 16.0))
+        .label(move || shown.with(|s| s.text()))
         .test_id("question")
         .child(
             scroll()

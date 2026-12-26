@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub mod did;
+pub mod edits;
 pub mod feed;
 pub mod locate;
 pub mod named;
@@ -130,6 +131,9 @@ pub struct Call {
     /// What it asks the person, until answered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Question>,
+    /// The files it changed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<edits::Edit>,
 }
 
 /// A question an agent's tool asks, with the answers it offers.
@@ -592,8 +596,8 @@ fn given(name: &str, args: &Value) -> String {
 }
 
 /// What a tool was given, whole: the command, the file and what was
-/// written to it, an edit as the lines it took out (`- `) and put in
-/// (`+ `: a diff, then); else its arguments as they were.
+/// written to it, an edit as a diff's lines (`- ` out, `+ ` in, `  ` as
+/// they were); else its arguments as they were.
 fn input(name: &str, args: &Value) -> (String, bool) {
     let s = |k: &str| args[k].as_str().unwrap_or_default();
     // Pi's `path`, Claude Code's `file_path`.
@@ -608,18 +612,17 @@ fn input(name: &str, args: &Value) -> (String, bool) {
             for e in edits {
                 out.push('\n');
                 // Pi's `oldText`, Claude Code's `old_string`.
-                for (sign, key, other) in [("- ", "oldText", "old_string"), ("+ ", "newText", "new_string")] {
-                    let text = e[key].as_str().or_else(|| e[other].as_str()).unwrap_or_default();
-                    for line in text.lines() {
-                        out.push_str(&format!("\n{sign}{line}"));
-                    }
+                let text = |key: &str, other: &str| e[key].as_str().or_else(|| e[other].as_str()).unwrap_or_default().to_owned();
+                for line in edits::between(&text("oldText", "old_string"), &text("newText", "new_string")) {
+                    out.push('\n');
+                    out.push_str(&line);
                 }
             }
             (out, true)
         }
         _ => (serde_json::to_string_pretty(args).unwrap_or_default(), false),
     };
-    (cut(&text, INPUT), diff)
+    (text, diff)
 }
 
 /// An entry's time (`2026-11-05T17:59:34.063Z`), in ms since the epoch.
@@ -666,7 +669,7 @@ fn call(id: &str, name: &str, args: &Value) -> Call {
     let (input, diff) = input(&name, args);
     let asks = asks(&name, args);
     let said = asks.first().map_or_else(|| given(&name, args), |q| cut(&q.question, 160));
-    Call { id: id.to_owned(), said, asks, name, input, diff, ..Call::default() }
+    Call { id: id.to_owned(), said, asks, edits: edits::edits(&name, &input), name, input: cut(&input, INPUT), diff, ..Call::default() }
 }
 
 /// Claude Code's session file: an entry a line, chained by `uuid` and
@@ -838,22 +841,38 @@ pub mod codex {
 
     /// A custom tool's call: `exec` runs a script that calls its tools
     /// (`tools.exec_command({cmd:"ls"})`: the command is what shows);
-    /// `apply_patch` a patch.
+    /// `apply_patch`, by itself or in such a script, a patch.
     fn custom(p: &Value) -> Kind {
         let id = p["call_id"].as_str().unwrap_or_default();
         let input = p["input"].as_str().unwrap_or_default();
         let c = match p["name"].as_str().unwrap_or_default() {
+            "exec" if patch_in(input).is_some() => patched(id, &patch_in(input).unwrap_or_default()),
             "exec" => match command_in(input) {
                 Some(cmd) => call(id, "bash", &json!({ "command": cmd })),
                 None => call(id, "exec", &json!({ "script": input })),
             },
-            "apply_patch" => {
-                let file = input.lines().find_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: "))).unwrap_or_default();
-                Call { id: id.to_owned(), name: "patch".into(), said: cut(file, 160), input: cut(input, INPUT), ..Call::default() }
-            }
+            "apply_patch" => patched(id, input),
             other => call(id, other, &json!({ "input": input })),
         };
         Kind::Answer { parts: vec![Part::Call(c)], end: End::Going }
+    }
+
+    fn patched(id: &str, patch: &str) -> Call {
+        let edits = edits::edits("patch", patch);
+        let said = edits.first().map(|e| cut(&e.path, 160)).unwrap_or_default();
+        Call { id: id.to_owned(), name: "patch".into(), said, input: cut(patch, INPUT), edits, ..Call::default() }
+    }
+
+    /// The patch a script applies, written in it as a string
+    /// (`tools.apply_patch("*** Begin Patch\n…")`, or between backticks).
+    fn patch_in(script: &str) -> Option<String> {
+        const BEGINS: &str = "*** Begin Patch";
+        let at = script.find("apply_patch").and_then(|_| script.find(BEGINS))?;
+        match script[..at].chars().next_back()? {
+            '"' => serde_json::Deserializer::from_str(&script[at - 1..]).into_iter::<String>().next()?.ok(),
+            '`' => script[at..].split_once('`').map(|(patch, _)| patch.to_owned()),
+            _ => None,
+        }
     }
 
     /// The command a script runs (`cmd:"…"` or `"cmd":"…"`, a JSON
@@ -994,6 +1013,11 @@ pub fn claude_folder(cwd: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A line of the file at `path` replaced.
+    fn one(path: &str) -> edits::Edit {
+        edits::Edit { path: path.into(), added: 1, removed: 1 }
+    }
+
     fn read(lines: &[Value], first: usize) -> Read {
         Read { text: lines.iter().map(|l| format!("{l}\n")).collect(), first, lines: first + lines.len() - 1 }
     }
@@ -1098,7 +1122,7 @@ mod tests {
             Said::Reply("Looking.".into()),
             Said::Tools(vec![
                 Call { id: "tu1".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("90% used".into()), ..Call::default() },
-                Call { id: "tu2".into(), name: "edit".into(), said: "/etc/x".into(), input: "/etc/x\n\n- a\n+ b".into(), diff: true, result: Some("denied".into()), error: true, asks: Vec::new() },
+                Call { id: "tu2".into(), name: "edit".into(), said: "/etc/x".into(), input: "/etc/x\n\n- a\n+ b".into(), diff: true, result: Some("denied".into()), error: true, edits: vec![one("/etc/x")], ..Call::default() },
             ]),
             Said::Stopped,
             Said::You { text: "/compact keep it short".into(), images: 0 },
@@ -1144,7 +1168,7 @@ mod tests {
             Said::Reply("Looking.".into()),
             Said::Tools(vec![
                 Call { id: "a3".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("Command exited with code 1.\n\nCommand output:\n90% used".into()), error: true, ..Call::default() },
-                Call { id: "a4".into(), name: "edit".into(), said: "/tmp/example/notes.md".into(), input: "/tmp/example/notes.md\n\n- a\n+ b".into(), diff: true, result: Some("Made 1 replacement".into()), ..Call::default() },
+                Call { id: "a4".into(), name: "edit".into(), said: "/tmp/example/notes.md".into(), input: "/tmp/example/notes.md\n\n- a\n+ b".into(), diff: true, edits: vec![one("/tmp/example/notes.md")], result: Some("Made 1 replacement".into()), ..Call::default() },
             ]),
             Said::Reply("**91%** used.".into()),
             Said::Told { from: Some("t3 ops".into()), text: "all green".into() },
@@ -1205,6 +1229,7 @@ mod tests {
             item(json!({"type": "function_call", "call_id": "k2", "name": "shell", "arguments": "{\"command\":[\"bash\",\"-lc\",\"ls /tmp/example\"]}"})),
             item(json!({"type": "function_call_output", "call_id": "k2", "output": "a\nb"})),
             item(json!({"type": "custom_tool_call", "call_id": "k3", "name": "apply_patch", "input": "*** Begin Patch\n*** Update File: notes.md\n@@\n-a\n+b\n*** End Patch"})),
+            item(json!({"type": "custom_tool_call", "call_id": "k5", "name": "exec", "input": "text(await tools.apply_patch(\"*** Begin Patch\\n*** Update File: notes.md\\n@@\\n-a\\n+b\\n*** End Patch\"));"})),
             text("assistant", "output_text", "**90%** used."),
             json!({"type": "event_msg", "payload": {"type": "token_count", "info": {}}}),
             json!({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": "x"}}),
@@ -1222,7 +1247,8 @@ mod tests {
             Said::Tools(vec![
                 Call { id: "k1".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("90% used".into()), error: true, ..Call::default() },
                 Call { id: "k2".into(), name: "bash".into(), said: "ls /tmp/example".into(), input: "ls /tmp/example".into(), result: Some("a\nb".into()), ..Call::default() },
-                Call { id: "k3".into(), name: "patch".into(), said: "notes.md".into(), input: patch.into(), ..Call::default() },
+                Call { id: "k3".into(), name: "patch".into(), said: "notes.md".into(), input: patch.into(), edits: vec![one("notes.md")], ..Call::default() },
+                Call { id: "k5".into(), name: "patch".into(), said: "notes.md".into(), input: patch.into(), edits: vec![one("notes.md")], ..Call::default() },
             ]),
             Said::Reply("**90%** used.".into()),
             Said::Told { from: Some("t3 ops".into()), text: "all green".into() },

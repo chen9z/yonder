@@ -36,6 +36,15 @@ pub fn did<'a>(calls: impl IntoIterator<Item = &'a Call>) -> Vec<(Did, usize)> {
     let mut out = std::collections::BTreeMap::new();
     for c in calls {
         let did = Did::of(&c.name);
+        // A patch is of several files.
+        if did == Did::Edited && !c.edits.is_empty() {
+            for e in &c.edits {
+                if seen.insert((false, e.path.as_str())) {
+                    *out.entry(did).or_insert(0) += 1;
+                }
+            }
+            continue;
+        }
         if !matches!(did, Did::Edited | Did::Read) || seen.insert((did == Did::Read, c.said.as_str())) {
             *out.entry(did).or_insert(0) += 1;
         }

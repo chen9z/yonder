@@ -974,6 +974,7 @@ pick() {
 }
 reply() { add "{\"role\":\"assistant\",\"stopReason\":\"${2:-stop}\",\"usage\":{\"totalTokens\":$((50000+n))},\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
 say idle
+printf ' Said before\n'
 field
 while IFS= read -r m; do
   case "$m" in today*) ts=$(date -u +%Y-%m-%dT%H:%M:%S.000Z);; *) ts="";; esac
@@ -987,6 +988,18 @@ while IFS= read -r m; do
     much) you much; say working; i=0; while [ $i -lt 900 ]; do i=$((i+1)); printf '{"type":"custom","id":"x%s-%s","parentId":"%s"}\n' "$n" "$i" "$p"; p="x$n-$i"; done >> "$f"; reply "That was much"; say idle;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
+    /model) stty -icanon -echo -icrnl min 1 time 0; at=one
+      while :; do
+        a='  '; b='  '; [ $at = one ] && a='→ ' || b='→ '
+        printf '\033[2J\033[H Said before\n%s\nPick a model\n%sfake/one\n%sfake/two\n  (1/2)\n%s\n~/fake\n' "$rule" "$a" "$b" "$rule"
+        k=$(dd bs=8 count=1 2>/dev/null)
+        case "$k" in "$(printf '\033')") back=""; break;; "$(printf '\r')") back="Now on fake/$at"; break;; *B) at=two;; *A) at=one;; esac
+      done
+      stty icanon echo icrnl; printf '\033[2J\033[H Said before\n%s\n' "$back";;
+    edits) you edits; say working
+       add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"d1","name":"edit","arguments":{"path":"/x/src/a.rs","edits":[{"oldText":"one\ntwo","newText":"one\nthree\nfour"}]}},{"type":"toolCall","id":"d2","name":"write","arguments":{"path":"/x/b.md","content":"hello there"}},{"type":"toolCall","id":"d3","name":"edit","arguments":{"path":"/x/c.rs","edits":[{"oldText":"q","newText":"r"}]}}]}'
+       add '{"role":"toolResult","toolCallId":"d1","content":[{"type":"text","text":"ok"}]}'; add '{"role":"toolResult","toolCallId":"d2","content":[{"type":"text","text":"ok"}]}'; add '{"role":"toolResult","toolCallId":"d3","isError":true,"content":[{"type":"text","text":"no match"}]}'
+       reply "Edited them"; say idle;;
     remind) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=remind id=R-0004 trigger=time due=x]\ndrink water"}]}'; reply "Noted";;
     posts) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=message id=7 at=2026-11-05T17:59:34Z via=wechat from=owner]\nbuy milk\n[yonder kind=remind id=R-0004 trigger=time due=2026-11-05T17:59:34Z]\nread the news\n\nHow to do it, as /tmp/r.md says now:\n\n## Look at the front page"}]}'; reply "Milk and news";;
     came) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=wait id=W-0001 end=came at=2026-11-05T17:59:34Z]\nIt has come: the release is out\nYou were to: tell the owner"}]}'; say idle;;
@@ -1657,6 +1670,89 @@ fn what_yonder_typed_in_is_a_card_and_home_has_two_tabs() {
             app.wait_for_within(tab, SLOW).unwrap();
         }
     }
+}
+
+/// A command that shows on its screen only is answered in the
+/// conversation: what it opened, with its keys, what it says back, and a
+/// message closing it first. Opened at the computer, it shows too.
+#[test]
+fn what_a_command_opens_is_answered_in_the_conversation() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    // The terminal's part is drawn; its words are its label.
+    let drawn = |s: &nsh_testing::Screen, w: &str| s.count(&format!("label:/{w}/")).is_ok_and(|n| n > 0);
+    let says = |s: &nsh_testing::Screen, w: &str| s.texts().concat().contains(w);
+
+    app.type_text("id:talk", "/model").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("the list", SLOW, |s| s.count("id:panel") == Ok(1) && drawn(s, "→ fake.one") && drawn(s, "fake.two")).unwrap();
+    app.wait_for("id:talk").unwrap();
+    let screen = app.screen();
+    assert!(!drawn(screen, "Said before") && !drawn(screen, "12.5|~.fake"), "only what is open: {:?}", screen.texts());
+    assert_eq!(screen.count("text:/model"), Ok(1), "the card's name, not a message");
+    app.press("label:Down").unwrap();
+    app.wait_until("moved", SLOW, |s| drawn(s, "→ fake.two")).unwrap();
+    app.press("label:Enter").unwrap();
+    app.wait_until("what it said back", SLOW, |s| s.count("id:panel-said") == Ok(1) && says(s, "Now on fake/two") && !says(s, "Said before")).unwrap();
+    app.press("id:panel-close").unwrap();
+    app.wait_until("put away", SLOW, |s| s.count("id:panel") == Ok(0)).unwrap();
+
+    // Opened at the computer; let go from here.
+    let opened = || runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "/model" })).await.unwrap();
+    });
+    opened();
+    app.wait_until("open there", SLOW, |s| s.count("text:Open in its terminal") == Ok(1) && drawn(s, "→ fake.one")).unwrap();
+    app.press("id:panel-close").unwrap();
+    app.wait_until("closed", SLOW, |s| s.count("id:panel") == Ok(0)).unwrap();
+    // A message closes it first, and gets there.
+    opened();
+    app.wait_until("open again", SLOW, |s| s.count("id:panel") == Ok(1)).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("answered", SLOW, |s| s.count("text:Done with hello") == Ok(1) && s.count("id:panel") == Ok(0)).unwrap();
+}
+
+/// Under a turn, the files it changed and by how much, without what
+/// failed; pressed, the lines.
+#[test]
+fn what_a_turn_changed_is_under_it() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:edited"), Ok(0));
+    app.type_text("id:talk", "edits").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("id:edited", SLOW).unwrap();
+    for said in ["Changed 2 files", "a.rs", "b.md", "+3", "+2", "+1", "−1"] {
+        assert!(app.screen().count(&format!("text:{said}")).is_ok_and(|n| n > 0), "{said}: {:?}", app.screen().texts());
+    }
+    assert_eq!(app.screen().count("text:c.rs"), Ok(0), "it failed");
+    app.press("id:edited").unwrap();
+    app.wait_until("its lines", SLOW, |s| s.texts().contains(&"/x/src/a.rs")).unwrap();
+    let all = app.screen().texts().concat();
+    assert!(all.contains("- two") && all.contains("+ three\n+ four") && all.contains("  one") && all.contains("+ hello there"), "{all}");
+    app.back().unwrap();
+    app.wait_for_within("id:edited", SLOW).unwrap();
 }
 
 /// A reply quoted: its time and first sentence a line before what is
@@ -3012,6 +3108,9 @@ say() { printf '\033]7501;state=%s:app=codex\033\\' "$1"; }
 item() { printf '{"timestamp":"2026-12-06T00:00:00.000Z","type":"response_item","payload":{"type":"message","role":"%s","content":[{"type":"%s","text":"%s"}]}}\n' "$1" "$2" "$3" >> "$f"; }
 say idle
 while IFS= read -r m; do
+  case "$m" in /model)
+    printf '\n\n\n\n  Select Model\n\n› 1. model-z\n  2. model-y\n\n  enter select · esc back\n'; stty -icanon -echo min 1 time 0; dd bs=8 count=1 >/dev/null 2>&1; stty icanon echo
+    printf '\033[2J\033[H› Ask Codex to do anything\n\n  model-z\n  ? for shortcuts\n'; continue;; esac
   say working
   [ -f "$f" ] || { mkdir -p "$d"; printf '{"type":"session_meta","payload":{"id":"0c0d-e1","cwd":"%s"}}\n' "$(pwd -P)" > "$f"; exec 3>>"$f"; }
   printf '{"type":"turn_context","payload":{"model":"model-z"}}\n' >> "$f"
@@ -3036,6 +3135,12 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     let row = format!("id:agent:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
+    app.wait_for_within("text:Nothing said yet", SLOW).unwrap();
+    // Its commands work before that too.
+    app.type_text("id:talk", "/model").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("its list", SLOW, |s| s.count("label:/^ *Select Model(?s:.*)model-y(?s:.*)esc back/") == Ok(1)).unwrap();
+    app.press("id:panel-close").unwrap();
     app.wait_for_within("text:Nothing said yet", SLOW).unwrap();
     app.type_text("id:talk", "check the disk").unwrap();
     app.press("label:Send").unwrap();

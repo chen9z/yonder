@@ -2359,7 +2359,7 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     let step = |id: &str, name: &str, args: serde_json::Value| serde_json::json!({"type": "toolCall", "id": id, "name": name, "arguments": args});
     let said = format!("Changed `plan.txt:2`, see `{dir}/shot.png`, `{dir}/`, `~/raw.md`, `gone.md`, `10.0.0.5:80/x` and [it](file://{dir}/plan.txt). `/etc/hosts x`");
     let turns: String = [
-        serde_json::json!({"type": "message", "id": "2", "parentId": "1", "message": {"role": "assistant", "stopReason": "toolUse", "content": [step("c1", "edit", serde_json::json!({"path": format!("{dir}/plan.txt")})), step("c2", "bash", serde_json::json!({"command": "ls"})), step("c3", "bash", serde_json::json!({"command": "ls"}))]}}),
+        serde_json::json!({"type": "message", "id": "2", "parentId": "1", "message": {"role": "assistant", "stopReason": "toolUse", "content": [step("c1", "edit", serde_json::json!({"path": format!("{dir}/plan.txt"), "edits": [{"oldText": "one", "newText": "one\ntwo"}]})), step("c2", "bash", serde_json::json!({"command": "ls"})), step("c3", "bash", serde_json::json!({"command": "ls"}))]}}),
         serde_json::json!({"type": "message", "id": "3", "parentId": "2", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": said}]}}),
     ].iter().map(|v| format!("{v}\n")).collect();
     let file = pi.join("2026-11-05T17-59-33-091Z_01a1.jsonl");
@@ -2416,6 +2416,11 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     let row = |kind: &str| -> serde_json::Value { feed.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()).find(|v| v["said"]["k"] == kind).unwrap() };
     assert_eq!(row("you")["posts"], serde_json::json!([{ "what": "typed", "title": "", "said": "", "body": "hi" }]));
     assert_eq!(row("tools")["did"], serde_json::json!([["edited", 1], ["ran", 2]]));
+    let calls = &row("tools")["said"]["v"];
+    assert_eq!(calls[0]["edits"], serde_json::json!([{ "path": format!("{dir}/plan.txt"), "added": 1, "removed": 0 }]));
+    let (code, edits) = get("/api/edits?t=t9&call=c1,c2", &at);
+    assert_eq!((code, serde_json::from_str::<serde_json::Value>(&edits).unwrap()), (200, serde_json::json!({ "files": [{ "path": format!("{dir}/plan.txt"), "rows": [["=", "one"], ["+", "two"]] }] })));
+    assert_eq!(get("/api/edits?t=t9&call=c404", &at).0, 502);
     let names = row("reply")["names"].clone();
     assert_eq!((names["10.0.0.5:80/x"].as_str(), names.get("plan.txt:2"), names.as_object().unwrap().len()), (Some("http://10.0.0.5:80/x"), Some(&serde_json::Value::Null), 7), "{names}");
     let open = |name: &str, more: &str| get(&format!("/api/file?t=t9&name={}{more}", name.replace('/', "%2F")), &at);
