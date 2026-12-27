@@ -332,6 +332,9 @@ enum RemindCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Have a reminder go off now too, to see that it can be done; its own
+    /// time stays.
+    Now { id: String },
     /// Keep a reminder quiet for a while from now.
     Snooze {
         id: String,
@@ -445,6 +448,7 @@ impl From<StoreError> for Fail {
             StoreError::WrongState { id, .. } if id.starts_with("J-") => "see yonder job ls --all",
             StoreError::WrongState { id, .. } if id.starts_with("W-") => "see yonder wait ls --all and yonder matters",
             StoreError::WrongState { want: "open", .. } => "each time it goes off is told of once; see yonder matters",
+            StoreError::WrongState { want: "over", .. } => "try again once it is; see yonder matters",
             StoreError::WrongState { .. } => "only active reminders change",
             StoreError::TooMany(..) => "leave some out: the owner can always answer in their own words",
             StoreError::Secret(_) => "read it from the keychain or a file inside the command",
@@ -550,6 +554,17 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Remind(RemindCmd::Snooze { id, by }) => {
             print_reminder(&store.snooze(&id, later(now, &by)?, now)?);
         }
+        Cmd::Remind(RemindCmd::Now { id }) => {
+            if let Some(w) = std::env::var("YONDER_WORKER").ok().filter(|w| !w.is_empty()) {
+                return Err(Fail { code: "worker", msg: format!("{w} is a worker, and has no reminder go off"), hint: "say in your report what should be run" });
+            }
+            let r = store.reminder(&id)?;
+            if let Some(worker) = &r.worker {
+                defs_cmd::startable(&store::home_dir()?, worker)?;
+            }
+            let r = store.fire_now(&id, now)?;
+            println!("{}{} goes off now; its own time stays {} local", r.id, done_by(&r), local(r.due_at()));
+        }
         Cmd::Remind(RemindCmd::Done(args)) => matters_cmd::done(&mut store, args, now)?,
         Cmd::Ask(cmd) => matters_cmd::ask(&mut store, cmd, now)?,
         Cmd::Wait(cmd) => wait_cmd::wait(&mut store, cmd, now)?,
@@ -597,7 +612,7 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
     let SetArgs { content, when, to, how, by: worker } = args;
     let bot = owner(to)?;
     if let Some(name) = &worker {
-        defs_cmd::valid(&bot::find_in(&store::home_dir()?, Kind::Worker, name)?)?;
+        defs_cmd::startable(&store::home_dir()?, name)?;
     }
     let how = how.as_deref().map(read_how).transpose()?;
     let (next_fire_at, every) = match (when.after, when.at, when.every) {
@@ -636,6 +651,9 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
         println!("how to do it: {}", path.display());
     }
     println!("next: {} local ({}), {}", when::format_local(next_fire_at), r.next_fire_at, rule_of(&r));
+    if r.worker.is_some() {
+        println!("see now that it can be done: yonder remind now {}", r.id);
+    }
     Ok(())
 }
 

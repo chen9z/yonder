@@ -79,7 +79,7 @@ A message from Yonder starts with a header line in square brackets:
 - `kind` says what it is; `remind` is a reminder going off, `answer` the
   owner's answer to what you asked them, `wait` what you waited for,
   `job` what the owner handed over (all below), `id` saying which.
-- `trigger` says why: `time`, the time it was set for came.
+- `trigger` says why: `time`, its time came; `now`, it was told to.
 - The lines under the header are the reminder, as it was set.
 
 ## Reminders
@@ -90,8 +90,7 @@ A message from Yonder starts with a header line in square brackets:
     yonder remind snooze R-0002 --by 30m
     yonder remind cancel R-0002
 
-- One you set is yours: it comes back to you (`$YONDER_BOT` says who you
-  are). `--to <bot>` sets one for another bot.
+- One you set comes back to you (`$YONDER_BOT`); `--to <bot>`, to another.
 - `--in 30m`, `--at "YYYY-MM-DD HH:MM"` (local time) or `--every` (5m, 2h,
   1d, daily@09:00, weekly:1@09:00) say when.
 - `--how <file>` says how to do it: kept as `reminders/<id>.md` in
@@ -102,7 +101,8 @@ A message from Yonder starts with a header line in square brackets:
 - Its text and file are kept as written: no passwords or keys in them.
 - What needs nothing of this conversation: `--by scout`. Yonder starts
   that worker anew each time, `--how` all it knows; you hear only what it
-  found or could not do, and `remind done` it.
+  found or could not do, and `remind done` it. Once set, or its file
+  changed, `yonder remind now R-0002`: what is wrong shows at once.
 
 ## Waiting for something
 

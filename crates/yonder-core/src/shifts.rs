@@ -47,14 +47,15 @@ pub enum Broke {
     OutOfTime,
 }
 
-/// Writes that `r`'s worker is to start, for the time it was due; false if
+/// Writes that `r`'s worker is to start, for the time it was due (`trigger`
+/// as in `firing::deliver`); false if
 /// the one before is not over.
-pub(crate) fn due(tx: &Transaction, home: &std::path::Path, r: &Reminder, worker: &str, at: &str) -> Result<bool> {
+pub(crate) fn due(tx: &Transaction, home: &std::path::Path, r: &Reminder, worker: &str, trigger: &str, at: &str) -> Result<bool> {
     let going: bool = tx.query_row("SELECT EXISTS (SELECT 1 FROM shifts WHERE reminder = ?1 AND state IN (?2, ?3))", params![r.id, SHIFT.start, STARTED.to], |r| r.get(0))?;
     if going {
         return Ok(false);
     }
-    let header = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", "time"), ("due", r.due_at())]);
+    let header = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", trigger), ("due", r.due_at())]);
     let how = how_of(home, r, "").map(|how| format!("\n\n{how}")).unwrap_or_default();
     let id = &r.id;
     let task = format!(
@@ -82,7 +83,7 @@ fn end(tx: &Transaction, id: i64, edge: Edge, said: &str, file: Option<&str>, no
     let (reminder, worker, due): (String, String, String) = tx.query_row("SELECT reminder, worker, due_at FROM shifts WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
     let r = get_reminder(tx, &reminder)?;
     let nothing = edge == NOTHING;
-    let mut body = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", "time"), ("due", &due), ("by", &worker), ("end", edge.to)]);
+    let mut body = envelope::header(&[("kind", "remind"), ("id", &r.id), ("due", &due), ("by", &worker), ("end", edge.to)]);
     body += &format!("\n{}\n\n{worker} {}: {}", envelope::escape(&r.content), if edge.to == FAILED.to { "could not do it" } else { "says" }, envelope::escape(said));
     if let Some(file) = file {
         body += &format!("\nIts report: {file}");
@@ -302,6 +303,31 @@ mod tests {
         s.end_shift("R-0001", "t5", Came::Nothing, Some("looked at 6"), None, T0 + 7201).unwrap();
         assert!(send(&mut s, T0 + 7202).is_empty());
         assert_eq!(run(&s), ("nothing".into(), Some("looked at 6".into())));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Told to go now, it does as at its time, which stays as it was.
+    #[test]
+    fn one_goes_now_and_at_its_time() {
+        let (mut s, dir) = store("one_goes_now_and_at_its_time");
+        s.fire_now("R-0001", T0 - 1800).unwrap();
+        let (id, shift) = s.due_shifts().unwrap().remove(0);
+        assert!(shift.task.starts_with("[yonder kind=remind id=R-0001 trigger=now due=2026-11-26T04:15:22Z]\n") && shift.task.contains("1. look"), "{}", shift.task);
+        s.shift_started(id, "t5", T0 - 1800).unwrap();
+        let again = s.fire_now("R-0001", T0 - 1790);
+        assert!(matches!(&again, Err(StoreError::WrongState { state, .. }) if state == "being done by scout"), "{again:?}");
+        s.end_shift("R-0001", "t5", Came::Done, Some("2 are out"), None, T0 - 1700).unwrap();
+        assert!(send(&mut s, T0 - 1700)[0].contains("scout says: 2 are out"));
+        assert_eq!(s.reminder("R-0001").unwrap().next_fire_at, format_utc(T0));
+        assert!(goes_off(&mut s, T0).contains(" trigger=time "));
+        s.cancel_reminder("R-0001", T0).unwrap();
+        assert!(matches!(s.fire_now("R-0001", T0), Err(StoreError::WrongState { want: "active", .. })));
+        // One its bot does, snoozed or not.
+        s.add_reminder(&NewReminder { content: "stand-up".into(), next_fire_at: T0 + 600, bot: "nova".into(), ..NewReminder::default() }, T0).unwrap();
+        s.snooze("R-0002", T0 + 900, T0).unwrap();
+        s.fire_now("R-0002", T0 + 5).unwrap();
+        assert!(send(&mut s, T0 + 5)[0].starts_with("[yonder kind=remind id=R-0002 trigger=now "));
+        assert_eq!(s.reminder("R-0002").unwrap().due_at(), format_utc(T0 + 900));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -261,6 +261,13 @@ fn files(home: &Path, b: &Bot) -> Result<[(PathBuf, String); 3], Fail> {
     Ok([read(b.dir.join(exec::SOUL), "")?, read(home.join(exec::USER), "")?, read(exec::memory_path(&b.dir), &bot::new_memory(&b.name))?])
 }
 
+/// What keeps `b` from starting that its definition doesn't say, as its
+/// start would: a worker's file not there, a value of its env not kept.
+pub(super) fn lacking(home: &Path, b: &Bot, def: &BotDef) -> Vec<String> {
+    let files = (b.kind == Kind::Worker).then(|| files(home, b).err()).flatten();
+    files.into_iter().chain(env_values(def, &b.name).err()).map(|f| format!("{}: {} ({})", f.code, f.msg, f.hint)).collect()
+}
+
 /// Its seat (`Seat`), as hc says where it runs.
 fn take_seat(run: &Path, kind: Kind, name: &str, hc: &HcBots, terminal: &str) -> Result<Seat, Fail> {
     let holders = || hc.holders(&kind.label(name), Some(terminal));

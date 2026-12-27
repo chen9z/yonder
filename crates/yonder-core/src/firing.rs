@@ -95,9 +95,9 @@ impl Store {
             return Ok(None);
         }
         let fired = match &r.worker {
-            Some(worker) if !crate::shifts::due(&tx, &self.dir, &r, worker, &at)? => return Ok(None),
+            Some(worker) if !crate::shifts::due(&tx, &self.dir, &r, worker, "time", &at)? => return Ok(None),
             Some(_) => Some(Fired { reminder_id: r.id.clone(), content: r.content.clone(), worker: r.worker.clone() }),
-            None => deliver(&tx, &self.dir, &r, &at)?,
+            None => deliver(&tx, &self.dir, &r, "time", &at)?,
         };
         match r.every.as_deref().and_then(Rule::parse).and_then(|rule| rule.next_after(now)) {
             Some(next) => move_on(&tx, id, next, &at)?,
@@ -105,6 +105,29 @@ impl Store {
         }
         tx.commit()?;
         Ok(fired)
+    }
+
+    /// Reminder `id` goes off now, as it would at its time, which stays: to
+    /// see at once whether it can be done as it is set. Refused while its
+    /// worker is still at it.
+    pub fn fire_now(&mut self, id: &str, now: i64) -> Result<Reminder> {
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let r = get_reminder(&tx, id)?;
+        if r.state != ReminderState::Active {
+            return Err(StoreError::WrongState { id: r.id, state: r.state.to_string(), want: "active" });
+        }
+        let at = format_utc(now);
+        let going = Reminder { next_fire_at: at.clone(), snooze_until: None, ..r.clone() };
+        match &r.worker {
+            Some(worker) if !crate::shifts::due(&tx, &self.dir, &going, worker, "now", &at)? => {
+                return Err(StoreError::WrongState { id: r.id, state: format!("being done by {worker}"), want: "over" });
+            }
+            Some(_) => {}
+            None => drop(deliver(&tx, &self.dir, &going, "now", &at)?),
+        }
+        tx.execute("UPDATE reminders SET last_fired_at = ?2, updated_at = ?2 WHERE id = ?1", params![id, at])?;
+        tx.commit()?;
+        Ok(r)
     }
 
     /// Deliveries waiting for their bots.
@@ -291,18 +314,18 @@ fn end(tx: &Transaction, id: &str, state: ReminderState, at: &str) -> Result<()>
     Ok(())
 }
 
-/// Writes the envelope of `r` firing for the time it was due, unless it
-/// was written before. Under the content goes what its file in `home`
+/// Writes the envelope of `r` firing for the time it was due (`trigger`:
+/// that `time` came, or it was told to `now`), unless it was written before. Under the content goes what its file in `home`
 /// says now about how to do it, if it has one. One of no bot (older than
 /// ledger version 8) is only told on this computer: nothing is written
 /// to deliver.
-fn deliver(tx: &Transaction, home: &Path, r: &Reminder, at: &str) -> Result<Option<Fired>> {
+fn deliver(tx: &Transaction, home: &Path, r: &Reminder, trigger: &str, at: &str) -> Result<Option<Fired>> {
     let fired = || Fired { reminder_id: r.id.clone(), content: r.content.clone(), worker: None };
     if r.bot.is_none() {
         return Ok(Some(fired()));
     }
     let due = r.due_at();
-    let header = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", "time"), ("due", due)]);
+    let header = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", trigger), ("due", due)]);
     let mut body = format!("{header}\n{}", envelope::escape(&r.content));
     if let Some(how) = how_of(home, r, " (when you find a better way, change it there)") {
         body = format!("{body}\n\n{how}");
