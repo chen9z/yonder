@@ -315,6 +315,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "Next {}" => "下次 {}",
         // A scheduled task or a worker, changed by hand.
         "Workers" => "worker",
+        "Not going off any more" => "不再跑的",
         "Change it" => "修改",
         "Run it now" => "现在跑一次",
         "Begun" => "开始跑了",

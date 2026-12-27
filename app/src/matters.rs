@@ -872,7 +872,9 @@ fn scheduled_part(known: Memo<Matters>, several: Memo<bool>, open: Signal<Option
         known.with(|m| tasks(m).into_iter().map(|t| (t.telling(now).cloned(), t)).collect::<Vec<_>>())
     });
     let results = computed(move || went.with(|all| all.iter().filter_map(|(run, t)| Some((t.clone(), run.clone()?))).collect::<Vec<_>>()));
-    let others = computed(move || went.with(|all| all.iter().filter(|(run, _)| run.is_none()).map(|(_, t)| t.clone()).collect::<Vec<_>>()));
+    let quiet = move |goes: bool| computed(move || went.with(|all| all.iter().filter(|(run, t)| run.is_none() && t.next.is_some() == goes).map(|(_, t)| t.clone()).collect::<Vec<_>>()));
+    let (others, stopped) = (quiet(true), quiet(false));
+    let unfolded = signal(BTreeSet::<&'static str>::new());
     let awaited = computed(move || known.with(|m| m.waits.clone()));
     let workers = computed(move || known.with(|m| m.workers.clone().unwrap_or_default()));
     view()
@@ -884,6 +886,7 @@ fn scheduled_part(known: Memo<Matters>, several: Memo<bool>, open: Signal<Option
             let heading = dynamic(move || ui::card_heading(if results.with(Vec::is_empty) { t!("All") } else { t!("The others") }));
             view().child(heading).child(card(each(move || others.get(), |t| t.id.clone(), move |t, n| task_row(t, n, several, open))))
         }))
+        .child(view().pt(move || px(if stopped.with(Vec::is_empty) { 0.0 } else { 10.0 })).child(fold("stopped", "archive", t!("Not going off any more"), move || stopped.with(Vec::len), unfolded, move || each(move || stopped.get(), |t| t.id.clone(), move |t, n| task_row(t, n, several, open)).into_element())))
         .child(when(move || awaited.with(|w| !w.is_empty()), move || {
             view().child(ui::card_heading(t!("Watched for"))).child(card(each(move || awaited.get(), |w| w.id.clone(), move |w, n| wait_row(w, n, several, open))))
         }))

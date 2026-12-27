@@ -2694,6 +2694,16 @@ fn a_scheduled_task_and_a_worker_are_changed_by_hand() {
     assert_eq!(read("scout")["soul"], "It's yours to look.\n");
     app.back().unwrap();
     app.wait_for_within("id:worker-row:scout >> text:looks closely · pi", SLOW).unwrap();
+
+    // Called off, it is out of the way of those that go on.
+    yonder(&["remind", "set", "the weather", "--every", "1d", "--to", "nova"]);
+    yonder(&["remind", "cancel", "R-0001"]);
+    out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+    out.finish(&mut app);
+    app.wait_for_within("id:task:R-0002", SLOW).unwrap();
+    app.wait_until("folded away", SLOW, |s| s.count("id:task:R-0001") == Ok(0) && s.count("id:fold:stopped") == Ok(1)).unwrap();
+    app.press("id:fold:stopped").unwrap();
+    app.wait_for_within("id:task:R-0001", SLOW).unwrap();
 }
 
 fn yonder_target(yonder: &impl Fn(&[&str]) -> String, id: &str) -> String {
