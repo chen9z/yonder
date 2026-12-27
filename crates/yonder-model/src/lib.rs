@@ -86,6 +86,10 @@ pub struct Reminder {
     /// to do it: read at each firing and delivered with it. None: none.
     #[serde(default)]
     pub how: Option<String>,
+    /// The worker that does it, started anew each time; its bot is told
+    /// what came of it, if anything. None: its bot does it.
+    #[serde(default)]
+    pub worker: Option<String>,
 }
 
 impl Reminder {
@@ -126,6 +130,7 @@ mod tests {
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
             how: None,
+            worker: None,
         };
         assert_eq!(r.due_at(), "2026-01-02T09:00:00Z");
         r.snooze_until = Some("2026-01-02T10:00:00Z".into());

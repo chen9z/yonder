@@ -26,6 +26,8 @@ pub const SEPARATOR: &str = "\n\n";
 pub struct Fired {
     pub reminder_id: String,
     pub content: String,
+    /// Who does it, if not its bot.
+    pub worker: Option<String>,
 }
 
 /// How a command from the owner starts its envelope (`links::envelope_of`).
@@ -82,7 +84,9 @@ pub enum Await {
 impl Store {
     /// Moves a due reminder on: it becomes a delivery and fires (once) or
     /// goes to its next time (repeating). None if it is not due, not
-    /// active, or its firing was written already.
+    /// active, or its firing was written already. One a worker does
+    /// becomes a shift of that worker's (`shifts`) instead, once the one
+    /// before is over.
     pub fn fire(&mut self, id: &str, now: i64) -> Result<Option<Fired>> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let r = get_reminder(&tx, id)?;
@@ -90,7 +94,11 @@ impl Store {
         if r.state != ReminderState::Active || r.due_at() > at.as_str() {
             return Ok(None);
         }
-        let fired = deliver(&tx, &self.dir, &r, &at)?;
+        let fired = match &r.worker {
+            Some(worker) if !crate::shifts::due(&tx, &self.dir, &r, worker, &at)? => return Ok(None),
+            Some(_) => Some(Fired { reminder_id: r.id.clone(), content: r.content.clone(), worker: r.worker.clone() }),
+            None => deliver(&tx, &self.dir, &r, &at)?,
+        };
         match r.every.as_deref().and_then(Rule::parse).and_then(|rule| rule.next_after(now)) {
             Some(next) => move_on(&tx, id, next, &at)?,
             None => end(&tx, id, ReminderState::Fired, &at)?,
@@ -289,14 +297,14 @@ fn end(tx: &Transaction, id: &str, state: ReminderState, at: &str) -> Result<()>
 /// ledger version 8) is only told on this computer: nothing is written
 /// to deliver.
 fn deliver(tx: &Transaction, home: &Path, r: &Reminder, at: &str) -> Result<Option<Fired>> {
-    let fired = || Fired { reminder_id: r.id.clone(), content: r.content.clone() };
+    let fired = || Fired { reminder_id: r.id.clone(), content: r.content.clone(), worker: None };
     if r.bot.is_none() {
         return Ok(Some(fired()));
     }
     let due = r.due_at();
     let header = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", "time"), ("due", due)]);
     let mut body = format!("{header}\n{}", envelope::escape(&r.content));
-    if let Some(how) = how_of(home, r) {
+    if let Some(how) = how_of(home, r, " (when you find a better way, change it there)") {
         body = format!("{body}\n\n{how}");
     }
     body = format!("{body}\n\n{}", told("remind", &r.id));
@@ -316,12 +324,13 @@ pub(crate) fn told(cmd: &str, id: &str) -> String {
 }
 
 /// What `r`'s file in `home` says about how to do it, as it goes into a
-/// delivery; or, if it cannot be, why. None if it has none.
-fn how_of(home: &Path, r: &Reminder) -> Option<String> {
+/// delivery, `more` said of the file; or, if it cannot be, why. None if it
+/// has none.
+pub(crate) fn how_of(home: &Path, r: &Reminder, more: &str) -> Option<String> {
     let path = home.join(HOW_DIR).join(r.how.as_ref()?);
     let said = match std::fs::read_to_string(&path) {
         Ok(text) if text.len() > MAX_HOW => format!("How to do it: {} is {} bytes, more than {MAX_HOW}; not read.", path.display(), text.len()),
-        Ok(text) => format!("How to do it, as {} says now (when you find a better way, change it there):\n\n{}", path.display(), redact(text.trim())),
+        Ok(text) => format!("How to do it, as {} says now{more}:\n\n{}", path.display(), redact(text.trim())),
         Err(e) => format!("How to do it: {} could not be read ({e}).", path.display()),
     };
     Some(envelope::escape(&said))
@@ -340,14 +349,14 @@ mod tests {
     }
 
     fn add(s: &mut Store, content: &str, at: i64, every: Option<&str>) -> Reminder {
-        let new = NewReminder { content: content.into(), next_fire_at: at, every: every.map(|e| Rule::parse(e).unwrap()), bot: "nova".into(), how: None };
+        let new = NewReminder { content: content.into(), next_fire_at: at, every: every.map(|e| Rule::parse(e).unwrap()), bot: "nova".into(), ..NewReminder::default() };
         s.add_reminder(&new, T0).unwrap()
     }
 
     const DAY: i64 = 86_400;
 
     fn daily(content: &str) -> NewReminder {
-        NewReminder { content: content.into(), next_fire_at: T0, every: Rule::parse("1d"), bot: "nova".into(), how: None }
+        NewReminder { content: content.into(), next_fire_at: T0, every: Rule::parse("1d"), bot: "nova".into(), ..NewReminder::default() }
     }
 
     /// A reminder's file saying how to do it goes with it, as the file is
@@ -601,7 +610,7 @@ mod tests {
         assert!(s.claim_pending("nova", BATCH_BYTES, true).unwrap().0.is_empty());
         assert_eq!(s.lost().unwrap(), 2);
         // Each bot's own; one no longer there loses what waits for it.
-        let other = NewReminder { content: "e".into(), next_fire_at: T0, every: None, bot: "ops".into(), how: None };
+        let other = NewReminder { content: "e".into(), next_fire_at: T0, every: None, bot: "ops".into(), ..NewReminder::default() };
         s.add_reminder(&other, T0).unwrap();
         add(&mut s, "f", T0, None);
         s.fire("R-0005", T0).unwrap();

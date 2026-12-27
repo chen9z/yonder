@@ -5,8 +5,9 @@
 //! refused before anything went (and waits again), or may have gone
 //! (never again, ADR 0005). Two are of what the owner follows
 //! (`matters`): what came of a reminder (`deliveries.run`), and what a bot
-//! asks (`asks.state`); one of what a bot waits for (`waits.state`), and
-//! one of what the owner hands over (`jobs.state`). Every change of state in the ledger is an
+//! asks (`asks.state`); one of what a bot waits for (`waits.state`), one
+//! of what the owner hands over (`jobs.state`), and one of a worker's go
+//! at a reminder (`shifts.state`). Every change of state in the ledger is an
 //! edge of these tables, found at compile time (`Machine::edge`); what
 //! AGENTS.md rule 2 asks of them is tested here.
 
@@ -139,6 +140,22 @@ pub const WAIT: Machine = Machine {
     ],
 };
 
+pub const SHIFT: Machine = Machine {
+    table: "shifts",
+    column: "state",
+    start: "due",
+    ends: &["done", "nothing", "failed"],
+    edges: &[
+        ("due", "open", Went),
+        ("due", "failed", Timeout),
+        ("open", "done", Said),
+        ("open", "nothing", Said),
+        ("open", "failed", Said),
+        ("open", "failed", Gone),
+        ("open", "failed", Timeout),
+    ],
+};
+
 pub const JOB: Machine = Machine {
     table: "jobs",
     column: "state",
@@ -221,7 +238,7 @@ pub(crate) const SENDS: [&Machine; 3] = [&DELIVERY, &ANSWER, &HELD];
 mod tests {
     use super::*;
 
-    const MACHINES: [&Machine; 7] = [&DELIVERY, &ANSWER, &HELD, &RUN, &ASK, &WAIT, &JOB];
+    const MACHINES: [&Machine; 8] = [&DELIVERY, &ANSWER, &HELD, &RUN, &ASK, &WAIT, &JOB, &SHIFT];
 
     /// The states the ledger's schema allows in `m`'s column.
     fn schema_states(m: &Machine) -> Vec<String> {

@@ -44,8 +44,8 @@ pub const CHECK_LIMIT: Duration = Duration::from_secs(1800);
 const FAILS: i64 = 3;
 /// Stopped this long without handing in, it is told so, and so long after,
 /// its lead; stuck or gone this long, its lead is told.
-const STOPPED: i64 = 600;
-const STUCK: i64 = 120;
+pub(crate) const STOPPED: i64 = 600;
+pub(crate) const STUCK: i64 = 120;
 /// The parts of a job are written down one by one, and given once no more
 /// has come for this long: each is told what the others do.
 pub const GATHERED: i64 = 60;
@@ -196,7 +196,7 @@ pub enum Stands {
 }
 
 impl Stands {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             Stands::Working | Stands::Waiting => "",
             Stands::Stopped => "stopped",
@@ -207,7 +207,7 @@ impl Stands {
     }
 
     /// What is wrong, as its lead and the owner are told.
-    fn trouble(self) -> &'static str {
+    pub(crate) fn trouble(self) -> &'static str {
         match self {
             Stands::Blocked => "it waits for an answer in its terminal",
             Stands::Error => "it stopped at an error",

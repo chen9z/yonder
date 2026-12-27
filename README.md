@@ -3,8 +3,8 @@
 跑在自己电脑上的个人 agent 底座。agent 跑在 [herdr](https://github.com/herdrdev/herdr-app) 里：多台机器、多种 CLI（pi、codex、Claude Code、agy）、agent 之间互发消息，herdr 都已经有了。Yonder 只补它没有的：
 
 - **bot**：`~/.yonder/bots/<名字>/` 里的 `bot.toml`（目录、harness、模型、env、vars）、`SOUL.md`（它是谁，owner 说了才改）和 `memory/`（它的记忆，自己随时改，入口 `memory/MEMORY.md`，[Agent Memory Repo](https://github.com/AgentMemoryRepo/agentmemoryrepo) 格式）；所有 bot 共用的 `~/.yonder/USER.md` 记 owner 是谁、要什么，哪个 bot 都能改。hc 从 Yonder 写的模板起它，`SOUL.md`、`USER.md`、`MEMORY.md` 放进它的系统提示词；每个 bot 只在一个终端里跑。Yonder 的家是 git 仓库时，daemon 每天 23:50 提交一次 `bots/`、`workers/` 和 `USER.md`。
-- **worker**：`~/.yonder/workers/<名字>/` 里的 `worker.toml`，其余同 bot；bot 派它干一件事，要几个起几个，记忆只读，学到的写进回报；不接提醒和聊天，也不能再起 worker 或 bot。
-- **提醒**：每条提醒属于一个 bot，到点由后台的 `yonder daemon` 投进那个 bot 的终端。
+- **worker**：`~/.yonder/workers/<名字>/` 里的 `worker.toml`，其余同 bot；bot 派它干一件事，要几个起几个，记忆只读，学到的写进回报；不接聊天，也不能再起 worker 或 bot。
+- **提醒**：每条提醒属于一个 bot，到点由后台的 `yonder daemon` 投进那个 bot 的终端；写明 `--by <worker>` 的，直接起一个新 worker 去做，有结果或没做成才告诉 bot（`docs/adr/0070`）。
 - **等**：bot 要等一件不知道几点会来的事（合并、发版、机器恢复），登记一条命令就下班；daemon 隔一阵跑一次，等到了、到期了或一直查不了，才叫醒它。
 - **任务**：owner 交出去的事（事项）由 Yonder 跟到做完：派给 worker、跑检查、没过退回去、卡住了找人；定时任务的结果、bot 在等什么、要 owner 定的事（请示）也在这里。在手机上看、在手机上答，有新的就通知。
 - **个人微信**：bot 绑定个人微信，owner 在微信里说的话投进它的终端，pi、codex、agy 那一轮的回答自动发回；收发文字、图片和文件，`/new`、`/stop` 这类命令在微信里直接用。

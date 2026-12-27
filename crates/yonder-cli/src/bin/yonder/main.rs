@@ -406,6 +406,11 @@ struct SetArgs {
     /// as that file says then.
     #[arg(long, value_name = "FILE")]
     how: Option<String>,
+    /// The worker that does it, started anew each time: the bot is told
+    /// what it found, or that it could not be done; nothing new is only
+    /// kept.
+    #[arg(long, value_name = "WORKER")]
+    by: Option<String>,
 }
 
 #[derive(Args)]
@@ -448,7 +453,7 @@ impl From<StoreError> for Fail {
             StoreError::Home(home::HomeError::Relative(_)) => home::ABSOLUTE,
             StoreError::Home(_) | StoreError::Dir(..) => "set YONDER_HOME to a writable directory",
             StoreError::TooNew(_) => "use a newer yonder",
-            StoreError::TooOld(_) => "bring it up to version 19 with a yonder from before version 20 first",
+            StoreError::TooOld(_) => "bring it up to version 20 with a yonder from before version 21 first",
             StoreError::Part(_) => "yonder job show <id> has the whole and its parts",
             StoreError::Sql(_) => "try again; if it stays, look at ledger.db in Yonder's home",
         };
@@ -589,8 +594,11 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
 }
 
 fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> {
-    let SetArgs { content, when, to, how } = args;
+    let SetArgs { content, when, to, how, by: worker } = args;
     let bot = owner(to)?;
+    if let Some(name) = &worker {
+        defs_cmd::valid(&bot::find_in(&store::home_dir()?, Kind::Worker, name)?)?;
+    }
     let how = how.as_deref().map(read_how).transpose()?;
     let (next_fire_at, every) = match (when.after, when.at, when.every) {
         (Some(d), _, _) => (later(now, &d)?, None),
@@ -621,9 +629,9 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
         }
         (None, None, None) => unreachable!("clap requires one of --in, --at, --every"),
     };
-    let new = NewReminder { content, next_fire_at, every, bot, how };
+    let new = NewReminder { content, next_fire_at, every, bot, how, worker };
     let r = store.add_reminder(&new, now)?;
-    println!("{} set for {}: {}", r.id, new.bot, r.content);
+    println!("{} set for {}{}: {}", r.id, new.bot, done_by(&r), r.content);
     if let Some(path) = store.how_path(&r) {
         println!("how to do it: {}", path.display());
     }
@@ -851,8 +859,12 @@ fn print_reminder(r: &Reminder) {
     if let Some(how) = &r.how {
         extra += &format!("  [how: {}/{how}]", store::HOW_DIR);
     }
-    let bot = r.bot.as_deref().unwrap_or("-");
+    let bot = format!("{}{}", r.bot.as_deref().unwrap_or("-"), done_by(r));
     println!("{}  {:<9}  {}  {:<14}  {bot:<16}  {}{extra}", r.id, r.state, local(&r.next_fire_at), rule_of(r), r.content);
+}
+
+fn done_by(r: &Reminder) -> String {
+    r.worker.as_ref().map(|w| format!(", by {w}")).unwrap_or_default()
 }
 
 fn rule_of(r: &Reminder) -> &str {

@@ -334,7 +334,7 @@ mod tests {
     #[test]
     fn what_came_of_each_firing_is_kept() {
         let (mut s, dir) = store("what_came_of_each_firing_is_kept");
-        s.add_reminder(&NewReminder { content: "news".into(), next_fire_at: T0, every: crate::when::Rule::parse("1h"), bot: "nova".into(), how: None }, T0).unwrap();
+        s.add_reminder(&NewReminder { content: "news".into(), next_fire_at: T0, every: crate::when::Rule::parse("1h"), bot: "nova".into(), ..NewReminder::default() }, T0).unwrap();
         let none = s.end_run("R-0001", Came::Done, Some("x"), None, T0);
         assert!(matches!(&none, Err(StoreError::WrongState { state, .. }) if state == "not given to its bot"), "{none:?}");
         s.fire("R-0001", T0).unwrap();

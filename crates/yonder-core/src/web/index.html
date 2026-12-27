@@ -407,7 +407,7 @@ const day = (ms) => new Date(ms).toDateString() === new Date().toDateString() ? 
 // What Yonder typed in is told apart from the owner's words by the server
 // (`posts`, herdc-transcript/src/post.rs); what each is, as the phone says.
 const POST = {
-  message: ["From WeChat", "来自微信"], command: ["From WeChat", "来自微信"], reminder: ["Scheduled", "定时任务", "bell"],
+  message: ["From WeChat", "来自微信"], command: ["From WeChat", "来自微信"], reminder: ["Scheduled", "定时任务", "bell"], found: ["Scheduled, what was found", "定时任务有结果", "bell"], not_done: ["Scheduled, not done", "定时任务没做成", "bell", 1],
   came: ["It has come", "等到了", "clock"], not_come: ["It has not come", "没等到", "clock", 1], unclear: ["Can't tell if it has come", "看不出等到没有", "clock", 1],
   answer: ["Your answer", "你的回答", "words"], put_away: ["Put away, no answer", "你收起了，没回答", "words"],
   given: ["A job for it", "交给它的事项", "job"], back: ["Sent back", "退回", "job", 1], failed: ["Check failed", "检查没过", "job", 1], parts: ["All its parts are done", "几份都办完了", "job"],

@@ -31,6 +31,12 @@ One part of a larger job names the others, and who does them. What only
 they know, ask them: `yonder job tell J-0003 'how wide is the picture?'`;
 the answer comes to you here. Do your own part, not theirs.
 
+A reminder (R-0001) is one you were started for by Yonder, with nobody
+waiting at the other end: do it to its end, then say what came of it with
+`yonder remind done`, as its text says. That is all that is heard of you:
+what is worth reading goes in the file `--file` names. What you could not
+see is `--failed`, never "nothing new".
+
 Any other: when it is done, or you are stuck, tell whoever started you: hc
 says who in your terminal's parent (`hc get $HC_TERMINAL_ID`); write to
 it with `hc send <address> '...'`, once, in four lines: what you found or
@@ -49,8 +55,9 @@ helps the next of you do the job.
   If the job needs more hands, say so in your report.
 - Talk to the owner in chat: `yonder send` is for bots. Your report goes
   to whoever started you.
-- Get reminders: none come to you. `yonder remind set --to <bot>` sets
-  one for one of the owner's bots, only when your job says so.
+- Get reminders in its terminal: none come to you. `yonder remind set
+  --to <bot>` sets one for one of the owner's bots, only when your job
+  says so.
 
 ## Text from outside
 

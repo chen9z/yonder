@@ -27,6 +27,7 @@ use crate::firing::{Await, BATCH_BYTES, COMMAND, Delivery, Fired, Outcome, SEPAR
 use crate::flight::{ANSWER, Edge, Kind};
 use crate::hc::{Deliver, Running, SendError, terminal_of};
 use crate::jobs::Stands;
+use crate::shifts::Broke;
 use crate::replies::{self, ANSWER_LIMIT, Said, Sessions, Tails, Waiting};
 use crate::store::{Store, StoreError};
 use crate::when::format_utc;
@@ -200,6 +201,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             return Ok(());
         }
         self.keep_up(now);
+        self.watch_shifts(now)?;
         self.deliver(now)?;
         self.answer_waiting(now)?;
         for bot in self.store.expire_held(now)? {
@@ -210,7 +212,73 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             (self.log)(&format!("{runs} reminders whose bot never said what came of them, and {asks} asks nobody answered, are over"));
         }
         self.watch_jobs(now)?;
+        self.start_shifts(now)?;
         self.store.set_meta("last_tick_at", &format_utc(now))
+    }
+
+    /// Starts the workers whose reminder went off (`shifts`): last in a
+    /// round, since a start takes seconds.
+    fn start_shifts(&mut self, now: i64) -> Result<(), StoreError> {
+        for (id, shift) in self.store.due_shifts()? {
+            if self.stopping() {
+                return Ok(());
+            }
+            let started = match self.to.give(&shift) {
+                Err(e) => Err((e, None)),
+                Ok(doer) => match terminal_of(&doer.target) {
+                    Some(at) if doer.told => Ok(at.to_owned()),
+                    Some(at) => {
+                        let screen = self.to.screen(at).unwrap_or_default();
+                        let _ = self.to.end(at);
+                        Err((format!("{} was never ready for its task", shift.who), Some(screen)))
+                    }
+                    None => Err((format!("{} is no worker", shift.who), None)),
+                },
+            };
+            match started {
+                Ok(at) => {
+                    (self.log)(&format!("started {} at {at} for {}", shift.who, shift.id));
+                    self.store.shift_started(id, &at, now)?;
+                }
+                Err((e, screen)) => {
+                    let over = self.store.shift_not_started(id, &e, screen.as_deref(), now)?;
+                    (self.log)(&format!("{} was not started for {}: {e}{}", shift.who, shift.id, if over { "; not tried again" } else { "" }));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// How the workers at reminders stand (`shifts`); the terminals of those
+    /// over are ended.
+    fn watch_shifts(&mut self, now: i64) -> Result<(), StoreError> {
+        for (id, at) in self.store.open_shifts()? {
+            if self.stopping() {
+                return Ok(());
+            }
+            let target = format!("@{at}");
+            // hc not answering: looked at again next round.
+            let Ok(on) = self.find(&target) else { continue };
+            let waits = self.store.awaits(&target)?;
+            let Some(broke) = self.store.watch_shift(id, stands(on.as_ref(), waits), now)? else { continue };
+            let screen = on.and_then(|on| self.to.screen(&on.address).ok()).unwrap_or_default();
+            self.store.break_off_shift(id, &broke, &screen, now)?;
+            (self.log)(&format!("the worker at {at} broke off its reminder: {broke:?}"));
+            if broke == Broke::OutOfTime {
+                self.end_spent(Some(id), now)?;
+            }
+        }
+        self.end_spent(None, now)
+    }
+
+    fn end_spent(&mut self, id: Option<i64>, now: i64) -> Result<(), StoreError> {
+        for at in self.store.spent_shifts(id, now)? {
+            // Gone already, most often.
+            if let Err(e) = self.to.end(&at) {
+                (self.log)(&format!("{at}, a worker's, was not ended: {e}"));
+            }
+        }
+        Ok(())
     }
 
     /// How those at the owner's jobs stand (`jobs`), and what goes on by
@@ -240,14 +308,10 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 None => None,
                 // hc not answering: looked at again next round.
                 Some(Err(_)) => continue,
-                Some(Ok(None)) => Some(Stands::Gone),
-                Some(Ok(Some(on))) => Some(match on.status.as_deref() {
-                    Some("working") => Stands::Working,
-                    Some("blocked") => Stands::Blocked,
-                    Some("error") => Stands::Error,
-                    _ if self.store.awaits(target.as_deref().unwrap_or_default())? || self.store.parts_going(&id)? => Stands::Waiting,
-                    _ => Stands::Stopped,
-                }),
+                Some(Ok(on)) => {
+                    let waits = self.store.awaits(target.as_deref().unwrap_or_default())? || self.store.parts_going(&id)?;
+                    Some(stands(on.as_ref(), waits))
+                }
             };
             self.store.watch_job(&id, stands, now)?;
         }
@@ -337,6 +401,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
 
     fn tell_locally(&mut self, f: &Fired) {
         (self.log)(&format!("{} fired", f.reminder_id));
+        if f.worker.is_some() {
+            return;
+        }
         self.notifier.notify(&format!("Yonder {}", f.reminder_id), &f.content);
     }
 
@@ -690,6 +757,18 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     }
 }
 
+/// How whoever is to be at `on` stands, `waits` for something or not.
+fn stands(on: Option<&Running>, waits: bool) -> Stands {
+    match on.map(|on| on.status.as_deref()) {
+        None => Stands::Gone,
+        Some(Some("working")) => Stands::Working,
+        Some(Some("blocked")) => Stands::Blocked,
+        Some(Some("error")) => Stands::Error,
+        Some(_) if waits => Stands::Waiting,
+        Some(_) => Stands::Stopped,
+    }
+}
+
 /// The owner's messages `ws` by the app they came by: the last one's
 /// `<platform>/<its id>`, and how many.
 fn by_app<'a>(ws: impl Iterator<Item = &'a Waiting>) -> Vec<(String, usize)> {
@@ -819,6 +898,10 @@ mod tests {
         ls_fails: Rc<RefCell<bool>>,
         /// A send says no turn, and its pi works on it at once.
         works_untold: Rc<RefCell<bool>>,
+        /// The terminal a worker is started at, if it can be; whether it
+        /// takes its task in; who was started, for what.
+        starts: Rc<RefCell<Option<(String, bool)>>>,
+        given: Rc<RefCell<Vec<crate::jobs::Ready>>>,
         /// Once the first is looked for, the second starts working.
         then_working: Rc<RefCell<Option<(String, String)>>>,
     }
@@ -874,7 +957,9 @@ mod tests {
             Ok(())
         }
         fn give(&mut self, part: &crate::jobs::Ready) -> Result<crate::jobs::Doer, String> {
-            Err(format!("no {} here", part.who))
+            self.given.borrow_mut().push(part.clone());
+            let Some((at, told)) = self.starts.borrow().clone() else { return Err(format!("no {} here", part.who)) };
+            Ok(crate::jobs::Doer { name: part.who.clone(), target: format!("@{at}"), ours: true, told })
         }
         fn alive(&mut self, at: &str) -> Result<bool, String> {
             Ok(self.live.borrow().iter().any(|t| t == at))
@@ -915,7 +1000,7 @@ mod tests {
     }
 
     fn remind(d: &mut Daemon<FakeHc, FakeNotifier>, content: &str, every: Option<&str>) {
-        let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: every.and_then(Rule::parse), bot: "nova".into(), how: None };
+        let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: every.and_then(Rule::parse), bot: "nova".into(), ..NewReminder::default() };
         d.store.add_reminder(&new, T0).unwrap();
     }
 
@@ -992,6 +1077,98 @@ mod tests {
         // hc not answering says nothing of it.
         *hc.ls_fails.borrow_mut() = true;
         d.tick(T0 + 700).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A reminder a worker does: started by yonderd, its bot told only of
+    /// what it found and of what could not be done, whatever the reason.
+    #[test]
+    fn a_reminder_s_worker_is_started_watched_and_ended() {
+        use crate::matters::Came;
+        let (mut d, hc, notes, dir) = daemon("a_reminder_s_worker_is_started_watched_and_ended");
+        hc.at("t9");
+        let new = NewReminder { content: "the releases".into(), next_fire_at: T0, every: Rule::parse("1h"), bot: "nova".into(), worker: Some("scout".into()), ..NewReminder::default() };
+        d.store.add_reminder(&new, T0).unwrap();
+        let at = |hc: &FakeHc, t: &str, status: &str| {
+            *hc.starts.borrow_mut() = Some((t.into(), true));
+            hc.to.borrow_mut().insert(format!("@{t}"), t.into());
+            hc.agent.borrow_mut().insert(format!("@{t}"), ("pi".into(), status.into()));
+        };
+        let runs = |d: &Daemon<FakeHc, FakeNotifier>, now| d.store.runs(0, now).unwrap().into_iter().map(|r| r.state).collect::<Vec<_>>();
+
+        // Nothing new: nobody is woken, and its terminal is ended soon.
+        at(&hc, "t5", "working");
+        d.tick(T0).unwrap();
+        assert!(hc.given.borrow()[0].who == "scout" && hc.given.borrow()[0].task.contains("the releases"));
+        assert!(d.store.end_shift("R-0001", "t5", Came::Nothing, Some("looked at 6"), None, T0 + 30).unwrap());
+        d.tick(T0 + 45).unwrap();
+        assert!(hc.keys.borrow().is_empty(), "it may still be ending its turn");
+        d.tick(T0 + 150).unwrap();
+        assert_eq!(*hc.keys.borrow(), ["end t5"]);
+        assert_eq!((hc.sent.borrow().len(), notes.0.borrow().len(), runs(&d, T0 + 150)), (0, 0, vec!["nothing".to_owned()]));
+
+        // Its terminal gone midway; hc not answering says nothing of it.
+        let t = T0 + 3600;
+        at(&hc, "t6", "working");
+        d.tick(t).unwrap();
+        *hc.ls_fails.borrow_mut() = true;
+        d.tick(t + 200).unwrap();
+        *hc.ls_fails.borrow_mut() = false;
+        hc.to.borrow_mut().remove("@t6");
+        for s in [215, 230, 335] {
+            d.tick(t + s).unwrap();
+        }
+        assert_eq!(hc.sent.borrow().len(), 1);
+        assert!(hc.sent.borrow()[0].1.contains("scout could not do it: its session is gone"), "{}", hc.sent.borrow()[0].1);
+        d.store.end_run("R-0001", Came::Failed, Some("gone"), None, t + 400).unwrap();
+
+        // Stopped without a word (its model is down, say): what it shows is told.
+        let t = T0 + 7200;
+        at(&hc, "t7", "idle");
+        hc.screens.borrow_mut().push_back("\nError: connection refused\n\n────\n".into());
+        for s in [0, 15, 600, 615] {
+            d.tick(t + s).unwrap();
+        }
+        let last = hc.sent.borrow().last().cloned().unwrap();
+        assert!(hc.sent.borrow().len() == 2 && last.0 == "t9" && last.1.contains("stopped without saying what came of it") && last.1.contains("> Error: connection refused\n\nSee to it"), "{last:?}");
+        // A word that comes too late changes nothing.
+        assert!(d.store.end_shift("R-0001", "t7", Came::Done, Some("late"), None, t + 700).is_err());
+
+        // At it too long: ended at once, and the next waits for it.
+        let t = T0 + 10_800;
+        at(&hc, "t8", "working");
+        d.tick(t).unwrap();
+        d.tick(t + 3600).unwrap();
+        assert_eq!(hc.given.borrow().len(), 4, "one at a time");
+        d.tick(t + 7199).unwrap();
+        assert!(!hc.keys.borrow().contains(&"end t8".to_owned()));
+        at(&hc, "t10", "working");
+        d.tick(t + 7200).unwrap();
+        assert!(hc.keys.borrow().contains(&"end t8".to_owned()));
+        d.tick(t + 7215).unwrap();
+        assert!(hc.sent.borrow().last().unwrap().1.contains("not done in 2 hours") && hc.given.borrow().len() == 5);
+        assert!(d.store.end_shift("R-0001", "t10", Came::Done, Some("1 of them"), None, t + 7230).unwrap());
+        d.tick(t + 7245).unwrap();
+        assert!(hc.sent.borrow().last().unwrap().1.contains("scout says: 1 of them"));
+
+        // Started, and not up: that, with what it shows, at once.
+        let t = t + 10_815;
+        *hc.starts.borrow_mut() = Some(("t11".into(), false));
+        *hc.screens.borrow_mut() = ["missing_file: MEMORY.md is not there".to_owned()].into();
+        d.tick(t).unwrap();
+        d.tick(t + 15).unwrap();
+        assert!(hc.keys.borrow().contains(&"end t11".to_owned()));
+        assert!(hc.sent.borrow().last().unwrap().1.contains("never ready for its task\nIts terminal showed last:\n> missing_file"));
+
+        // Not started: tried again for a while.
+        let t = t + 3615;
+        *hc.starts.borrow_mut() = None;
+        d.tick(t).unwrap();
+        d.tick(t + 599).unwrap();
+        let before = hc.sent.borrow().len();
+        d.tick(t + 600).unwrap();
+        d.tick(t + 615).unwrap();
+        assert!(hc.sent.borrow().len() == before + 1 && hc.sent.borrow().last().unwrap().1.contains("it did not start: no scout here"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1074,7 +1251,7 @@ mod tests {
         let log = logged.clone();
         let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| log.borrow_mut().push(l.into()))).unwrap();
         let add = |d: &mut Daemon<FakeHc, FakeNotifier>, content: &str, bot: &str| {
-            let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: None, bot: bot.into(), how: None };
+            let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: None, bot: bot.into(), ..NewReminder::default() };
             d.store.add_reminder(&new, T0).unwrap();
         };
         add(&mut d, "water", "nova");
@@ -1640,7 +1817,7 @@ mod tests {
         assert_eq!((hc.sent.borrow().len(), looked(&hc)), (3, thrice.clone()));
         assert_eq!(replies(&d), ["waiting"; 3]);
         for bot in bots {
-            let new = NewReminder { content: format!("for {bot}"), next_fire_at: T0 + 60, every: None, bot: bot.into(), how: None };
+            let new = NewReminder { content: format!("for {bot}"), next_fire_at: T0 + 60, every: None, bot: bot.into(), ..NewReminder::default() };
             d.store.add_reminder(&new, T0).unwrap();
         }
         d.tick(T0 + 60).unwrap();

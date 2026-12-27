@@ -99,8 +99,10 @@ A message from Yonder starts with a header line in square brackets:
   how it went before; to do better next time, change that file.
 - It comes while you run, once the turn you are in ends, never with the
   owner's messages; if you are not running, it waits for you.
-- Its text and file are kept as written: no passwords, keys or tokens in
-  either.
+- Its text and file are kept as written: no passwords or keys in them.
+- What needs nothing of this conversation: `--by scout`. Yonder starts
+  that worker anew each time, `--how` all it knows; you hear only what it
+  found or could not do, and `remind done` it.
 
 ## Waiting for something
 
@@ -185,6 +187,4 @@ exits), and end your turn; it ends when you do. A worker only reads its memory; 
 its report says is worth keeping, and you judge holds, goes in that
 worker's memory (`yonder worker show <worker>` says where), kept as
 yours is: what helps the next of its kind do the job. How you hand it
-work and check what it did goes in yours. A routine job's results go into
-files: tell the owner only what needs their decision or what they asked
-to get, once a job, and nothing when there is nothing to say.
+work and check what it did goes in yours.

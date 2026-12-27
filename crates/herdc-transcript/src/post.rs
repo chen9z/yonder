@@ -14,6 +14,10 @@ pub enum What {
     Message,
     Command,
     Reminder,
+    /// What the worker that does a reminder says: what it found, or that
+    /// it could not do it.
+    Found,
+    NotDone,
     /// What a bot waited for: it came, it didn't in time, it can't be told.
     Came,
     NotCome,
@@ -106,6 +110,11 @@ fn post(fields: &[(&str, &str)], body: String) -> Post {
         ("typed", _) => named(What::Typed, String::new()),
         ("message", _) => named(What::Message, String::new()),
         ("command", _) => named(What::Command, String::new()),
+        ("remind", end @ ("done" | "failed")) => {
+            let by = field("by").unwrap_or_default();
+            let (what, mark) = if end == "done" { (What::Found, format!("\n\n{by} says: ")) } else { (What::NotDone, format!("\n\n{by} could not do it: ")) };
+            (what, first.to_owned(), until(body.split_once(&mark).map_or("", |(_, w)| w), &["\nIts report: ", "\n\n"]))
+        }
         ("remind", _) => {
             let asked = until(&body, &["\n\nHow to do it", "\n\nOnce it is all done"]);
             let (title, more) = asked.split_once('\n').unwrap_or((&asked, ""));

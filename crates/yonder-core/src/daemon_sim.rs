@@ -353,7 +353,7 @@ impl Sim {
             }
             Step::Command => self.say("/help"),
             Step::Remind => {
-                let new = NewReminder { content: format!("r{}", self.n), next_fire_at: self.now, every: None, bot: "nova".into(), how: None };
+                let new = NewReminder { content: format!("r{}", self.n), next_fire_at: self.now, every: None, bot: "nova".into(), ..NewReminder::default() };
                 self.n += 1;
                 self.d.store.add_reminder(&new, self.now).unwrap();
             }

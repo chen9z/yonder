@@ -214,6 +214,8 @@ fn zh(en: &str) -> Option<&'static str> {
         "Tasks" => "任务",
         "Jobs" => "事项",
         "Scheduled" => "定时任务",
+        "Scheduled, what was found" => "定时任务有结果",
+        "Scheduled, not done" => "定时任务没做成",
         "Needs your word" => "等你定",
         "Nothing needs your word" => "没有等你定的事",
         "{} waits for you to choose" => "{} 停在一个选择上，等你选",

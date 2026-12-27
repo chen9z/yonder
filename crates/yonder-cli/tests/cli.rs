@@ -535,6 +535,48 @@ fn yonderd_delivers_each_to_its_bot() {
     assert_eq!(l.status()["pending"], 0);
 }
 
+/// A reminder a worker does: yonderd starts it, not its bot, which is
+/// told what the worker found; nothing new, nobody is.
+#[test]
+fn a_worker_does_a_reminder_and_its_bot_hears_what_it_found() {
+    let l = Ledger::new("a_worker_does_a_reminder_and_its_bot_hears_what_it_found");
+    let now = when::now();
+    worker(&l, "scout", "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\"\n");
+    std::fs::write(l.0.join("how.md"), "1. look at all six\n").unwrap();
+    let how = l.0.join("how.md").display().to_string();
+    for (args, code) in [(&["--by", "nobody"][..], "not_found: "), (&["--by", "nova"], "not_found: ")] {
+        let (_, _, err) = with_env(&l, &[&["remind", "set", "x", "--in", "1m", "--to", "nova"], args].concat(), &[]);
+        assert!(err.starts_with(code), "{err}");
+    }
+    let set = l.ok(&["remind", "set", "the releases", "--every", "1h", "--how", &how, "--by", "scout"]);
+    assert!(set.starts_with("R-0001 set for nova, by scout: the releases"), "{set}");
+    assert!(l.ok(&["remind", "ls"]).contains("nova, by scout"));
+    let at = |t: &'static str| [("YONDER_WORKER", "scout"), ("YONDER_BOT", ""), ("HC_TERMINAL_ID", t)];
+
+    l.round(now + 3700, "t9");
+    assert!(l.sent().starts_with(">>> run scout in "), "{}", l.sent());
+    assert!(l.sent().contains("\n1. look at all six\n") && !l.sent().contains(">>> send"), "{}", l.sent());
+    let (code, _, err) = with_env(&l, &["remind", "done", "R-0001", "--nothing-new"], &at("t50"));
+    assert!(code == Some(1) && err.starts_with("empty: what came of it is empty"), "{err}");
+    let (code, _, err) = with_env(&l, &["remind", "done", "R-0001", "looked at 6", "--nothing-new"], &at("t50"));
+    assert_eq!(code, Some(0), "{err}");
+    l.round(now + 3715, "t9");
+    assert!(!l.sent().contains(">>> send"), "{}", l.sent());
+    assert!(l.ok(&["matters"]).contains("looked at 6"));
+
+    l.round(now + 7400, "t9");
+    let (code, _, err) = with_env(&l, &["remind", "done", "R-0001", "2 are out", "--file", &how], &at("t50"));
+    assert_eq!(code, Some(0), "{err}");
+    let (code, _, err) = with_env(&l, &["remind", "done", "R-0001", "3 are out"], &at("t50"));
+    assert!(code == Some(1) && err.starts_with("wrong_state: "), "{err}");
+    l.round(now + 7415, "t9");
+    assert!(l.sent().contains(">>> send to t9\n[yonder kind=remind id=R-0001 ") && l.sent().contains("scout says: 2 are out"), "{}", l.sent());
+    // The first one's terminal was ended before.
+    assert!(l.sent().contains(">>> kill t50"), "{}", l.sent());
+    l.ok(&["remind", "done", "R-0001", "two releases worth reading"]);
+    assert!(l.ok(&["matters"]).contains("two releases worth reading"));
+}
+
 /// A bot's terminal back at its shell (its harness exited in a shell it
 /// was typed into) is not the bot running: nothing is typed there, as a
 /// command; what is for it waits, until it runs again.

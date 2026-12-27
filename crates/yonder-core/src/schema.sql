@@ -11,7 +11,24 @@ CREATE TABLE reminders (
     bot             TEXT,                      -- whose it is; NULL: set before reminders had one
     created_at      TEXT NOT NULL,
     updated_at      TEXT NOT NULL,
-    how             TEXT                       -- its file in reminders/ (R-0006.md): how to do it, read at each firing
+    how             TEXT,                      -- its file in reminders/ (R-0006.md) saying how to do it; read at each firing
+    worker          TEXT                       -- who does it; started anew each time; NULL: its bot
+);
+
+CREATE TABLE shifts (
+    id              INTEGER PRIMARY KEY,
+    reminder        TEXT NOT NULL REFERENCES reminders(id),
+    worker          TEXT NOT NULL,
+    task            TEXT NOT NULL,             -- what it is told, whole
+    due_at          TEXT NOT NULL,             -- the time that went off
+    state           TEXT NOT NULL CHECK (state IN ('due', 'open', 'done', 'nothing', 'failed')),
+    at              TEXT NOT NULL,             -- in its state since
+    terminal        TEXT,                      -- started for it
+    live            INTEGER NOT NULL DEFAULT 0,  -- that terminal is yet to be ended
+    stands          TEXT,                      -- how its terminal stands, unless it works; since when
+    stands_since    TEXT,
+
+    UNIQUE (reminder, due_at)
 );
 
 CREATE TABLE deliveries (
@@ -164,6 +181,7 @@ CREATE TABLE meta (
 );
 
 CREATE INDEX idx_rem_active ON reminders(state, next_fire_at);
+CREATE INDEX idx_shifts_state ON shifts(state);
 CREATE INDEX idx_deliveries_state ON deliveries(state, bot, id);
 CREATE INDEX idx_deliveries_reply ON deliveries(reply) WHERE reply IS NOT NULL;
 CREATE INDEX idx_deliveries_run ON deliveries(run) WHERE run IS NOT NULL;

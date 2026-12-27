@@ -71,7 +71,16 @@ pub fn done(store: &mut Store, args: DoneArgs, now: i64) -> Result<(), Fail> {
         (_, true) => Came::Failed,
         _ => Came::Done,
     };
-    store.end_run(&args.id, came, args.said.as_deref(), there(args.file.as_deref())?.as_deref(), now)?;
+    let (said, file) = (args.said.as_deref(), there(args.file.as_deref())?);
+    let var = |k| std::env::var(k).ok().filter(|v| !v.is_empty());
+    // A worker started for it says so for itself; anyone else, for its bot.
+    let own = match var("YONDER_WORKER").and(var("HC_TERMINAL_ID")) {
+        Some(at) => store.end_shift(&args.id, &at, came, said, file.as_deref(), now)?,
+        None => false,
+    };
+    if !own {
+        store.end_run(&args.id, came, said, file.as_deref(), now)?;
+    }
     println!("{}: kept", args.id);
     Ok(())
 }

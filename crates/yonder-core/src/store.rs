@@ -13,15 +13,15 @@ use crate::redact::redact;
 use crate::when::{Rule, format_utc};
 
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
-/// (`schema.sql`); one a version older is brought to it (`schema20.sql`).
-const VERSION: i64 = 20;
+/// (`schema.sql`); one a version older is brought to it (`schema21.sql`).
+const VERSION: i64 = 21;
 const SCHEMA: &str = include_str!("schema.sql");
-const FROM_19: &str = include_str!("schema20.sql");
+const FROM_20: &str = include_str!("schema21.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
 
-pub(crate) const REMINDER_COLS: &str = "id, content, state, next_fire_at, every_spec, snooze_until, last_fired_at, bot, created_at, updated_at, how";
+pub(crate) const REMINDER_COLS: &str = "id, content, state, next_fire_at, every_spec, snooze_until, last_fired_at, bot, created_at, updated_at, how, worker";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -45,7 +45,7 @@ pub enum StoreError {
     Dir(PathBuf, std::io::Error),
     #[error("the ledger is version {0}, newer than this yonder knows")]
     TooNew(i64),
-    #[error("the ledger is version {0}, older than this yonder brings up to date (19)")]
+    #[error("the ledger is version {0}, older than this yonder brings up to date (20)")]
     TooOld(i64),
     #[error("ledger: {0}")]
     Sql(#[from] rusqlite::Error),
@@ -87,15 +87,17 @@ pub fn home_dir() -> Result<PathBuf> {
 }
 
 /// A reminder to add; times are Unix seconds.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct NewReminder {
     pub content: String,
     pub next_fire_at: i64,
     pub every: Option<Rule>,
-    /// The bot it is delivered to.
+    /// The bot it is delivered to, or told what came of it.
     pub bot: String,
     /// How to do it, written to its file in [`HOW_DIR`].
     pub how: Option<String>,
+    /// The worker that does it (`shifts`), if not the bot.
+    pub worker: Option<String>,
 }
 
 pub struct Store {
@@ -182,8 +184,8 @@ impl Store {
             None => None,
         };
         let added = tx.execute(
-            "INSERT INTO reminders (id, content, state, next_fire_at, every_spec, bot, created_at, updated_at, how)
-             VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?6, ?7)",
+            "INSERT INTO reminders (id, content, state, next_fire_at, every_spec, bot, created_at, updated_at, how, worker)
+             VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?6, ?7, ?8)",
             params![
                 id,
                 content,
@@ -192,6 +194,7 @@ impl Store {
                 new.bot,
                 now,
                 file.as_ref().map(|_| how_name(&id)),
+                new.worker,
             ],
         );
         let done = added.map_err(StoreError::from).and_then(|_| get_reminder(&tx, &id)).and_then(|r| Ok(tx.commit().map(|_| r)?));
@@ -348,7 +351,7 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        19 => tx.execute_batch(FROM_19)?,
+        20 => tx.execute_batch(FROM_20)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
     }
@@ -398,6 +401,7 @@ fn reminder_row(r: &Row) -> rusqlite::Result<Reminder> {
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
         how: r.get(10)?,
+        worker: r.get(11)?,
     })
 }
 
@@ -416,7 +420,7 @@ mod tests {
     #[test]
     fn the_ledger_is_copied_a_day_at_a_time() {
         let (mut s, dir) = store("the_ledger_is_copied_a_day_at_a_time");
-        s.add_reminder(&NewReminder { content: "stand-up".into(), next_fire_at: T0 + 60, every: None, bot: "nova".into(), how: None }, T0).unwrap();
+        s.add_reminder(&NewReminder { content: "stand-up".into(), next_fire_at: T0 + 60, every: None, bot: "nova".into(), ..NewReminder::default() }, T0).unwrap();
         let backups = dir.join("backups");
         for day in ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-03"] {
             s.back_up(&backups, day, 2).unwrap();
@@ -484,7 +488,7 @@ mod tests {
             next_fire_at: at,
             every: None,
             bot: "nova".into(),
-            how: None,
+            ..NewReminder::default()
         }
     }
 
@@ -527,15 +531,15 @@ mod tests {
         shape
     }
 
-    /// A version 19 ledger keeps everything, ending as a new one is made.
+    /// A version 20 ledger keeps everything, ending as a new one is made.
     #[test]
-    fn a_version_19_ledger_is_brought_up_to_date() {
-        let dir = crate::test_dir("a_version_19_ledger_is_brought_up_to_date");
+    fn a_version_20_ledger_is_brought_up_to_date() {
+        let dir = crate::test_dir("a_version_20_ledger_is_brought_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
         conn.execute_batch(&format!(
             "{SCHEMA}
-             DROP TABLE job_after; DROP INDEX idx_jobs_whole;
-             ALTER TABLE jobs DROP COLUMN whole; ALTER TABLE jobs DROP COLUMN who; ALTER TABLE jobs DROP COLUMN parts_at;
+             DROP TABLE shifts;
+             ALTER TABLE reminders DROP COLUMN worker;
              INSERT INTO jobs (id, title, said, good, judge, cwd, path, state, due_at, opened_at, word_at, moved_at) VALUES ('J-0001', 'a', 'b', 'c', 'lead', '/', '/bin', 'open', 'z', 't', 't', 't');
              INSERT INTO asks (id, bot, question, options, state, asked_at) VALUES ('Q-0001', 'ops', 'go on?', '[]', 'open', 't');
              INSERT INTO reminders (id, content, state, next_fire_at, every_spec, created_at, updated_at, bot) VALUES ('R-0001', 'stand-up', 'active', 'n', 'daily@09:00', 't', 't', 'ops');
@@ -545,7 +549,7 @@ mod tests {
              INSERT INTO held (bot, platform, text, state, held_at, updated_at) VALUES ('ops', 'wechat', 'later', 'held', 'h', 'u');"
         ))
         .unwrap();
-        conn.pragma_update(None, "user_version", 19).unwrap();
+        conn.pragma_update(None, "user_version", 20).unwrap();
         drop(conn);
         let mut s = Store::open(&dir).unwrap();
         assert_eq!(s.version().unwrap(), VERSION);
@@ -555,7 +559,7 @@ mod tests {
         assert_eq!(reply, "waiting");
         assert_eq!(s.runs(0, T0).unwrap().iter().map(|r| r.state.as_str()).collect::<Vec<_>>(), ["waiting"], "the one sent before: not known");
         assert_eq!(s.add_reminder(&once("next", T0), T0).unwrap().id, "R-0002");
-        let (new, new_dir) = store("a_version_19_ledger_is_brought_up_to_date_new");
+        let (new, new_dir) = store("a_version_20_ledger_is_brought_up_to_date_new");
         assert_eq!(shape(&s.conn), shape(&new.conn));
         drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();
@@ -631,7 +635,7 @@ mod tests {
     fn reminders_with_rules_and_bots() {
         let (mut s, dir) = store("reminders_with_rules_and_bots");
         let rule = Rule::parse("5m").unwrap();
-        let new = NewReminder { content: "trainer log".into(), next_fire_at: rule.next_after(T0).unwrap(), every: Some(rule), bot: "trainer".into(), how: None };
+        let new = NewReminder { content: "trainer log".into(), next_fire_at: rule.next_after(T0).unwrap(), every: Some(rule), bot: "trainer".into(), ..NewReminder::default() };
         let r = s.add_reminder(&new, T0).unwrap();
         assert_eq!(r.every.as_deref(), Some("5m"));
         assert_eq!(r.bot.as_deref(), Some("trainer"));
