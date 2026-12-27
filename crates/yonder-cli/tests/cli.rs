@@ -63,7 +63,7 @@ impl Ledger {
             .env("FAKE_HC_TERMINAL", "t9");
         // The fake hc's switches only as a test sets them, not as the shell
         // running the tests left them.
-        for switch in ["FAKE_HC_SEND_ERROR", "FAKE_HC_LABEL_ERROR", "FAKE_HC_GET_ERROR", "FAKE_HC_AGENT", "HC_TERMINAL_ID", "YONDER_KEYCHAIN_SERVICE", "YONDER_WORKER"] {
+        for switch in ["FAKE_HC_SEND_ERROR", "FAKE_HC_LABEL_ERROR", "FAKE_HC_GET_ERROR", "FAKE_HC_AGENT", "FAKE_HC_LS_STATUS", "FAKE_HC_RUN_ERROR", "HC_TERMINAL_ID", "YONDER_KEYCHAIN_SERVICE", "YONDER_WORKER"] {
             cmd.env_remove(switch);
         }
         cmd
@@ -259,7 +259,7 @@ fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
     let l = Ledger::new("the_owner_follows_what_bots_do_and_answers_what_they_ask");
     let now = when::now();
     let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
-    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": [], "workers": []}));
+    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": [], "workers": [], "bots": []}));
     l.ok(&["remind", "set", "news", "--in", "1m"]);
     assert_eq!(matters()["reminders"][0]["id"], "R-0001");
     let early = l.run(&["remind", "done", "R-0001", "x"]);
@@ -899,6 +899,41 @@ fn bot(l: &Ledger, name: &str, toml: &str) {
     let dir = l.0.join("bots").join(name);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("bot.toml"), toml).unwrap();
+}
+
+/// A bot is started again for what was changed of it, where it was; not at
+/// work, nor with a definition that makes it none; one not running, too.
+#[test]
+fn a_bot_is_started_again() {
+    let l = Ledger::new("a_bot_is_started_again");
+    let good = "name = \"ops\"\ndescription = \"homelab ops\"\nharness = \"codex\"\n";
+    bot(&l, "ops", good);
+    let terms = l.0.join("hc/terms");
+    std::fs::create_dir_all(&terms).unwrap();
+    std::fs::write(terms.join("t7"), "t7\nyonder.bot=ops\nherdr.space=sp1\n").unwrap();
+    let restart = || l.cmd(&["bot", "restart", "ops"]);
+    let refused = |out: std::process::Output, why: &str| {
+        assert!(!out.status.success() && stderr(&out).starts_with(why), "{}", stderr(&out));
+        assert!(terms.join("t7").exists());
+    };
+    refused(restart().env("FAKE_HC_LS_STATUS", "working").output().unwrap(), "busy: ops is at work, in t7");
+    refused(restart().env("FAKE_HC_LS_STATUS", "blocked").output().unwrap(), "busy: ");
+    refused(restart().env("YONDER_WORKER", "builder").output().unwrap(), "worker: ");
+    bot(&l, "ops", "name = \"ops\"\n");
+    refused(restart().output().unwrap(), "bot_invalid: ");
+    refused(l.cmd(&["bot", "restart", "trainer"]).output().unwrap(), "not_found: ");
+    assert_eq!(l.sent(), "");
+
+    bot(&l, "ops", good);
+    assert_eq!(l.ok(&["bot", "restart", "ops"]).trim(), "ops is up in t50");
+    let sent = l.sent();
+    assert!(sent.starts_with(">>> kill t7\n>>> run ops in ") && !terms.join("t7").exists(), "{sent}");
+    assert_eq!(std::fs::read_to_string(terms.join("t50")).unwrap(), "t50\nherdr.space=sp1\nyonder.bot=ops\n");
+
+    // hc starts none: it is said that it is ended; then there is none to end.
+    let gone = restart().env("FAKE_HC_RUN_ERROR", "spawn_failed").output().unwrap();
+    assert!(stderr(&gone).starts_with("not_started: ops is ended, and did not start again: "), "{}", stderr(&gone));
+    assert_eq!(l.ok(&["bot", "restart", "ops"]).trim(), "ops is up in t50");
 }
 
 /// A worker, as `bot` makes a bot, with an empty SOUL.md and memory.

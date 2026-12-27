@@ -11,6 +11,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::Serialize;
 use yonder_model::envelope;
 
+use crate::bot;
 use crate::flight::{ASK, Edge, Kind, RUN};
 use crate::redact::redact;
 use crate::store::{MAX_CONTENT, Result, Store, StoreError, get_reminder, next_id};
@@ -271,7 +272,11 @@ impl Store {
     /// All the owner follows, as their phone and the web page read it:
     /// what is over, since `since`.
     pub fn followed(&self, since: i64, now: i64) -> Result<serde_json::Value> {
-        Ok(serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": crate::edit::workers(&self.dir)}))
+        // Not known: said as not linked, which only leaves out a word.
+        let links = self.links().unwrap_or_default();
+        let linked = |bot: &str| links.iter().any(|l| l.bot == bot && l.state == "linked");
+        let defined = |kind| crate::edit::defined(&self.dir, kind, linked);
+        Ok(serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": defined(bot::Kind::Worker), "bots": defined(bot::Kind::Bot)}))
     }
 
     /// The asks open, oldest first, then those closed since `since`, last

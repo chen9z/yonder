@@ -1,11 +1,11 @@
-//! A scheduled task or a worker, changed by hand (ADR 0071): its texts as
+//! A scheduled task, a worker or a bot, changed by hand (ADR 0071, 0072): its texts as
 //! they are on the computer (`yonder edit`), saved there. What isn't saved
 //! yet stays while the app runs, wherever one goes meanwhile. Changed
 //! there since it was read, it isn't written over unasked.
 
 use crate::i18n::t;
 use crate::live::Live;
-use crate::matters::{self, quoted, small, yonder};
+use crate::matters::{self, quoted, small, yonder, yonder_within};
 use crate::{theme, ui};
 use nsh_base::input;
 use nsh_core::element::NavPage;
@@ -19,6 +19,8 @@ const TYPED: Duration = Duration::from_millis(400);
 /// Lower than this, a keyboard is only its bar (one put aside for keys of
 /// hardware is), and leaves room for all.
 const KEYBOARD: f32 = 120.0;
+/// How long a bot has to end and be up again, as `yonder` waits for it.
+const RESTART: Duration = Duration::from_secs(60);
 
 /// What `yonder edit` prints.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -31,6 +33,8 @@ struct Read {
     how: String,
     toml: String,
     soul: String,
+    /// `worker` or `bot`.
+    kind: String,
     notes: Vec<String>,
 }
 
@@ -110,6 +114,9 @@ enum Said {
     /// Somebody else changed it since it was read.
     Meanwhile,
     Wrong(String),
+    /// The bot is up again.
+    Up,
+    NotUp(String),
 }
 
 /// `code: what; hint`, as yonder says it, for the person.
@@ -122,7 +129,11 @@ fn plain(err: &str) -> String {
 }
 
 async fn ask(live: &Live, words: String) -> Result<String, String> {
-    match yonder(live, &words).await {
+    said_of(yonder(live, &words).await)
+}
+
+fn said_of(ran: Result<Result<String, String>, String>) -> Result<String, String> {
+    match ran {
         Ok(Ok(out)) => Ok(out),
         Ok(Err(e)) | Err(e) => Err(if e.is_empty() { t!("Not connected").into() } else { e }),
     }
@@ -133,7 +144,7 @@ async fn read(live: &Live, id: &str) -> Result<Read, String> {
     serde_json::from_str(&out).map_err(|e| e.to_string())
 }
 
-/// The page of reminder or worker `id`; `title`, what it goes by.
+/// The page of reminder, worker or bot `id`; `title`, what it goes by.
 pub fn page(live: Live, id: String, title: String) -> NavPage {
     let reminder = id.starts_with("R-");
     let unsaved = global::<Unsaved>();
@@ -250,6 +261,40 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
         }
     };
 
+    // A bot goes on as it was till it starts again: not while it works.
+    let restarting = signal(false);
+    let bot = computed(move || at.with(|c| c.as_ref().is_some_and(|c| c.read.kind == "bot")));
+    let up = {
+        let (world, id) = (live.view, id.clone());
+        computed(move || world.with(|v| crate::bots::find(v, &id)))
+    };
+    let busy = computed(move || up.with(|f| f.as_ref().is_some_and(|f| matches!(f.status, "working" | "blocked"))));
+    let restart = {
+        let (live, id) = (live.clone(), id.clone());
+        move || {
+            let (live, id) = (live.clone(), id.clone());
+            live.clone().outlive(async move {
+                if let Some(now) = up.get_untracked() {
+                    // Only a conversation in the program it is to run in goes on.
+                    let agy = live.view.with_untracked(|v| v.terminals.iter().find(|t| t["address"] == now.address.as_str()).and_then(crate::chat::harness_of)) == Some(herdc_engine::tools::transcript::Harness::Agy);
+                    let then = if agy && matters::goes_on(&live, &id) { t!("It goes on with this conversation.") } else { t!("It begins a new conversation.") };
+                    if !ui::agree(&t!("Restart {}?", id), then, t!("Restart it")).await {
+                        return;
+                    }
+                }
+                restarting.set(true);
+                let did = said_of(yonder_within(&live, &format!("bot restart {}", quoted(&id)), RESTART).await);
+                restarting.set(false);
+                ui::felt(if did.is_ok() { ui::Felt::Sent } else { ui::Felt::Failed });
+                said.set(match did {
+                    Ok(_) => Said::Up,
+                    Err(e) if e.starts_with("busy: ") => Said::NotUp(t!("it, or an agent it started, is at work").into()),
+                    Err(e) => Said::NotUp(plain(&e)),
+                });
+            });
+        }
+    };
+
     // While the keyboard leaves little room, only what is written in, so
     // it is as tall as can be.
     let alone = move |which: Text| keyboard_height().0 < KEYBOARD || typing.get().is_none_or(|t| t == which);
@@ -316,7 +361,8 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
                 }).px(px(4.0)).text_size(theme::FOOTNOTE).text_color(move || theme::now(if next.with(|n| matches!(n, Some(Err(_)))) { theme::BLOCKED } else { theme::ADDED }))))
                 .child(block(Text::How, t!("How to do it"), None))
         } else {
-            view().flex_1().child(block(Text::Toml, "worker.toml", Some(190.0))).child(block(Text::Soul, "SOUL.md", None))
+            let name = if bot.get_untracked() { "bot.toml" } else { "worker.toml" };
+            view().flex_1().child(block(Text::Toml, name, Some(190.0))).child(block(Text::Soul, "SOUL.md", None))
         }
     };
     let quiet = |name: &'static str, id: &'static str, press: Box<dyn Fn()>| {
@@ -333,6 +379,39 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
             .on_press(press)
             .child(text(name).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
     };
+    let again = move || {
+        let restart = restart.clone();
+        let off = move || restarting.get() || busy.get() || changed.get();
+        let words = move || if restarting.get() { t!("Restarting…") } else if up.with(Option::is_some) { t!("Restart it") } else { t!("Start it") };
+        view()
+            .flex_row()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(20.0))
+            .pt(px(8.0))
+            .child(
+                text(move || if up.with(Option::is_none) { t!("Not running") } else if busy.get() { t!("At work: it can be restarted once it stops") } else { t!("Goes on as it was till it is restarted") })
+                    .flex_1()
+                    .text_size(theme::FOOTNOTE)
+                    .text_color(theme::MUTED),
+            )
+            .child(
+                view()
+                    .h(px(36.0))
+                    .px(px(14.0))
+                    .rounded(px(10.0))
+                    .bg(theme::RAISED)
+                    .justify_center()
+                    .role(AccessibilityRole::Button)
+                    .label(words)
+                    .test_id("change-restart")
+                    .disabled(off)
+                    .opacity(move || if off() { 0.45_f32 } else { 1.0 })
+                    .active(|s| s.opacity(0.6))
+                    .on_press(restart)
+                    .child(text(words).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND)),
+            )
+    };
     let says = move || {
         let line = |words: String, ink: AdaptiveColor| view().px(px(20.0)).pt(px(8.0)).gap(px(8.0)).test_id("change-says").child(text(words).text_size(theme::FOOTNOTE).text_color(ink));
         match said.get() {
@@ -343,7 +422,9 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
                     said.set(Said::Nothing);
                 }))))
                 .into_element(),
-            Said::Saved(notes) => line([t!("Saved, from its next time on"), notes.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n"), theme::ADDED).into_element(),
+            Said::Up => line(t!("It is up again, as changed").into(), theme::ADDED).into_element(),
+            Said::NotUp(why) => line(t!("Not restarted: {}", why), theme::BLOCKED).into_element(),
+            Said::Saved(notes) => line([if bot.get_untracked() { t!("Saved. Restart it to have it so") } else { t!("Saved, from its next time on") }, notes.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n"), theme::ADDED).into_element(),
             Said::Meanwhile => {
                 let (theirs, mine) = (anew.clone(), anew.clone());
                 line(t!("Not saved: it was changed since you opened it, by a bot maybe").into(), theme::BLOCKED)
@@ -378,6 +459,7 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
                 .flex_1()
                 .pb(move || px(ui::bottom_inset().0 + 12.0))
                 .test_id(&format!("change:{id}"))
+                .child(when(move || bot.get() && keyboard_height().0 < KEYBOARD, again))
                 .child(when(move || at.with(Option::is_some), blocks).otherwise(move || view().p(px(32.0)).child(when(move || said.with(|s| *s == Said::Nothing), || small(t!("Loading…").into())))))
                 .child(dynamic(says)),
         )

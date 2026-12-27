@@ -90,7 +90,7 @@ pub(super) fn start(home: &Path, kind: Kind, name: &str, in_shell: bool) -> Resu
         eprintln!("warning: {name}: {w}");
     }
     if exec::program(&def.harness) == "agy"
-        && let Some(id) = taken.agy(home, cwd.as_deref(), &real, def.keep || !linked.is_empty())?
+        && let Some(id) = taken.agy(home, cwd.as_deref(), &real, agy::goes_on(def, !linked.is_empty()))?
     {
         eprintln!("{name}: going on with conversation {id}");
         argv.extend(["--conversation".to_owned(), id]);

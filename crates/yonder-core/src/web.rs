@@ -394,7 +394,7 @@ fn edited_by_hand(did: Result<Value, EditError>) -> Answer {
     did.map_or_else(|e| json_of(if e.code() == "changed" { 409 } else { 422 }, &json!({"error": e.to_string(), "code": e.code()})), |v| json_of(200, &v))
 }
 
-/// A reminder or a worker as the owner changed it (`edit::read`'s, with
+/// A reminder, a worker or a bot as the owner changed it (`edit::read`'s, with
 /// its `id`).
 fn change(web: &Web, body: &str) -> Answer {
     let Ok(v) = serde_json::from_str::<Value>(body) else { return json_of(400, &json!({"error": "not JSON"})) };
@@ -403,12 +403,15 @@ fn change(web: &Web, body: &str) -> Answer {
     edited_by_hand(Store::open(&web.home).map_err(EditError::from).and_then(|mut s| edit::write(&mut s, id, &v, user_home.as_deref(), when::now())))
 }
 
-/// What the owner says of an ask or a job, or that a reminder is to go
-/// off now: `{"what", "id", "text"}`.
+/// What the owner says of an ask or a job, that a reminder is to go off
+/// now, or a bot to start again: `{"what", "id", "text"}`.
 fn decide(web: &Web, body: &str) -> Answer {
     let Ok(v) = serde_json::from_str::<Value>(body) else { return json_of(400, &json!({"error": "not JSON"})) };
     let of = |k: &str| v[k].as_str().unwrap_or_default();
     let (id, text, now) = (of("id"), of("text"), when::now());
+    if of("what") == "restart" {
+        return edited_by_hand(edit::restart(&web.home, &hc(web), id).map(|at| json!({"ok": true, "address": at})));
+    }
     let mut store = match Store::open(&web.home) {
         Ok(store) => store,
         Err(e) => return answer(Err(e)),

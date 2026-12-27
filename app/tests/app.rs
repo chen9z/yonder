@@ -2597,7 +2597,7 @@ fn a_large_job_is_shown_as_one_with_its_parts_on_a_board() {
     app.wait_until("the whole again", SLOW, |s| s.count("id:job-page:J-0002") == Ok(0) && s.count("id:job-page:J-0001") == Ok(1)).unwrap();
 }
 
-/// A scheduled task and a worker, changed on the phone: saved on the
+/// A scheduled task, a worker and a bot, changed on the phone: saved on the
 /// computer, a wrong time or definition not, and what a bot changed
 /// meanwhile not written over unasked. What isn't saved is still there
 /// when one comes back.
@@ -2679,9 +2679,25 @@ fn a_scheduled_task_and_a_worker_are_changed_by_hand() {
 
     app.wait_until("the note gone", SLOW, |s| s.count("text:Begun") == Ok(0)).unwrap();
 
-    // The worker: broken, not saved; mended, it is, on its row too.
-    app.wait_for_within("id:worker-row:scout >> text:looks · pi", SLOW).unwrap();
-    app.press("id:worker-row:scout").unwrap();
+    // Called off, it is out of the way of those that go on.
+    yonder(&["remind", "set", "the weather", "--every", "1d", "--to", "nova"]);
+    yonder(&["remind", "cancel", "R-0001"]);
+    out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+    out.finish(&mut app);
+    app.wait_for_within("id:task:R-0002", SLOW).unwrap();
+    app.wait_until("folded away", SLOW, |s| s.count("id:task:R-0001") == Ok(0) && s.count("id:fold:stopped") == Ok(1)).unwrap();
+    app.press("id:fold:stopped").unwrap();
+    app.wait_for_within("id:task:R-0001", SLOW).unwrap();
+
+    // The worker, in Settings: broken, not saved; mended, it is, on its row
+    // too.
+    app.back().unwrap();
+    app.wait_until("the conversation", SLOW, |s| s.count("id:task:R-0002") == Ok(0)).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("label:Settings", SLOW).unwrap();
+    app.press("label:Settings").unwrap();
+    app.wait_for_within("id:defined:scout >> text:looks · pi", SLOW).unwrap();
+    app.press("id:defined:scout").unwrap();
     app.wait_until("its definition", SLOW, |s| s.input_text("id:toml").is_ok_and(|t| t.is_some_and(|t| t.contains("looks")))).unwrap();
     write(&mut app, "id:toml", "name = \"scout\ndescription");
     app.press("id:change-save").unwrap();
@@ -2699,17 +2715,26 @@ fn a_scheduled_task_and_a_worker_are_changed_by_hand() {
     app.wait_for_within("id:change-says >> text:/^Saved/", SLOW).unwrap();
     assert_eq!(read("scout")["soul"], "It's yours to look.\n");
     app.back().unwrap();
-    app.wait_for_within("id:worker-row:scout >> text:looks closely · pi", SLOW).unwrap();
+    app.wait_for_within("id:defined:scout >> text:looks closely · pi", SLOW).unwrap();
 
-    // Called off, it is out of the way of those that go on.
-    yonder(&["remind", "set", "the weather", "--every", "1d", "--to", "nova"]);
-    yonder(&["remind", "cancel", "R-0001"]);
-    out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
-    out.finish(&mut app);
-    app.wait_for_within("id:task:R-0002", SLOW).unwrap();
-    app.wait_until("folded away", SLOW, |s| s.count("id:task:R-0001") == Ok(0) && s.count("id:fold:stopped") == Ok(1)).unwrap();
-    app.press("id:fold:stopped").unwrap();
-    app.wait_for_within("id:task:R-0001", SLOW).unwrap();
+    // A bot, too: it is so once started again, not while it works.
+    let harness = out.session.path("pi");
+    std::fs::write(&harness, format!("#!/bin/sh\n: > \"{}\"\n{FAKE_PI}", out.session.path("again").display())).unwrap();
+    std::process::Command::new("chmod").arg("+x").arg(&harness).status().unwrap();
+    app.press("id:defined:nova").unwrap();
+    app.wait_until("its definition", SLOW, |s| s.input_text("id:toml").is_ok_and(|t| t.is_some_and(|t| t.contains("nova")))).unwrap();
+    write(&mut app, "id:toml", &format!("name = \"nova\"\ndescription = \"leads\"\nharness = \"{}\"\n", harness.display()));
+    app.press("id:change-save").unwrap();
+    app.wait_for_within("id:change-says >> text:/^Saved. Restart it/", SLOW).unwrap();
+    assert!(!out.session.path("again").exists());
+    // Where the test's hc looks for what the save wrote for it.
+    let templates = out.session.home().parent().unwrap().join("config/herdr-core/templates");
+    std::fs::create_dir_all(&templates).unwrap();
+    std::fs::copy(out.session.home().join(".config/herdr-core/templates/nova.md"), templates.join("nova.md")).unwrap();
+    answer(&mut app, "Restart it", "It begins a new conversation");
+    app.press("id:change-restart").unwrap();
+    app.wait_for_within("id:change-says >> text:/^It is up again/", SLOW).unwrap();
+    assert!(out.session.path("again").exists());
 }
 
 fn yonder_target(yonder: &impl Fn(&[&str]) -> String, id: &str) -> String {

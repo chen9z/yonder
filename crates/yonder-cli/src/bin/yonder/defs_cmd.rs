@@ -41,6 +41,13 @@ pub(super) fn bot_cmd(cmd: BotCmd) -> Result<(), Fail> {
     })?;
     let def = match cmd {
         BotCmd::Templates { names } => return templates(&home, names),
+        BotCmd::Restart { name } => {
+            if let Some(w) = std::env::var("YONDER_WORKER").ok().filter(|w| !w.is_empty()) {
+                return Err(Fail { code: "worker", msg: format!("{w} is a worker, and starts no bot again"), hint: "say in your report what should be" });
+            }
+            println!("{name} is up in {}", yonder_core::edit::restart(&home, &hc_for(&home)?, &name)?);
+            return Ok(());
+        }
         BotCmd::New { name, harness } => Def::New { name, harness },
         BotCmd::Ls { json } => Def::Ls { json },
         BotCmd::Show { name, json } => Def::Show { name, json },

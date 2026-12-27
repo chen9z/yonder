@@ -15,7 +15,7 @@ use yonder_core::bot::{self, Bot, BotError, Kind};
 use yonder_core::config::Config;
 use yonder_core::edit::{self, EditError};
 use yonder_core::exec;
-use yonder_core::hc::{Hc, HcBots};
+use yonder_core::hc::{Hc, HcBots, NotRestarted};
 use yonder_core::keychain::KeychainError;
 use yonder_core::when::{self, Rule};
 use yonder_core::{NewReminder, Store, StoreError, daemon, home, service, store};
@@ -108,7 +108,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Internal: a reminder (by its id) or a worker (by its name) as the
+    /// Internal: a reminder (by its id), a worker or a bot (by its name) as the
     /// owner's phone changes it, as JSON: without it, how it is now.
     #[command(hide = true)]
     Edit {
@@ -209,6 +209,11 @@ enum BotCmd {
         #[arg(long)]
         live: bool,
     },
+    /// Start a bot again, for what was changed in its bot.toml or SOUL.md:
+    /// its terminal is ended, and a new one started. Not while it is at
+    /// work. One in agy that is kept or linked goes on with its
+    /// conversation; the others begin a new one.
+    Restart { name: String },
     /// Write each bot's and worker's hc template
     /// (~/.config/herdr-core/templates/<name>.md), so hc run <name>, Herdr
     /// and the app start it with its SOUL.md, USER.md and memory; all of
@@ -788,6 +793,7 @@ impl From<EditError> for Fail {
         match e {
             EditError::Store(e) => e.into(),
             EditError::Bot(e) => e.into(),
+            EditError::Restart(NotRestarted::Ended(..)) => Fail { code: e.code(), msg: e.to_string(), hint: "mend what is wrong, then the same again" },
             e => Fail { code: e.code(), msg: e.to_string(), hint: "nothing was changed" },
         }
     }

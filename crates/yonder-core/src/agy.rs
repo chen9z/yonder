@@ -208,6 +208,12 @@ pub struct State {
     pub runs: Vec<Run>,
 }
 
+/// Whether a bot goes on with its last conversation when started again:
+/// one in agy the owner talks to (kept, or `linked` to a chat).
+pub fn goes_on(def: &yonder_model::BotDef, linked: bool) -> bool {
+    crate::exec::program(&def.harness) == "agy" && (def.keep || linked)
+}
+
 /// Where folder `folder`'s file is (`folder` as it resolves), in `run`.
 pub fn state_path(run: &Path, folder: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};

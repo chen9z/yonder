@@ -85,9 +85,10 @@ struct Wait {
     unclear_since: Option<String>,
 }
 
-/// A worker, as `yonder` lists it; `wrong`, what keeps it from being one.
+/// A worker or a bot, as `yonder` lists it; `wrong`, what keeps it from
+/// being one.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-struct Worker {
+struct Defined {
     name: String,
     #[serde(default)]
     description: String,
@@ -95,6 +96,9 @@ struct Worker {
     harness: String,
     model: Option<String>,
     wrong: Option<String>,
+    /// A bot that goes on with its conversation once started again.
+    #[serde(default)]
+    goes_on: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -112,7 +116,10 @@ struct Matters {
     jobs: Vec<Job>,
     /// None from a Yonder that can't have them (or a reminder) changed.
     #[serde(default)]
-    workers: Option<Vec<Worker>>,
+    workers: Option<Vec<Defined>>,
+    /// None from a Yonder that can't have them changed.
+    #[serde(default)]
+    bots: Vec<Defined>,
 }
 
 impl Matters {
@@ -170,10 +177,15 @@ enum Read {
 
 /// Runs `yonder <words>` (shell words) on the computer: what it printed.
 pub async fn yonder(live: &Live, words: &str) -> Result<Result<String, String>, String> {
+    yonder_within(live, words, TIMEOUT).await
+}
+
+/// [`yonder`], given `limit`.
+pub async fn yonder_within(live: &Live, words: &str, limit: Duration) -> Result<Result<String, String>, String> {
     let there = live.there(None)?;
     let Some(yonder) = live.view.with_untracked(|v| yonder_any(&v.templates)) else { return Ok(Err(String::new())) };
     let line = format!("{yonder} {words}");
-    match off(async move { there.run(&["sh", "-c", &line], None, TIMEOUT).await }).await {
+    match off(async move { there.run(&["sh", "-c", &line], None, limit).await }).await {
         Some(Ok(ran)) if ran.ok() => Ok(Ok(ran.out())),
         Some(Ok(ran)) => Ok(Err(String::from_utf8_lossy(&ran.stderr).lines().next().unwrap_or_default().to_owned())),
         Some(Err(e)) => Err(e),
@@ -876,9 +888,8 @@ fn scheduled_part(known: Memo<Matters>, several: Memo<bool>, open: Signal<Option
     let (others, stopped) = (quiet(true), quiet(false));
     let unfolded = signal(BTreeSet::<&'static str>::new());
     let awaited = computed(move || known.with(|m| m.waits.clone()));
-    let workers = computed(move || known.with(|m| m.workers.clone().unwrap_or_default()));
     view()
-        .child(when(move || went.with(Vec::is_empty) && awaited.with(Vec::is_empty) && workers.with(Vec::is_empty), || small(t!("Nothing is scheduled").into()).px(px(32.0)).pt(px(22.0))))
+        .child(when(move || went.with(Vec::is_empty) && awaited.with(Vec::is_empty), || small(t!("Nothing is scheduled").into()).px(px(32.0)).pt(px(22.0))))
         .child(when(move || results.with(|w| !w.is_empty()), move || {
             view().child(ui::card_heading(t!("Latest results"))).child(view().gap(px(10.0)).child(each(move || results.get(), |(t, _)| t.id.clone(), move |t, _| result_card(t, several, open))))
         }))
@@ -890,13 +901,26 @@ fn scheduled_part(known: Memo<Matters>, several: Memo<bool>, open: Signal<Option
         .child(when(move || awaited.with(|w| !w.is_empty()), move || {
             view().child(ui::card_heading(t!("Watched for"))).child(card(each(move || awaited.get(), |w| w.id.clone(), move |w, n| wait_row(w, n, several, open))))
         }))
-        .child(when(move || workers.with(|w| !w.is_empty()), move || {
-            view().child(ui::card_heading(t!("Workers"))).child(card(each(move || workers.get(), |w| w.name.clone(), worker_row)))
-        }))
 }
 
-/// A worker, what it is for and runs on; pressed, to be changed.
-fn worker_row(w: ReadSignal<Worker>, n: ReadSignal<usize>) -> impl IntoElement {
+/// The computer's workers and bots, in Settings (docs/adr/0072).
+pub fn definitions(live: &Live) -> impl IntoElement + use<> {
+    let (all, computer) = (all(), live.computer.id());
+    let known = computed(move || all.with(|a| a.read.get(&computer).map(|m| (m.workers.clone().unwrap_or_default(), m.bots.clone())).unwrap_or_default()));
+    let (workers, bots) = (computed(move || known.with(|k| k.0.clone())), computed(move || known.with(|k| k.1.clone())));
+    let group = |title: &'static str, those: Memo<Vec<Defined>>| {
+        when(move || those.with(|w| !w.is_empty()), move || view().child(ui::card_heading(title)).child(card(each(move || those.get(), |w| w.name.clone(), defined_row))))
+    };
+    view().child(group(t!("WORKERS"), workers)).child(group(t!("BOTS"), bots))
+}
+
+/// Whether bot `name` goes on with its conversation once started again.
+pub fn goes_on(live: &Live, name: &str) -> bool {
+    all().with_untracked(|a| a.read.get(&live.computer.id()).is_some_and(|m| m.bots.iter().any(|b| b.name == name && b.goes_on)))
+}
+
+/// A worker or a bot, what it is for and runs on; pressed, to be changed.
+fn defined_row(w: ReadSignal<Defined>, n: ReadSignal<usize>) -> impl IntoElement {
     let name = w.with_untracked(|w| w.name.clone());
     let press = name.clone();
     let about = move || {
@@ -914,7 +938,7 @@ fn worker_row(w: ReadSignal<Worker>, n: ReadSignal<usize>) -> impl IntoElement {
         .min_h(px(60.0))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
-        .test_id(&format!("worker-row:{name}"))
+        .test_id(&format!("defined:{name}"))
         .on_press(move || nav::push(Route::Change { id: press.clone(), title: press.clone() }))
         .child(
             view()

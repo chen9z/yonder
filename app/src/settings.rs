@@ -1,5 +1,5 @@
 //! Settings: the computer the app is on (its connection, its machines,
-//! leaving it), the terminal's size, fit and keys, the
+//! leaving it), its workers and bots, the terminal's size, fit and keys, the
 //! app's language, light or dark, how agents are sorted, this phone's
 //! key.
 
@@ -55,6 +55,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
                     .flatten()
                     .collect(),
                 ))
+                .child(crate::matters::definitions(&about))
                 .child(ui::card_heading(t!("TERMINAL")))
                 .child(ui::card(vec![
                     setting("type", || t!("Font size").into(), move || t!("{} pt", prefs.font.get())).child(

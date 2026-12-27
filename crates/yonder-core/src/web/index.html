@@ -253,6 +253,13 @@ svg { display: block; }
 .ln { display: block; } .ln.at { background: var(--selected); } #sheet-box h3.path { font-family: var(--mono); text-transform: none; letter-spacing: 0; word-break: break-all; margin-right: 32px; }
 .del { color: var(--removed); background: var(--removed-row); } .add { color: var(--added); background: var(--added-row); }
 
+/* What can be set, in the agents' place. */
+#settings { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 0 10px 18px; }
+#app.setting #settings { display: block; } #app.setting .brand, #app.setting #list { display: none; }
+#settings header { display: flex; align-items: center; gap: 6px; padding: 14px 0 4px; font-size: 17px; font-weight: 700; } #settings header button { padding: 4px; border-radius: 8px; color: var(--muted); }
+#settings .sec { margin: 14px 8px 2px; } #settings .item { border: 0; border-radius: 10px; padding: 7px 10px; } #settings .item:hover { background: var(--hover); } #settings .item.on { background: var(--selected); }
+#set { padding: 5px; border-radius: 8px; color: var(--muted); } #set:hover { background: var(--hover); color: var(--fg); }
+
 /* Narrower, the third is a press away, over the others. */
 @media (max-width: 1080px) {
   #jobs { position: fixed; inset: 0 0 0 auto; width: min(380px, 100%); z-index: 2; box-shadow: var(--shadow); display: none; }
@@ -276,8 +283,9 @@ svg { display: block; }
 <body>
 <div id="app">
   <nav id="side">
-    <div class="brand"><span class="logo" id="logo"></span><b>Yonder</b><input id="find" type="search" autocomplete="off" spellcheck="false"><button class="tasks"></button></div>
+    <div class="brand"><span class="logo" id="logo"></span><b>Yonder</b><input id="find" type="search" autocomplete="off" spellcheck="false"><button id="set"></button><button class="tasks"></button></div>
     <div id="list"></div>
+    <div id="settings"></div>
   </nav>
   <main id="main">
     <header id="top"><button id="back" aria-label="back"></button><div class="who"><div id="title"></div><div id="sub"></div></div><button class="tasks"></button></header>
@@ -310,6 +318,7 @@ const I = {
   send: icon('<path d="M12 19V5M6 11l6-6 6 6"/>', 18, 2.4),
   stop: '<svg width="12" height="12" viewBox="0 0 12 12"><rect width="12" height="12" rx="2.5" fill="currentColor"/></svg>',
   tasks: icon('<path d="M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17M12 6h8M12 12h8M12 18h8"/>', 20, 1.8),
+  set: icon('<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915"/><circle cx="12" cy="12" r="3"/>', 17, 1.8),
   close: icon('<path d="M6 6l12 12M18 6L6 18"/>', 18),
   wechat: icon('<path d="M21 12a8 8 0 0 1-11.5 7.2L4 20l1.1-4.4A8 8 0 1 1 21 12z"/>', 12),
   clock: icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', 12),
@@ -738,7 +747,7 @@ function head() {
 }
 
 function talkTo(t) {
-  closeBoard(); closeEdit();
+  closeBoard(); closeSettings();
   on = t; rows = []; cursor = null; cut = false; path = undefined; pending = []; opened = new Set(); failed = null;
   history.replaceState(null, "", "#" + encodeURIComponent(t));
   localStorage.setItem("yonder.on", who(t));
@@ -865,6 +874,7 @@ async function list() {
     if (!res.ok) throw new Error(v.error);
     agents = v.agents;
     unlisted = "";
+    drawRestart();
     drawList();
     if (on) head();
     fresher();
@@ -1002,7 +1012,6 @@ function scheduledPart() {
   return section(T("Latest results", "最近结果"), rows(results, true)) + section(results.length ? T("The others", "其他") : T("All", "全部"), rows(others.filter((t) => t.next), false))
     + fold("stopped", T("Not going off any more", "不再跑的"), rows(others.filter((t) => !t.next), false))
     + section(T("Watched for", "在盯着"), matters.waits.map((w) => item(w.id, "going", w.what, w.bot, T("till ", "等到 ") + ago(w.until)) + (unfolded === w.id ? `<div class="more"><h4>${T("Once it comes", "等到了就")}</h4><div>${esc(w.then)}</div></div>` : "")))
-    + section(T("Workers", "worker"), (matters.workers || []).map((w) => item(w.name, w.wrong ? "bad" : "", w.name, w.wrong || [w.description, harness(w.harness), (w.model || "").split("/").pop()].filter(Boolean).join(" · "), "").replace("data-item", "data-edit").replace('<span class="dot "></span>', "")))
     || `<div class="sum">${T("Nothing is scheduled", "没有定时任务")}</div>`;
 }
 
@@ -1030,8 +1039,46 @@ function drawMatters() {
   drawBoard();
 }
 
+// What can be set (docs/adr/0072), in the agents' place; pressed, its
+// texts are beside.
+const botOf = (id) => ((matters && matters.bots) || []).find((b) => b.name === id);
+function drawSettings() {
+  if (!$("app").classList.contains("setting") || !matters) return;
+  const row = (id, name, under, wrong) => `<button class="item${changing && changing.id === id ? " on" : ""}" data-edit="${esc(id)}">${wrong || unsaved.has(id) ? `<span class="dot ${wrong ? "bad" : "look"}"></span>` : ""}<span class="t">${esc(name)}<small>${esc(under)}</small></span></button>`;
+  const defined = (all) => (all || []).map((w) => row(w.name, w.name, w.wrong || [harness(w.harness), (w.model || "").split("/").pop()].filter(Boolean).join(" · "), w.wrong));
+  const group = (name, rows) => rows.length ? `<div class="sec">${name}</div>${rows.join("")}` : "";
+  $("settings").innerHTML = `<header><button data-out="1" aria-label="back">${I.back}</button>${T("Settings", "设置")}</header>`
+    + group(T("Scheduled tasks", "定时任务"), matters.reminders.map((r) => row(r.id, named(r.content), [r.worker || r.bot, ago(r.next_fire_at)].join(" · "))))
+    + group("worker", defined(matters.workers)) + group("bot", defined(matters.bots));
+}
+// Opened, on what was changed last, where there is room for both.
+let lastSet = null;
+function openSettings() {
+  if (!matters || $("app").classList.contains("setting")) return;
+  $("app").classList.remove("tasking");
+  $("app").classList.add("setting");
+  if (small()) { closeEdit(); $("app").classList.remove("talking"); return drawSettings(); }
+  const all = matters.reminders.map((r) => r.id).concat([...(matters.workers || []), ...(matters.bots || [])].map((w) => w.name));
+  const id = changing ? changing.id : all.includes(lastSet) ? lastSet : all[0];
+  id && !changing ? openEdit(id) : drawSettings();
+}
+function closeSettings() {
+  $("app").classList.remove("setting");
+  closeEdit();
+  $("app").classList.toggle("talking", !!on);
+}
+$("settings").onclick = (e) => {
+  const b = e.target.closest("button");
+  if (b) b.dataset.out ? closeSettings() : openEdit(b.dataset.edit);
+};
+$("set").innerHTML = I.set;
+$("set").title = T("Settings (⌘,)", "设置（⌘,）");
+$("set").onclick = openSettings;
+// In a browser that keeps ⌘, for itself, the button is there.
+document.addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key === ",") { e.preventDefault(); openSettings(); } });
+
 // What the owner changes by hand (yonder edit): a scheduled task's words,
-// time and how, a worker's two files. What isn't saved is kept, by whose
+// time and how, a worker's or a bot's two files. What isn't saved is kept, by whose
 // it is, while the page is open. Drawn once: what is typed stays.
 // Told to go off now, till something comes of it: by the run before.
 const begun = new Map(), ranLast = (id) => (matters.runs.find((r) => r.reminder === id) || {}).id, isBegun = (id) => begun.has(id) && begun.get(id) === ranLast(id);
@@ -1048,6 +1095,7 @@ async function openEdit(id) {
     changing = kept || { id, read, to: { ...read } };
   } catch (e) { return alert(e.message); }
   boarded = null;
+  lastSet = id;
   $("app").classList.remove("tasking", "boarding");
   $("app").classList.add("editing", "talking");
   drawEdit();
@@ -1059,13 +1107,14 @@ function closeEdit() {
   $("app").classList.remove("editing");
   $("edit").innerHTML = "";
   if (!on) $("app").classList.remove("talking");
+  drawSettings();
 }
 function drawEdit() {
-  const { id, read, to } = changing, task = id.startsWith("R-");
+  const { id, read, to } = changing, task = id.startsWith("R-"), bot = read.kind === "bot";
   const area = (f, more) => `<textarea data-f="${f}" spellcheck="false" ${more}>${esc("\n" + to[f])}</textarea>`;
-  $("edit").innerHTML = `<header><h2>${esc(task ? named(read.content) : id)}</h2><span class="s2">${esc(task ? (read.worker ? T(`${read.worker} does it, told to ${read.bot}`, `${read.worker} 做，报给 ${read.bot}`) : T(`${read.bot} does it`, `${read.bot} 做`)) : T("From its next start", "下次起它时生效"))}</span>${task ? `<button data-e="now">${T("Run it now", "现在跑一次")}</button>` : ""}<button class="main" data-e="save">${T("Save", "保存")}</button><button id="unedit" data-e="close" aria-label="close">${I.close}</button></header>`
+  $("edit").innerHTML = `<header><h2>${esc(task ? named(read.content) : id)}</h2><span class="s2">${esc(task ? (read.worker ? T(`${read.worker} does it, told to ${read.bot}`, `${read.worker} 做，报给 ${read.bot}`) : T(`${read.bot} does it`, `${read.bot} 做`)) : bot ? "" : T("From its next start", "下次起它时生效"))}</span>${bot ? `<button data-e="restart"></button>` : ""}${task ? `<button data-e="now">${T("Run it now", "现在跑一次")}</button>` : ""}<button class="main" data-e="save">${T("Save", "保存")}</button><button id="unedit" data-e="close" aria-label="close">${I.close}</button></header>`
     + (task ? `<div class="pair"><label class="wide">${T("What it does", "标题")}${area("content", 'rows="2"')}</label><label><span>${T("When", "时间")} <i id="next" style="font-style:normal"></i></span>${area("when", 'rows="2" class="mono"')}</label></div><label class="all">${T("How", "做法")}${area("how", "")}</label>`
-      : `<label>${T("What it runs on", "worker.toml（描述、程序、模型）")}${area("toml", 'rows="9" class="mono"')}</label><label class="all">${T("How it works", "SOUL.md（怎么做事）")}${area("soul", "")}</label>`)
+      : `<label>${T("What it runs on", `${read.kind || "worker"}.toml（描述、程序、模型）`)}${area("toml", 'rows="9" class="mono"')}</label><label class="all">${T("How it works", "SOUL.md（怎么做事）")}${area("soul", "")}</label>`)
     + `<div class="says"></div>`;
   if (task) next();
   drawDirty();
@@ -1075,6 +1124,34 @@ function drawDirty() {
   d ? unsaved.set(changing.id, changing) : unsaved.delete(changing.id);
   at("save").disabled = !d;
   if (at("now")) at("now").disabled = d;
+  drawRestart();
+  drawSettings();
+}
+// A bot goes on as it was till it starts again: not while it is at work.
+const restarting = new Set();
+function drawRestart() {
+  const b = changing && $("edit").querySelector('[data-e="restart"]');
+  if (!b) return;
+  const id = changing.id, up = agents.find((a) => a.bot === id), busy = up && ["working", "blocked"].includes(up.status), going = restarting.has(id);
+  b.textContent = going ? T("Restarting…", "正在重启…") : up ? T("Restart it", "重启生效") : T("Start it", "启动");
+  b.disabled = going || busy || dirty();
+  $("edit").querySelector("header .s2").textContent = !up ? T("Not running", "没在运行") : busy ? T("At work: restart it once it stops", "正在干活，停下来才能重启") : T("From its next start", "重启后生效");
+}
+async function restart(id) {
+  const up = agents.find((a) => a.bot === id), b = botOf(id);
+  // Only a conversation in the program it is to run in can go on.
+  const goes = b && b.goes_on && up && up.harness === b.harness;
+  if (up && !confirm(T(`Restart ${id}? `, `重启 ${id}？`) + (goes ? T("It goes on with this conversation.", "它会接着现在的对话。") : T("It begins a new conversation.", "它会从新对话开始，现在聊的不会接着。")))) return;
+  restarting.add(id);
+  drawRestart();
+  let said = T(`${id} is up again, as changed.`, `${id} 起来了，改的已经生效。`), bad = false;
+  try { await post("/api/do", { what: "restart", id }); }
+  catch (e) { bad = true; said = e.code === "busy" ? T("Not restarted: it, or an agent it started, is at work.", "没重启：它或它带的 agent 正在干活。") : T("Not restarted: ", "没重启成：") + e.message; }
+  restarting.delete(id);
+  await list();
+  if (!changing || changing.id !== id) return bad && alert(said);
+  drawRestart();
+  says(said, bad);
 }
 function says(words, bad, ...acts) {
   const NAMES = { undo: T("Undo my changes", "放弃修改"), theirs: T("See theirs, drop mine", "用现在的，丢掉我的"), mine: T("Save mine over it", "仍用我的") };
@@ -1106,7 +1183,7 @@ async function save() {
     was = "";
     readMatters();
     if (changing !== e) return;
-    const said = [T("Saved, from its next time on.", "已保存，下次运行起生效。")].concat(got.notes || []).join(" ");
+    const said = [got.kind === "bot" ? T("Saved. It goes on as it was till it is restarted.", "已保存，重启后生效。") : T("Saved, from its next time on.", "已保存，下次运行起生效。")].concat(got.notes || []).join(" ");
     changing = { id: e.id, read: got, to: { ...got } };
     drawEdit();
     says(said);
@@ -1128,7 +1205,13 @@ $("edit").oninput = (e) => {
 $("edit").onclick = async (ev) => {
   const b = ev.target.closest("[data-e]"), does = b && b.dataset.e, e = changing;
   if (!does) return;
-  if (does === "close") { closeEdit(); if (narrow()) $("app").classList.add("tasking"); return; }
+  if (does === "close") {
+    if (!$("app").classList.contains("setting")) { closeEdit(); if (narrow()) $("app").classList.add("tasking"); }
+    else if (small()) { closeEdit(); $("app").classList.remove("talking"); }
+    else closeSettings();
+    return;
+  }
+  if (does === "restart") return restart(e.id);
   if (does === "save") return save();
   if (does === "now") { b.disabled = true; if (await decide("now", e.id) && changing === e) says(BEGUN); if (changing === e) drawDirty(); return; }
   // From how it is now.
@@ -1155,7 +1238,7 @@ function drawBoard() {
     <div class="bar">${parts.filter((p) => !["dropped", "expired"].includes(p.state)).map((p) => `<i class="${ink(p)}"></i>`).join("")}</div>
     <div class="cols">${COLUMNS.map(([id, en, cn]) => { const mine = parts.filter((p) => column(p) === id); return `<div class="col"><h3>${T(en, cn)}${mine.length ? " " + mine.length : ""}</h3>${mine.map(card).join("")}</div>`; }).join("")}</div>`;
 }
-function openBoard(id) { closeEdit(); boarded = id; $("app").classList.add("talking"); drawMatters(); }
+function openBoard(id) { closeSettings(); boarded = id; $("app").classList.add("talking"); drawMatters(); }
 function closeBoard() { if (boarded) { boarded = null; drawMatters(); } }
 $("board").onclick = async (e) => {
   const b = e.target.closest("button");
@@ -1202,6 +1285,7 @@ async function readMatters() {
     if (shell) shell.postMessage({ waits: waiting(), news: before ? news(before, matters) : [] });
     if (unfolded && unfolded[0] === "J") await readLog(unfolded);
     drawMatters();
+    drawSettings();
     drawList();
     if (on) head();
     fresher();
@@ -1262,8 +1346,9 @@ $("matters").onclick = async (e) => {
   }
   drawMatters();
 };
+const small = () => matchMedia("(max-width: 760px)").matches;
 const narrow = () => matchMedia("(max-width: 1080px)").matches;
-const showing = (target) => { const t = at(target); $("app").classList.remove("tasking"); closeBoard(); closeEdit(); if (t && t !== on) talkTo(t); };
+const showing = (target) => { const t = at(target); $("app").classList.remove("tasking"); closeBoard(); closeSettings(); if (t && t !== on) talkTo(t); };
 $("parts").onclick = (e) => { const b = e.target.closest("button"); if (b) { part = b.dataset.part; unfolded = null; drawMatters(); } };
 $("tasks-title").textContent = T("Tasks", "任务");
 $("untask").innerHTML = I.close;

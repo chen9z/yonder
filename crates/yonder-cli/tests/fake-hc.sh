@@ -2,7 +2,8 @@
 # A stand-in for hc, for tests: no terminals are touched.
 #   ls --json [--label yonder.bot=nova]   lists the terminal $FAKE_HC_TERMINAL (the
 #                           bot nova's), or none if empty (without a
-#                           label, those of terms/ too); what it runs
+#                           label, those of terms/ too, of status
+#                           $FAKE_HC_LS_STATUS, else idle); what it runs
 #                           (`agent`) is $FAKE_HC_AGENT, else pi
 #   ls --json --label yonder.bot=X      the terminals labelled so, kept in
 #                           $FAKE_HC_ROOT/terms/ (one file each: its address,
@@ -31,7 +32,8 @@
 #                                    lines of the file here, as hc gives them
 #   run --json --bg --no-parent --cwd D --label L -- <worker> <task>
 #                                    logs it; a new terminal, t50 on, its
-#                                    label kept in terms/; with
+#                                    label kept in terms/, without a task
+#                                    labelled yonder.bot=<worker> too; with
 #                                    FAKE_HC_RUN_ERROR=<kind>, fails with
 #                                    that kind, exit 1
 #   kill --json <t>                  logs ">>> kill <t>", and it is gone
@@ -51,7 +53,7 @@ ls)
         if [ -n "$FAKE_HC_TERMINAL" ]; then
             more=
             for f in "${FAKE_HC_ROOT:-/none}"/terms/*; do
-                [ -z "$label" ] && [ -f "$f" ] && more="$more,{\"address\":\"$(head -1 "$f")\",\"agent\":\"pi\",\"status\":\"idle\",\"state\":\"live\",\"turn\":1}"
+                [ -z "$label" ] && [ -f "$f" ] && more="$more,{\"address\":\"$(head -1 "$f")\",\"agent\":\"pi\",\"status\":\"${FAKE_HC_LS_STATUS:-idle}\",\"state\":\"live\",\"turn\":1}"
             done
             printf '{"hidden_finished":0,"terminals":[{"address":"%s","agent":"%s","state":"live","turn":1}%s]}\n' "$FAKE_HC_TERMINAL" "${FAKE_HC_AGENT:-pi}" "$more"
         else
@@ -123,6 +125,8 @@ run)
         shift
     done
     printf 't%s\n%s\n' "$n" "$label" > "$dir/t$n"
+    # A bot, given nothing to do: labelled as its start does.
+    [ $# = 2 ] && printf 'yonder.bot=%s\n' "$2" >> "$dir/t$n"
     log ">>> run $2 in $cwd as t$n${HC_TERMINAL_ID:+ from $HC_TERMINAL_ID}"
     log "$3"
     printf '{"address":"t%s"}\n' "$n"

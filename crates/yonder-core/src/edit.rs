@@ -1,7 +1,7 @@
 //! What the owner changes by hand, on the phone or the web page
-//! (ADR 0071): a reminder's words, its time and how to do it; a worker's
-//! `worker.toml` and `SOUL.md`, each as it is written. Both ask here, by
-//! the reminder's id or the worker's name. What is saved says which text it
+//! (ADR 0071, 0072): a reminder's words, its time and how to do it; a
+//! worker's `worker.toml` or a bot's `bot.toml`, and its `SOUL.md`, each as
+//! it is written. Both ask here, by the reminder's id or the name. What is saved says which text it
 //! was made from (`was`): changed since by somebody else, it is refused,
 //! not written over.
 
@@ -14,7 +14,8 @@ use sha2::{Digest, Sha256};
 use yonder_model::{Reminder, ReminderState};
 
 use crate::bot::{self, BotError, Kind, Level};
-use crate::exec;
+use crate::{agy, exec};
+use crate::hc::{HcBots, NotRestarted};
 use crate::redact::redact;
 use crate::store::{self, Store, StoreError};
 use crate::when::{self, Rule, format_utc};
@@ -30,12 +31,14 @@ pub enum EditError {
     /// Not a time to come, nor a repeat rule.
     #[error("{0:?} is no time to come: use 6h, daily@21:30, weekly:1@09:00 (1 is Monday) or 2030-01-31 09:00")]
     When(String),
-    #[error("{0}")]
-    Worker(String),
+    #[error("{1}")]
+    Invalid(Kind, String),
     #[error("{0}")]
     Input(String),
     #[error("{0}: {1}")]
     Io(PathBuf, std::io::Error),
+    #[error(transparent)]
+    Restart(#[from] NotRestarted),
 }
 
 impl EditError {
@@ -46,9 +49,11 @@ impl EditError {
             EditError::Bot(e) => e.code(),
             EditError::Changed(_) => "changed",
             EditError::When(_) => "bad_time",
-            EditError::Worker(_) => "worker_invalid",
+            EditError::Invalid(Kind::Bot, _) => "bot_invalid",
+            EditError::Invalid(Kind::Worker, _) => "worker_invalid",
             EditError::Input(_) => "bad_input",
             EditError::Io(..) => "home",
+            EditError::Restart(e) => e.code(),
         }
     }
 }
@@ -65,7 +70,7 @@ struct ToReminder {
 }
 
 #[derive(Deserialize)]
-struct ToWorker {
+struct ToDefined {
     was: String,
     toml: String,
     soul: String,
@@ -122,7 +127,7 @@ fn is_reminder(id: &str) -> bool {
     id.starts_with("R-")
 }
 
-/// Reminder or worker `id`, to be changed: its texts, and `was`.
+/// Reminder, worker or bot `id`, to be changed: its texts, and `was`.
 pub fn read(store: &Store, id: &str) -> Result<Value> {
     if is_reminder(id) {
         let r = store.reminder(id)?;
@@ -132,44 +137,48 @@ pub fn read(store: &Store, id: &str) -> Result<Value> {
             "bot": r.bot, "worker": r.worker, "was": was_reminder(&r, &how),
         }));
     }
-    let [toml, soul] = files(store, id)?;
+    let (kind, [toml, soul]) = files(store, id)?;
     let (toml, soul) = (text_of(&toml)?, text_of(&soul)?);
-    Ok(json!({"id": id, "toml": toml, "soul": soul, "was": mark(&[&toml, &soul])}))
+    Ok(json!({"id": id, "kind": kind.word(), "toml": toml, "soul": soul, "was": mark(&[&toml, &soul])}))
 }
 
 fn was_reminder(r: &Reminder, how: &str) -> String {
     mark(&[&r.content, &when_of(r), how])
 }
 
-/// Worker `name`'s two files.
-fn files(store: &Store, name: &str) -> Result<[PathBuf; 2]> {
-    let b = bot::find_in(&store.dir, Kind::Worker, name)?;
+/// What `name` is, and its two files.
+fn files(store: &Store, name: &str) -> Result<(Kind, [PathBuf; 2])> {
+    let b = match bot::find_in(&store.dir, Kind::Worker, name) {
+        Err(BotError::NotFound(..)) => bot::find_in(&store.dir, Kind::Bot, name)?,
+        found => found?,
+    };
     if std::fs::symlink_metadata(&b.dir).is_ok_and(|m| m.is_symlink()) {
         return Err(BotError::Link(b.dir).into());
     }
-    Ok([b.dir.join(Kind::Worker.file()), b.dir.join(exec::SOUL)])
+    Ok((b.kind, [b.dir.join(b.kind.file()), b.dir.join(exec::SOUL)]))
 }
 
-/// Saves `given` (what `read` gave, changed) as reminder or worker `id`,
-/// from its next time on: what goes on now was told already. How it is
-/// then, with `notes` if something in it is odd. A worker's template is
-/// written again in `user_home`: hc lists what it says a worker is for.
+/// Saves `given` (what `read` gave, changed) as reminder, worker or bot
+/// `id`, from its next time (a bot's next start) on: what goes on now was
+/// told already. How it is then, with `notes` if something in it is odd.
+/// The template of a worker or bot is written again in `user_home`: hc
+/// lists what it says one is for.
 pub fn write(store: &mut Store, id: &str, given: &Value, user_home: Option<&Path>, now: i64) -> Result<Value> {
     let mut notes: Vec<String> = Vec::new();
     if is_reminder(id) {
         let to: ToReminder = serde_json::from_value(given.clone()).map_err(|e| EditError::Input(e.to_string()))?;
         store.change_reminder(id, &to, now)?;
     } else {
-        let to: ToWorker = serde_json::from_value(given.clone()).map_err(|e| EditError::Input(e.to_string()))?;
-        let [toml, soul] = files(store, id)?;
+        let to: ToDefined = serde_json::from_value(given.clone()).map_err(|e| EditError::Input(e.to_string()))?;
+        let (kind, [toml, soul]) = files(store, id)?;
         let (toml_was, soul_was) = (text_of(&toml)?, text_of(&soul)?);
         if to.was != mark(&[&toml_was, &soul_was]) {
             return Err(EditError::Changed(id.into()));
         }
-        let (def, _, problems) = bot::read(Kind::Worker, id, &to.toml);
+        let (def, _, problems) = bot::read(kind, id, &to.toml);
         let Some(def) = def else {
             let wrong = problems.into_iter().find(|p| p.level == Level::Error).map(|p| p.message);
-            return Err(EditError::Worker(wrong.unwrap_or_else(|| "it would be no worker".into())));
+            return Err(EditError::Invalid(kind, wrong.unwrap_or_else(|| format!("it would be no {}", kind.word()))));
         };
         notes.extend(problems.into_iter().map(|p| p.message));
         for (path, was, text) in [(toml, toml_was, &to.toml), (soul, soul_was, &to.soul)] {
@@ -177,7 +186,7 @@ pub fn write(store: &mut Store, id: &str, given: &Value, user_home: Option<&Path
                 put(&path, text)?;
             }
         }
-        if let Some(Err(e)) = user_home.map(|h| exec::put_template(h, &store.dir, Kind::Worker, id, &def.description)) {
+        if let Some(Err(e)) = user_home.map(|h| exec::put_template(h, &store.dir, kind, id, &def.description)) {
             notes.push(format!("its hc template was not written: {e}"));
         }
     }
@@ -225,13 +234,25 @@ impl Store {
     }
 }
 
-/// The workers, as a list shows them: what each is for and runs on, or
-/// what is wrong with it.
-pub fn workers(home: &Path) -> Vec<Value> {
-    let all = bot::list_in(home, Kind::Worker).unwrap_or_default();
+/// Has bot `name` run as its files now say (`HcBots::restart`): one its
+/// definition doesn't make a bot is left running. Its new terminal.
+pub fn restart(home: &Path, hc: &HcBots, name: &str) -> Result<String> {
+    let b = bot::find_in(home, Kind::Bot, name)?;
+    if b.def.is_none() {
+        let wrong = b.problems.into_iter().find(|p| p.level == Level::Error).map(|p| p.message);
+        return Err(EditError::Invalid(Kind::Bot, wrong.unwrap_or_else(|| "it is no bot".into())));
+    }
+    Ok(hc.restart(name)?)
+}
+
+/// The workers, or the bots, as a list shows them: what each is for and
+/// runs on, or what is wrong with it; of a bot, whether it `goes_on` with
+/// its conversation once started again, `linked` to a chat or not.
+pub fn defined(home: &Path, kind: Kind, linked: impl Fn(&str) -> bool) -> Vec<Value> {
+    let all = bot::list_in(home, kind).unwrap_or_default();
     all.into_iter()
         .map(|b| match &b.def {
-            Some(d) => json!({"name": b.name, "description": redact(&d.description), "harness": exec::program(&d.harness), "model": d.model}),
+            Some(d) => json!({"name": b.name, "description": redact(&d.description), "harness": exec::program(&d.harness), "model": d.model, "goes_on": kind == Kind::Bot && agy::goes_on(d, linked(&b.name))}),
             None => json!({"name": b.name, "wrong": b.problems.iter().find(|p| p.level == Level::Error).map(|p| p.message.as_str())}),
         })
         .collect()
@@ -325,6 +346,7 @@ mod tests {
         assert_eq!(write(&mut s, "scout", &first, Some(&dir), T0).unwrap_err().code(), "changed");
         assert_eq!(read(&s, "trainer").unwrap_err().code(), "not_found");
         assert_eq!(read(&s, "../scout").unwrap_err().code(), "bad_name");
+        let workers = |dir: &Path| defined(dir, Kind::Worker, |_| false);
         assert_eq!(workers(&dir)[0]["description"], "looks closely");
 
         // One broken by hand can be mended here.
@@ -332,5 +354,27 @@ mod tests {
         assert!(workers(&dir)[0]["wrong"].is_string());
         let mended = with(&read(&s, "scout").unwrap(), json!({"toml": toml}));
         write(&mut s, "scout", &mended, Some(&dir), T0).unwrap();
+    }
+
+    #[test]
+    fn a_bot_s_files_are_changed_too() {
+        let (mut s, dir) = home("edit-bot");
+        let at = dir.join("bots/nova");
+        std::fs::create_dir_all(&at).unwrap();
+        let toml = "name = \"nova\"\ndescription = \"leads\"\nharness = \"agy\"\n";
+        std::fs::write(at.join("bot.toml"), toml).unwrap();
+        let first = read(&s, "nova").unwrap();
+        assert_eq!((&first["kind"], &first["toml"], &first["soul"]), (&json!("bot"), &json!(toml), &json!("")));
+        let goes_on = |linked: bool| defined(&dir, Kind::Bot, |_| linked)[0]["goes_on"].clone();
+        assert_eq!((goes_on(false), goes_on(true)), (json!(false), json!(true)));
+
+        let broken = write(&mut s, "nova", &with(&first, json!({"toml": "name ="})), Some(&dir), T0).unwrap_err();
+        assert_eq!(broken.code(), "bot_invalid");
+        // `keep` is a bot's: no note that it isn't known.
+        let saved = write(&mut s, "nova", &with(&first, json!({"toml": format!("{toml}keep = true\n"), "soul": "Lead.\n"})), Some(&dir), T0).unwrap();
+        assert_eq!((&saved["notes"], std::fs::read_to_string(at.join("SOUL.md")).unwrap()), (&json!([]), "Lead.\n".into()));
+        assert_eq!(goes_on(false), true);
+        assert!(std::fs::read_to_string(exec::templates_dir(&dir).join("nova.md")).unwrap().contains("bot exec"));
+        assert_eq!(write(&mut s, "nova", &first, Some(&dir), T0).unwrap_err().code(), "changed");
     }
 }

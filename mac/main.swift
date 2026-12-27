@@ -65,6 +65,12 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
         web.load(URLRequest(url: url))
     }
 
+    /// The page's (docs/adr/0072).
+    @objc func settings() {
+        window.makeKeyAndOrderFront(nil)
+        web.evaluateJavaScript("openSettings(); 0")
+    }
+
     /// The daemon isn't there yet, or starts again: asked again.
     func again() { DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.load() } }
     func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError _: Error) { again() }
@@ -123,7 +129,7 @@ final class App: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDele
             top.submenu = sub
             bar.addItem(top)
         }
-        add("Yonder", [(zh ? "隐藏" : "Hide", #selector(NSApplication.hide(_:)), "h"), (zh ? "退出" : "Quit", #selector(NSApplication.terminate(_:)), "q")])
+        add("Yonder", [(zh ? "设置…" : "Settings…", #selector(settings), ","), (zh ? "隐藏" : "Hide", #selector(NSApplication.hide(_:)), "h"), (zh ? "退出" : "Quit", #selector(NSApplication.terminate(_:)), "q")])
         add(zh ? "编辑" : "Edit", [(zh ? "撤销" : "Undo", Selector(("undo:")), "z"), (zh ? "重做" : "Redo", Selector(("redo:")), "Z"), (zh ? "剪切" : "Cut", #selector(NSText.cut(_:)), "x"), (zh ? "拷贝" : "Copy", #selector(NSText.copy(_:)), "c"), (zh ? "粘贴" : "Paste", #selector(NSText.paste(_:)), "v"), (zh ? "全选" : "Select All", #selector(NSText.selectAll(_:)), "a")])
         add(zh ? "窗口" : "Window", [(zh ? "重新载入" : "Reload", #selector(load), "r"), (zh ? "关闭" : "Close", #selector(NSWindow.performClose(_:)), "w"), (zh ? "最小化" : "Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])
         return bar

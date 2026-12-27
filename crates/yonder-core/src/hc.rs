@@ -21,7 +21,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::jobs::{Doer, Ready};
 use crate::check_exec::{CheckError, capture, capture_input};
@@ -275,6 +275,35 @@ pub fn terminal_of(target: &str) -> Option<&str> {
     target.strip_prefix('@')
 }
 
+/// How long a bot's old terminal has to end, and its new one to be up.
+const END_LIMIT: Duration = Duration::from_secs(10);
+const UP_LIMIT: Duration = Duration::from_secs(20);
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
+
+/// Why a bot was not started again.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NotRestarted {
+    /// The bot, and the terminal at work: its own, or an agent's it started.
+    #[error("{0} is at work, in {1}")]
+    Busy(String, String),
+    #[error("{0}")]
+    Hc(String),
+    /// Its terminal is ended, and no new one is up.
+    #[error("{0} is ended, and did not start again: {1}")]
+    Ended(String, String),
+}
+
+impl NotRestarted {
+    /// A word that names the error for scripts; stays the same across versions.
+    pub fn code(&self) -> &'static str {
+        match self {
+            NotRestarted::Busy(..) => "busy",
+            NotRestarted::Hc(_) => "hc",
+            NotRestarted::Ended(..) => "not_started",
+        }
+    }
+}
+
 /// What went wrong with an hc call: hc's own error, or anything else.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HcFail {
@@ -471,6 +500,69 @@ impl HcBots {
         }
         let runs = self.terminals().unwrap_or_default().into_iter().find(|l| l["address"] == address).and_then(|l| l["agent"].as_str().map(String::from));
         Ok(Doer { name: text("name").map(String::from).or(runs).unwrap_or_else(|| address.into()), target: format!("@{address}"), ours: false, told: false })
+    }
+
+    /// Starts `bot` again from its template, for what was changed of it:
+    /// its terminal is ended first, if it has one, and the new one put in
+    /// the space that one was in. Not while it or an agent it started is at
+    /// work or stopped at a question. The new terminal's address, once it
+    /// is up there ([`UP_LIMIT`]).
+    pub fn restart(&self, bot: &str) -> Result<String, NotRestarted> {
+        let label = crate::bot::Kind::Bot.label(bot);
+        let holders = || self.holders(&label, None).map_err(NotRestarted::Hc);
+        let mut args: Vec<String> = ["run", "--json", "--bg", "--no-parent"].map(String::from).into();
+        let old = holders()?;
+        if !old.is_empty() {
+            for t in self.terminals().map_err(|e| NotRestarted::Hc(e.to_string()))? {
+                let its = |k: &str| t[k].as_str().is_some_and(|a| old.iter().any(|h| h.address == a));
+                if (its("address") || its("parent")) && matches!(t["status"].as_str(), Some("working" | "blocked")) {
+                    return Err(NotRestarted::Busy(bot.into(), t["address"].as_str().unwrap_or_default().into()));
+                }
+            }
+            let was = self.record(&old[0].address).map_err(|e| NotRestarted::Hc(e.to_string()))?;
+            if let Some(cwd) = was["cwd"].as_str().filter(|c| !c.is_empty()) {
+                args.extend(["--cwd".into(), cwd.into()]);
+            }
+            if let Some(space) = was["labels"]["herdr.space"].as_str().filter(|s| !s.is_empty()) {
+                args.extend(["--label".into(), format!("herdr.space={space}")]);
+            }
+        }
+        for h in &old {
+            self.kill(&h.address).map_err(|e| NotRestarted::Hc(e.to_string()))?;
+        }
+        let until = Instant::now() + END_LIMIT;
+        while !holders()?.is_empty() {
+            if Instant::now() > until {
+                return Err(NotRestarted::Hc(format!("{} did not end", old[0].address)));
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
+        // From here on it is not running: said so if it doesn't start.
+        args.extend(["--".into(), bot.into()]);
+        let ended = |e: String| NotRestarted::Ended(bot.into(), e);
+        let mut command = Command::new(&self.bin);
+        command.args(&args);
+        as_yonder(&mut command);
+        let out = self.run(command, "run", None, UP_LIMIT, MAX_REPLY).map_err(|e| ended(e.to_string()))?;
+        let at = json_line(&out, "address").and_then(|a| a.as_str().map(String::from)).ok_or_else(|| ended(format!("hc run: no address in {:?}", first_line(&out))))?;
+        // yonderd may have started a kept one first: that one is it.
+        let until = Instant::now() + UP_LIMIT;
+        loop {
+            match self.holders(&label, None) {
+                Ok(up) => if let Some(h) = up.into_iter().find(|h| !h.shell) {
+                    return Ok(h.address);
+                },
+                Err(e) if Instant::now() > until => return Err(ended(e)),
+                Err(_) => {}
+            }
+            let over = self.record(&at).is_ok_and(|t| t["state"].as_str().is_some_and(|s| s != "live"));
+            if over || Instant::now() > until {
+                let shows = self.call(&["read", &at, "--json"], None, LOOK_TIMEOUT).ok().and_then(|out| json_line(&out, "text"));
+                let last = shows.as_ref().and_then(|t| t.as_str()).and_then(|t| t.lines().rev().find(|l| !l.trim().is_empty())).unwrap_or_default();
+                return Err(ended(format!("{at} says {:?}", last.trim())));
+            }
+            std::thread::sleep(LOOK_AGAIN);
+        }
     }
 
     /// Ends terminal `address`.
