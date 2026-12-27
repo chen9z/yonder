@@ -2687,6 +2687,12 @@ fn a_scheduled_task_and_a_worker_are_changed_by_hand() {
     app.press("id:change-save").unwrap();
     app.wait_for_within("id:change-says >> text:/^Not saved: worker.toml line /", SLOW).unwrap();
     assert_eq!(read("scout")["toml"], to["toml"]);
+    // With the keyboard up, the text written in has the page; with only
+    // its bar left, the other can be turned to.
+    app.set_environment("the keyboard", |e| e.keyboard_height = px(300.0)).unwrap();
+    app.wait_until("one text", SLOW, |s| s.count("id:toml") == Ok(1) && s.count("id:soul") == Ok(0)).unwrap();
+    app.set_environment("its bar", |e| e.keyboard_height = px(48.0)).unwrap();
+    app.wait_for_within("id:soul", SLOW).unwrap();
     write(&mut app, "id:toml", "name = \"scout\"\ndescription = \"looks closely\"\nharness = \"pi\"\n");
     write(&mut app, "id:soul", "It's yours to look.\n");
     app.press("id:change-save").unwrap();

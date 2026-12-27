@@ -16,6 +16,9 @@ use std::time::Duration;
 
 /// Typed no more for this long, a time is asked about.
 const TYPED: Duration = Duration::from_millis(400);
+/// Lower than this, a keyboard is only its bar (one put aside for keys of
+/// hardware is), and leaves room for all.
+const KEYBOARD: f32 = 120.0;
 
 /// What `yonder edit` prints.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -249,7 +252,7 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
 
     // While the keyboard leaves little room, only what is written in, so
     // it is as tall as can be.
-    let alone = move |which: Text| keyboard_height().0 <= 0.0 || typing.get().is_none_or(|t| t == which);
+    let alone = move |which: Text| keyboard_height().0 < KEYBOARD || typing.get().is_none_or(|t| t == which);
     let field = move |which: Text, tall: Option<f32>| {
         let mono = matches!(which, Text::When | Text::Toml);
         input()
