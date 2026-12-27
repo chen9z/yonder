@@ -4,7 +4,8 @@
 //! message sent to it as the phone sends one (`hc send`, as Yonder, not
 //! as a terminal), its turn stopped (`hc interrupt`). Beside it, what
 //! waits for the owner, what they handed over and what goes off by itself
-//! (ADR 0060, 0063), answered and judged there as on the phone. A file
+//! (ADR 0060, 0063), answered and judged there as on the phone; its words
+//! and the workers are changed there too (`edit`, ADR 0071). A file
 //! an agent names in its words opens (ADR 0067); no other does.
 //!
 //! It listens only on this computer's own address or the tailnet's
@@ -30,6 +31,7 @@ use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::bot::{self, Kind};
+use crate::edit::{self, EditError};
 use crate::hc::{Deliver, Hc, HcBots};
 use crate::jobs::By;
 use crate::matters::Close;
@@ -158,7 +160,9 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
             None => plain(404, "no picture"),
         },
         (Method::Get, "/api/job") => answer(job(web, q.get("id").map_or("", String::as_str))),
-        (Method::Post, "/api/send" | "/api/stop" | "/api/do") => {
+        (Method::Get, "/api/edit") => edited_by_hand(Store::open(&web.home).map_err(EditError::from).and_then(|s| edit::read(&s, q.get("id").map_or("", String::as_str)))),
+        (Method::Get, "/api/next") => edited_by_hand(edit::next_said(q.get("when").map_or("", String::as_str), when::now()).map(Value::from)),
+        (Method::Post, "/api/send" | "/api/stop" | "/api/do" | "/api/edit") => {
             let origin = header_of(&req, "Origin").map(str::to_owned);
             let typed = header_of(&req, "Content-Type").is_some_and(|t| t.starts_with("application/json"));
             if origin.is_some_and(|o| o != format!("http://{host}")) || !typed {
@@ -167,6 +171,7 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
                 let mut body = String::new();
                 match req.as_reader().take(BODY_MOST as u64 + 1).read_to_string(&mut body) {
                     Ok(n) if n <= BODY_MOST && path == "/api/do" => decide(web, &body),
+                    Ok(n) if n <= BODY_MOST && path == "/api/edit" => change(web, &body),
                     Ok(n) if n <= BODY_MOST => act(web, &path, &body),
                     _ => json_of(413, &json!({"error": "too long"})),
                 }
@@ -384,7 +389,22 @@ fn picture(web: &Web, id: &str) -> Option<(&'static str, Vec<u8>)> {
     Some((mime(&file)?, bytes(&file, PICTURE_MOST)?))
 }
 
-/// What the owner says of an ask or a job: `{"what", "id", "text"}`.
+/// What was read to be changed, or how it is once it was.
+fn edited_by_hand(did: Result<Value, EditError>) -> Answer {
+    did.map_or_else(|e| json_of(if e.code() == "changed" { 409 } else { 422 }, &json!({"error": e.to_string(), "code": e.code()})), |v| json_of(200, &v))
+}
+
+/// A reminder or a worker as the owner changed it (`edit::read`'s, with
+/// its `id`).
+fn change(web: &Web, body: &str) -> Answer {
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return json_of(400, &json!({"error": "not JSON"})) };
+    let user_home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let id = v["id"].as_str().unwrap_or_default();
+    edited_by_hand(Store::open(&web.home).map_err(EditError::from).and_then(|mut s| edit::write(&mut s, id, &v, user_home.as_deref(), when::now())))
+}
+
+/// What the owner says of an ask or a job, or that a reminder is to go
+/// off now: `{"what", "id", "text"}`.
 fn decide(web: &Web, body: &str) -> Answer {
     let Ok(v) = serde_json::from_str::<Value>(body) else { return json_of(400, &json!({"error": "not JSON"})) };
     let of = |k: &str| v[k].as_str().unwrap_or_default();
@@ -399,6 +419,7 @@ fn decide(web: &Web, body: &str) -> Answer {
         "ok" => store.ok_job(id, By::Owner, None, now).map(drop),
         "back" => store.send_back(id, By::Owner, text, now).map(drop),
         "drop" => store.drop_job(id, now).map(drop),
+        "now" => store.fire_now(id, now).map(drop),
         _ => return json_of(400, &json!({"error": "no such thing to do"})),
     };
     answer(did.map(|()| json!({"ok": true})))

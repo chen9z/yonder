@@ -271,7 +271,7 @@ impl Store {
     /// All the owner follows, as their phone and the web page read it:
     /// what is over, since `since`.
     pub fn followed(&self, since: i64, now: i64) -> Result<serde_json::Value> {
-        Ok(serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?}))
+        Ok(serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": crate::edit::workers(&self.dir)}))
     }
 
     /// The asks open, oldest first, then those closed since `since`, last

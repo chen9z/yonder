@@ -2597,6 +2597,105 @@ fn a_large_job_is_shown_as_one_with_its_parts_on_a_board() {
     app.wait_until("the whole again", SLOW, |s| s.count("id:job-page:J-0002") == Ok(0) && s.count("id:job-page:J-0001") == Ok(1)).unwrap();
 }
 
+/// A scheduled task and a worker, changed on the phone: saved on the
+/// computer, a wrong time or definition not, and what a bot changed
+/// meanwhile not written over unasked. What isn't saved is still there
+/// when one comes back.
+#[test]
+fn a_scheduled_task_and_a_worker_are_changed_by_hand() {
+    let (mut app, out) = away_from_nova("Important");
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let yonder = |args: &[&str]| {
+        let ran = out.session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    let read = |id: &str| serde_json::from_str::<serde_json::Value>(&yonder(&["edit", id])).unwrap();
+    let write = |app: &mut Headless, field: &str, words: &str| {
+        app.clear(field).unwrap();
+        app.type_text(field, words).unwrap();
+    };
+    yonder(&["bot", "new", "nova", "--harness", "pi"]);
+    yonder(&["worker", "new", "scout", "--harness", "pi"]);
+    let made = read("scout");
+    let mut to = made.clone();
+    to["toml"] = "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\"\n".into();
+    yonder(&["edit", "scout", &to.to_string()]);
+    yonder(&["remind", "set", "the releases", "--every", "1d", "--to", "nova"]);
+    out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+    out.finish(&mut app);
+    app.wait_for_within("id:matters-over", SLOW).unwrap();
+    app.press("id:matters-over").unwrap();
+    app.press("id:part:scheduled").unwrap();
+    app.wait_for_within("id:task:R-0001", SLOW).unwrap();
+    app.press("id:task:R-0001").unwrap();
+    app.wait_for_within("id:task-change", SLOW).unwrap();
+    app.press("id:task-change").unwrap();
+    app.wait_until("its words", SLOW, |s| s.input_text("id:content") == Ok(Some("the releases"))).unwrap();
+    assert_eq!(app.screen().count("id:change-save"), Ok(0));
+
+    // A time that is none is said so before it is saved; a good one, when
+    // it goes off next.
+    write(&mut app, "id:when", "soon");
+    app.wait_for_within("text:/^Not a time to come/", SLOW).unwrap();
+    app.press("id:change-save").unwrap();
+    app.wait_for_within("id:change-says >> text:/^Not saved: Not a time/", SLOW).unwrap();
+    write(&mut app, "id:when", "daily@21:30");
+    app.wait_for_within("text:/^Next .* 21:30, by the computer/", SLOW).unwrap();
+    write(&mut app, "id:content", "it's the new releases");
+    // Left and come back to: still there.
+    app.back().unwrap();
+    app.wait_until("the list", SLOW, |s| s.count("id:when") == Ok(0)).unwrap();
+    app.press("id:task:R-0001").unwrap();
+    app.wait_for_within("id:task-change", SLOW).unwrap();
+    app.press("id:task-change").unwrap();
+    app.wait_for_within("id:change-undo", SLOW).unwrap();
+    assert_eq!(app.screen().input_text("id:content"), Ok(Some("it's the new releases")));
+    assert_eq!(read("R-0001")["content"], "the releases");
+
+    // A bot changes how it is done: told, and only what was changed here
+    // goes over it.
+    let mut theirs = read("R-0001");
+    theirs["how"] = "look at six".into();
+    yonder(&["edit", "R-0001", &theirs.to_string()]);
+    app.press("id:change-save").unwrap();
+    app.wait_for_within("id:change-mine", SLOW).unwrap();
+    assert_eq!(read("R-0001")["content"], "the releases");
+    app.press("id:change-mine").unwrap();
+    app.wait_for_within("id:change-says >> text:/^Saved/", SLOW).unwrap();
+    let now = read("R-0001");
+    assert_eq!((&now["content"], &now["when"], &now["how"]), (&"it's the new releases".into(), &"daily@21:30".into(), &"look at six".into()));
+    app.wait_until("nothing to save", SLOW, |s| s.count("id:change-save") == Ok(0)).unwrap();
+
+    // Gone off now, its time stays.
+    app.back().unwrap();
+    app.wait_for_within("id:task:R-0001 >> text:it's the new releases", SLOW).unwrap();
+    app.press("id:task:R-0001").unwrap();
+    app.wait_for_within("id:task-now", SLOW).unwrap();
+    app.press("id:task-now").unwrap();
+    app.wait_for_within("text:Begun", SLOW).unwrap();
+    app.wait_until("it went off", SLOW, |_| serde_json::from_str::<serde_json::Value>(&yonder(&["matters", "--json"])).unwrap()["runs"][0]["reminder"] == "R-0001").unwrap();
+    assert_eq!(read("R-0001")["next"], now["next"]);
+
+    app.wait_until("the note gone", SLOW, |s| s.count("text:Begun") == Ok(0)).unwrap();
+
+    // The worker: broken, not saved; mended, it is, on its row too.
+    app.wait_for_within("id:worker-row:scout >> text:looks · pi", SLOW).unwrap();
+    app.press("id:worker-row:scout").unwrap();
+    app.wait_until("its definition", SLOW, |s| s.input_text("id:toml").is_ok_and(|t| t.is_some_and(|t| t.contains("looks")))).unwrap();
+    write(&mut app, "id:toml", "name = \"scout\ndescription");
+    app.press("id:change-save").unwrap();
+    app.wait_for_within("id:change-says >> text:/^Not saved: worker.toml line /", SLOW).unwrap();
+    assert_eq!(read("scout")["toml"], to["toml"]);
+    write(&mut app, "id:toml", "name = \"scout\"\ndescription = \"looks closely\"\nharness = \"pi\"\n");
+    write(&mut app, "id:soul", "It's yours to look.\n");
+    app.press("id:change-save").unwrap();
+    app.wait_for_within("id:change-says >> text:/^Saved/", SLOW).unwrap();
+    assert_eq!(read("scout")["soul"], "It's yours to look.\n");
+    app.back().unwrap();
+    app.wait_for_within("id:worker-row:scout >> text:looks closely · pi", SLOW).unwrap();
+}
+
 fn yonder_target(yonder: &impl Fn(&[&str]) -> String, id: &str) -> String {
     let all: serde_json::Value = serde_json::from_str(&yonder(&["matters", "--json"])).unwrap();
     all["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).unwrap()["target"].as_str().unwrap().trim_start_matches('@').to_owned()

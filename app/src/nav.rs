@@ -36,6 +36,9 @@ pub enum Route {
     Matters,
     /// One thing handed over, by its id ([`crate::jobs`]).
     Job(String),
+    /// A reminder (by its id) or a worker (by its name) to change
+    /// ([`crate::change`]), and what it goes by.
+    Change { id: String, title: String },
     /// A picture, as large as wanted: its data and its width over its
     /// height.
     Picture(Arc<(String, f32)>),

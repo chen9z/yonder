@@ -165,13 +165,7 @@ impl Store {
     }
 
     pub fn add_reminder(&mut self, new: &NewReminder, now: i64) -> Result<Reminder> {
-        let content = redact(new.content.trim());
-        if content.is_empty() {
-            return Err(StoreError::Empty("the reminder"));
-        }
-        if content.len() > MAX_CONTENT {
-            return Err(StoreError::TooLong("the reminder", content.len()));
-        }
+        let content = content_text(&new.content)?;
         if new.bot.trim().is_empty() {
             return Err(StoreError::Empty("the bot it is for"));
         }
@@ -306,9 +300,22 @@ fn wal(conn: &Connection) -> Result<()> {
     }
 }
 
+/// `text` as a reminder's words are kept: trimmed, not empty, not too
+/// long, and with no secret in it.
+pub(crate) fn content_text(text: &str) -> Result<String> {
+    let text = redact(text.trim());
+    if text.is_empty() {
+        return Err(StoreError::Empty("the reminder"));
+    }
+    if text.len() > MAX_CONTENT {
+        return Err(StoreError::TooLong("the reminder", text.len()));
+    }
+    Ok(text)
+}
+
 /// `text` as it is kept to say how to do a reminder: trimmed, not empty,
 /// not too long, and with no secret in it.
-fn how_text(text: &str) -> Result<String> {
+pub(crate) fn how_text(text: &str) -> Result<String> {
     let text = redact(text.trim());
     if text.is_empty() {
         return Err(StoreError::Empty("how to do it"));
@@ -320,13 +327,13 @@ fn how_text(text: &str) -> Result<String> {
 }
 
 /// The name of reminder `id`'s file saying how to do it.
-fn how_name(id: &str) -> String {
+pub(crate) fn how_name(id: &str) -> String {
     format!("{id}.md")
 }
 
 /// Writes `text` as reminder `id`'s file saying how to do it, whole or
 /// not at all (beside it first, then moved over it).
-fn write_how(home: &Path, id: &str, text: &str) -> Result<PathBuf> {
+pub(crate) fn write_how(home: &Path, id: &str, text: &str) -> Result<PathBuf> {
     let dir = home.join(HOW_DIR);
     let fail = |e| StoreError::Dir(dir.clone(), e);
     crate::home::ensure(&dir).map_err(fail)?;

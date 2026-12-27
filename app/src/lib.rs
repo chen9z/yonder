@@ -9,6 +9,7 @@ mod agents;
 mod asked;
 mod away;
 mod bots;
+mod change;
 mod changes;
 mod chat;
 mod connect;
@@ -197,6 +198,7 @@ fn page(live: Live, route: Route, on_top: Memo<bool>) -> NavPage {
         Route::Bot(bot) => bots::bot_page(live, bot, on_top),
         Route::Matters => matters::over_page(live),
         Route::Job(id) => jobs::job_page(live, id),
+        Route::Change { id, title } => change::page(live, id, title),
         Route::Picture(picture) => jobs::picture_page(&picture),
         Route::Search => search::search_page(live),
         Route::AddMachine => machines::add_machine_page(live),

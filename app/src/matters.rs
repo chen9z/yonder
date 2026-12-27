@@ -85,6 +85,18 @@ struct Wait {
     unclear_since: Option<String>,
 }
 
+/// A worker, as `yonder` lists it; `wrong`, what keeps it from being one.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct Worker {
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    harness: String,
+    model: Option<String>,
+    wrong: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct Matters {
     asks: Vec<Ask>,
@@ -98,6 +110,9 @@ struct Matters {
     /// Last moved first.
     #[serde(default)]
     jobs: Vec<Job>,
+    /// None from a Yonder that can't have them (or a reminder) changed.
+    #[serde(default)]
+    workers: Option<Vec<Worker>>,
 }
 
 impl Matters {
@@ -164,6 +179,11 @@ pub async fn yonder(live: &Live, words: &str) -> Result<Result<String, String>, 
         Some(Err(e)) => Err(e),
         None => Err(String::new()),
     }
+}
+
+/// Reads what is so now, after a change.
+pub async fn again(live: &Live) {
+    read(live).await;
 }
 
 async fn read(live: &Live) -> Read {
@@ -378,11 +398,19 @@ pub fn act(live: &Live, id: &str, words: String) {
         match did {
             Err(why) | Ok(Err(why)) => {
                 ui::felt(ui::Felt::Failed);
+                let why = still_at_it(&why).unwrap_or(why);
                 l.say(Note::error(if words.starts_with("ask") { t!("Not answered") } else { t!("Not done") }, why));
             }
+            Ok(Ok(_)) if words.starts_with("remind now") => l.say(Note::info(t!("Begun"), t!("What comes of it shows here once it is done"))),
             Ok(Ok(_)) => crate::terminal::keep_draft(&draft_key(&l, &id), ""),
         }
     });
+}
+
+/// A reminder not gone off anew, its worker being at it from before.
+fn still_at_it(why: &str) -> Option<String> {
+    let (_, rest) = why.split_once(" is being done by ")?;
+    Some(t!("{} is still at it", rest.split_once(',')?.0))
 }
 
 fn answer(live: &Live, id: &str, text: &str) {
@@ -846,8 +874,9 @@ fn scheduled_part(known: Memo<Matters>, several: Memo<bool>, open: Signal<Option
     let results = computed(move || went.with(|all| all.iter().filter_map(|(run, t)| Some((t.clone(), run.clone()?))).collect::<Vec<_>>()));
     let others = computed(move || went.with(|all| all.iter().filter(|(run, _)| run.is_none()).map(|(_, t)| t.clone()).collect::<Vec<_>>()));
     let awaited = computed(move || known.with(|m| m.waits.clone()));
+    let workers = computed(move || known.with(|m| m.workers.clone().unwrap_or_default()));
     view()
-        .child(when(move || went.with(Vec::is_empty) && awaited.with(Vec::is_empty), || small(t!("Nothing is scheduled").into()).px(px(32.0)).pt(px(22.0))))
+        .child(when(move || went.with(Vec::is_empty) && awaited.with(Vec::is_empty) && workers.with(Vec::is_empty), || small(t!("Nothing is scheduled").into()).px(px(32.0)).pt(px(22.0))))
         .child(when(move || results.with(|w| !w.is_empty()), move || {
             view().child(ui::card_heading(t!("Latest results"))).child(view().gap(px(10.0)).child(each(move || results.get(), |(t, _)| t.id.clone(), move |t, _| result_card(t, several, open))))
         }))
@@ -858,6 +887,41 @@ fn scheduled_part(known: Memo<Matters>, several: Memo<bool>, open: Signal<Option
         .child(when(move || awaited.with(|w| !w.is_empty()), move || {
             view().child(ui::card_heading(t!("Watched for"))).child(card(each(move || awaited.get(), |w| w.id.clone(), move |w, n| wait_row(w, n, several, open))))
         }))
+        .child(when(move || workers.with(|w| !w.is_empty()), move || {
+            view().child(ui::card_heading(t!("Workers"))).child(card(each(move || workers.get(), |w| w.name.clone(), worker_row)))
+        }))
+}
+
+/// A worker, what it is for and runs on; pressed, to be changed.
+fn worker_row(w: ReadSignal<Worker>, n: ReadSignal<usize>) -> impl IntoElement {
+    let name = w.with_untracked(|w| w.name.clone());
+    let press = name.clone();
+    let about = move || {
+        w.with(|w| match &w.wrong {
+            Some(wrong) => wrong.clone(),
+            None => [&w.description, &w.harness, w.model.as_deref().and_then(|m| m.rsplit('/').next()).unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+        })
+    };
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(12.0))
+        .px(px(16.0))
+        .py(px(10.0))
+        .min_h(px(60.0))
+        .active(|s| s.bg(theme::HOVER))
+        .role(AccessibilityRole::Button)
+        .test_id(&format!("worker-row:{name}"))
+        .on_press(move || nav::push(Route::Change { id: press.clone(), title: press.clone() }))
+        .child(
+            view()
+                .flex_1()
+                .gap(px(2.0))
+                .child(text(name).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND))
+                .child(text(about).text_size(theme::FOOTNOTE).text_color(move || theme::now(if w.with(|w| w.wrong.is_some()) { theme::BLOCKED } else { theme::MUTED })).number_of_lines(1)),
+        )
+        .child(ui::glyph("chevron-right", 14.0, theme::DIM))
+        .child(when(move || n.get() > 0, || view().absolute().top(px(0.0)).left(px(16.0)).right(px(0.0)).h(px(1.0)).bg(theme::BORDER)))
 }
 
 pub fn body(s: String, ink: AdaptiveColor) -> Text {
@@ -1168,6 +1232,7 @@ fn went_off(r: Run, last: bool, close: impl Fn() + 'static) -> View {
 /// time it went off.
 fn sheet(live: Live, known: Memo<Matters>, open: Signal<Option<Open>>) -> impl IntoElement {
     let close = move || open.set(None);
+    let own = live.clone();
     // Whose, with the way to its conversation.
     let of = move |bot: &str, said: String| view().flex_row().items_center().child(small(said).flex_1()).children((!bot.is_empty()).then(|| see_button(&live, bot, false, close)));
     let title = move |s: String| text(s).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true);
@@ -1207,8 +1272,26 @@ fn sheet(live: Live, known: Memo<Matters>, open: Signal<Option<Open>>) -> impl I
                         let often = t.next.as_ref().and_then(|r| r.every.as_deref()).map(often);
                         let about = [Some(t.bot.clone()).filter(|b| !b.is_empty()), often, t.due().map(|due| t!("Next {}", due))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                         let runs: Vec<View> = t.runs.into_iter().enumerate().map(|(n, r)| went_off(r, n == last, close)).collect();
+                        // Older Yonders have nothing changed, nor go off when told.
+                        let can = t.next.is_some() && known.with(|m| m.workers.is_some());
+                        let does = can.then(|| {
+                            let (live, id, change, name) = (own.clone(), t.id.clone(), t.id.clone(), t.name.clone());
+                            view()
+                                .flex_row()
+                                .gap(px(10.0))
+                                .pt(px(4.0))
+                                .child(ui::ghost_button(t!("Change it"), move || {
+                                    close();
+                                    nav::push(Route::Change { id: change.clone(), title: name.clone() });
+                                }).flex_1().test_id("task-change"))
+                                .child(ui::ghost_button(t!("Run it now"), move || {
+                                    close();
+                                    act(&live, &id, format!("remind now {}", quoted(&id)));
+                                }).flex_1().test_id("task-now"))
+                        });
                         all.child(view().gap(px(4.0)).child(title(t.name.clone())).child(of(&t.bot, about)))
                             .children((t.content.trim() != t.name).then(|| small(t.content)))
+                            .children(does)
                             .child(view().pt(px(8.0)).children(runs))
                             .into_element()
                     }

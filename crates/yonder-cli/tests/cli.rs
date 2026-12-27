@@ -51,6 +51,8 @@ impl Ledger {
         let mut cmd = Command::new(bin);
         cmd.args(args)
             .env("YONDER_HOME", &self.0)
+            // Not the developer's: hc's templates are written there.
+            .env("HOME", self.0.join("user"))
             .env("YONDER_HC", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-hc.sh"))
             .env("FAKE_HC_LOG", self.0.join("hc.log"))
             .env("FAKE_HC_ROOT", self.0.join("hc"))
@@ -257,7 +259,7 @@ fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
     let l = Ledger::new("the_owner_follows_what_bots_do_and_answers_what_they_ask");
     let now = when::now();
     let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
-    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": []}));
+    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": [], "workers": []}));
     l.ok(&["remind", "set", "news", "--in", "1m"]);
     assert_eq!(matters()["reminders"][0]["id"], "R-0001");
     let early = l.run(&["remind", "done", "R-0001", "x"]);
@@ -1607,7 +1609,8 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
         got.display()
     );
     bot(&l, &name, &toml);
-    let service = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test")];
+    let real_home = std::env::var("HOME").unwrap(); // The login keychain is found by it.
+    let service = [("HOME", real_home.as_str()), ("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test")];
     let set = |var: &str, value: &str| {
         let mut child = l.cmd(&["bot", "env", "set", &name, var]).envs(service).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         std::io::Write::write_all(&mut child.stdin.take().unwrap(), value.as_bytes()).unwrap();
@@ -1615,7 +1618,7 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
         (out.status.code(), stderr(&out))
     };
     // Missing: bot exec does not start the harness.
-    let (code, _, err) = with_env(&l, &["bot", "exec", &name], &[service[0], ("HC_TERMINAL_ID", "t5")]);
+    let (code, _, err) = with_env(&l, &["bot", "exec", &name], &[service[0], service[1], ("HC_TERMINAL_ID", "t5")]);
     assert_eq!((code, err.lines().next()), (Some(1), Some("env_missing: EXAMPLE_API_KEY; keep it first: yonder bot env set <bot> <variable> < value-file")));
     assert!(!got.exists());
     let (code, err) = set("OTHER_KEY", "x");
@@ -1625,7 +1628,7 @@ fn env_values_go_from_the_keychain_to_the_bot_only() {
     let (code, err) = set("EXAMPLE_API_KEY", "two\nlines\n");
     assert!(code == Some(1) && err.starts_with("bad_value: "), "{err}");
     assert_eq!(set("EXAMPLE_API_KEY", "synthetic \"v1\"\n").0, Some(0));
-    let (code, _, err) = with_env(&l, &["bot", "exec", &name], &[service[0], ("HC_TERMINAL_ID", "t5")]);
+    let (code, _, err) = with_env(&l, &["bot", "exec", &name], &[service[0], service[1], ("HC_TERMINAL_ID", "t5")]);
     assert_eq!(code, Some(0), "{err}");
     // The value, its var, and its cwd (bot exec goes there).
     let said = std::fs::read_to_string(&got).unwrap();
@@ -1790,7 +1793,8 @@ fn a_bot_linked_to_wechat_hears_its_owner_and_answers() {
     forget();
     bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
     let ilink = FakeIlink::start();
-    let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str()), ("YONDER_BOT", name.as_str())];
+    let real_home = std::env::var("HOME").unwrap(); // The login keychain is found by it.
+    let env = [("HOME", real_home.as_str()), ("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str()), ("YONDER_BOT", name.as_str())];
     let run = |args: &[&str]| {
         let out = l.cmd(args).envs(env).stdin(Stdio::null()).output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), stderr(&out))
@@ -1986,7 +1990,8 @@ fn a_long_text_refused_midway_goes_on_from_there() {
     forget();
     bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
     let ilink = FakeIlink::start();
-    let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str()), ("YONDER_BOT", name.as_str())];
+    let real_home = std::env::var("HOME").unwrap(); // The login keychain is found by it.
+    let env = [("HOME", real_home.as_str()), ("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str()), ("YONDER_BOT", name.as_str())];
     let run = |args: &[&str]| {
         let out = l.cmd(args).envs(env).stdin(Stdio::null()).output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned(), stderr(&out))
@@ -2082,7 +2087,8 @@ fn the_daemon_delivers_what_wechat_brings_at_once() {
     guard.forget();
     bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
     let ilink = FakeIlink::start();
-    let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str())];
+    let real_home = std::env::var("HOME").unwrap(); // The login keychain is found by it.
+    let env = [("HOME", real_home.as_str()), ("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str())];
     ilink.answer("ilink/bot/get_bot_qrcode", &[r#"{"ret":0,"qrcode":"q2","qrcode_img_content":"{URL}q?qrcode=q2"}"#]);
     ilink.answer("ilink/bot/get_qrcode_status", &[r#"{"status":"confirmed","bot_token":"tok-synthetic-2","ilink_bot_id":"b2@im.bot","ilink_user_id":"o2@im.wechat"}"#]);
     let out = l.cmd(&["wechat", "link", &name]).envs(env).stdin(Stdio::null()).output().unwrap();
@@ -2153,7 +2159,8 @@ fn wechat_commands_are_done_and_answered() {
     forget();
     bot(&l, &name, &format!("name = \"{name}\"\ndescription = \"x\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n"));
     let ilink = FakeIlink::start();
-    let env = [("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str())];
+    let real_home = std::env::var("HOME").unwrap(); // The login keychain is found by it.
+    let env = [("HOME", real_home.as_str()), ("YONDER_KEYCHAIN_SERVICE", "dev.yonder.bots.test"), ("YONDER_ILINK_URL", ilink.url.as_str())];
     ilink.answer("ilink/bot/get_bot_qrcode", &[r#"{"ret":0,"qrcode":"q3","qrcode_img_content":"{URL}q?qrcode=q3"}"#]);
     ilink.answer("ilink/bot/get_qrcode_status", &[r#"{"status":"confirmed","bot_token":"tok-synthetic-3","ilink_bot_id":"b3@im.bot","ilink_user_id":"o3@im.wechat"}"#]);
     let out = l.cmd(&["wechat", "link", &name]).envs(env).stdin(Stdio::null()).output().unwrap();
@@ -2579,6 +2586,38 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     l.ok(&["job", "done", "J-0001", "lighter"]);
     assert_eq!(post("/api/do", r#"{"what":"ok","id":"J-0001"}"#, json).0, 200);
     assert!(matters()["jobs"].as_array().unwrap().iter().any(|j| j["id"] == "J-0001" && j["ended_by"] == "owner"));
+
+    // A reminder and a worker, changed there; from what isn't so any
+    // more, or wrong, not.
+    worker(&l, "scout", "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\"\n");
+    l.ok(&["remind", "set", "the releases", "--every", "1d"]);
+    let read = |id: &str| -> serde_json::Value { serde_json::from_str(&get(&format!("/api/edit?id={id}"), &at).1).unwrap() };
+    let mut to = read("R-0001");
+    assert_eq!(to, serde_json::from_str::<serde_json::Value>(&l.ok(&["edit", "R-0001"])).unwrap());
+    to["content"] = "the new releases".into();
+    to["when"] = "daily@21:30".into();
+    assert_eq!(post("/api/edit", &to.to_string(), &format!("{json}Origin: http://evil.example\r\n")).0, 403);
+    assert_eq!(post("/api/edit", &to.to_string(), json).0, 200);
+    assert_eq!(post("/api/edit", &to.to_string(), json).0, 409);
+    assert_eq!((&matters()["reminders"][0]["content"], &matters()["reminders"][0]["every"]), (&"the new releases".into(), &"daily@21:30".into()));
+    assert!(get("/api/next?when=daily%4021:30", &at).1.ends_with(" 21:30\""));
+    assert_eq!((get("/api/next?when=soon", &at).0, get("/api/edit?id=trainer", &at).0), (422, 422));
+    let mut to = read("scout");
+    to["toml"] = "name = ".into();
+    assert_eq!(post("/api/edit", &to.to_string(), json).0, 422);
+    to = read("scout");
+    to["toml"] = to["toml"].as_str().unwrap().replace("looks", "looks closely").into();
+    assert_eq!(post("/api/edit", &to.to_string(), json).0, 200);
+    assert_eq!(matters()["workers"][0]["description"], "looks closely");
+    // The phone's way.
+    let mut to: serde_json::Value = serde_json::from_str(&l.ok(&["edit", "scout"])).unwrap();
+    to["soul"] = "It's \"mine\".\n".into();
+    l.ok(&["edit", "scout", &to.to_string()]);
+    assert_eq!(std::fs::read_to_string(l.0.join("workers/scout/SOUL.md")).unwrap(), "It's \"mine\".\n");
+    assert!(stderr(&l.run(&["edit", "scout", &to.to_string()])).starts_with("changed: "));
+    // It goes off now.
+    assert_eq!(post("/api/do", r#"{"what":"now","id":"R-0001"}"#, json).0, 200);
+    assert_eq!(matters()["runs"][0]["reminder"], "R-0001");
     drop(served);
     let log = std::fs::read_to_string(l.0.join("hc.log")).unwrap();
     assert_eq!(log.matches(">>> send to").count(), 1, "{log}");

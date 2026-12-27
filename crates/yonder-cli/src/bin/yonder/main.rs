@@ -13,6 +13,7 @@ use std::sync::atomic::AtomicBool;
 use clap::{Args, Parser, Subcommand};
 use yonder_core::bot::{self, Bot, BotError, Kind};
 use yonder_core::config::Config;
+use yonder_core::edit::{self, EditError};
 use yonder_core::exec;
 use yonder_core::hc::{Hc, HcBots};
 use yonder_core::keychain::KeychainError;
@@ -107,6 +108,16 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Internal: a reminder (by its id) or a worker (by its name) as the
+    /// owner's phone changes it, as JSON: without it, how it is now.
+    #[command(hide = true)]
+    Edit {
+        id: String,
+        to: Option<String>,
+    },
+    /// Internal: when a repeat rule or a local time next goes off.
+    #[command(hide = true)]
+    Next { when: String },
     /// The daemon's state, and a launchd plist that runs it.
     #[command(subcommand)]
     Ctl(CtlCmd),
@@ -561,6 +572,13 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             let r = store.fire_now(&id, now)?;
             println!("{}{} goes off now; its own time stays {} local", r.id, done_by(&r), local(r.due_at()));
         }
+        Cmd::Edit { id, to: None } => println!("{}", edit::read(&store, &id)?),
+        Cmd::Edit { id, to: Some(to) } => {
+            let to = serde_json::from_str(&to).map_err(|e| Fail { code: "bad_input", msg: e.to_string(), hint: "give what yonder edit <id> printed, changed" })?;
+            let user_home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(std::path::PathBuf::from);
+            println!("{}", edit::write(&mut store, &id, &to, user_home.as_deref(), now)?);
+        }
+        Cmd::Next { when } => println!("{}", edit::next_said(&when, now)?),
         Cmd::Remind(RemindCmd::Done(args)) => matters_cmd::done(&mut store, args, now)?,
         Cmd::Ask(cmd) => matters_cmd::ask(&mut store, cmd, now)?,
         Cmd::Wait(cmd) => wait_cmd::wait(&mut store, cmd, now)?,
@@ -763,6 +781,16 @@ fn service_plist() -> Result<(), Fail> {
     let log = dir.join("logs/yonderd.out");
     print!("{}", service::plist(&config.service.label, &program, &["daemon"], &env, &log));
     Ok(())
+}
+
+impl From<EditError> for Fail {
+    fn from(e: EditError) -> Fail {
+        match e {
+            EditError::Store(e) => e.into(),
+            EditError::Bot(e) => e.into(),
+            e => Fail { code: e.code(), msg: e.to_string(), hint: "nothing was changed" },
+        }
+    }
 }
 
 impl From<BotError> for Fail {

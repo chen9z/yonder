@@ -160,6 +160,17 @@ svg { display: block; }
 .part:hover { background: var(--hover); } .part.on { border-color: var(--accent); }
 .part small { display: block; margin-top: 3px; color: var(--muted); font-size: 12.5px; font-weight: 400; } .part small.good { color: var(--added); } .part small.look { color: var(--working); }
 
+/* A scheduled task or a worker being changed, in the same place. */
+#edit { display: none; flex: 1; min-height: 0; flex-direction: column; padding: 18px 24px 24px; }
+#app.editing #edit { display: flex; } #app.editing #top, #app.editing #rows, #app.editing #compose, #app.editing #board { display: none !important; }
+#edit header { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; } #edit h2 { margin: 0; font-size: 20px; line-height: 1.4; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } #edit header .s2 { flex: 1; min-width: 0; }
+#edit header button, #edit .says button { flex-shrink: 0; padding: 5px 14px; border-radius: 9px; background: var(--raised); font-size: 14px; font-weight: 600; } #edit .main { background: var(--accent); color: var(--bg); } #edit button:disabled { opacity: .4; cursor: default; } #edit #unedit { background: none; color: var(--dim); padding: 5px; }
+#edit label { display: flex; flex-direction: column; margin-top: 10px; color: var(--muted); font-size: 12px; font-weight: 600; } #edit label.all { flex: 1; min-height: 160px; }
+#edit label span { font-weight: 400; } #edit label .good { color: var(--added); } #edit label .bad { color: var(--blocked); }
+#edit textarea { width: 100%; margin-top: 5px; padding: 9px 12px; border: 1px solid var(--input); border-radius: 10px; background: var(--canvas); color: var(--fg); font: 15px/1.6 var(--sans); resize: none; outline: 0; } #edit textarea:focus { border-color: var(--muted); } #edit .all textarea { flex: 1; } #edit textarea.mono { font: 13px/1.7 var(--mono); }
+#edit .pair { display: flex; gap: 14px; } #edit .pair label { flex: 1; min-width: 0; } #edit .pair .wide { flex: 3; }
+#edit .says { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 22px; margin-top: 10px; font-size: 13.5px; color: var(--muted); } #edit .says.bad { color: var(--blocked); } #edit .says button { color: var(--fg); }
+
 #compose { padding: 8px 20px calc(16px + env(safe-area-inset-bottom)); }
 .field { max-width: 760px; margin: 0 auto; display: flex; align-items: flex-end; gap: 8px; background: var(--canvas); border: 1px solid var(--input); border-radius: 22px; padding: 6px 6px 6px 16px; transition: border-color .15s, box-shadow .15s; }
 .field:focus-within { border-color: var(--muted); box-shadow: 0 0 0 3px var(--hover); }
@@ -222,7 +233,7 @@ svg { display: block; }
 .more img { cursor: zoom-in; }
 .more .more { white-space: normal; } .more .item { padding: 8px 0; } .more .item + .more { padding: 0 0 12px 18px; border: 0; }
 .more .item .t, .more .item .t small { white-space: normal; }
-.more .open { margin-top: 10px; padding: 6px 12px; border-radius: 9px; background: var(--raised); font-size: 13.5px; font-weight: 500; }
+.more .does { display: flex; gap: 8px; } .more .open { margin-top: 10px; padding: 6px 12px; border-radius: 9px; background: var(--raised); font-size: 13.5px; font-weight: 500; }
 .more .past { display: flex; align-items: center; width: 100%; gap: 8px; margin-top: 12px; color: var(--muted); font-size: 13px; text-align: left; } .more .past span { flex: 1; } .past:hover { color: var(--fg); }
 .more h4 { margin: 10px 0 2px; color: var(--dim); font-size: 12px; font-weight: 600; }
 .more div { font-size: 14px; white-space: pre-wrap; word-break: break-word; }
@@ -258,6 +269,7 @@ svg { display: block; }
   #rows { padding: 14px 14px 24px; }
   #compose { padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); }
   .bubble { max-width: 88%; }
+  #edit { padding: 12px 14px 16px; } #edit .pair { display: block; } #edit header .s2 { visibility: hidden; }
 }
 </style>
 </head>
@@ -270,6 +282,7 @@ svg { display: block; }
   <main id="main">
     <header id="top"><button id="back" aria-label="back"></button><div class="who"><div id="title"></div><div id="sub"></div></div><button class="tasks"></button></header>
     <div id="board"></div>
+    <section id="edit"></section>
     <div id="rows"><div class="inner" id="inner"></div></div>
     <form id="compose"><div class="field"><textarea id="text" rows="1"></textarea><button id="stop" class="round" type="button"></button><button id="send" class="round" type="submit" disabled></button></div></form>
   </main>
@@ -725,7 +738,7 @@ function head() {
 }
 
 function talkTo(t) {
-  closeBoard();
+  closeBoard(); closeEdit();
   on = t; rows = []; cursor = null; cut = false; path = undefined; pending = []; opened = new Set(); failed = null;
   history.replaceState(null, "", "#" + encodeURIComponent(t));
   localStorage.setItem("yonder.on", who(t));
@@ -741,7 +754,9 @@ function talkTo(t) {
 
 async function post(path, body) {
   const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.status);
+  const got = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(got.error || res.status), { code: got.code });
+  return got;
 }
 
 function fit() {
@@ -982,10 +997,11 @@ function scheduledPart() {
     // A result stays a day, though nothing is new since.
     (r && (n === 0 || (r.state === "done" && Date.now() < Date.parse(r.due_at) + DAY)) ? results : others).push({ ...t, r });
   }
-  const more = (t, r) => unfolded !== t.id ? "" : `<div class="more">${r && r.said ? `<div>${esc(r.said)}</div>` : ""}${r && r.file ? `<code>${esc(r.file)}</code>` : ""}${t.next ? `<h4>${T("Next", "下次")}</h4><div>${esc(ago(t.next))}</div>` : ""}<h4>${T("What it does", "做什么")}</h4><div>${esc(t.content)}</div></div>`;
+  const more = (t, r) => unfolded !== t.id ? "" : `<div class="more">${r && r.said ? `<div>${esc(r.said)}</div>` : ""}${r && r.file ? `<code>${esc(r.file)}</code>` : ""}${t.next ? `<h4>${T("Next", "下次")}</h4><div>${esc(ago(t.next))}</div>` : ""}<h4>${T("What it does", "做什么")}</h4><div>${esc(t.content)}</div>${t.next ? `<div class="does"><button class="open" data-edit="${esc(t.id)}">${T("Change", "修改")}</button><button class="open" data-do="now" data-id="${esc(t.id)}"${doing.has(t.id) ? " disabled" : ""}>${T("Run it now", "现在跑一次")}</button></div>` : ""}${isBegun(t.id) ? `<div class="s2">${BEGUN}</div>` : ""}</div>`;
   const rows = (list, last) => list.map((t) => { const r = last ? t.r : t.runs[0]; return item(t.id, last ? (r.state === "done" ? "good" : r.state === "failed" ? "bad" : "look") : "", t.name, last && r.said ? r.said.split("\n")[0] : [t.bot, runWord(r && r.state)].join(" · "), last ? ago(r.due_at) : ago(t.next)) + more(t, r); });
   return section(T("Latest results", "最近结果"), rows(results, true)) + section(results.length ? T("The others", "其他") : T("All", "全部"), rows(others, false))
     + section(T("Watched for", "在盯着"), matters.waits.map((w) => item(w.id, "going", w.what, w.bot, T("till ", "等到 ") + ago(w.until)) + (unfolded === w.id ? `<div class="more"><h4>${T("Once it comes", "等到了就")}</h4><div>${esc(w.then)}</div></div>` : "")))
+    + section(T("Workers", "worker"), (matters.workers || []).map((w) => item(w.name, w.wrong ? "bad" : "", w.name, w.wrong || [w.description, harness(w.harness), (w.model || "").split("/").pop()].filter(Boolean).join(" · "), "").replace("data-item", "data-edit").replace('<span class="dot "></span>', "")))
     || `<div class="sum">${T("Nothing is scheduled", "没有定时任务")}</div>`;
 }
 
@@ -1013,6 +1029,118 @@ function drawMatters() {
   drawBoard();
 }
 
+// What the owner changes by hand (yonder edit): a scheduled task's words,
+// time and how, a worker's two files. What isn't saved is kept, by whose
+// it is, while the page is open. Drawn once: what is typed stays.
+// Told to go off now, till something comes of it: by the run before.
+const begun = new Map(), ranLast = (id) => (matters.runs.find((r) => r.reminder === id) || {}).id, isBegun = (id) => begun.has(id) && begun.get(id) === ranLast(id);
+const BEGUN = T("Begun. What comes of it shows up under Scheduled.", "开始跑了，做完结果会出现在「定时」里。");
+const unsaved = new Map();
+let changing = null, asked = 0;
+const FIELDS = { R: ["content", "when", "how"], w: ["toml", "soul"] };
+const fields = (id) => FIELDS[id.startsWith("R-") ? "R" : "w"];
+const dirty = () => fields(changing.id).some((f) => changing.to[f] !== changing.read[f]);
+const readEdit = async (id) => { const res = await fetch("/api/edit?id=" + encodeURIComponent(id)), got = await res.json(); if (!res.ok) throw new Error(got.error); return got; };
+async function openEdit(id) {
+  try {
+    const kept = unsaved.get(id), read = kept ? null : await readEdit(id);
+    changing = kept || { id, read, to: { ...read } };
+  } catch (e) { return alert(e.message); }
+  boarded = null;
+  $("app").classList.remove("tasking", "boarding");
+  $("app").classList.add("editing", "talking");
+  drawEdit();
+  if (unsaved.has(id)) says(T("Not saved yet", "上次改的还没保存"), false, "undo");
+}
+function closeEdit() {
+  if (!changing) return;
+  changing = null;
+  $("app").classList.remove("editing");
+  $("edit").innerHTML = "";
+  if (!on) $("app").classList.remove("talking");
+}
+function drawEdit() {
+  const { id, read, to } = changing, task = id.startsWith("R-");
+  const area = (f, more) => `<textarea data-f="${f}" spellcheck="false" ${more}>${esc("\n" + to[f])}</textarea>`;
+  $("edit").innerHTML = `<header><h2>${esc(task ? named(read.content) : id)}</h2><span class="s2">${esc(task ? (read.worker ? T(`${read.worker} does it, told to ${read.bot}`, `${read.worker} 做，报给 ${read.bot}`) : T(`${read.bot} does it`, `${read.bot} 做`)) : T("From its next start", "下次起它时生效"))}</span>${task ? `<button data-e="now">${T("Run it now", "现在跑一次")}</button>` : ""}<button class="main" data-e="save">${T("Save", "保存")}</button><button id="unedit" data-e="close" aria-label="close">${I.close}</button></header>`
+    + (task ? `<div class="pair"><label class="wide">${T("What it does", "标题")}${area("content", 'rows="2"')}</label><label><span>${T("When", "时间")} <i id="next" style="font-style:normal"></i></span>${area("when", 'rows="2" class="mono"')}</label></div><label class="all">${T("How", "做法")}${area("how", "")}</label>`
+      : `<label>${T("What it runs on", "worker.toml（描述、程序、模型）")}${area("toml", 'rows="9" class="mono"')}</label><label class="all">${T("How it works", "SOUL.md（怎么做事）")}${area("soul", "")}</label>`)
+    + `<div class="says"></div>`;
+  if (task) next();
+  drawDirty();
+}
+function drawDirty() {
+  const d = dirty(), at = (e) => $("edit").querySelector(`[data-e="${e}"]`);
+  d ? unsaved.set(changing.id, changing) : unsaved.delete(changing.id);
+  at("save").disabled = !d;
+  if (at("now")) at("now").disabled = d;
+}
+function says(words, bad, ...acts) {
+  const NAMES = { undo: T("Undo my changes", "放弃修改"), theirs: T("See theirs, drop mine", "用现在的，丢掉我的"), mine: T("Save mine over it", "仍用我的") };
+  const at = $("edit").querySelector(".says");
+  at.className = "says" + (bad ? " bad" : "");
+  at.innerHTML = `<span>${esc(words)}</span>` + acts.map((a) => `<button data-e="${a}">${NAMES[a]}</button>`).join("");
+}
+const WHEN = T("Not a time to come. Like 6h, daily@21:30, weekly:1@09:00 (1 is Monday) or 2030-01-31 09:00", "看不懂，或者已经过去了。写法：6h、daily@21:30、weekly:1@09:00（1 是周一）、2030-01-31 09:00");
+// When it goes off next, as the computer's clock will say it.
+async function next() {
+  const n = ++asked, { read, to } = changing, same = to.when.trim() === read.when;
+  let good = same, said = read.next;
+  if (!same) {
+    const res = await fetch("/api/next?when=" + encodeURIComponent(to.when.trim())).catch(() => null);
+    if (!res) return;
+    good = res.ok;
+    said = good ? await res.json() : WHEN;
+  }
+  if (n !== asked || !changing || !$("next")) return;
+  $("next").className = good ? "good" : "bad";
+  $("next").textContent = good ? T("next ", "下次 ") + said : said;
+}
+async function save() {
+  const e = changing;
+  $("edit").querySelector('[data-e="save"]').disabled = true;
+  try {
+    const got = await post("/api/edit", { ...e.to, was: e.read.was });
+    unsaved.delete(e.id);
+    was = "";
+    readMatters();
+    if (changing !== e) return;
+    const said = [T("Saved, from its next time on.", "已保存，下次运行起生效。")].concat(got.notes || []).join(" ");
+    changing = { id: e.id, read: got, to: { ...got } };
+    drawEdit();
+    says(said);
+  } catch (err) {
+    if (changing !== e) return;
+    drawDirty();
+    if (err.code === "changed") says(T("Not saved: it was changed meanwhile, by a bot maybe.", "没保存：你打开之后它被改过（可能是 bot 改的）。"), true, "theirs", "mine");
+    else says(T("Not saved: ", "没保存：") + (err.code === "bad_time" ? WHEN : err.message), true);
+  }
+}
+$("edit").oninput = (e) => {
+  const f = e.target.dataset.f;
+  if (!f) return;
+  changing.to[f] = e.target.value;
+  says("");
+  drawDirty();
+  if (f === "when") { clearTimeout(next.soon); next.soon = setTimeout(next, 300); }
+};
+$("edit").onclick = async (ev) => {
+  const b = ev.target.closest("[data-e]"), does = b && b.dataset.e, e = changing;
+  if (!does) return;
+  if (does === "close") { closeEdit(); if (narrow()) $("app").classList.add("tasking"); return; }
+  if (does === "save") return save();
+  if (does === "now") { b.disabled = true; if (await decide("now", e.id) && changing === e) says(BEGUN); if (changing === e) drawDirty(); return; }
+  // From how it is now.
+  try {
+    const read = does === "undo" ? e.read : await readEdit(e.id);
+    if (changing !== e) return;
+    const mine = does === "mine" ? fields(e.id).filter((f) => e.to[f] !== e.read[f]) : [];
+    changing = { id: e.id, read, to: { ...read, ...Object.fromEntries(mine.map((f) => [f, e.to[f]])) } };
+    drawEdit();
+    if (does === "mine") await save();
+  } catch (err) { says(err.message, true); }
+};
+
 // The board of a large job, in the conversation's place.
 let boarded = null;
 const COLUMNS = [["new", "Not begun", "没开始"], ["doing", "Being done", "在做"], ["checked", "Being looked at", "在验收"], ["over", "Finished", "办完"]];
@@ -1026,7 +1154,7 @@ function drawBoard() {
     <div class="bar">${parts.filter((p) => !["dropped", "expired"].includes(p.state)).map((p) => `<i class="${ink(p)}"></i>`).join("")}</div>
     <div class="cols">${COLUMNS.map(([id, en, cn]) => { const mine = parts.filter((p) => column(p) === id); return `<div class="col"><h3>${T(en, cn)}${mine.length ? " " + mine.length : ""}</h3>${mine.map(card).join("")}</div>`; }).join("")}</div>`;
 }
-function openBoard(id) { boarded = id; $("app").classList.add("talking"); drawMatters(); }
+function openBoard(id) { closeEdit(); boarded = id; $("app").classList.add("talking"); drawMatters(); }
 function closeBoard() { if (boarded) { boarded = null; drawMatters(); } }
 $("board").onclick = async (e) => {
   const b = e.target.closest("button");
@@ -1084,18 +1212,24 @@ async function readLog(id) {
 }
 
 async function decide(what, id, text) {
-  if (doing.has(id)) return;
+  if (doing.has(id)) return false;
+  const before = ranLast(id);
+  let done = true;
   doing.add(id);
   drawMatters();
   try {
     await post("/api/do", { what, id, text });
     writing.delete(id);
+    if (what === "now") begun.set(id, before);
   } catch (e) {
-    alert(T("Not done: ", "没办成：") + (e.message || e));
+    done = false;
+    const busy = /being done by (\S+?),/.exec(e.message);
+    alert(T("Not done: ", "没办成：") + (busy ? T(`${busy[1]} is still at it`, `${busy[1]} 正在做，等它做完再跑`) : e.message || e));
   }
   doing.delete(id);
   was = "";
   await readMatters();
+  return done;
 }
 
 $("matters").oninput = (e) => { if (e.target.dataset.own) writing.set(e.target.dataset.own, e.target.value); };
@@ -1105,8 +1239,9 @@ $("matters").onclick = async (e) => {
   if (!b) return;
   const { see, item, id, text } = b.dataset, what = b.dataset.do;
   if (see) return showing(see);
-  const { fold, board } = b.dataset;
+  const { fold, board, edit } = b.dataset;
   if (board) return openBoard(board);
+  if (edit) return openEdit(edit);
   if (fold) shown.has(fold) ? shown.delete(fold) : shown.add(fold);
   else if (b.dataset.past) logged = !logged;
   else if (item) {
@@ -1127,7 +1262,7 @@ $("matters").onclick = async (e) => {
   drawMatters();
 };
 const narrow = () => matchMedia("(max-width: 1080px)").matches;
-const showing = (target) => { const t = at(target); $("app").classList.remove("tasking"); closeBoard(); if (t && t !== on) talkTo(t); };
+const showing = (target) => { const t = at(target); $("app").classList.remove("tasking"); closeBoard(); closeEdit(); if (t && t !== on) talkTo(t); };
 $("parts").onclick = (e) => { const b = e.target.closest("button"); if (b) { part = b.dataset.part; unfolded = null; drawMatters(); } };
 $("tasks-title").textContent = T("Tasks", "任务");
 $("untask").innerHTML = I.close;

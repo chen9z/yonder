@@ -152,6 +152,46 @@ pub fn ours(text: &str) -> bool {
     rest.lines().take_while(|l| l.trim_end() != "---").any(|l| l.trim_end() == MARK)
 }
 
+/// What became of a template to be written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Put {
+    Unchanged,
+    Written,
+    Updated,
+    /// One Yonder didn't write is there: left alone.
+    NotOurs,
+}
+
+/// Writes the template that starts bot or worker `name` of Yonder's
+/// `home`, where hc in `user_home` reads it. It runs this yonder, with
+/// its home and keychain service if they aren't the defaults.
+pub fn put_template(user_home: &Path, home: &Path, kind: Kind, name: &str, description: &str) -> std::io::Result<Put> {
+    let yonder = std::env::current_exe()?.canonicalize()?;
+    // The defaults are left out of the command: a terminal has its own.
+    let given_home = std::env::var_os("YONDER_HOME").filter(|h| !h.is_empty()).map(|_| home);
+    let service = std::env::var("YONDER_KEYCHAIN_SERVICE").ok().filter(|s| !s.is_empty());
+    let text = template(name, description, &template_command(&yonder, kind, name, given_home, service.as_deref()));
+    let dir = templates_dir(user_home);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{name}.md"));
+    let there = match std::fs::symlink_metadata(&path) {
+        Ok(m) if m.is_file() => std::fs::read_to_string(&path).unwrap_or_default(),
+        Ok(_) => return Ok(Put::NotOurs),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    if there == text {
+        return Ok(Put::Unchanged);
+    }
+    if !there.is_empty() && !ours(&there) {
+        return Ok(Put::NotOurs);
+    }
+    let new = path.with_extension("md.yonder-new");
+    std::fs::write(&new, &text)?;
+    std::fs::rename(&new, &path)?;
+    Ok(if there.is_empty() { Put::Written } else { Put::Updated })
+}
+
 /// Whether `harness` reads `SOUL.md`, `USER.md` and `MEMORY.md` from the files
 /// themselves, again at every new session (`/new`, `/reload`): pi, whose
 /// `--append-system-prompt` takes a file, can be given more than once,

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use yonder_core::agy;
 use yonder_core::bot::{self, Bot, BotError, Kind, Level};
-use yonder_core::exec;
+use yonder_core::exec::{self, Put};
 use yonder_core::keychain::{self, Keychain};
 use yonder_model::BotDef;
 
@@ -182,15 +182,6 @@ fn invalid_code(kind: Kind) -> &'static str {
     }
 }
 
-/// This yonder's own path, for a template to run.
-fn this_yonder() -> Result<std::path::PathBuf, Fail> {
-    std::env::current_exe().and_then(|p| p.canonicalize()).map_err(|e| Fail {
-        code: "no_program",
-        msg: format!("where yonder runs from: {e}"),
-        hint: "run yonder by its path",
-    })
-}
-
 /// One line a bot or worker: its template written, updated, unchanged, or
 /// why not. Both folders are read whole first: one not read whole, or any
 /// name both a bot's and a worker's (asked for or not), and nothing is
@@ -204,10 +195,6 @@ fn templates(home: &std::path::Path, names: Vec<String>) -> Result<(), Fail> {
         hint: "hc reads templates from ~/.config/herdr-core/templates; set HOME",
     })?;
     let dir = exec::templates_dir(&user_home);
-    let yonder = this_yonder()?;
-    // The defaults are left out of the command: a terminal has its own.
-    let given_home = std::env::var_os("YONDER_HOME").filter(|h| !h.is_empty()).map(|_| home);
-    let service = std::env::var("YONDER_KEYCHAIN_SERVICE").ok().filter(|s| !s.is_empty());
     let mut found: Vec<Bot> = Vec::new();
     for kind in Kind::ALL {
         found.extend(bot::list_in(home, kind)?);
@@ -254,21 +241,11 @@ fn templates(home: &std::path::Path, names: Vec<String>) -> Result<(), Fail> {
             continue;
         };
         let path = dir.join(format!("{}.md", b.name));
-        let text = exec::template(&b.name, &def.description, &exec::template_command(&yonder, b.kind, &b.name, given_home, service.as_deref()));
-        let there = match std::fs::symlink_metadata(&path) {
-            Ok(m) if m.is_file() => Some(std::fs::read_to_string(&path).unwrap_or_default()),
-            Ok(_) => None,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
-            Err(e) => return Err(io(&path, e)),
-        };
-        let word = match there {
-            Some(t) if t == text => "unchanged",
-            Some(t) if t.is_empty() || exec::ours(&t) => {
-                let new = path.with_extension("md.yonder-new");
-                std::fs::write(&new, &text).and_then(|_| std::fs::rename(&new, &path)).map_err(|e| io(&path, e))?;
-                if t.is_empty() { "written" } else { "updated" }
-            }
-            _ => {
+        let word = match exec::put_template(&user_home, home, b.kind, &b.name, &def.description).map_err(|e| io(&path, e))? {
+            Put::Unchanged => "unchanged",
+            Put::Written => "written",
+            Put::Updated => "updated",
+            Put::NotOurs => {
                 println!("{}: not written: {} is not Yonder's (left alone; move it away to let Yonder write one)", b.name, path.display());
                 incomplete.push(b.name.clone());
                 continue;
