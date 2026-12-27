@@ -25,9 +25,9 @@ use crate::check_exec;
 use crate::commands::{self, Command, Plan};
 use crate::firing::{Await, BATCH_BYTES, COMMAND, Delivery, Fired, Outcome, SEPARATOR};
 use crate::flight::{ANSWER, Edge, Kind};
-use crate::hc::{Deliver, Running, SendError, terminal_of};
+use crate::hc::{Deliver, NotGiven, Running, SendError, terminal_of};
 use crate::jobs::Stands;
-use crate::shifts::Broke;
+use crate::shifts::{Broke, last_lines};
 use crate::replies::{self, ANSWER_LIMIT, Said, Sessions, Tails, Waiting};
 use crate::store::{Store, StoreError};
 use crate::when::format_utc;
@@ -224,15 +224,17 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 return Ok(());
             }
             let started = match self.to.give(&shift) {
-                Err(e) => Err((e, None)),
-                Ok(doer) => match terminal_of(&doer.target) {
+                Err(not) => Err(not),
+                Ok(doer) => match terminal_of(&doer.target).filter(|_| doer.ours) {
                     Some(at) if doer.told => Ok(at.to_owned()),
                     Some(at) => {
                         let screen = self.to.screen(at).unwrap_or_default();
                         let _ = self.to.end(at);
-                        Err((format!("{} was never ready for its task", shift.who), Some(screen)))
+                        Err(NotGiven { why: format!("{} was never ready for its task{}", shift.who, last_lines(&screen)), for_good: true })
                     }
-                    None => Err((format!("{} is no worker", shift.who), None)),
+                    // Its definition is gone: whoever has its name now is
+                    // somebody else.
+                    None => Err(NotGiven { why: format!("there is no worker {}", shift.who), for_good: true }),
                 },
             };
             match started {
@@ -240,8 +242,9 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                     (self.log)(&format!("started {} at {at} for {}", shift.who, shift.id));
                     self.store.shift_started(id, &at, now)?;
                 }
-                Err((e, screen)) => {
-                    let over = self.store.shift_not_started(id, &e, screen.as_deref(), now)?;
+                Err(not) => {
+                    let over = self.store.shift_not_started(id, &not, now)?;
+                    let e = not.why.lines().next().unwrap_or_default();
                     (self.log)(&format!("{} was not started for {}: {e}{}", shift.who, shift.id, if over { "; not tried again" } else { "" }));
                 }
             }
@@ -295,8 +298,8 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                     self.store.give_job(&part.id, &doer, now)?;
                 }
                 Err(e) => {
-                    (self.log)(&format!("{} was not given to {}: {e}", part.id, part.who));
-                    self.store.not_given(&part.id, &e, now)?;
+                    (self.log)(&format!("{} was not given to {}: {}", part.id, part.who, e.why));
+                    self.store.not_given(&part.id, &e.why, now)?;
                 }
             }
         }
@@ -901,6 +904,9 @@ mod tests {
         /// The terminal a worker is started at, if it can be; whether it
         /// takes its task in; who was started, for what.
         starts: Rc<RefCell<Option<(String, bool)>>>,
+        /// hc refuses to start one; it is somebody else's terminal.
+        refuses: Rc<RefCell<bool>>,
+        anothers: Rc<RefCell<bool>>,
         given: Rc<RefCell<Vec<crate::jobs::Ready>>>,
         /// Once the first is looked for, the second starts working.
         then_working: Rc<RefCell<Option<(String, String)>>>,
@@ -956,10 +962,10 @@ mod tests {
             self.keys.borrow_mut().push(format!("end {at}"));
             Ok(())
         }
-        fn give(&mut self, part: &crate::jobs::Ready) -> Result<crate::jobs::Doer, String> {
+        fn give(&mut self, part: &crate::jobs::Ready) -> Result<crate::jobs::Doer, NotGiven> {
             self.given.borrow_mut().push(part.clone());
-            let Some((at, told)) = self.starts.borrow().clone() else { return Err(format!("no {} here", part.who)) };
-            Ok(crate::jobs::Doer { name: part.who.clone(), target: format!("@{at}"), ours: true, told })
+            let Some((at, told)) = self.starts.borrow().clone() else { return Err(NotGiven { why: format!("no {} here", part.who), for_good: *self.refuses.borrow() }) };
+            Ok(crate::jobs::Doer { name: part.who.clone(), target: format!("@{at}"), ours: !*self.anothers.borrow(), told })
         }
         fn alive(&mut self, at: &str) -> Result<bool, String> {
             Ok(self.live.borrow().iter().any(|t| t == at))
@@ -1160,7 +1166,23 @@ mod tests {
         assert!(hc.keys.borrow().contains(&"end t11".to_owned()));
         assert!(hc.sent.borrow().last().unwrap().1.contains("never ready for its task\nIts terminal showed last:\n> missing_file"));
 
-        // Not started: tried again for a while.
+        // hc says it can't be started, or its name is another's terminal
+        // by now (left alone): that at once too.
+        let t = t + 3615;
+        *hc.starts.borrow_mut() = None;
+        *hc.refuses.borrow_mut() = true;
+        d.tick(t).unwrap();
+        d.tick(t + 15).unwrap();
+        assert!(hc.sent.borrow().last().unwrap().1.contains("it did not start: no scout here"));
+        *hc.refuses.borrow_mut() = false;
+        let t = t + 3615;
+        *hc.starts.borrow_mut() = Some(("t12".into(), false));
+        *hc.anothers.borrow_mut() = true;
+        d.tick(t).unwrap();
+        d.tick(t + 15).unwrap();
+        assert!(hc.sent.borrow().last().unwrap().1.contains("there is no worker scout") && !hc.keys.borrow().contains(&"end t12".to_owned()));
+
+        // hc not answering: tried again for a while.
         let t = t + 3615;
         *hc.starts.borrow_mut() = None;
         d.tick(t).unwrap();

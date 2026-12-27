@@ -31,7 +31,9 @@
 #                                    lines of the file here, as hc gives them
 #   run --json --bg --no-parent --cwd D --label L -- <worker> <task>
 #                                    logs it; a new terminal, t50 on, its
-#                                    label kept in terms/
+#                                    label kept in terms/; with
+#                                    FAKE_HC_RUN_ERROR=<kind>, fails with
+#                                    that kind, exit 1
 #   kill --json <t>                  logs ">>> kill <t>", and it is gone
 #   --version                        "hc 0.0.0-fake"
 
@@ -107,6 +109,10 @@ get)
     printf '{"address":"%s","labels":{%s},"parent":%s,"state":"live"}\n' "$t" "$labels" "$parent"
     ;;
 run)
+    if [ -n "$FAKE_HC_RUN_ERROR" ]; then
+        printf '{"error":{"kind":"%s","message":"the fake hc fails"}}\n' "$FAKE_HC_RUN_ERROR" >&2
+        exit 1
+    fi
     dir="${FAKE_HC_ROOT:?set FAKE_HC_ROOT}/terms"
     mkdir -p "$dir"
     n=50

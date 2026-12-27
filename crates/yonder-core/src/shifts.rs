@@ -13,6 +13,7 @@ use yonder_model::{Reminder, envelope};
 
 use crate::firing::{how_of, told};
 use crate::flight::{DELIVERY, Edge, Kind, SHIFT};
+use crate::hc::NotGiven;
 use crate::jobs::{Ready, STOPPED, STUCK, Stands};
 use crate::matters::{Came, words};
 use crate::redact::redact;
@@ -114,7 +115,7 @@ fn end(tx: &Transaction, id: i64, edge: Edge, said: &str, file: Option<&str>, no
 
 /// What a terminal showing `screen` said last, as it is told of one that
 /// could not go on: rules and blank lines left out.
-fn last_lines(screen: &str) -> String {
+pub(crate) fn last_lines(screen: &str) -> String {
     let lines: Vec<&str> = screen.lines().map(str::trim_end).filter(|l| l.chars().any(char::is_alphanumeric)).collect();
     let last = lines[lines.len().saturating_sub(SHOWN)..].iter().map(|l| format!("\n> {}", l.chars().take(200).collect::<String>())).collect::<String>();
     if last.is_empty() { last } else { format!("\nIts terminal showed last:{last}") }
@@ -143,16 +144,15 @@ impl Store {
         Ok(())
     }
 
-    /// Shift `id`'s worker did not start, for `why`: over, if it did but
-    /// can't go on (`screen` is what its terminal shows), or once it was
-    /// tried for `START_LIMIT`. Whether it is.
-    pub fn shift_not_started(&mut self, id: i64, why: &str, screen: Option<&str>, now: i64) -> Result<bool> {
+    /// Shift `id`'s worker did not start: over, if it never would, or once
+    /// it was tried for `START_LIMIT`. Whether it is.
+    pub fn shift_not_started(&mut self, id: i64, not: &NotGiven, now: i64) -> Result<bool> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let since: String = tx.query_row("SELECT at FROM shifts WHERE id = ?1", [id], |r| r.get(0))?;
-        if screen.is_none() && since > format_utc(now - START_LIMIT) {
+        if !not.for_good && since > format_utc(now - START_LIMIT) {
             return Ok(false);
         }
-        end(&tx, id, NOT_STARTED, &redact(&format!("it did not start: {why}{}", last_lines(screen.unwrap_or_default()))), None, now)?;
+        end(&tx, id, NOT_STARTED, &redact(&format!("it did not start: {}", not.why)), None, now)?;
         tx.commit()?;
         Ok(true)
     }

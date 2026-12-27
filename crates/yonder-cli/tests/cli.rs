@@ -541,24 +541,20 @@ fn yonderd_delivers_each_to_its_bot() {
 fn a_worker_does_a_reminder_and_its_bot_hears_what_it_found() {
     let l = Ledger::new("a_worker_does_a_reminder_and_its_bot_hears_what_it_found");
     let now = when::now();
-    worker(&l, "scout", "name = \"scout\"\ndescription = \"looks\"\nharness = \"/bin/cat\"\n");
+    worker(&l, "scout", "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\"\n");
     std::fs::write(l.0.join("how.md"), "1. look at all six\n").unwrap();
-    std::fs::write(l.0.join("USER.md"), "").unwrap();
-    let home = [("HOME", l.0.to_str().unwrap())];
-    assert_eq!(with_env(&l, &["bot", "templates", "scout"], &home).0, Some(0));
     let how = l.0.join("how.md").display().to_string();
     for (args, code) in [(&["--by", "nobody"][..], "not_found: "), (&["--by", "nova"], "not_found: ")] {
         let (_, _, err) = with_env(&l, &[&["remind", "set", "x", "--in", "1m", "--to", "nova"], args].concat(), &[]);
         assert!(err.starts_with(code), "{err}");
     }
-    let (_, set, err) = with_env(&l, &["remind", "set", "the releases", "--every", "1h", "--how", &how, "--by", "scout"], &home);
-    assert!(err.is_empty(), "{err}");
+    let set = l.ok(&["remind", "set", "the releases", "--every", "1h", "--how", &how, "--by", "scout"]);
     assert!(set.starts_with("R-0001 set for nova, by scout: the releases"), "{set}");
     assert!(l.ok(&["remind", "ls"]).contains("nova, by scout"));
     let at = |t: &'static str| [("YONDER_WORKER", "scout"), ("YONDER_BOT", ""), ("HC_TERMINAL_ID", t)];
 
     l.round(now + 3700, "t9");
-    assert!(l.sent().contains("\n>>> run scout in "), "{}", l.sent());
+    assert!(l.sent().starts_with(">>> run scout in "), "{}", l.sent());
     assert!(l.sent().contains("\n1. look at all six\n") && !l.sent().contains(">>> send"), "{}", l.sent());
     let (code, _, err) = with_env(&l, &["remind", "done", "R-0001", "--nothing-new"], &at("t50"));
     assert!(code == Some(1) && err.starts_with("empty: what came of it is empty"), "{err}");
@@ -581,44 +577,39 @@ fn a_worker_does_a_reminder_and_its_bot_hears_what_it_found() {
     assert!(l.ok(&["matters"]).contains("two releases worth reading"));
 }
 
-/// What would keep a worker from starting is said as its reminder is set,
-/// and checked; set, it goes off at once if told to, its own time staying.
+/// Told to go off now, a worker's reminder does as at its time, which
+/// stays; that hc can't start its worker is said at once, that hc doesn't
+/// answer only after a while.
 #[test]
-fn what_is_wrong_with_a_worker_s_reminder_shows_before_its_time() {
-    let l = Ledger::new("what_is_wrong_with_a_worker_s_reminder_shows_before_its_time");
-    let home = [("HOME", l.0.to_str().unwrap())];
-    let toml = |harness: &str| format!("name = \"scout\"\ndescription = \"looks\"\nharness = \"{harness}\"\n");
-    worker(&l, "scout", &toml("no-such-harness"));
-    std::fs::remove_file(l.0.join("workers/scout/memory/MEMORY.md")).unwrap();
-    std::fs::write(l.0.join("USER.md"), "").unwrap();
-    let set = ["remind", "set", "the releases", "--every", "1h", "--by", "scout"];
-    let (code, _, err) = with_env(&l, &set, &home);
-    assert!(code == Some(1) && err.starts_with("start_check: scout would not start: ") && l.json(&["remind", "ls", "--json"]).is_empty(), "{err}");
-    for wrong in ["memory/MEMORY.md is not there", "harness no-such-harness is not found here", "no hc template: yonder bot templates scout"] {
-        assert!(err.contains(wrong), "{wrong}: {err}");
-    }
-    let (code, out, _) = with_env(&l, &["worker", "check", "scout"], &home);
-    assert!(code == Some(1) && out.contains("error: scout: ") && out.contains("MEMORY.md is not there"), "{out}");
-
-    worker(&l, "scout", &toml("/bin/cat"));
-    assert_eq!(with_env(&l, &["bot", "templates", "scout"], &home).0, Some(0));
-    let (code, out, err) = with_env(&l, &set, &home);
-    assert!(code == Some(0) && out.contains("yonder remind now R-0001"), "{err}");
+fn a_worker_s_reminder_is_tried_before_its_time() {
+    let l = Ledger::new("a_worker_s_reminder_is_tried_before_its_time");
+    let now = when::now();
+    worker(&l, "scout", "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\"\n");
+    let set = l.ok(&["remind", "set", "the releases", "--every", "1d", "--by", "scout"]);
+    assert!(set.contains("yonder remind now R-0001"), "{set}");
     let next = l.json(&["remind", "ls", "--json"])[0]["next_fire_at"].clone();
     // Not by a worker: it starts none.
-    let (_, _, err) = with_env(&l, &["remind", "now", "R-0001"], &[home[0], ("YONDER_WORKER", "scout")]);
+    let (_, _, err) = with_env(&l, &["remind", "now", "R-0001"], &[("YONDER_WORKER", "scout")]);
     assert!(err.starts_with("worker: scout is a worker"), "{err}");
-    let (code, out, err) = with_env(&l, &["remind", "now", "R-0001"], &home);
-    assert!(code == Some(0) && out.starts_with("R-0001, by scout goes off now; its own time stays "), "{out}{err}");
-    let (_, _, err) = with_env(&l, &["remind", "now", "R-0001"], &home);
+    let out = l.ok(&["remind", "now", "R-0001"]);
+    assert!(out.starts_with("R-0001, by scout goes off now; its own time stays "), "{out}");
+    let (_, _, err) = with_env(&l, &["remind", "now", "R-0001"], &[]);
     assert!(err.starts_with("wrong_state: R-0001 is being done by scout, not over; try again once it is"), "{err}");
-    l.round(when::now(), "t9");
-    assert!(l.sent().contains(">>> run scout in ") && l.sent().contains(" trigger=now "), "{}", l.sent());
+    let round = |at: i64, error: &str| {
+        let out = l.daemon(&["--once", "--now", &when::format_utc(at)]).env("FAKE_HC_RUN_ERROR", error).output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+    };
+    round(now + 5, "timeout");
+    round(now + 20, "");
+    assert!(l.sent().contains(">>> run scout in ") && l.sent().contains(" trigger=now ") && !l.sent().contains(">>> send"), "{}", l.sent());
+    assert_eq!(with_env(&l, &["remind", "done", "R-0001", "looked at 6", "--nothing-new"], &[("YONDER_WORKER", "scout"), ("HC_TERMINAL_ID", "t50")]).0, Some(0));
     assert_eq!(l.json(&["remind", "ls", "--json"])[0]["next_fire_at"], next);
-    // Broken since it was set: said too.
-    std::fs::remove_file(l.0.join("USER.md")).unwrap();
-    let (_, _, err) = with_env(&l, &["remind", "now", "R-0001"], &home);
-    assert!(err.starts_with("start_check: ") && err.contains("USER.md is not there"), "{err}");
+
+    std::thread::sleep(Duration::from_millis(1100)); // Due in another second.
+    l.ok(&["remind", "now", "R-0001"]);
+    round(now + 35, "spawn_failed");
+    round(now + 50, "");
+    assert!(l.sent().contains(">>> send to t9\n[yonder kind=remind id=R-0001 ") && l.sent().contains("scout could not do it: it did not start: hc run: exit:1: spawn_failed: "), "{}", l.sent());
 }
 
 /// A bot's terminal back at its shell (its harness exited in a shell it

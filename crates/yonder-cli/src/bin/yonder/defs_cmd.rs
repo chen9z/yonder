@@ -306,27 +306,6 @@ pub(super) fn valid(b: &Bot) -> Result<&BotDef, Fail> {
     })
 }
 
-/// Whether worker `name` would start now: its definition, its files and
-/// env, its harness, its hc template, and that it won't stop at a question
-/// nobody is there to answer. What it finds would else come out only when
-/// a reminder of its goes off.
-pub(super) fn startable(home: &Path, name: &str) -> Result<(), Fail> {
-    let b = bot::find_in(home, Kind::Worker, name)?;
-    let def = valid(&b)?;
-    let user_home = std::env::var_os("HOME").filter(|h| !h.is_empty());
-    let mut wrong = exec_cmd::lacking(home, &b, def);
-    wrong.extend(exec::check_live(def, user_home.as_ref(), &hc_for(home)?));
-    wrong.extend(exec::codex_asks_trust(def, user_home.as_ref(), std::env::var_os("CODEX_HOME").as_ref()));
-    let template = user_home.map(|h| exec::templates_dir(Path::new(&h)).join(format!("{name}.md")));
-    if !template.as_ref().is_some_and(|t| t.is_file()) {
-        wrong.push(format!("it has no hc template: yonder bot templates {name}"));
-    }
-    if wrong.is_empty() {
-        return Ok(());
-    }
-    Err(Fail { code: "start_check", msg: format!("{name} would not start: {}", wrong.join("; ")), hint: "fix that, then try again" })
-}
-
 /// Keeps a value, read from stdin and never shown, in the keychain.
 fn env_set(home: &std::path::Path, kind: Kind, name: &str, var: &str) -> Result<(), Fail> {
     let b = bot::find_in(home, kind, name)?;

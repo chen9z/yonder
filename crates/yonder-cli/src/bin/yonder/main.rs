@@ -558,10 +558,6 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             if let Some(w) = std::env::var("YONDER_WORKER").ok().filter(|w| !w.is_empty()) {
                 return Err(Fail { code: "worker", msg: format!("{w} is a worker, and has no reminder go off"), hint: "say in your report what should be run" });
             }
-            let r = store.reminder(&id)?;
-            if let Some(worker) = &r.worker {
-                defs_cmd::startable(&store::home_dir()?, worker)?;
-            }
             let r = store.fire_now(&id, now)?;
             println!("{}{} goes off now; its own time stays {} local", r.id, done_by(&r), local(r.due_at()));
         }
@@ -612,7 +608,7 @@ fn set_reminder(store: &mut Store, args: SetArgs, now: i64) -> Result<(), Fail> 
     let SetArgs { content, when, to, how, by: worker } = args;
     let bot = owner(to)?;
     if let Some(name) = &worker {
-        defs_cmd::startable(&store::home_dir()?, name)?;
+        defs_cmd::valid(&bot::find_in(&store::home_dir()?, Kind::Worker, name)?)?;
     }
     let how = how.as_deref().map(read_how).transpose()?;
     let (next_fire_at, every) = match (when.after, when.at, when.every) {

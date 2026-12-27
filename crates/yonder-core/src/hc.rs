@@ -97,7 +97,28 @@ pub trait Deliver {
     /// Ends terminal `at`.
     fn end(&mut self, at: &str) -> Result<(), String>;
     /// Has `part`'s doer do it: a worker is started for it.
-    fn give(&mut self, part: &Ready) -> Result<Doer, String>;
+    fn give(&mut self, part: &Ready) -> Result<Doer, NotGiven>;
+}
+
+/// Why something was given to nobody.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotGiven {
+    pub why: String,
+    /// It would be so again: what is to do it can't be started, or isn't
+    /// there. Else hc did not answer.
+    pub for_good: bool,
+}
+
+impl From<String> for NotGiven {
+    fn from(why: String) -> NotGiven {
+        NotGiven { why, for_good: false }
+    }
+}
+
+impl From<HcFail> for NotGiven {
+    fn from(e: HcFail) -> NotGiven {
+        NotGiven { for_good: matches!(e.kind(), Some("spawn_failed" | "not_found")), why: e.to_string() }
+    }
 }
 
 /// Why a send did not surely go through.
@@ -233,18 +254,18 @@ impl Deliver for Hc {
         self.call(&["kill", "--json", at], LOOK_TIMEOUT).map(drop).map_err(|e| e.to_string())
     }
 
-    fn give(&mut self, part: &Ready) -> Result<Doer, String> {
+    fn give(&mut self, part: &Ready) -> Result<Doer, NotGiven> {
         use crate::bot::{Kind, find_in};
         let (hc, Ready { id, who, cwd, task }) = (HcBots { bin: self.bin.clone(), stop: self.stop }, part);
         if find_in(&self.home, Kind::Bot, who).is_ok() {
             return Ok(Doer { name: who.clone(), target: who.clone(), ours: false, told: false });
         }
         if find_in(&self.home, Kind::Worker, who).is_err() {
-            return hc.doer_at(who);
+            return Ok(hc.doer_at(who)?);
         }
         // Started, and yonderd ended before it was written down: that one.
         let there = hc.holders(&format!("yonder.job={id}"), None)?.into_iter().find(|h| !h.shell).map(|h| (h.address, true));
-        let (at, told) = there.map_or_else(|| hc.start_worker(who, id, cwd, task).map_err(|e| e.to_string()), Ok)?;
+        let (at, told) = there.map_or_else(|| hc.start_worker(who, id, cwd, task), Ok)?;
         Ok(Doer { name: who.clone(), target: format!("@{at}"), ours: true, told })
     }
 }
