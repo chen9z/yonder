@@ -71,8 +71,7 @@ pub fn worktrees_page(live: Live, place: Place) -> NavPage {
             spawn(async move { new_worktree(live, place).await });
         }
     };
-    ui::page(move || title.get())
-        .header_right(ui::icon_button("plus", t!("New worktree"), new))
+    ui::page_with(move || title.get(), ui::icon_button("plus", t!("New worktree"), new))
         .child(
             view()
                 .flex_1()

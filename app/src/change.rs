@@ -440,8 +440,7 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
             Said::Wrong(why) => line(t!("Not saved: {}", why), theme::BLOCKED).into_element(),
         }
     };
-    ui::page(title)
-        .header_right(when(move || changed.get(), move || {
+    ui::page_with(title, when(move || changed.get(), move || {
             let save = save.clone();
             view()
                 .px(px(14.0))

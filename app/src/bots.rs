@@ -107,6 +107,14 @@ pub struct Found {
     pub space: Option<String>,
     /// What runs in it, as the program table has it.
     pub program: Value,
+    /// What it said last was looked at, here or on another device.
+    pub seen: bool,
+}
+
+/// Whether the turn a terminal is done with was seen, as Herdr marks it.
+pub(crate) fn seen(t: &Value) -> bool {
+    let turn = t["turn"].as_u64().unwrap_or(0);
+    t["labels"]["herdr.seen"].as_str().and_then(|s| s.parse::<u64>().ok()).is_some_and(|s| s >= turn)
 }
 
 /// Bot `bot`'s terminal, running; one that reads as a conversation first.
@@ -121,6 +129,7 @@ pub fn find(v: &View, bot: &str) -> Option<Found> {
         command: programs::unwrapped(&argv).to_vec(),
         space: t["labels"]["herdr.space"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
         program: t["program"].clone(),
+        seen: seen(t),
     })
 }
 
@@ -197,7 +206,7 @@ pub fn bots_card(live: Live, rows: Memo<Vec<Row>>) -> impl IntoElement {
 }
 
 /// The words for how a bot is.
-fn word(status: Option<&str>) -> &'static str {
+pub(crate) fn word(status: Option<&str>) -> &'static str {
     match status {
         None => t!("Not running"),
         Some("working") => t!("Working"),
@@ -247,7 +256,7 @@ fn row(computer: String, r: ReadSignal<Row>, asking: Memo<std::collections::BTre
     };
     let unread = {
         let computer = computer.clone();
-        computed(move || crate::lasts::unread(&computer, &name()))
+        computed(move || !found.with(|f| f.as_ref().is_some_and(|f| f.seen)) && crate::lasts::unread(&computer, &name()))
     };
     let how = computed(move || found.with(|f| f.as_ref().map(|f| f.status)));
     let busy = computed(move || matches!(how.get(), Some("working" | "blocked")));
@@ -472,7 +481,7 @@ fn switch(prefs: Prefs, computer: String, rows: Vec<Row>, bot: String) {
 
 /// A bot not running: started from here, else once on the computer
 /// first; one without a template forgotten (one with comes back).
-fn asleep(live: Live, bot: String) -> impl IntoElement {
+pub(crate) fn asleep(live: Live, bot: String) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
     let id = live.computer.id();
     let seen = untracked(|| prefs.bots(&id));
@@ -568,7 +577,7 @@ pub fn pick(live: &Live) {
 
 /// The agents working for it (those it started, theirs too), each a tap
 /// from its terminal; nothing while there are none.
-fn team(live: Live, address: String) -> impl IntoElement {
+pub(crate) fn team(live: Live, address: String) -> impl IntoElement {
     let world = live.view;
     let subs = computed(move || world.with(|v| agents::listed_subs(&v.terminals, &v.agents, &address)));
     when(move || subs.with(|s| !s.is_empty()), move || {

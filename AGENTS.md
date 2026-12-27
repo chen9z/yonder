@@ -8,8 +8,8 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 - `crates/yonder-core`：台账、提醒（worker 做的在 `shifts.rs`，`docs/adr/0070`）、等（`waits.rs`，`docs/adr/0062`）、投递、bot、worker 和 `bot exec`、`worker exec`、微信；hc 只经 `hc.rs`，iLink 只经 `wechat.rs`。
 - `crates/yonder-model`：共享类型和投递信封。
 - `crates/herdc-*`：手机 app 的连接、协议、终端、引擎和测试工具（`herdc-testkit` 起隔离的 hc core）；`herdc-transcript` 把各家 harness 的会话读成对话，`yonder feed`（`yonder-core/src/feed.rs`）在电脑上用它，把行发给手机和网页（`docs/adr/0039`；网页在 `yonder-core/src/web.rs`，页面是 `web/index.html`，`docs/adr/0040`）。
-- `app/`：Android app，独立 workspace，不依赖 `yonder-*`。
-- `mac/`：Mac app，把网页放进一个窗口（`docs/adr/0064`）。
+- `app/`：手机（Android）和 Mac 的 app，独立 workspace，不依赖 `yonder-*`。
+- `mac/build.sh`：把 `app/` 打成 Mac app；桌面的排法在 `app/src/desk.rs`（`docs/adr/0073`）。
 - `docs/adr/`：架构决定，一篇一个，写为什么。
 - `GLOSSARY.md`：术语，一个词一个意思；代码、手册、ADR 用词以它为准。
 
@@ -19,6 +19,7 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 . ./env.sh               # 先 source：工具链路径
 ./scripts/check.sh       # clippy + 根 workspace 和 app/ 的全部测试，最后一行 all good
 sh app/apk.sh --debug    # 调试签名的 APK；不带 --debug 用正式签名
+sh mac/build.sh --install # Mac app，装到 ~/Applications
 ```
 
 不要另建 target 目录或 worktree；构建前后看一眼磁盘。

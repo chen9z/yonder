@@ -314,7 +314,8 @@ pub fn follow(live: &Live) {
             let wait = if soon > 0 && on_its_way { SOON } else { EVERY };
             let Some(told) = off(async move { tokio::time::timeout(wait, waits.notified()).await.is_ok() }).await else { break };
             soon = if told { SOON_TIMES } else { soon.saturating_sub(1) };
-            let front = lifecycle() == nsh_core::platform::Lifecycle::Active;
+            // A Mac out of sight doesn't sleep as a phone does.
+            let front = crate::desk::on() || lifecycle() == nsh_core::platform::Lifecycle::Active;
             let ready = live.view.with_untracked(|v| v.connected() && yonder_any(&v.templates).is_some());
             if !ready || !due(told, front, last.elapsed()) {
                 continue;
@@ -357,6 +358,25 @@ fn waits(live: &Live) -> Memo<Vec<Waits>> {
         let choices = blocked(&rows.get()).into_iter().map(Waits::Choice);
         let asks = known.0.into_iter().filter(|a| a.state == "open").map(Waits::Ask);
         choices.chain(asks).chain(known.1.into_iter().filter(|j| j.part(0) == Part::Stuck).map(Waits::Job)).collect()
+    })
+}
+
+/// How much waits for the person's word.
+pub fn waiting(live: &Live) -> Memo<usize> {
+    let waits = waits(live);
+    computed(move || waits.with(Vec::len))
+}
+
+/// What the person may change by hand: its id, its title, what it is.
+pub fn changeable(live: &Live) -> Memo<Vec<(String, String, &'static str)>> {
+    let (all, computer) = (all(), live.computer.id());
+    computed(move || {
+        let of = |m: &Matters| {
+            let tasks = tasks(m).into_iter().filter(|k| k.next.is_some()).map(|k| (k.id, k.name, t!("Scheduled")));
+            let workers = m.workers.iter().flatten().map(|w| (w.name.clone(), w.name.clone(), t!("Worker")));
+            tasks.chain(workers).chain(m.bots.iter().map(|b| (b.name.clone(), b.name.clone(), t!("Bot")))).collect::<Vec<_>>()
+        };
+        all.with(|a| a.read.get(&computer).map(of).unwrap_or_default())
     })
 }
 

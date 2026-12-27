@@ -18,7 +18,7 @@ thread_local! {
 
 /// The agents machine `on` has: as last looked, at once (looked again for
 /// the next time), else looked for now.
-async fn known_agents(live: &Live, on: Option<String>) -> Vec<agents::Known> {
+pub(crate) async fn known_agents(live: &Live, on: Option<String>) -> Vec<agents::Known> {
     let look = |there| async move { off(async move { agents::known(&there).await }).await.and_then(Result::ok) };
     let Ok(there) = live.there(on.clone()) else { return Vec::new() };
     if let Some(kept) = KNOWN.with(|k| k.borrow().get(&on).cloned()) {

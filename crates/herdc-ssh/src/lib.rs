@@ -14,6 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncWriteExt, DuplexStream};
 
+#[cfg(all(unix, not(target_os = "android")))]
+pub mod local;
+
+/// Why this computer's own herdr-core can't be reached: no hc on it.
+pub const HC_MISSING: &str = "hc isn't on this Mac";
+
 /// What the pipe's shell line prints when the computer has no herdr-core.
 pub const NOT_HERE: &str = "herdr-core is not installed here";
 /// Where install.ps1 puts herdr-core on Windows, from the SSH home folder.

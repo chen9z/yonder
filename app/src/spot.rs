@@ -273,6 +273,20 @@ impl Spot {
         (self.follows, self.sent, self.held, self.last) = (true, None, None, None);
     }
 
+    /// To `row`, a little under the top, and held there.
+    pub fn show(&mut self, row: &str) {
+        self.follow_end();
+        (self.follows, self.asked) = (false, None);
+        self.held = Some(At { row: row.to_owned(), under: -OVER, ..At::default() });
+    }
+
+    /// The last of `among` over what is at the top (`up`), else the first
+    /// under it.
+    pub fn beside(&self, among: &[String], up: bool) -> Option<String> {
+        let mut placed = among.iter().filter_map(|row| Some((row, self.tops.get(row).map(|t| t.0).or_else(|| self.about(row))? - OVER)));
+        if up { placed.rfind(|(_, top)| *top < self.offset - 2.0) } else { placed.find(|(_, top)| *top > self.offset + 2.0) }.map(|(row, _)| row.clone())
+    }
+
     /// Sent, in `row`: followed until that is at the top.
     pub fn sent(&mut self, row: String) {
         self.follow_end();
@@ -393,6 +407,24 @@ mod tests {
             p.scrolled(offset, 100.0, height);
         }
         go
+    }
+
+    #[test]
+    fn it_goes_from_one_row_of_some_to_the_next_and_holds_there() {
+        let mut s = Spot::default();
+        let rows: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        s.rows(rows.clone(), |_| None);
+        for (i, row) in rows.iter().enumerate() {
+            s.row_at(row, i as f32 * 400.0, 400.0);
+        }
+        s.scrolled(1000.0, 600.0, 1600.0);
+        let yours = ["a".to_owned(), "c".to_owned()];
+        assert_eq!(s.beside(&yours, true).as_deref(), Some("c"), "its top is over what shows");
+        s.show("c");
+        assert_eq!(s.settle(), Some(super::Go::To(800.0 - super::OVER)));
+        s.scrolled(800.0 - super::OVER, 600.0, 1600.0);
+        assert_eq!(s.beside(&yours, true).as_deref(), Some("a"));
+        assert_eq!(s.beside(&yours, false), None);
     }
 
     #[test]

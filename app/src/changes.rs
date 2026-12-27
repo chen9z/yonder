@@ -99,8 +99,8 @@ pub fn changes_page(live: Live, place: Place) -> NavPage {
             });
         }
     };
-    ui::page(t!("Changes"))
-        .header_right(
+    ui::page_with(
+            t!("Changes"),
             text(move || found.with(|c| c.as_ref().map(|c| format!("+{}  −{}", c.added(), c.deleted())).unwrap_or_default()))
                 .font_family(theme::MONO)
                 .text_size(theme::FOOTNOTE)
@@ -276,7 +276,7 @@ pub fn diff_page(live: Live, place: Place, changes: Arc<Changes>, at: usize) -> 
         });
     }
     let count = computed(move || lines.with(|l| l.as_ref().map_or(0, Vec::len)));
-    ui::page(title).header_right(header).child(
+    ui::page_with(title, header).child(
         view().flex_1().bg(theme::BACKGROUND).child(
             list(move || count.get(), move |at| {
                 let line = move || lines.with(|l| l.as_ref().and_then(|l| l.get(at.index()).cloned()));

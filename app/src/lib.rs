@@ -13,6 +13,7 @@ mod change;
 mod changes;
 mod chat;
 mod connect;
+mod desk;
 mod face;
 mod edited;
 mod files;
@@ -30,6 +31,7 @@ mod new_menu;
 mod notes;
 mod phrases;
 mod pick;
+mod palette;
 mod panel;
 mod pieces;
 mod posts;
@@ -40,6 +42,7 @@ mod reminders;
 mod search;
 mod settings;
 mod spot;
+mod suggest;
 mod terminal;
 mod theme;
 mod ui;
@@ -83,8 +86,18 @@ pub(crate) fn app_folder(under: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(format!("/data/user/{user}/{package}/{under}")))
 }
 
-/// Off a phone (the tests), none.
-#[cfg(not(target_os = "android"))]
+/// On a Mac, under its Application Support (`cache/…` under Caches).
+#[cfg(all(target_os = "macos", not(any(test, feature = "test-vault"))))]
+pub(crate) fn app_folder(under: &str) -> Option<std::path::PathBuf> {
+    let library = std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library");
+    Some(match under.strip_prefix("cache/") {
+        Some(under) => library.join("Caches/dev.yonder.mac").join(under),
+        None => library.join("Application Support/dev.yonder.mac").join(under),
+    })
+}
+
+/// Elsewhere (the tests), none.
+#[cfg(not(any(target_os = "android", all(target_os = "macos", not(any(test, feature = "test-vault"))))))]
 pub(crate) fn app_folder(_under: &str) -> Option<std::path::PathBuf> {
     None
 }
@@ -101,6 +114,10 @@ fn native(registry: &mut Registry) {
 /// pages pushed over it. It opens again on the computer it was on.
 #[component]
 pub fn App() -> impl IntoElement {
+    if desk::begin() { desk::framed(contents).into_element() } else { contents().into_element() }
+}
+
+fn contents() -> impl IntoElement {
     let prefs = prefs::Prefs::provide();
     terminal::keep_drafts();
     away::start(prefs);
@@ -156,6 +173,9 @@ pub fn App() -> impl IntoElement {
 
 /// A computer open: its home and the pages over it.
 fn connected(live: Live) -> impl IntoElement {
+    if desk::on() {
+        return desk::connected(live).into_element();
+    }
     let routes = nav::routes();
     let pages = live.clone();
     let home = home::home_page(live.clone());
@@ -179,10 +199,11 @@ fn connected(live: Live) -> impl IntoElement {
             let live = live.clone();
             move |words| live.answered(words)
         }))
+        .into_element()
 }
 
 /// `route`'s page; `on_top`, whether no other is over it.
-fn page(live: Live, route: Route, on_top: Memo<bool>) -> NavPage {
+pub(crate) fn page(live: Live, route: Route, on_top: Memo<bool>) -> NavPage {
     match route {
         Route::Workspace => nav_page().title(live.computer.name.clone()).header_visible(false).status_bar(theme::status_bar).child(workspace::workspace_page(live)),
         Route::EditConnection => connect::edit_current_page(live),

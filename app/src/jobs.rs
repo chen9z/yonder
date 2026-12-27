@@ -530,8 +530,7 @@ pub fn job_page(live: Live, id: String) -> nsh_core::element::NavPage {
     let line = |title: &'static str, inside: View| {
         view().flex_row().gap(px(12.0)).px(px(24.0)).py(px(8.0)).child(text(title).w(px(76.0)).pt(px(2.0)).text_size(theme::FOOTNOTE).text_color(theme::DIM)).child(inside.flex_1())
     };
-    ui::page("")
-        .header_right(dynamic(move || {
+    ui::page_with("", dynamic(move || {
             let live = see.clone();
             match job.get().and_then(|j| j.target) {
                 Some(target) => view()

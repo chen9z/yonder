@@ -48,6 +48,9 @@ pub struct Computer {
     pub session: Option<String>,
 }
 
+/// The host of the computer the app itself runs on: no SSH.
+pub const HERE: &str = "here";
+
 fn sealed<S: serde::Serializer>(words: &Option<String>, to: S) -> Result<S::Ok, S::Error> {
     words.as_deref().map(vault::seal).transpose().map_err(serde::ser::Error::custom)?.serialize(to)
 }
@@ -115,8 +118,14 @@ pub fn remember(computer: &Computer) -> Result<(), String> {
 /// The computer the app was on when it stopped, to open again (none once
 /// the person left it).
 pub fn reopen() -> Option<Computer> {
-    let id = Storage::get_item(OPEN)?;
-    computers().into_iter().find(|c| c.id() == id)
+    // On a Mac, that Mac: there is nothing to choose nor to log in to.
+    #[cfg(all(target_os = "macos", not(any(test, feature = "test-vault"))))]
+    return Some(Computer { name: t!("This Mac").into(), host: HERE.into(), port: 0, user: "me".into(), fingerprint: None, password: None, windows: false, session: None });
+    #[cfg(not(all(target_os = "macos", not(any(test, feature = "test-vault")))))]
+    {
+        let id = Storage::get_item(OPEN)?;
+        computers().into_iter().find(|c| c.id() == id)
+    }
 }
 
 pub fn set_open(id: Option<&str>) {
@@ -322,8 +331,41 @@ pub fn connector(computer: Computer, key: String, first: Option<Session>, passwo
     })
 }
 
+/// Dials this computer's own core: `hc connect` started here, found where
+/// the login shell (`$SHELL -lic`) finds it, else in the usual places
+/// (`herdc_ssh::local`). Found once, it is used while it is there.
+/// Called again after each loss, with the engine's backoff.
+#[cfg(all(unix, not(target_os = "android")))]
+pub fn local_connector() -> Connector {
+    use herdc_ssh::local;
+    let found = Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
+    Arc::new(move || {
+        let found = found.clone();
+        Box::pin(async move {
+            let known = found.lock().unwrap().clone().filter(|hc| local::runnable(hc));
+            let hc = match known {
+                Some(hc) => hc,
+                None => {
+                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                    let shell = local::login_shell(std::env::var_os("SHELL").as_deref());
+                    let hc = local::find_hc(&shell, &local::usual_places(home.as_deref())).await.ok_or_else(|| herdc_ssh::HC_MISSING.to_owned())?;
+                    *found.lock().unwrap() = Some(hc.clone());
+                    hc
+                }
+            };
+            match tokio::time::timeout(CORE_WITHIN, local::connect(&hc)).await {
+                Ok(core) => core.map_err(|e| e.to_string()),
+                Err(_) => Err("herdr-core didn't answer in time".to_owned()),
+            }
+        })
+    })
+}
+
 /// Whether `computer`'s SSH port takes a connection now.
 pub async fn reachable(computer: &Computer) -> bool {
+    if computer.host == HERE {
+        return false;
+    }
     let dial = tokio::net::TcpStream::connect((computer.host.as_str(), computer.port));
     matches!(tokio::time::timeout(std::time::Duration::from_secs(1), dial).await, Ok(Ok(_)))
 }
@@ -344,6 +386,10 @@ pub fn open(computer: &Computer, first: Option<Session>, display: Value, size: (
     let _entered = runtime().enter();
     let store = view_file(&computer.id());
     let options = Options { store, size: Some(size), display };
+    #[cfg(all(unix, not(target_os = "android")))]
+    if computer.host == HERE {
+        return Ok(Engine::start(local_connector(), options));
+    }
     let (key, _) = phone_key()?;
     Ok(Engine::start(connector(computer.clone(), key, first, password), options))
 }

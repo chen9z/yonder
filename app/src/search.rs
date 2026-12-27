@@ -41,7 +41,7 @@ fn rank(status: Option<&str>) -> u8 {
 
 /// The space a terminal is in: as labelled, else the one its `where`
 /// names (on its machine), else its agent's (a helper's).
-fn space_of<'a>(v: &'a herdc_engine::View, t: &Value, depth: usize) -> Option<&'a herdc_engine::SpaceView> {
+pub(crate) fn space_of<'a>(v: &'a herdc_engine::View, t: &Value, depth: usize) -> Option<&'a herdc_engine::SpaceView> {
     if let Some(s) = t.pointer("/labels/herdr.space").and_then(Value::as_str).and_then(|id| v.space(id)) {
         return Some(s);
     }

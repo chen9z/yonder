@@ -35,6 +35,8 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
         Link::Lost { .. } => theme::BLOCKED,
     }));
     let copied = about.clone();
+    // What is a phone's alone isn't set on the desktop.
+    let desk = crate::desk::on();
     let lead_live = live.clone();
     let lead_now = crate::bots::chosen(&lead_live);
     // Scrolled above the system's bar, not under its buttons.
@@ -48,7 +50,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
                     [
                         Some(setting("monitor", move || live.computer.name.clone(), move || core.get())
                             .child(view().w(px(8.0)).h(px(8.0)).mr(px(4.0)).rounded(px(4.0)).bg(move || theme::now(state.get())))),
-                        Some(action("plug", t!("Edit connection"), Act::Go, || nav::push(Route::EditConnection))),
+                        (!desk).then(|| action("plug", t!("Edit connection"), Act::Go, || nav::push(Route::EditConnection))),
                         Some(action("server", t!("Add a machine…"), Act::Go, || nav::push(Route::AddMachine))),
                     ]
                     .into_iter()
@@ -57,8 +59,8 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
                 ))
                 .child(crate::matters::definitions(&about))
                 .child(ui::card_heading(t!("TERMINAL")))
-                .child(ui::card(vec![
-                    setting("type", || t!("Font size").into(), move || t!("{} pt", prefs.font.get())).child(
+                .child(ui::card([
+                    Some(setting("type", || t!("Font size").into(), move || t!("{} pt", prefs.font.get())).child(
                         view()
                             .flex_row()
                             .items_center()
@@ -68,11 +70,11 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
                             .child(step("minus", t!("Smaller text"), move || prefs.font.update(|f| *f = (*f - 1.0).max(crate::terminal::FONT.0))))
                             .child(view().w(px(1.0)).h(px(16.0)).bg(theme::BORDER))
                             .child(step("plus", t!("Larger text"), move || prefs.font.update(|f| *f = (*f + 1.0).min(crate::terminal::FONT.1)))),
-                    ),
-                    setting("smartphone", || t!("Fit terminals to the phone").into(), String::new).child(ui::toggle(prefs.fit, t!("Fit terminals to the phone"))),
-                    leads(setting("keyboard", || t!("Key bar").into(), move || t!("{} keys", prefs.keys.with(Vec::len))), || nav::push(Route::KeyBar)),
-                ]))
-                .child(ui::card_footer(t!("Fitted, the terminal you look at takes the phone's rows and columns; else it keeps the desktop's size, drawn smaller.")))
+                    )),
+                    (!desk).then(|| setting("smartphone", || t!("Fit terminals to the phone").into(), String::new).child(ui::toggle(prefs.fit, t!("Fit terminals to the phone")))),
+                    (!desk).then(|| leads(setting("keyboard", || t!("Key bar").into(), move || t!("{} keys", prefs.keys.with(Vec::len))), || nav::push(Route::KeyBar))),
+                ].into_iter().flatten().collect()))
+                .children((!desk).then(|| ui::card_footer(t!("Fitted, the terminal you look at takes the phone's rows and columns; else it keeps the desktop's size, drawn smaller."))))
                 .child(ui::card_heading(t!("GENERAL")))
                 .child(ui::card(vec![
                     setting("type", || t!("Conversation text").into(), move || format!("{}%", crate::zoom::percent(prefs.text.get()))).child(
@@ -193,7 +195,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
                 ]))
                 .child(ui::card_footer(t!("The bot you talk to first is the first listed, and the app first opens on it: one of the computer's bots (its hc template written by yonder bot templates, or seen running).")))
                 // The key SSH logs in with.
-                .children({
+                .children((!desk).then(|| {
                     let short = short_key(&public);
                     [
                         ui::card_heading(t!("THIS PHONE'S KEY")),
@@ -203,7 +205,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
                         })]),
                         ui::card_footer(t!("On a computer, in ~/.ssh/authorized_keys, it logs the phone in without the password.")),
                     ]
-                })
+                }).into_iter().flatten())
                 .child(ui::card_heading(t!("ABOUT")))
                 .child(ui::card(vec![
                     setting("info", || "Yonder".into(), version),
@@ -213,8 +215,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
                     }),
                 ]))
                 // Leaving, last and alone, as losing something goes.
-                .child(view().h(px(28.0)))
-                .child(ui::card(vec![action("log-out", t!("Leave this computer"), Act::Lose, live::close)])),
+                .children((!desk).then(|| view().pt(px(28.0)).child(ui::card(vec![action("log-out", t!("Leave this computer"), Act::Lose, live::close)])))),
         ),
     ))
 }

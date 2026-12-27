@@ -1252,16 +1252,6 @@ $("board").onclick = async (e) => {
   await reveal(p.id);
 };
 
-// Around the page, the Mac app (mac/main.swift): told how much waits, for
-// its badge, and what is new, for its notifications; a press on one is
-// `reveal`.
-const shell = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.yonder;
-function news(a, b) {
-  const find = (list, x) => list.find((y) => y.id === x.id) || {};
-  return b.asks.filter((x) => x.state === "open" && !find(a.asks, x).id).map((x) => ({ id: x.id, title: T(`${x.bot} needs you`, `${x.bot} 等你定`), body: x.question }))
-    .concat(b.runs.filter((x) => ["done", "failed"].includes(x.state) && find(a.runs, x).state !== x.state).map((x) => ({ id: x.reminder, title: `${x.bot} · ${named(x.content)}`, body: x.said || runWord(x.state) })))
-    .concat(b.jobs.filter((x) => { const y = find(a.jobs, x); return alone(x) && ["stuck", "look", "fresh"].includes(place(x)) && (y.state !== x.state || y.needs_owner !== x.needs_owner); }).map((x) => ({ id: x.id, title: `${x.title} · ${how(x)}`, body: x.result || "" })));
-}
 async function reveal(id) {
   part = id[0] === "R" ? "scheduled" : "jobs";
   unfolded = id[0] === "Q" ? null : id;
@@ -1280,9 +1270,7 @@ async function readMatters() {
     const res = await fetch("/api/matters"), text = await res.text();
     if (!res.ok || text === was) return;
     was = text;
-    const before = matters;
     matters = JSON.parse(text);
-    if (shell) shell.postMessage({ waits: waiting(), news: before ? news(before, matters) : [] });
     if (unfolded && unfolded[0] === "J") await readLog(unfolded);
     drawMatters();
     drawSettings();

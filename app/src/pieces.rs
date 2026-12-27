@@ -54,9 +54,35 @@ impl Piece {
     }
 }
 
+/// `words`, each line of it a line when shown: Markdown would run lines
+/// with no empty one between into one paragraph, and agents mean them
+/// apart. In a code block they are already.
+fn broken(words: &str) -> String {
+    let (mut out, mut fence) = (String::with_capacity(words.len() + 16), None::<&str>);
+    for line in words.split_inclusive('\n') {
+        let start = line.trim_start();
+        let mark = ["```", "~~~"].into_iter().find(|m| start.starts_with(m));
+        let was = fence;
+        match fence {
+            Some(open) if mark == Some(open) => fence = None,
+            None => fence = mark,
+            _ => {}
+        }
+        match line.strip_suffix('\n') {
+            Some(said) if was.is_none() && mark.is_none() && !said.trim().is_empty() => {
+                out.push_str(said.trim_end());
+                out.push_str("  \n");
+            }
+            _ => out.push_str(line),
+        }
+    }
+    out
+}
+
 /// `words` as pieces, cut between blocks: a short one whole, and one with
 /// footnotes (numbered through it).
 pub fn of(words: &str) -> Vec<Piece> {
+    let words = &broken(words);
     let short = words.chars().count() < LONG;
     if short && !words.contains('`') {
         return vec![Piece::Whole(words.to_owned().into())];
@@ -136,6 +162,14 @@ fn link_code(inlines: &mut [Inline]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_said_is_a_line_shown() {
+        assert_eq!(super::broken("Done: `a`\nRisk: none\n\n```\na\nb\n```\n- x\nend"), "Done: `a`  \nRisk: none  \n\n```\na\nb\n```\n- x  \nend");
+        let shown = |words: &str| super::parsed(&super::broken(words)).0.plain_text();
+        assert!(shown("Done: `a`\nRisk: none").contains("a\nRisk"), "{:?}", shown("Done: `a`\nRisk: none"));
+        assert_eq!(shown("| a | b |\n|---|---|\n| 1 | 2 |"), super::parsed("| a | b |\n|---|---|\n| 1 | 2 |").0.plain_text(), "a table is one yet");
+    }
 
     #[test]
     fn a_long_reply_is_cut_between_blocks_and_grows_at_its_end() {

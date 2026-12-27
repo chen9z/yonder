@@ -33,11 +33,13 @@ pub struct Item {
     pub checked: bool,
     /// It loses something (closes, forgets, stops): in red.
     pub danger: bool,
+    /// Said after it, quieter, and found by too (on the desktop).
+    pub more: String,
 }
 
 impl Item {
     pub fn new(id: impl Into<String>, label: impl Into<String>, icon: Icon) -> Item {
-        Item { id: id.into(), label: label.into(), icon, status: None, checked: false, danger: false }
+        Item { id: id.into(), label: label.into(), icon, status: None, checked: false, danger: false, more: String::new() }
     }
 
     /// With one of the lists' glyphs.
@@ -110,6 +112,14 @@ pub fn host() -> impl IntoElement {
             let _ = tx.send(picked);
         }
     });
+    if crate::desk::on() {
+        let finish: Rc<dyn Fn(Option<String>)> = finish;
+        return dynamic(move || match shown.get() {
+            Some(menu) => crate::palette::over(menu.0.clone(), move || menu.1.clone(), finish.clone()).into_element(),
+            None => view().into_element(),
+        })
+        .into_element();
+    }
     let (close, cancel) = (finish.clone(), finish.clone());
     ui::bottom_sheet()
         .open(move || Some(shown.with(Option::is_some)))
@@ -143,19 +153,25 @@ pub fn host() -> impl IntoElement {
                 )
                 .into_element()
         }))
+        .into_element()
+}
+
+/// What is drawn before a choice, `size` tall.
+pub fn drawn(icon: &Icon, size: f32, ink: AdaptiveColor) -> AnyElement {
+    match icon.clone() {
+        Icon::None => view().into_element(),
+        Icon::Glyph(name) => ui::glyph(name, size, ink).into_element(),
+        Icon::Program(program) => ui::program_icon(move || program.clone(), size).into_element(),
+        Icon::Bot(face, status) => face::face(move || face, move || status, size + 4.0).into_element(),
+        Icon::Space(name, color) => ui::space_mark(move || name.clone(), move || color).into_element(),
+    }
 }
 
 /// One choice: its icon, its words, then its status and a check.
 fn row(item: Item, press: impl Fn() + 'static) -> impl IntoElement {
     let ink = if item.danger { theme::BLOCKED } else { theme::FOREGROUND };
     let has_icon = item.icon != Icon::None;
-    let icon = match item.icon {
-        Icon::None => view().into_element(),
-        Icon::Glyph(name) => ui::glyph(name, 20.0, ink).into_element(),
-        Icon::Program(program) => ui::program_icon(move || program.clone(), 20.0).into_element(),
-        Icon::Bot(face, status) => face::face(move || face, move || status, 24.0).into_element(),
-        Icon::Space(name, color) => ui::space_mark(move || name.clone(), move || color).into_element(),
-    };
+    let icon = drawn(&item.icon, 20.0, ink);
     let status = item.status;
     view()
         .flex_row()

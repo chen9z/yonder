@@ -7,5 +7,6 @@
   "rust": ".",
   "root": "App",
   "icon": "icon.png",
-  "android": { "minSdk": 28 }
+  "android": { "minSdk": 28 },
+  "macos": { "infoPlist": { "CFBundleLocalizations": ["en", "zh-Hans"] } }
 }

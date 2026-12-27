@@ -360,8 +360,7 @@ pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> N
     let markdown = [".md", ".markdown"].iter().any(|e| name.to_ascii_lowercase().ends_with(e));
     let reading = signal(markdown && line.is_none());
     let ed = component_ref::<nsh_base::Editor>();
-    ui::page(name)
-        .header_right(when(move || markdown && code().is_some(), move || {
+    ui::page_with(name, when(move || markdown && code().is_some(), move || {
             view()
                 .px(px(12.0))
                 .h(px(40.0))

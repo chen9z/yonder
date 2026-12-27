@@ -3384,3 +3384,94 @@ fn a_claude_code_agent_is_talked_to_as_a_conversation() {
     assert_eq!(app.screen().count("text:Can't show it as a conversation"), Ok(0));
     assert!(!app.screen().texts().iter().any(|t| t.contains("api-request") || *t == "hm"), "{:?}", app.screen().texts());
 }
+
+/// [`connected`], in a Mac's window.
+fn on_a_mac(served: &computer::Computer) -> Headless {
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(MemoryStorage::new(Vec::<(String, String)>::new()));
+    config.environment.os = nsh_core::platform::Os::MacOs;
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:Connect").unwrap();
+    connect(&mut app, served);
+    app.wait_for_within("id:home", SLOW).unwrap();
+    app
+}
+
+/// On a Mac (ADR 0073): whom one talks to stays on the left; each
+/// conversation keeps what is written to it; Return sends, but not while a
+/// file is meant, and a question's answers are chosen by their numbers;
+/// what is looked at is beside, one Escape a page.
+#[test]
+fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let one = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let two = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=idle:app=codex\033\\'; exec sleep 100000");
+    let mut app = on_a_mac(&served);
+    let (one, two) = (format!("id:talk:{one}"), format!("id:talk:{two}"));
+    app.wait_for_within(&one, Duration::from_secs(45)).unwrap();
+    app.wait_for_within(&two, SLOW).unwrap();
+    app.press(&one).unwrap();
+    let written = |s: &nsh_testing::Screen| s.input_text("id:talk").ok().flatten().unwrap_or_default().to_owned();
+
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.type_text("id:talk", "names").unwrap();
+    app.submit("id:talk").unwrap();
+    app.wait_until("answered", SLOW, |s| s.texts().concat().contains("Wrote ")).unwrap();
+
+    // Return as the files are still being read, then on the one found.
+    app.type_text("id:talk", "look at @plan-of").unwrap();
+    app.submit("id:talk").unwrap();
+    app.wait_until("the file, or its name put in", SLOW, |s| s.count("id:file:named/plan-of-it.txt") == Ok(1) || written(s).contains("plan-of-it.txt")).unwrap();
+    if app.screen().count("id:file:named/plan-of-it.txt") == Ok(1) {
+        app.submit("id:talk").unwrap();
+    }
+    app.wait_until("its path in the field", SLOW, |s| written(s) == "look at named/plan-of-it.txt ").unwrap();
+    assert!(!app.screen().texts().concat().contains("Done with look"), "not sent");
+
+    // Another's field is its own.
+    app.press(&two).unwrap();
+    app.wait_until("the other's field", SLOW, |s| written(s).is_empty()).unwrap();
+    app.press(&one).unwrap();
+    app.wait_until("what was written here", SLOW, |s| written(s) == "look at named/plan-of-it.txt ").unwrap();
+    app.submit("id:talk").unwrap();
+    app.wait_until("sent", SLOW, |s| s.texts().concat().contains("Done with look at named/plan-of-it.txt")).unwrap();
+
+    // Asked, a number answers.
+    app.type_text("id:talk", "pick").unwrap();
+    app.submit("id:talk").unwrap();
+    app.wait_for_within("id:options", SLOW).unwrap();
+    app.press_key("2").unwrap();
+    app.wait_for_within("text:You chose Banana", SLOW).unwrap();
+
+    // The files a turn changed, on one line; pressed, beside.
+    app.type_text("id:talk", "edits").unwrap();
+    app.submit("id:talk").unwrap();
+    app.wait_for_within("text:Changed 2 files", SLOW).unwrap();
+    assert_eq!(app.screen().count("text:b.md"), Ok(0), "one line");
+    app.press("label:Changed 2 files").unwrap();
+    app.wait_for_within("id:beside >> text:What it changed", SLOW).unwrap();
+    app.wait_for("id:conversation").unwrap();
+    app.press_key("mod+,").unwrap();
+    app.wait_for_within("id:beside >> text:Settings", SLOW).unwrap();
+    assert_eq!(app.screen().count("text:Key bar"), Ok(0), "a phone's");
+    app.press_key("escape").unwrap();
+    app.wait_until("away", SLOW, |s| s.count("id:beside") == Ok(0)).unwrap();
+    app.wait_for("id:conversation").unwrap();
+
+    // Found by name, and gone to.
+    app.press_key("mod+k").unwrap();
+    app.wait_for_within("id:palette-field", SLOW).unwrap();
+    app.type_text("id:palette-field", "tasks nothing").unwrap();
+    app.wait_for("text:Nothing is called that").unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_until("closed", SLOW, |s| s.count("id:palette") == Ok(0)).unwrap();
+
+    // Closed, the window is only hidden.
+    app.press_window_close("main").unwrap();
+    assert!(!app.quit());
+    app.reopen().unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+}

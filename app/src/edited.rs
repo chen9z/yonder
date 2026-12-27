@@ -63,7 +63,8 @@ pub fn card(files: &[Edit], calls: Vec<String>) -> View {
                 .child(counts(added, removed))
                 .child(ui::glyph("chevron-right", 13.0, theme::DIM)),
         );
-    if files.len() > 1 {
+    // On the desktop, one line: the rest is beside, a press away.
+    if files.len() > 1 && !crate::desk::on() {
         for f in files.iter().take(NAMED) {
             let (name, folder) = named(&f.path);
             card = card.child(

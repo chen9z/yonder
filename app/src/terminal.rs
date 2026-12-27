@@ -497,7 +497,7 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
                         viewer.paste(&words);
                         let viewer = viewer.clone();
                         owner.run(|| set_timeout(ENTER_AFTER, move || viewer.key(Key::Enter, Mods::NONE)));
-                    }, Offers { stop: None, attach: Some(attach.clone()), phrases: true })
+                    }, Offers { stop: None, attach: Some(attach.clone()), phrases: true, ..Offers::default() })
                 })
                 .into_element()
             }
@@ -655,17 +655,28 @@ pub struct Offers {
     pub attach: Option<(Signal<bool>, Act)>,
     /// The person's phrases, chosen from into what is written.
     pub phrases: bool,
+    /// On the desktop: what takes files pasted or dropped (their names and
+    /// bytes), and what the card says beside its buttons.
+    pub files: Option<TakesFiles>,
+    pub foot: Option<Rc<dyn Fn() -> AnyElement>>,
+    /// Asked by Return before it sends: whether it was for something else.
+    pub first: Option<crate::suggest::First>,
 }
+
+/// What takes files: their names and their bytes.
+pub type TakesFiles = Rc<dyn Fn(Vec<(String, Vec<u8>)>)>;
 
 /// What can go into the field besides what is typed: pictures (turning
 /// while they go), the person's phrases.
 fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool) -> View {
     let going = attach.as_ref().map(|a| a.0);
     let busy = move || going.is_some_and(|b| b.get());
+    let across = if crate::desk::on() { 30.0 } else { 40.0 };
     view()
-        .w(px(40.0))
-        .h(px(40.0))
-        .rounded(px(20.0))
+        .w(px(across))
+        .h(px(across))
+        .rounded(px(across / 2.0))
+        .hover(|s| s.bg(theme::HOVER))
         .items_center()
         .justify_center()
         .active(|s| s.bg(theme::HOVER).scale(ui::PRESSED))
@@ -693,7 +704,7 @@ fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool) -> View {
                 }
             });
         })
-        .child(dynamic(move || if busy() { ui::glyph("spinner", 18.0, theme::MUTED).animate_spin().into_element() } else { ui::glyph("plus", 22.0, theme::MUTED).into_element() }))
+        .child(dynamic(move || if busy() { ui::glyph("spinner", 18.0, theme::MUTED).animate_spin().into_element() } else { ui::glyph("plus", across * 0.55, theme::MUTED).into_element() }))
 }
 
 /// The field under an agent talked to (its terminal or its conversation):
@@ -701,7 +712,7 @@ fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool) -> View {
 /// stays for the next.
 pub fn talk_bar(placeholder: impl Fn() -> String + 'static, send: impl Fn(String) + 'static, offers: Offers) -> impl IntoElement {
     let draft = global::<Unsent>();
-    let send = Rc::new(move || {
+    let send: Rc<dyn Fn()> = Rc::new(move || {
         let words = draft.with_untracked(|d| d.0.trim_end().to_owned());
         if words.trim().is_empty() {
             return;
@@ -726,6 +737,9 @@ pub fn talk_bar(placeholder: impl Fn() -> String + 'static, send: impl Fn(String
     // Its words' height, as last measured.
     let tall = signal(0.0f32);
     let most = move || (window().height.0 * 0.25).clamp(64.0, 160.0);
+    if crate::desk::on() {
+        return card(placeholder, send, offers, field).into_element();
+    }
     let stop = offers.stop.clone();
     let stopping = computed(move || stop.as_ref().is_some_and(|(working, _)| working.get()) && none());
     view()
@@ -795,6 +809,103 @@ pub fn talk_bar(placeholder: impl Fn() -> String + 'static, send: impl Fn(String
                 }
             }
         }))
+        .into_element()
+}
+
+/// The desktop's field: a card, the words over a line of what goes with
+/// them. Return sends (with Shift, a new line); pictures are pasted.
+fn card(placeholder: impl Fn() -> String + 'static, send: Rc<dyn Fn()>, offers: Offers, field: ElementRef) -> impl IntoElement {
+    let draft = global::<Unsent>();
+    let none = move || draft.with(|d| d.0.trim().is_empty());
+    let tall = signal(0.0f32);
+    let stop = offers.stop.clone();
+    let stopping = computed(move || stop.as_ref().is_some_and(|(working, _)| working.get()) && none());
+    let (enter, first, files, dropped) = (send.clone(), offers.first.clone(), offers.files.clone(), offers.files.clone());
+    let inside = view()
+        .rounded(px(16.0))
+        .border_1()
+        .border_color(theme::INPUT)
+        .bg(theme::POPOVER)
+        .shadow_sm()
+        .test_id("card")
+        .on_file_drop(move |e: &FileDropEvent| {
+            let paths: Vec<std::path::PathBuf> = e.uris.iter().filter_map(|u| local(u)).collect();
+            take(paths, dropped.as_ref());
+        })
+        .child(
+            input()
+                .element_ref(&field)
+                .test_id("talk")
+                .multiline(true)
+                .auto_focus(true)
+                .submit_behavior(SubmitBehavior::Submit)
+                .on_submit(move |_: &str| if !first.as_ref().is_some_and(|f| f()) { enter() })
+                .on_paste(move |e: &PasteEvent| {
+                    let read: Vec<(String, Vec<u8>)> = e.files.iter().filter(|f| !f.data.is_empty()).map(|f| (f.name.clone(), f.data.clone())).collect();
+                    if read.is_empty() {
+                        take(e.uris.iter().filter_map(|u| local(u)).collect(), None);
+                    } else if let Some(files) = &files {
+                        files(read);
+                    }
+                })
+                .on_content_size_change(move |s: &Size<Points>| tall.set(s.height.0))
+                .h(move || px((tall.get() + 26.0).clamp(48.0, (window().height.0 * 0.35).max(96.0))))
+                .value(move || draft.with(|d| d.0.clone()))
+                .on_change(move |t: &str| draft.set(Unsent(t.to_owned())))
+                .placeholder(placeholder)
+                .placeholder_color(move || theme::now(theme::DIM))
+                .px(px(16.0))
+                .pt(px(14.0))
+                .pb(px(8.0))
+                .text_size(theme::ROW)
+                .line_height(px(22.0))
+                .text_color(theme::FOREGROUND),
+        )
+        .child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .px(px(8.0))
+                .pb(px(8.0))
+                .child(add(offers.attach.clone(), offers.phrases))
+                .child(view().flex_1().children(offers.foot.clone().map(|f| f())))
+                .child(dynamic(move || {
+                    let round = || view().w(px(30.0)).h(px(30.0)).rounded(px(15.0)).items_center().justify_center().bg(theme::SOLID).active(|s| s.opacity(0.7)).role(AccessibilityRole::Button);
+                    match offers.stop.clone().filter(|_| stopping.get()) {
+                        Some((_, stop)) => round().label(t!("Stop")).test_id("stop").on_press(move || stop()).child(view().w(px(10.0)).h(px(10.0)).rounded(px(2.0)).bg(theme::SOLID_FOREGROUND)).into_element(),
+                        None => {
+                            let send = send.clone();
+                            round().label(t!("Send")).disabled(none).disabled_style(|s| s.opacity(0.3)).on_press(move || send()).child(ui::glyph("arrow-up", 16.0, theme::SOLID_FOREGROUND)).into_element()
+                        }
+                    }
+                })),
+        );
+    crate::desk::column(view().px(px(24.0)).pt(px(6.0)).pb(px(16.0)).child(inside))
+}
+
+/// A file's path on this computer, from its URL.
+fn local(uri: &str) -> Option<std::path::PathBuf> {
+    let path = uri.strip_prefix("file://")?;
+    let path = &path[path.find('/')?..];
+    let (mut out, bytes) = (Vec::with_capacity(path.len()), path.as_bytes());
+    let mut i = 0;
+    while i < bytes.len() {
+        let coded = (bytes[i] == b'%').then(|| path.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())).flatten();
+        out.push(coded.unwrap_or(bytes[i]));
+        i += if coded.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8(out).ok().map(Into::into)
+}
+
+/// Files of this computer, for the agent: `takes` them (it is on another
+/// machine), else their paths go into what is written.
+fn take(paths: Vec<std::path::PathBuf>, takes: Option<&TakesFiles>) {
+    let there = crate::live::live().is_some_and(|l| l.computer.host != link::HERE);
+    match takes.filter(|_| there) {
+        Some(takes) => takes(paths.iter().filter_map(|p| Some((p.file_name()?.to_string_lossy().into_owned(), std::fs::read(p).ok()?))).collect()),
+        None => paths.iter().for_each(|p| add_to_draft(&p.to_string_lossy())),
+    }
 }
 
 /// The field's height for words `words` tall: one line at least (with

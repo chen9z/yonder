@@ -111,14 +111,62 @@ pub fn routes() -> Signal<Routes> {
     global::<Routes>()
 }
 
+impl Route {
+    /// On the desktop, in the middle: whom one talks to, not something
+    /// looked at beside it.
+    pub fn talk(&self) -> bool {
+        matches!(self, Route::Bot(_) | Route::Talk(_) | Route::Peek(_))
+    }
+
+    /// Of no one conversation: stays beside whichever is talked to.
+    fn stays(&self) -> bool {
+        matches!(self, Route::Matters | Route::Job(_) | Route::Settings | Route::Change { .. })
+    }
+}
+
+/// On the desktop, the first route is the conversation in the middle, and
+/// the others the pages beside it ([`crate::desk`]).
+fn talk_to(route: Route) {
+    routes().update(|r| {
+        if r.0.first() == Some(&route) {
+            return;
+        }
+        let beside = r.0.iter().position(|b| !b.talk()).filter(|at| r.0[*at].stays()).map(|at| r.0[at..].to_vec());
+        r.0 = std::iter::once(route).chain(beside.into_iter().flatten()).collect();
+    });
+}
+
+/// On the desktop, `route` beside the conversation instead of what is.
+pub fn beside(route: Route) {
+    routes().update(|r| {
+        r.0.retain(Route::talk);
+        r.0.push(route);
+    });
+}
+
+/// How many pages of `routes` are never gone back from: on the desktop,
+/// the conversation in the middle.
+fn kept(routes: &[Route]) -> usize {
+    usize::from(crate::desk::on() && routes.first().is_some_and(Route::talk))
+}
+
 /// Shows a page over the ones shown (the terminal's keyboard goes).
 pub fn push(route: Route) {
+    if crate::desk::on() {
+        if route.talk() {
+            return talk_to(route);
+        }
+        return routes().update(|r| if r.0.last() != Some(&route) { r.0.push(route) });
+    }
     dismiss_keyboard();
     routes().update(|r| r.0.push(route));
 }
 
 /// To `route`'s page: back to it, if it is under the ones shown.
 pub fn to(route: Route) {
+    if crate::desk::on() && route.talk() {
+        return talk_to(route);
+    }
     match routes().with_untracked(|r| r.0.iter().position(|at| *at == route)) {
         Some(at) => truncate(at + 1),
         None => push(route),
@@ -127,12 +175,15 @@ pub fn to(route: Route) {
 
 /// Back to the first `depth` pages.
 pub fn truncate(depth: usize) {
-    routes().update(|r| r.0.truncate(depth));
+    routes().update(|r| r.0.truncate(depth.max(kept(&r.0))));
 }
 
 /// The page shown instead by another (the next file's diff): back to it, if
 /// it is under the ones shown.
 pub fn replace(route: Route) {
+    if crate::desk::on() && route.talk() {
+        return talk_to(route);
+    }
     routes().update(|r| {
         r.0.pop();
         match r.0.iter().position(|at| *at == route) {
@@ -145,17 +196,18 @@ pub fn replace(route: Route) {
 /// Whether nothing but the home page is under the last page: its way
 /// back is to the list of conversations.
 pub fn first() -> bool {
-    routes().with_untracked(|r| r.0.len() <= 1)
+    !crate::desk::on() && routes().with_untracked(|r| r.0.len() <= 1)
 }
 
 /// Back one page.
 pub fn back() {
-    routes().update(|r| { r.0.pop(); });
+    routes().update(|r| if r.0.len() > kept(&r.0) { r.0.pop(); });
 }
 
 /// Whether `route`'s page is the one on top, with the app in front.
 pub fn looked_at(route: &Route) -> bool {
-    lifecycle() == nsh_core::platform::Lifecycle::Active && routes().with_untracked(|r| r.0.last() == Some(route))
+    let shown = |r: &Routes| r.0.last() == Some(route) || crate::desk::on() && r.0.first() == Some(route);
+    crate::desk::in_sight() && routes().with_untracked(shown)
 }
 
 /// Runs `look` every `every` while `route`'s page is looked at, and at
@@ -180,6 +232,10 @@ pub fn home() {
 
 /// To the workspace, the pages over it gone.
 pub fn workspace() {
+    // The desktop has none: Herdr's own window does.
+    if crate::desk::on() {
+        return;
+    }
     dismiss_keyboard();
     routes().set(Routes(vec![Route::Workspace]));
 }

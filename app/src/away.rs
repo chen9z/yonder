@@ -109,10 +109,16 @@ pub fn tell(live: &Live, note: &Note) {
     }
 }
 
+/// Whether the person looks elsewhere: on a desktop, at another window too.
+fn out_of_sight() -> bool {
+    let now = lifecycle();
+    now == Lifecycle::Background || crate::desk::on() && now != Lifecycle::Active
+}
+
 /// The phone's notification that the agent at `address` is `alert`, if the
 /// app is out of sight: a bot by its name, and where it is.
 fn show(live: &Live, address: &str, alert: &str) {
-    if lifecycle() != Lifecycle::Background {
+    if !out_of_sight() {
         return;
     }
     let (name, place) = live.view.with_untracked(|v| {
@@ -139,7 +145,7 @@ pub fn matter(live: &Live, which: &str, title: String, body: String, alone: bool
     if notify() == Notify::Off {
         return;
     }
-    if lifecycle() == Lifecycle::Background {
+    if out_of_sight() {
         let shown = show_notification(Notification::new(id(&live.computer.id(), &format!("{MATTER}{which}")), title, body));
         spawn(async move {
             if !shown.await {

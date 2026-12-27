@@ -468,8 +468,15 @@ pub fn heading(title: impl Fn() -> String + 'static) -> View {
 /// A page pushed over the workspace, its header in the app's colors (the
 /// system's own is light whatever the app is).
 pub fn page(title: impl IntoReactive<SharedString>) -> nsh_core::element::NavPage {
-    nsh_base::nav_page()
-        .title(title)
+    page_with(title, view())
+}
+
+/// [`page`], with `corner` at the right of its header. The desktop has no
+/// header of its own: [`crate::desk::head`] is it.
+pub fn page_with(title: impl IntoReactive<SharedString>, corner: impl IntoElement) -> nsh_core::element::NavPage {
+    let page = nsh_base::nav_page();
+    let page = if crate::desk::on() { page.header(crate::desk::head(title, corner)) } else { page.title(title).header_right(corner) };
+    page
         .status_bar(theme::status_bar)
         .header_style_with(|s| s.bg(theme::CHROME).text_color(theme::FOREGROUND).tint_color(theme::FOREGROUND))
         .bg(theme::CANVAS)
