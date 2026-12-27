@@ -100,7 +100,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
                     .test_id("home")
                     .child(when(move || any_bots.get(), move || bots::bots_card(its_bots.clone(), rows)))
                     .child(jobs::workers(workers, at_work))
-                    .child(agents::agents_section(others, false, move || any_bots.get(), move |at| listed.with(|s| s.contains(at)))),
+                    .child(agents::agents_section(others, false, move |at| listed.with(|s| s.contains(at)))),
             )
         }
     };

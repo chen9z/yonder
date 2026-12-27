@@ -326,15 +326,14 @@ fn now_ms() -> u64 {
 
 /// The agents in a pane of their own, where showing one stays on the page.
 pub fn agent_list(live: Live) -> impl IntoElement {
-    scroll().flex_1().bg(theme::CANVAS).on_scroll(on_scrolled()).child(agents_section(live, true, || false, |_| false))
+    scroll().flex_1().bg(theme::CANVAS).on_scroll(on_scrolled()).child(agents_section(live, true, |_| false))
 }
 
 /// The agents section: its heading, with the sort, and the list.
-/// `inline`: in a pane, where showing one stays on the page. `tucked`
-/// (followed): the idle ones are folded till pressed. Those at
+/// `inline`: in a pane, where showing one stays on the page. Those at
 /// addresses `skip` says (followed) are not in it, nor is it there with
 /// none left but those.
-pub fn agents_section(live: Live, inline: bool, tucked: impl Fn() -> bool + Copy + 'static, skip: impl Fn(&str) -> bool + Copy + 'static) -> impl IntoElement {
+pub fn agents_section(live: Live, inline: bool, skip: impl Fn(&str) -> bool + Copy + 'static) -> impl IntoElement {
     let world = live.view;
     let grouped = use_context::<crate::prefs::Prefs>().unwrap().grouped;
     let folded = signal(Vec::<String>::new());
@@ -345,14 +344,7 @@ pub fn agents_section(live: Live, inline: bool, tucked: impl Fn() -> bool + Copy
     let now = signal(now_ms());
     set_interval(std::time::Duration::from_secs(30), move || now.set(now_ms()));
     let lines = computed(move || {
-        let (grouped, mut folded, all) = (grouped.get(), folded.get(), all.get());
-        // Pressed, it is the other way.
-        if tucked() {
-            match folded.iter().position(|f| f == IDLE) {
-                Some(at) => drop(folded.remove(at)),
-                None => folded.push(IDLE.into()),
-            }
-        }
+        let (grouped, folded, all) = (grouped.get(), folded.get(), all.get());
         world.with(|v| held.with(|held| lines(v, grouped, &folded, all, held, skip)))
     });
     let fold = move |id: String| {

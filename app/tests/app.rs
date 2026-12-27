@@ -1598,11 +1598,9 @@ fn opens_again_where_it_was_left() {
     let mut app = start();
     app.wait_for_within("id:bot-title", Duration::from_secs(45)).unwrap();
     app.back().unwrap();
-    // Beside bots, the idle ones are folded.
-    app.wait_for_within("label:Fold or unfold Idle", SLOW).unwrap();
-    assert_eq!(app.screen().count(&row), Ok(0));
-    app.press("label:Fold or unfold Idle").unwrap();
+    // Beside bots too, an idle one is there without a press.
     app.wait_for_within(&row, SLOW).unwrap();
+    assert_eq!(app.screen().count("label:Fold or unfold Idle"), Ok(1));
     app.press(&row).unwrap();
     app.wait_for_within("id:conversation", SLOW).unwrap();
     app.wait_until("the place kept", SLOW, |_| place()["pages"] == serde_json::json!([{"talk": address}])).unwrap();
