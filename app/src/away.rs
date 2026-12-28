@@ -115,17 +115,23 @@ fn out_of_sight() -> bool {
     now == Lifecycle::Background || crate::desk::on() && now != Lifecycle::Active
 }
 
+/// What the agent at `address` is called: a bot by its name, one in no
+/// space as the desktop's left column has it.
+fn named(v: &herdc_engine::View, address: &str) -> Option<String> {
+    let t = v.terminal(address);
+    let bot = t.and_then(crate::bots::bot_of).map(str::to_owned);
+    let placed = || v.agents.iter().find(|a| a.address == address).map(|a| a.title.clone()).filter(|t| !t.is_empty());
+    bot.or_else(placed).or_else(|| t.map(|t| crate::desk::called(v, t, "")))
+}
+
 /// The phone's notification that the agent at `address` is `alert`, if the
 /// app is out of sight: a bot by its name, and where it is.
 fn show(live: &Live, address: &str, alert: &str) {
     if !out_of_sight() {
         return;
     }
-    let (name, place) = live.view.with_untracked(|v| {
-        let bot = v.terminals.iter().find(|t| t["address"] == address).and_then(|t| crate::bots::bot_of(t)).map(str::to_owned);
-        let agent = v.agents.iter().find(|a| a.address == address);
-        (bot.or_else(|| agent.map(|a| a.title.clone()).filter(|t| !t.is_empty())).unwrap_or_else(|| t!("An agent").to_owned()), live.computer.name.clone())
-    });
+    let name = live.view.with_untracked(|v| named(v, address)).unwrap_or_else(|| t!("An agent").to_owned());
+    let place = live.computer.name.clone();
     let title = if alert == "blocked" { t!("{} needs you", name) } else { t!("{} finished", name) };
     let shown = show_notification(Notification::new(id(&live.computer.id(), address), title, place));
     spawn(async move {
@@ -193,8 +199,22 @@ pub fn start(prefs: Prefs) {
 
 #[cfg(test)]
 mod tests {
-    use super::has_answered;
+    use super::{has_answered, named};
     use serde_json::json;
+
+    #[test]
+    fn an_agent_in_no_space_is_told_by_its_name() {
+        let view = herdc_engine::View {
+            terminals: vec![
+                json!({ "address": "t1", "program": { "name": "Codex" }, "report": { "title": "Fix the build" } }),
+                json!({ "address": "t2", "program": { "name": "Codex" }, "labels": { "yonder.bot": "nova" } }),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(named(&view, "t1").as_deref(), Some("Fix the build"));
+        assert_eq!(named(&view, "t2").as_deref(), Some("nova"));
+        assert_eq!(named(&view, "t3"), None);
+    }
 
     #[test]
     fn an_answer_is_a_later_turn_no_longer_worked_on() {

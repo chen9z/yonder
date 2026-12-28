@@ -137,7 +137,7 @@ fn labelled(t: &Value, label: &str) -> bool {
 
 /// What an agent is called: what its conversation is about, as it says
 /// itself; else its terminal's title, its tab's name, what runs.
-fn called(v: &World, t: &Value, project: &str) -> String {
+pub(crate) fn called(v: &World, t: &Value, project: &str) -> String {
     let program = t["program"]["name"].as_str().unwrap_or_default();
     let said = t["report"]["title"].as_str().map(str::trim).unwrap_or_default();
     if !said.is_empty() {
