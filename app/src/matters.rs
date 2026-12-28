@@ -670,7 +670,7 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
                 .flex_row()
                 .items_center()
                 .gap(px(10.0))
-                .mx(px(12.0))
+                .mx(px(if crate::desk::on() { 24.0 } else { 12.0 }))
                 .mb(px(6.0))
                 .px(px(14.0))
                 .h(px(44.0))
@@ -718,7 +718,7 @@ fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: imp
         choice(o.clone(), n == 0 && several, false).flex_1().justify_center().test_id(&format!("quick:{}:{}", a.id, n + 1)).disabled(off).on_press(move || if came.elapsed() >= SETTLED { answer(&live, &id, &said) })
     });
     view()
-        .mx(px(12.0))
+        .mx(px(if crate::desk::on() { 24.0 } else { 12.0 }))
         .mb(px(6.0))
         .p(px(14.0))
         .gap(px(6.0))

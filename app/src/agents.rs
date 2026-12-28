@@ -219,6 +219,16 @@ pub(crate) fn status_of(t: &Value) -> Option<&'static str> {
     }
 }
 
+/// The status of the agent at `address`, in a space or in none.
+pub(crate) fn status_at(v: &herdc_engine::View, address: &str) -> &'static str {
+    v.agents.iter().find(|a| a.address == address).map(|a| a.status).or_else(|| v.terminal(address).and_then(status_of)).unwrap_or("idle")
+}
+
+/// Whether the terminal at `address` still runs, in a space or in none.
+pub(crate) fn runs(v: &herdc_engine::View, address: &str) -> bool {
+    v.terminal(address).is_some_and(|t| t["state"] != "finished")
+}
+
 /// The live terminals `parent` started, depth first (the desktop's tree).
 pub fn subs(terminals: &[Value], parent: &str) -> Vec<Sub> {
     fn walk(terminals: &[Value], parent: &str, depth: usize, out: &mut Vec<Sub>) {

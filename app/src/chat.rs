@@ -411,7 +411,10 @@ fn clock(ms: u64) -> String {
 
 /// The machine the agent at `address` runs on (None: the core's own).
 pub(crate) fn machine_of(live: &Live, address: &str) -> Option<String> {
-    live.view.with_untracked(|v| v.agents.iter().find(|a| a.address == address).and_then(|a| a.machine.clone()))
+    live.view.with_untracked(|v| match v.agents.iter().find(|a| a.address == address) {
+        Some(a) => a.machine.clone(),
+        None => address.split_once('/').map(|(machine, _)| machine.to_owned()),
+    })
 }
 
 /// The conversation with the agent at `address` (its session file found
@@ -443,7 +446,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let loading = signal(false);
     let status = {
         let address = address.clone();
-        computed(move || world.with(|v| v.agents.iter().find(|a| a.address == address).map_or("idle", |a| a.status)))
+        computed(move || world.with(|v| crate::agents::status_at(v, &address)))
     };
     // Whose session it is: only Pi's goes back to before a message.
     let harness = {
@@ -2999,7 +3002,13 @@ fn options(live: Live, address: String, asks: Memo<Vec<Question>>, (at, of): (us
                     .label(o.label.clone())
                     .test_id(&format!("option:{n}"))
                     .on_press(move || choose(n))
-                    .child(text(o.label.clone()).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND))
+                    .child(
+                        view()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .children(crate::desk::on().then(|| text(n.to_string()).text_size(theme::ROW).text_color(theme::DIM)))
+                            .child(text(o.label.clone()).flex_1().text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND)),
+                    )
                     .child(if about.is_empty() { view().into_element() } else { text(about).text_size(theme::CAPTION).text_color(theme::MUTED).into_element() }),
             )
         })

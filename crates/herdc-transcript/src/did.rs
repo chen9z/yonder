@@ -30,12 +30,15 @@ impl Did {
 }
 
 /// How many of each, in [`Did`]'s order; a file read or edited again is
-/// still one.
+/// still one, an edit that failed none.
 pub fn did<'a>(calls: impl IntoIterator<Item = &'a Call>) -> Vec<(Did, usize)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = std::collections::BTreeMap::new();
     for c in calls {
-        let did = Did::of(&c.name);
+        let did = match Did::of(&c.name) {
+            Did::Edited if c.error => Did::Other,
+            did => did,
+        };
         // A patch is of several files.
         if did == Did::Edited && !c.edits.is_empty() {
             for e in &c.edits {
@@ -62,5 +65,8 @@ mod tests {
         let calls = [call("bash", "ls"), call("read", "a.rs"), call("edit", "a.rs"), call("bash", "ls"), call("edit", "a.rs"), call("write", "b.rs"), call("read", "a.rs"), call("schedule", "x")];
         assert_eq!(did(&calls), [(Did::Edited, 2), (Did::Ran, 2), (Did::Read, 1), (Did::Other, 1)]);
         assert_eq!(did(&[]), []);
+        let failed = Call { error: true, ..call("edit", "c.rs") };
+        assert_eq!(did(&[call("edit", "a.rs"), failed.clone()]), [(Did::Edited, 1), (Did::Other, 1)]);
+        assert_eq!(did(&[failed]), [(Did::Other, 1)]);
     }
 }

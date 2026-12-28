@@ -1,0 +1,43 @@
+#!/bin/sh
+# sh app/e2e/mac.sh: the Mac app in a real (unshown) window, on an hc core, a
+# Yonder home and pretend agents of its own. Pictures come to /tmp/yonder-e2e.
+set -eu
+cd "$(dirname "$0")/.."
+. ../env.sh
+REAL=$HOME
+HC=$(command -v hc || echo "$REAL/.local/bin/hc")
+Y=$PWD/../target/debug/yonder
+R=/var/tmp/herdc-test-desk
+OUT=/tmp/yonder-e2e
+(cd .. && cargo build -q -p yonder-cli)
+unset HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE YONDER_BOT YONDER_WORKER
+[ ! -x $R/bin/hc ] || $R/bin/hc server stop >/dev/null 2>&1 || true
+rm -rf $R $OUT
+mkdir -p $R/run $R/state $R/config/herdr-core/templates $R/home/.local/bin $R/home/work/notes $R/home/work/src $R/bin $R/yonder $OUT
+cat > $R/bin/hc <<W
+#!/bin/sh
+unset HC_TERMINAL_ID HC_TERMINAL_SOCKET HC_SCOPE YONDER_BOT YONDER_WORKER
+export HOME=$R/home HC_SESSION=test XDG_RUNTIME_DIR=$R/run XDG_STATE_HOME=$R/state XDG_CONFIG_HOME=$R/config SHELL=/bin/sh YONDER_HOME=$R/yonder YONDER_HC=$R/bin/hc
+exec '$HC' "\$@"
+W
+chmod +x $R/bin/hc
+ln -s $R/bin/hc $R/home/.local/bin/hc
+ln -s $R/yonder $R/home/.yonder
+trap '$R/bin/hc server stop >/dev/null 2>&1 || true' EXIT
+printf -- "---\nname: scout\ndescription: looks\ncommand: exec '%s' worker exec scout\n---\n" "$Y" > $R/config/herdr-core/templates/scout.md
+# The pretend Pi of tests/app.rs, and a second with a session of its own.
+awk '/^const FAKE_PI: &str = r#"/ { on = 1; sub(/^const FAKE_PI: &str = r#"/, "") } on && /"#;$/ { sub(/"#;$/, ""); print; exit } on' tests/app.rs > $R/one.sh
+sed 's/_fake\.jsonl/_nova.jsonl/' $R/one.sh > $R/nova.sh
+(cd $R/home/work && git init -q . && echo x > src/main.rs && echo x > README.md)
+cp icon.png $OUT/icon.png
+
+agent() { n=$1 at=$2; shift 2; $R/bin/hc run --json --bg --no-parent --no-notify --keep --name "$n" --cwd "$at" "$@" >/dev/null; }
+yonder() { env -i HOME=$R/home PATH=$R/bin:/usr/bin:/bin:/usr/sbin:/sbin YONDER_HOME=$R/yonder YONDER_HC=$R/bin/hc XDG_CONFIG_HOME=$R/config XDG_RUNTIME_DIR=$R/run XDG_STATE_HOME=$R/state HC_SESSION=test "$@" >/dev/null; }
+agent one $R/home/work -- sh $R/one.sh
+agent two $R/home/work/notes -- sh -c "printf '\\033]7501;state=idle:app=codex\\033\\\\'; exec sleep 100000"
+yonder "$Y" bot new nova --harness pi
+agent nova $R/home/work --label yonder.bot=nova -- sh $R/nova.sh
+yonder YONDER_BOT=nova "$Y" ask set '今晚停掉 gpu-box？' --why '空了 9 天' --option '停' --option '留着'
+
+export CARGO_HOME="${CARGO_HOME:-$REAL/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$REAL/.rustup}"
+HOME=$R/home SHELL=/bin/sh HC_SESSION=test XDG_RUNTIME_DIR=$R/run XDG_STATE_HOME=$R/state XDG_CONFIG_HOME=$R/config PATH=$R/bin:$PATH nsh test e2e/mac.test.ts --target macos --headless

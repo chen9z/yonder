@@ -1,0 +1,207 @@
+import { beforeAll, describe, expect, open, test } from "nsh/test";
+import type { App } from "nsh/test";
+// Run by mac.sh, which sets up what is talked to.
+const OUT = "/tmp/yonder-e2e";
+let app: App;
+const all = () => app.texts().join("\n");
+const until = (what: string, ok: () => boolean, timeout = 20000) =>
+  app.waitUntil(ok, { timeout }).catch((e) => { throw new Error(`${what}: ${e}\n${all()}`); });
+const field = () => app.value("id:talk") ?? "";
+// The conversation in the middle, by the bar's name.
+const at = (name: string) => until(`at ${name}`, () => { const t = app.texts(); return (t[t.indexOf("设置") + 1] ?? "").startsWith(name); });
+const send = async (words: string) => { await app.type("id:talk", words); await app.keyboard.press("enter"); };
+const go = async (key: string, name: string) => { await app.press(`id:${key}`); await at(name); };
+
+describe("mac", () => {
+  beforeAll(async () => {
+    app = await open("..", { width: 1240, height: 820, locale: "zh-CN" });
+    await app.waitFor("id:bot:nova", { timeout: 30000 });
+    await app.waitFor("id:talk:t1", { timeout: 30000 });
+  }, 60000);
+
+  test("send and answer", async () => {
+    await go("talk:t1", "one");
+    await send("hello");
+    await until("answered", () => all().includes("Done with hello"));
+    expect(field()).toBe("");
+  }, 60000);
+
+  test("drafts are each conversation's", async () => {
+    await app.type("id:talk", "draft of one");
+    await go("bot:nova", "nova");
+    await until("empty", () => field() === "");
+    await app.type("id:talk", "for nova");
+    await go("talk:t1", "one");
+    await until("back", () => field() === "draft of one");
+    await go("bot:nova", "nova");
+    await until("nova's", () => field() === "for nova");
+    await app.clear("id:talk");
+    await go("talk:t1", "one");
+    await app.clear("id:talk");
+  }, 60000);
+
+  test("a file by @, Return not sending", async () => {
+    await app.type("id:talk", "see @main");
+    await app.keyboard.press("enter");
+    await until("path", () => field().includes("src/main.rs") || app.shows("id:file:src/main.rs"));
+    if (!field().includes("src/main.rs")) await app.keyboard.press("enter");
+    await until("path in", () => field() === "see src/main.rs ");
+    expect(all()).not.toContain("Done with see");
+    await app.clear("id:talk");
+  }, 60000);
+
+  test("a command by /", async () => {
+    await app.type("id:talk", "/mod");
+    await app.waitFor("id:cmd:model");
+    await app.screenshot(`${OUT}/commands.png`);
+    await app.keyboard.press("enter");
+    await until("put in", () => field() === "/model ");
+    await app.clear("id:talk");
+  }, 60000);
+
+  test("a bot's question by its number", async () => {
+    await go("bot:nova", "nova");
+    await send("pick");
+    await app.wait(4000);
+    await app.screenshot(`${OUT}/asked-nova.png`);
+    await app.keyboard.press("2");
+    await until("chosen", () => all().includes("You chose Banana"));
+    await go("talk:t1", "one");
+  }, 60000);
+
+  test("a question by its number", async () => {
+    await send("pick");
+    await app.wait(4000);
+    await app.screenshot(`${OUT}/asked-one.png`);
+    await app.waitFor("id:options", { timeout: 20000 });
+    await app.screenshot(`${OUT}/options.png`);
+    await app.keyboard.press("2");
+    await until("chosen", () => all().includes("You chose Banana"));
+  }, 60000);
+
+  test("changed files, one line, beside; Escape", async () => {
+    await send("edits");
+    await until("both say two", () => app.count("text:改了 2 个文件") === 2);
+    await app.press("text:改了 2 个文件 >> nth=1");
+    await app.waitFor("id:beside >> text:/three/");
+    await app.screenshot(`${OUT}/edited.png`);
+    await app.keyboard.press("escape");
+    await app.waitFor("id:beside", { state: "gone" });
+    expect(app.shows("id:conversation")).toBe(true);
+  }, 60000);
+
+  test("the terminal by its key, and typed into", async () => {
+    await app.keyboard.press("mod+j");
+    await app.waitFor("id:terminal", { timeout: 10000 });
+    await app.wait(1500);
+    await app.screenshot(`${OUT}/terminal.png`);
+    await app.keyboard.press("mod+j");
+    await app.waitFor("id:terminal", { state: "gone" });
+  }, 60000);
+
+  test("tasks: an ask answered", async () => {
+    await app.keyboard.press("mod+t");
+    await app.waitFor("id:beside >> text:/今晚停掉/", { timeout: 20000 });
+    await app.screenshot(`${OUT}/tasks.png`);
+    await app.press("id:beside >> text:留着");
+    await until("nothing waits", () => !app.shows("id:beside >> text:/今晚停掉/") || app.shows("id:nothing-waits"));
+    await app.screenshot(`${OUT}/tasks2.png`);
+    await app.keyboard.press("mod+t");
+    await app.waitFor("id:beside", { state: "gone" });
+  }, 60000);
+
+  test("settings, files, changes", async () => {
+    await app.keyboard.press("mod+,");
+    await app.waitFor("id:beside >> text:设置");
+    await app.screenshot(`${OUT}/settings.png`);
+    await app.press("id:defined:nova");
+    await app.waitFor("id:soul", { timeout: 15000 });
+    await app.screenshot(`${OUT}/bot.png`);
+    await app.keyboard.press("escape");
+    await app.keyboard.press("escape");
+    await app.keyboard.press("mod+shift+e");
+    await app.waitFor("id:beside >> text:README.md", { timeout: 15000 });
+    await app.press("id:beside >> text:README.md");
+    await app.wait(1500);
+    await app.screenshot(`${OUT}/file.png`);
+    await app.press("id:beside-close");
+    await app.keyboard.press("mod+shift+g");
+    await app.wait(2500);
+    await app.screenshot(`${OUT}/changes.png`);
+    await app.press("id:beside-close");
+    await app.waitFor("id:beside", { state: "gone" });
+  }, 90000);
+
+  test("find: typed, Return, and gone to it", async () => {
+    for (let i = 0; i < 5; i++) {
+      await go("talk:t1", "one");
+      for (const key of ["mod+k", ..."nova", "enter"]) await app.keyboard.press(key);
+      await at("nova");
+    }
+  }, 60000);
+
+  test("left column away, and ⌘1", async () => {
+    await app.keyboard.press("mod+b");
+    await app.waitFor("id:home", { state: "gone" });
+    await app.screenshot(`${OUT}/folded.png`);
+    await app.keyboard.press("mod+b");
+    await app.waitFor("id:home");
+    await app.keyboard.press("mod+2");
+    await app.keyboard.press("mod+1");
+    await at("nova");
+  }, 60000);
+
+  test("a picture pasted", async () => {
+    await go("talk:t1", "one");
+    await app.paste("id:talk", { files: [`${OUT}/icon.png`] });
+    await until("its path", () => field().endsWith("/image.png"));
+    await app.screenshot(`${OUT}/pasted.png`);
+    await app.clear("id:talk");
+  }, 60000);
+
+  test("switching is quick", async () => {
+    const took: number[] = [];
+    for (let i = 0; i < 6; i++) for (const [key, name] of [["bot:nova", "nova"], ["talk:t1", "one"]]) {
+      const from = performance.now(); await go(key, name); took.push(Math.round(performance.now() - from));
+    }
+    console.log("switching, ms:", JSON.stringify(took));
+  }, 60000);
+
+  test("find in the conversation, and a new one", async () => {
+    await go("talk:t1", "one");
+    await app.keyboard.press("mod+f");
+    await app.waitFor("id:find-field");
+    await app.type("id:find-field", "Banana");
+    await until("one found", () => app.texts("id:find-count").join("").includes("1/1"));
+    await app.screenshot(`${OUT}/find.png`);
+    await app.keyboard.press("escape");
+    await app.waitFor("id:find-field", { state: "gone" });
+    await app.keyboard.press("mod+n");
+    await app.waitFor("id:palette-field");
+    await app.wait(500);
+    await app.screenshot(`${OUT}/new.png`);
+    await app.keyboard.press("escape");
+    await app.waitFor("id:palette-field", { state: "gone" });
+  }, 60000);
+
+  test("dark, narrow", async () => {
+    await app.setColorScheme("dark");
+    await app.setViewport(760, 600);
+    await app.keyboard.press("mod+t");
+    await app.wait(500);
+    expect(app.shows("id:home")).toBe(false);
+    await app.screenshot(`${OUT}/dark.png`);
+    await app.press("label:左栏");
+    await app.waitFor("id:home");
+    expect(app.shows("id:beside")).toBe(false);
+    await app.keyboard.press("mod+t");
+    await app.keyboard.press("mod+t");
+    await app.setViewport(1240, 820);
+  }, 60000);
+
+  test("closed, only hidden", async () => {
+    await app.window("main").pressClose();
+    await app.wait(500);
+    expect(app.window("main").state().visible).toBe(false);
+  }, 30000);
+});

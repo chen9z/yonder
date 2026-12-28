@@ -65,6 +65,22 @@ pub fn in_sight() -> bool {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Folded(bool);
 
+/// The left column isn't shown: put away, or no room for it while a page
+/// is beside the conversation.
+fn away() -> bool {
+    global::<Folded>().get().0 || window().width.0 < LEFT + TALK_LEAST + BESIDE_LEAST && nav::routes().with(|r| r.0.iter().any(|r| !r.talk()))
+}
+
+/// The left column, put away or back: with no room for both, instead of
+/// the page beside.
+fn turn_left() {
+    let folds = !untracked(away);
+    global::<Folded>().set(Folded(folds));
+    if !folds && untracked(away) {
+        nav::truncate(0);
+    }
+}
+
 /// What ⌘K opens is open.
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Finding(bool);
@@ -141,25 +157,29 @@ fn called(v: &World, t: &Value, project: &str) -> String {
     tab.map(|t| t.name.clone()).or(own).unwrap_or_else(|| if program.is_empty() { address.to_owned() } else { program.to_owned() })
 }
 
-/// The agents to talk to, by project, in Herdr's order: neither bots (they
-/// have rows of their own), nor what Yonder or another agent started (it
-/// is seen from its job, or its agent).
+/// Whether terminal `t` has a row among the projects: no bot (it has one of
+/// its own), nor what Yonder or another agent started (it is seen from its
+/// job, or its agent).
+pub fn lists(t: &Value) -> bool {
+    let started = t["parent"].as_str().is_some_and(|p| !p.is_empty()) || labelled(t, "yonder.job") || labelled(t, "yonder.worker");
+    t["state"] != "finished" && bots::bot_of(t).is_none() && !started && chat::readable_record(t)
+}
+
+/// The agents to talk to ([`lists`]), by project, in Herdr's order.
 fn projects(v: &World) -> Vec<Project> {
     let mut out: Vec<(usize, Project)> = Vec::new();
     for t in &v.terminals {
         let Some(address) = t["address"].as_str() else { continue };
-        let started = t["parent"].as_str().is_some_and(|p| !p.is_empty()) || labelled(t, "yonder.job") || labelled(t, "yonder.worker");
-        if t["state"] == "finished" || bots::bot_of(t).is_some() || started || !chat::readable_record(t) {
+        if !lists(t) {
             continue;
         }
         let space = crate::search::space_of(v, t, 0);
         let folder = t["folder"].as_str().unwrap_or_default().trim_end_matches('/');
         let name = space.map(|s| s.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| folder.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("~").to_owned());
         let at = space.and_then(|s| v.spaces.iter().position(|o| o.id == s.id)).unwrap_or(usize::MAX);
-        let status = match v.agents.iter().find(|a| a.address == address).map(|a| a.status).or_else(|| agents::status_of(t)) {
-            Some("done") if bots::seen(t) => "idle",
-            Some(s) => s,
-            None => "idle",
+        let status = match agents::status_at(v, address) {
+            "done" if bots::seen(t) => "idle",
+            s => s,
         };
         let talk = Talk { route: Route::Talk(address.to_owned()), name: called(v, t, &name), status, program: t["program"].clone() };
         match out.iter_mut().find(|(_, p)| p.name == name) {
@@ -303,7 +323,7 @@ pub fn connected(live: Live) -> impl IntoElement {
         });
     }
     menus(&desk);
-    let folded = global::<Folded>();
+    let gone = computed(away);
     let finding = global::<Finding>();
     let wide = signal(BESIDE);
     let beside = computed(move || routes.with(|r| r.0.iter().any(|r| !r.talk())));
@@ -311,7 +331,7 @@ pub fn connected(live: Live) -> impl IntoElement {
         .flex_1()
         .flex_row()
         .bg(theme::BACKGROUND)
-        .child(when(move || !folded.get().0, {
+        .child(when(move || !gone.get(), {
             let desk = desk.clone();
             move || left(desk.clone())
         }))
@@ -359,7 +379,6 @@ fn looking(desk: &Desk) {
 
 /// The menus, and the keys they show; ⌘1 to ⌘9 and Escape.
 fn menus(desk: &Desk) {
-    let folded = global::<Folded>();
     let item = |label: &str, keys: &str, act: Rc<dyn Fn()>| MenuItem::new(label).shortcut(keys).shortcut_when(When::Always).on_select(move || act());
     let act = |f: fn(&Desk)| -> Rc<dyn Fn()> {
         let desk = desk.clone();
@@ -378,7 +397,7 @@ fn menus(desk: &Desk) {
             item(t!("Conversation or terminal"), "mod+j", Rc::new(|| chat::talking().update(|t| t.0 = !t.0))),
             item(t!("Find in the conversation"), "mod+f", Rc::new(|| global::<Find>().update(|f| f.0 += 1))),
             MenuItem::separator(),
-            item(t!("Left column"), "mod+b", Rc::new(move || folded.update(|f| f.0 = !f.0))),
+            item(t!("Left column"), "mod+b", Rc::new(turn_left)),
             item(t!("Settings…"), "mod+,", Rc::new(|| toggle(Route::Settings))),
         ],
     )]);
@@ -417,7 +436,7 @@ fn press(icon: &'static str, label: &'static str, on: impl Fn() -> bool + Copy +
 /// The bar over the middle: whom one talks to, how it is, and what may be
 /// opened. The window is moved by it.
 fn bar(desk: &Desk, name: impl Fn() -> String + 'static, how: impl Fn() -> String + 'static, before: Option<AnyElement>, turns: bool) -> View {
-    let folded = global::<Folded>();
+    let gone = computed(away);
     let this = current_window();
     let routes = nav::routes();
     let has = move |f: fn(&Route) -> bool| routes.with(|r| r.0.iter().any(f));
@@ -427,11 +446,11 @@ fn bar(desk: &Desk, name: impl Fn() -> String + 'static, how: impl Fn() -> Strin
         .items_center()
         .gap(px(6.0))
         .h(px(BAR))
-        .pl(move || if folded.get().0 { this.title_bar().left.max(px(78.0)) + px(8.0) } else { px(20.0) })
+        .pl(move || if gone.get() { this.title_bar().left.max(px(78.0)) + px(8.0) } else { px(20.0) })
         .pr(px(10.0))
         .window_drag(true)
         .test_id("bar")
-        .child(when(move || folded.get().0, move || press("columns-2", t!("Left column"), || false, move || folded.set(Folded(false)))))
+        .child(when(move || gone.get(), || press("columns-2", t!("Left column"), || false, turn_left)))
         .children(before)
         .child(text(name).flex_shrink(1.0).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
         .child(text(how).flex_1().pl(px(4.0)).text_size(theme::FOOTNOTE).text_color(theme::DIM).number_of_lines(1))
@@ -500,8 +519,8 @@ fn right(live: Live, wide: Signal<f32>) -> impl IntoElement {
     let pages = computed(move || routes.with(|r| r.0.iter().enumerate().filter(|(_, r)| !r.talk()).map(|(i, r)| (i, r.clone())).collect::<Vec<_>>()));
     on_key_with("escape", KeyOptions { when: When::Always, ..Default::default() }, |_| nav::back());
     let from = stored(BESIDE);
-    let folded = global::<Folded>();
-    let most = move || (window().width.0 - TALK_LEAST - if folded.get().0 { 0.0 } else { LEFT }).max(BESIDE_LEAST);
+    let gone = computed(away);
+    let most = move || (window().width.0 - TALK_LEAST - if gone.get() { 0.0 } else { LEFT }).max(BESIDE_LEAST);
     view()
         .flex_row()
         .w(move || px(wide.get().min(most())))
@@ -555,7 +574,6 @@ pub fn head(title: impl IntoReactive<SharedString>, corner: impl IntoElement) ->
 
 fn left(desk: Desk) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
-    let folded = global::<Folded>();
     let (live, now) = (desk.live.clone(), desk.now);
     let (any, waits) = (matters::any(&live), matters::waiting(&live));
     let (bots, lines, computer) = (desk.bots, desk.lines, live.computer.id());
@@ -568,7 +586,7 @@ fn left(desk: Desk) -> impl IntoElement {
         .border_color(theme::BORDER)
         .test_id("home")
         .child(
-            view().flex_row().items_center().justify_end().h(px(BAR)).pr(px(10.0)).window_drag(true).child(press("columns-2", t!("Left column"), || false, move || folded.set(Folded(true)))),
+            view().flex_row().items_center().justify_end().h(px(BAR)).pr(px(10.0)).window_drag(true).child(press("columns-2", t!("Left column"), || false, turn_left)),
         )
         .child(
             view()
@@ -696,12 +714,18 @@ fn talk_row(live: Live, l: ReadSignal<Line>, now: Memo<Option<Route>>) -> impl I
         .child(view().w(px(20.0)).items_center().child(ui::program_icon(move || talk.with(|t| t.as_ref().map(|t| t.program.clone()).unwrap_or_default()), 14.0)))
         .child(text(name).flex_1().text_size(theme::CALLOUT).style_when(move || status() == "done", |s| s.font_weight(FontWeight::SEMIBOLD)).text_color(theme::FOREGROUND).number_of_lines(1))
         .child(mark(status))
-        .tooltip(hint(move || [name(), lasts::line_of(&computer, &whose).unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n")))
+        .tooltip(hint(move || match lasts::line_of(&computer, &whose) {
+            Some(line) => format!("{}\n{line}", name()),
+            // One cut short, in full.
+            None => Some(name()).filter(|n| n.chars().count() > 12).unwrap_or_default(),
+        }))
 }
 
-/// What was said last, while the pointer rests on a row.
+/// What was said last, while the pointer rests on a row; nothing known,
+/// nothing.
 fn hint(said: impl Fn() -> String + 'static) -> View {
-    view()
+    let said = computed(said);
+    view().child(when(move || said.with(|s| !s.is_empty()), move || view()
         .max_w(px(340.0))
         .px(px(10.0))
         .py(px(7.0))
@@ -710,7 +734,7 @@ fn hint(said: impl Fn() -> String + 'static) -> View {
         .border_1()
         .border_color(theme::BORDER)
         .shadow_md()
-        .child(text(said).text_size(theme::FOOTNOTE).line_height(px(18.0)).text_color(theme::FOREGROUND).number_of_lines(6))
+        .child(text(move || said.get()).text_size(theme::FOOTNOTE).line_height(px(18.0)).text_color(theme::FOREGROUND).number_of_lines(6))))
 }
 
 // ---- ⌘K and ⌘N --------------------------------------------------------------

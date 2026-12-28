@@ -19,6 +19,7 @@ Yonder：跑在自己电脑上的个人 agent 底座。agent 跑在 herdr-core�
 . ./env.sh               # 先 source：工具链路径
 ./scripts/check.sh       # clippy + 根 workspace 和 app/ 的全部测试，最后一行 all good
 sh app/apk.sh --debug    # 调试签名的 APK；不带 --debug 用正式签名
+sh app/e2e/mac.sh        # Mac app 的真窗口测试，用自己的 hc 和假 agent，截图在 /tmp/yonder-e2e
 sh mac/build.sh --install # Mac app，装到 ~/Applications
 ```
 

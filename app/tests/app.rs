@@ -3397,6 +3397,32 @@ fn on_a_mac(served: &computer::Computer) -> Headless {
     app
 }
 
+/// An agent in no space (started by hand, or a bot nobody placed) is talked
+/// to as any other: left, one is in it again; what it asks can be answered.
+#[test]
+fn an_agent_in_no_space_asks_and_is_answered() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = Session::new();
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = session.json(&["run", "--bg", "--no-parent", "--", "sh", "-c", FAKE_PI])["address"].as_str().unwrap().to_owned();
+    let id = format!("me@127.0.0.1:{}", served.port);
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(MemoryStorage::new(vec![
+        ("computers".to_owned(), serde_json::json!([{ "name": "Studio", "host": "127.0.0.1", "port": served.port, "user": "me", "fingerprint": served.fingerprint, "password": "open sesame" }]).to_string()),
+        ("open".to_owned(), id.clone()),
+        ("prefs".to_owned(), serde_json::json!({ "places": { id: { "pages": [{ "talk": address }] } } }).to_string()),
+    ]));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for_within("id:conversation", Duration::from_secs(45)).unwrap();
+    app.wait_until("the computer read", SLOW, |s| s.count("id:talk") == Ok(1)).unwrap();
+    app.type_text("id:talk", "pick").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("id:options", SLOW).unwrap();
+    app.press("id:option:2").unwrap();
+    app.wait_for_within("text:You chose Banana", SLOW).unwrap();
+}
+
 /// On a Mac (ADR 0073): whom one talks to stays on the left; each
 /// conversation keeps what is written to it; Return sends, but not while a
 /// file is meant, and a question's answers are chosen by their numbers;
@@ -3451,9 +3477,17 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     app.submit("id:talk").unwrap();
     app.wait_for_within("text:Changed 2 files", SLOW).unwrap();
     assert_eq!(app.screen().count("text:b.md"), Ok(0), "one line");
+    assert!(app.screen().texts().concat().contains("edited 2 files"), "the one that failed isn't counted");
     app.press("label:Changed 2 files").unwrap();
     app.wait_for_within("id:beside >> text:What it changed", SLOW).unwrap();
     app.wait_for("id:conversation").unwrap();
+    // No room for the left column too: it gives way, and comes back
+    // instead of what is beside.
+    app.set_viewport(size(px(760.0), px(600.0))).unwrap();
+    app.wait_until("the left column gone", SLOW, |s| s.count("id:home") == Ok(0) && s.count("id:beside") == Ok(1)).unwrap();
+    app.press("label:Left column").unwrap();
+    app.wait_until("the left column back", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:beside") == Ok(0)).unwrap();
+    app.set_viewport(size(px(1240.0), px(820.0))).unwrap();
     app.press_key("mod+,").unwrap();
     app.wait_for_within("id:beside >> text:Settings", SLOW).unwrap();
     assert_eq!(app.screen().count("text:Key bar"), Ok(0), "a phone's");

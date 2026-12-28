@@ -151,7 +151,7 @@ fn all_of(v: &herdc_engine::View) -> Vec<Asked> {
             let address = t["address"].as_str()?.to_owned();
             let who = match crate::bots::bot_of(t) {
                 Some(bot) => bot.to_owned(),
-                None if !address.contains('/') && v.agents.iter().any(|a| a.address == address) => agent(&address),
+                None if !address.contains('/') && (v.agents.iter().any(|a| a.address == address) || crate::desk::on() && crate::desk::lists(t)) => agent(&address),
                 None => return None,
             };
             let harness = crate::chat::harness_of(t)?;

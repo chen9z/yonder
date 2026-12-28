@@ -178,7 +178,7 @@ pub fn start(prefs: Prefs) {
                 if let Some(live) = live
                     && live.view.with_untracked(|v| known(v))
                 {
-                    if live.view.with_untracked(|v| v.agents.iter().any(|a| a.address == address)) {
+                    if live.view.with_untracked(|v| crate::agents::runs(v, address)) {
                         crate::notes::show(&live, address);
                     } else {
                         live.say(Note::info(t!("It is gone"), t!("The agent this was about has stopped.")));

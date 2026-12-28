@@ -262,7 +262,7 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
                 if checked.get() {
                     return;
                 }
-                let Some(gone) = view.with(|v| known(v).then(|| talked.iter().filter(|t| !v.agents.iter().any(|a| a.address == **t)).cloned().collect::<Vec<_>>())) else { return };
+                let Some(gone) = view.with(|v| known(v).then(|| talked.iter().filter(|t| !crate::agents::runs(v, t)).cloned().collect::<Vec<_>>())) else { return };
                 checked.replace(true);
                 crate::nav::routes().update(|r| {
                     if let Some(at) = r.0.iter().position(|p| matches!(p, crate::nav::Route::Talk(a) if gone.contains(a))) {
