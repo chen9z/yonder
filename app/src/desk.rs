@@ -593,7 +593,6 @@ fn left(desk: Desk) -> impl IntoElement {
                 .px(px(8.0))
                 .pb(px(8.0))
                 .child(entry("pencil", t!("New conversation"), || false, String::new, move || begin_talk(&starts)).test_id("new-talk"))
-                .child(entry("search", t!("Find"), || false, || "⌘K".into(), || global::<Finding>().set(Finding(true))).test_id("find"))
                 .child(when(move || any.get(), move || {
                     entry("layers", t!("Tasks"), on_page(|r| matches!(r, Route::Matters | Route::Job(_))), move || Some(waits.get()).filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default(), || toggle(Route::Matters)).test_id("matters-over")
                 })),

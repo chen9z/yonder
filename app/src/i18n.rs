@@ -134,7 +134,6 @@ fn zh(en: &str) -> Option<&'static str> {
         "Settings…" => "设置…",
         "Back" => "返回",
         "New conversation" => "新对话",
-        "Find" => "查找",
         "Do" => "操作",
         "Change" => "修改",
         "Terminals" => "终端",
