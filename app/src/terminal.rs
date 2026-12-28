@@ -838,6 +838,8 @@ fn card(placeholder: impl Fn() -> String + 'static, send: Rc<dyn Fn()>, offers: 
                 .test_id("talk")
                 .multiline(true)
                 .auto_focus(true)
+                // Else macOS makes a command's quotes curly.
+                .auto_correct(false)
                 .submit_behavior(SubmitBehavior::Submit)
                 .on_submit(move |_: &str| if !first.as_ref().is_some_and(|f| f()) { enter() })
                 .on_paste(move |e: &PasteEvent| {

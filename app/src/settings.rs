@@ -13,7 +13,12 @@ use crate::nav::{self, Route};
 use crate::{link, theme, ui};
 use crate::ui::Act;
 use herdc_engine::Link;
+use nsh_core::notifications::NotificationPermission;
+use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
+
+/// Where macOS lets the Mac app tell things, or not.
+const NOTIFICATIONS: &str = "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=dev.yonder.mac";
 
 pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
     let prefs = use_context::<Prefs>().expect("prefs");
@@ -37,6 +42,14 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
     let copied = about.clone();
     // What is a phone's alone isn't set on the desktop.
     let desk = crate::desk::on();
+    // The system keeps the app from telling anything: looked at again on
+    // coming back from its settings.
+    let refused = signal(false);
+    effect(move || {
+        if lifecycle() == Lifecycle::Active {
+            spawn(async move { refused.set(notification_permission().await == NotificationPermission::Denied) });
+        }
+    });
     let lead_live = live.clone();
     let lead_now = crate::bots::chosen(&lead_live);
     // Scrolled above the system's bar, not under its buttons.
@@ -140,11 +153,16 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
                     // Which agents' news comes over the page.
                     leads(
                         setting("bell", || t!("Notes").into(), move || match prefs.notify.get() {
+                            now if now != Notify::Off && refused.get() => t!("Turned off in the system's settings").into(),
                             Notify::Important => t!("Important only").into(),
                             Notify::All => t!("All").into(),
                             Notify::Off => t!("Off").into(),
                         }),
                         move || {
+                            if desk && refused.get_untracked() {
+                                drop(open_url(NOTIFICATIONS));
+                                return;
+                            }
                             spawn(async move {
                                 use crate::pick::{self, Icon, Item};
                                 let now = prefs.notify.get_untracked();

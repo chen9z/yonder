@@ -528,8 +528,12 @@ impl State {
         for (addr, rec) in &self.live {
             let word = rec["status"].as_str().map(str::to_owned);
             let app = rec.pointer("/report/app").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-            let looking = visible.contains(addr);
             let prev = self.model.agents.get(addr).and_then(|a| a.word.clone());
+            // Blocked as it starts (agy looks for its login), then idle: it
+            // finished nothing. A first turn's end comes before its count
+            // too, but from working.
+            let begun = prev.as_deref() == Some("blocked") && word.as_deref() == Some("idle") && rec["turn"].as_u64().unwrap_or(0) == 0;
+            let looking = begun || visible.contains(addr);
             let child = rec["parent"].as_str().is_some_and(|p| !p.is_empty());
             if let Some(alert) = self.model.alert_for(addr, child, prev.as_deref(), word.as_deref(), looking) {
                 alerts.push((addr.clone(), alert, looking));

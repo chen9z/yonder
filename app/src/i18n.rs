@@ -193,6 +193,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "It is gone" => "它不在了",
         "The agent this was about has stopped." => "这条通知说的 agent 已经停了。",
         "Important only" => "只提醒要紧的",
+        "Turned off in the system's settings" => "系统设置里关着",
         "All" => "全部",
         "Off" => "不弹出",
         "This computer's key was never trusted. Edit the connection to check it." => "这台电脑的主机密钥没有确认过。请编辑连接，重新核对。",

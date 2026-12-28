@@ -404,6 +404,30 @@ async fn close_releases_published_client_even_with_retained_handles() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_that_only_started_has_nothing_to_see() {
+    let session = Arc::new(Session::new());
+    let phone = screen(&session);
+    ready(&phone).await;
+    let agent = session.json(&["run", "--bg", "--no-parent", "--", "sh", "-c", AGENT])["address"].as_str().unwrap().to_owned();
+    let viewer = phone.viewer(&agent, Mode::Watch, Palette::default());
+    let is = |status: &'static str| {
+        let agent = agent.clone();
+        move |v: &herdc_engine::View| v.terminals.iter().any(|t| t["address"] == agent.as_str() && t["status"] == status)
+    };
+    // As agy starts: it looks for its login, then waits for a first word.
+    viewer.input(b"blocked\r");
+    until(&phone, "blocked", is("blocked")).await;
+    viewer.input(b"idle\r");
+    let v = until(&phone, "started", |v| !is("blocked")(v)).await;
+    assert!(is("idle")(&v), "nothing finished");
+    // Its first turn is news.
+    viewer.input(b"working\r");
+    until(&phone, "working", is("working")).await;
+    viewer.input(b"idle\r");
+    until(&phone, "done", is("done")).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn malformed_launch_arguments_do_not_create_a_default_terminal() {
     let session = Arc::new(Session::new());
     let engine = screen(&session);
