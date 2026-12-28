@@ -1087,9 +1087,7 @@ fn tab_in(runtime: &tokio::runtime::Runtime, session: &std::sync::Arc<Session>, 
 
 /// A Pi agent, tapped in the Agents list, opens as a conversation (S1;
 /// a bot is on the home page too, see the test after this one): what was said
-/// and done, its step, its question, stopping it, a picture, editing,
-/// Pi's commands, another agent's words; its terminal a press away; a
-/// note that it needs the person, tapped, is its conversation again.
+/// and done, its step, its question; its terminal a press away.
 #[test]
 fn a_pi_agent_is_talked_to_as_a_conversation() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1187,6 +1185,25 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.clear("id:talk").unwrap();
     app.press("label:Enter").unwrap();
     app.wait_for_within("text:Allowed", SLOW).unwrap();
+}
+
+/// Its turn going on, stopped, a picture, and a message of yours edited.
+#[test]
+fn a_pi_agent_works_is_stopped_and_goes_back() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
 
     // Working, what its screen shows of the turn, not written down yet,
     // shows under it; done, its words, and that goes.
@@ -1244,7 +1261,27 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.type_text("id:talk", "hello again").unwrap();
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Done with hello again", SLOW).unwrap();
-    app.wait_until("the branch left", SLOW, |s| s.count("text:Answered") == Ok(0) && s.count("text:Done with hello") == Ok(0) && s.count("id:editing") == Ok(0)).unwrap();
+    app.wait_until("the branch left", SLOW, |s| s.count("text:Planned") == Ok(0) && s.count("text:Done with hello") == Ok(0) && s.count("id:editing") == Ok(0)).unwrap();
+}
+
+/// Pi's commands, another agent's words, and its question while the
+/// person is elsewhere: a note, tapped, is its conversation again.
+#[test]
+fn a_pi_agent_is_given_commands_and_asks_from_afar() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
 
     // Pi's commands, offered as `/` is written; one chosen into the
     // field, given its words, and what it changed said.
@@ -1271,6 +1308,36 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.wait_for("id:told").unwrap();
     app.wait_for("text:From ivy").unwrap();
     assert_eq!(app.screen().count("text:<hc from=\"t9 ivy\">all done</hc>"), Ok(0), "not the person's bubble");
+
+    // Asking while the person is elsewhere: a note at the top says so,
+    // and a tap on it is its conversation again.
+    app.back().unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
+    app.wait(Duration::from_millis(800)).unwrap();
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "ask" })).await.unwrap();
+    });
+    app.wait_for_within("label:Pi needs you, home / 1", SLOW).unwrap();
+    app.press("label:Pi needs you, home / 1").unwrap();
+    app.wait_for_within("id:asked", SLOW).unwrap();
+    app.wait_until("the note gone", SLOW, |s| s.count("label:Pi needs you, home / 1") == Ok(0)).unwrap();
+}
+
+/// The files a Pi agent links to and names open.
+#[test]
+fn what_a_pi_agent_names_opens() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+
+    let mut app = connected(&served);
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
 
     // A file on its computer it links to opens here, in Files.
     runtime.block_on(async {
@@ -1304,20 +1371,6 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     app.wait_for_within("id:picture", SLOW).unwrap();
     app.back().unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
-
-    // Asking while the person is elsewhere: a note at the top says so,
-    // and a tap on it is its conversation again.
-    app.back().unwrap();
-    app.wait_for_within(&row, SLOW).unwrap();
-    app.wait(Duration::from_millis(800)).unwrap();
-    runtime.block_on(async {
-        let core = session.connect().await;
-        core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "ask" })).await.unwrap();
-    });
-    app.wait_for_within("label:Pi needs you, home / 1", SLOW).unwrap();
-    app.press("label:Pi needs you, home / 1").unwrap();
-    app.wait_for_within("id:asked", SLOW).unwrap();
-    app.wait_until("the note gone", SLOW, |s| s.count("label:Pi needs you, home / 1") == Ok(0)).unwrap();
 }
 
 /// A pi whose session isn't named on its terminal is read from the
@@ -2005,6 +2058,55 @@ fn what_is_read_stays_as_its_turn_ends_and_much_is_said_after_it() {
     stays(&mut app, step, was, "opened again after much was said");
 }
 
+/// On a slow line a turn costs what it said, not the whole conversation
+/// again; the computer not answering, that is said, and what shows stays.
+#[test]
+fn a_turn_in_a_long_conversation_brings_only_what_is_new() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let between = runtime.block_on(between(served.port));
+    let mut app = connected(&computer::Computer { port: between.port, fingerprint: served.fingerprint.clone() });
+    let row = format!("id:agent:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    let send = |text: &str| runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap() });
+    // Much was said before, and not to be squeezed small on the way.
+    let file = session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl");
+    let (mut said, mut n) = (String::new(), 88_172_645_463_325_252u64);
+    for i in 0..60 {
+        let words: String = (0..250).map(|_| { n ^= n << 13; n ^= n >> 7; n ^= n << 17; format!("{n:016x}") }).collect();
+        let parent = if i == 0 { "null".to_owned() } else { format!("\"o{}\"", i - 1) };
+        said += &format!("{{\"type\":\"message\",\"id\":\"o{i}\",\"parentId\":{parent},\"message\":{{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{{\"type\":\"text\",\"text\":\"{words}\"}}]}}}}\n");
+    }
+    send("hello");
+    let first = r#""id":"e1","parentId":"""#;
+    let now = || std::fs::read_to_string(&file).unwrap_or_default();
+    app.wait_until("its first words", SLOW, |_| now().contains("Done with hello")).unwrap();
+    assert!(now().contains(first));
+    std::fs::write(&file, said + &now().replace(first, r#""id":"e1","parentId":"o59""#)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    app.wait_until("read whole", SLOW, |_| between.heard.load(SeqCst) > 100_000).unwrap();
+    app.wait(Duration::from_millis(1500)).unwrap();
+    let before = between.heard.load(SeqCst);
+    let turn = || hc_terminals(&session).iter().find(|t| t["address"] == address.as_str()).and_then(|t| t["turn"].as_u64()).unwrap_or(0);
+    let was = turn();
+    send("edits");
+    app.wait_for_within("text:Edited them", SLOW).unwrap();
+    app.wait_until("a turn", SLOW, |_| turn() > was).unwrap();
+    app.wait(Duration::from_millis(2500)).unwrap();
+    let took = between.heard.load(SeqCst) - before;
+    assert!(took < 60_000, "{took} bytes for one turn");
+    assert_eq!(app.screen().count("id:behind"), Ok(0));
+
+    between.mute.store(true, SeqCst);
+    app.wait_for_within("text:Getting the newest…", Duration::from_secs(30)).unwrap();
+    app.wait_for("text:Edited them").unwrap();
+}
+
 /// A phone makes a long conversation's rows only near the screen: one far
 /// down is come back to all the same.
 #[test]
@@ -2122,17 +2224,19 @@ struct Between {
     mute: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// When each line was asked for.
     asked: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
+    /// How many bytes the computer said.
+    heard: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 async fn between(to: u16) -> Between {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
-    let made = Between { port, cut: tokio::sync::watch::Sender::new(()), held: Default::default(), mute: Default::default(), asked: Default::default() };
-    let (cut, held, mute, asked) = (made.cut.clone(), made.held.clone(), made.mute.clone(), made.asked.clone());
+    let made = Between { port, cut: tokio::sync::watch::Sender::new(()), held: Default::default(), mute: Default::default(), asked: Default::default(), heard: Default::default() };
+    let (cut, held, mute, asked, heard) = (made.cut.clone(), made.held.clone(), made.mute.clone(), made.asked.clone(), made.heard.clone());
     tokio::spawn(async move {
         while let Ok((near, _)) = socket.accept().await {
             asked.lock().unwrap().push(std::time::Instant::now());
-            let (mut cut, held, mute) = (cut.subscribe(), held.clone(), mute.clone());
+            let (mut cut, held, mute, heard) = (cut.subscribe(), held.clone(), mute.clone(), heard.clone());
             tokio::spawn(async move {
                 while held.load(std::sync::atomic::Ordering::SeqCst) {
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2143,6 +2247,7 @@ async fn between(to: u16) -> Between {
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
                     let mut some = vec![0; 65536];
                     while let Ok(n @ 1..) = from.read(&mut some).await {
+                        heard.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
                         if !mute.load(std::sync::atomic::Ordering::SeqCst) && says.write_all(&some[..n]).await.is_err() {
                             break;
                         }
@@ -2902,28 +3007,35 @@ fn what_is_handed_over_is_followed_and_judged() {
 /// Notes set to Off, nothing is told; to All, a turn nobody here asked for
 /// too, and an answer once.
 #[test]
-fn out_of_sight_the_phone_tells_what_notes_is_set_to() {
+fn with_notes_off_out_of_sight_the_phone_tells_nothing() {
+    out_of_sight_with("Off", [0, 0]);
+}
+
+#[test]
+fn with_notes_all_out_of_sight_the_phone_tells_every_turn() {
+    out_of_sight_with("All", [1, 2]);
+}
+
+fn out_of_sight_with(notify: &str, counts: [usize; 2]) {
     use nsh_core::platform::Lifecycle;
-    for (notify, counts) in [("Off", [0, 0]), ("All", [1, 2])] {
-        let (mut app, out) = away_from_nova(notify);
-        app.type_text("id:talk", "going").unwrap();
-        app.press("label:Send").unwrap();
-        // Seen working in the app too: its engine says it is done, besides.
-        app.wait_for_within("id:stop", SLOW).unwrap();
-        app.set_environment("away", |e| e.lifecycle = Lifecycle::Background).unwrap();
-        for (at, count) in counts.into_iter().enumerate() {
-            if at > 0 {
-                // Past the time the engine's word is of the answer told.
-                std::thread::sleep(Duration::from_secs(6));
-                out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
-                // The app has to see this one working.
-                app.wait_until("it works", SLOW, |_| out.status("working")).unwrap();
-                let _ = app.wait_until("nothing", Duration::from_secs(2), |_| false);
-            }
-            out.finish(&mut app);
-            let _ = app.wait_until("nothing more", Duration::from_secs(3), |s| told(s).len() > count);
-            assert_eq!(told(app.screen()).len(), count, "{notify}, turn {at}: {:?}", told(app.screen()));
+    let (mut app, out) = away_from_nova(notify);
+    app.type_text("id:talk", "going").unwrap();
+    app.press("label:Send").unwrap();
+    // Seen working in the app too: its engine says it is done, besides.
+    app.wait_for_within("id:stop", SLOW).unwrap();
+    app.set_environment("away", |e| e.lifecycle = Lifecycle::Background).unwrap();
+    for (at, count) in counts.into_iter().enumerate() {
+        if at > 0 {
+            // Past the time the engine's word is of the answer told.
+            std::thread::sleep(Duration::from_secs(6));
+            out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+            // The app has to see this one working.
+            app.wait_until("it works", SLOW, |_| out.status("working")).unwrap();
+            let _ = app.wait_until("nothing", Duration::from_secs(2), |_| false);
         }
+        out.finish(&mut app);
+        let _ = app.wait_until("nothing more", Duration::from_secs(3), |s| told(s).len() > count);
+        assert_eq!(told(app.screen()).len(), count, "{notify}, turn {at}: {:?}", told(app.screen()));
     }
 }
 

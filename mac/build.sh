@@ -2,7 +2,9 @@
 # The Mac app (docs/adr/0073), signed for this Mac only: mac/out/Yonder.app.
 # --install: into ~/Applications, where macOS lets it notify.
 set -eu
-export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
+# nsh packages with its own profile, `runner`: whole-program optimization, 4
+# minutes for any change. Without it, 15 seconds, and 9 MB more.
+export CARGO_PROFILE_RUNNER_LTO=off CARGO_PROFILE_RUNNER_CODEGEN_UNITS=16 CARGO_PROFILE_RUNNER_INCREMENTAL=true
 # Panic messages name their source files: this machine's paths stay out.
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$HOME=~"
 cd "$(dirname "$0")/../app"

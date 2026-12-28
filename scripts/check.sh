@@ -8,8 +8,10 @@ cd "$(dirname "$0")/.."
 python3 scripts/test-apk.py
 times=1
 [ "${1:-}" = --times ] && times=$2
-cargo clippy -q --all-targets -- -D warnings
+cargo clippy -q --all-targets -- -D warnings &
+crates=$!
 (cd app && cargo clippy -q --all-targets -- -D warnings)
+wait $crates
 i=0
 while [ $i -lt "$times" ]; do
   i=$((i + 1))
@@ -19,7 +21,8 @@ while [ $i -lt "$times" ]; do
   # The app's tests read conversations with the yonder built here.
   cargo build -q -p yonder-cli
   app_log=$(mktemp)
-  (cd app && cargo test -q) >"$app_log" 2>&1 &
+  # They mostly wait (for a core, a line, an agent): more at once than cores.
+  (cd app && RUST_TEST_THREADS=24 cargo test -q) >"$app_log" 2>&1 &
   app=$!
   crates=0
   cargo test -q || crates=$?

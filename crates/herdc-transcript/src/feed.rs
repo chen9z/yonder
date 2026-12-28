@@ -10,7 +10,8 @@
 //! rows start from, how many lines were read, a hash of each row), so
 //! the file is told again from that line and only the rows from the
 //! first that differs are sent (a tool's result landing later changes
-//! the row of its call). `earlier` starts [`TAIL`] lines further back.
+//! the row of its call), in the turns after too: whole, a long session is
+//! some 200 KB, too much each turn for a phone on a slow line. `earlier` starts [`TAIL`] lines further back.
 //! A row's tool calls come without what they were given and gave back
 //! (an empty `input`, a result `""` once there is one): those are most of
 //! a session, and shown only for one call, asked for by its id (`call`).
@@ -151,6 +152,10 @@ pub fn shortened(mut line: Line) -> Line {
     line
 }
 
+/// Lines a screen's rows may come from before a new turn is told from
+/// near its end again.
+const GROWN: usize = 2 * TAIL;
+
 /// Which session is meant: the one the terminal's agent is in, looked
 /// for again each turn (a `/new`).
 pub fn key(asked: &Asked) -> String {
@@ -186,8 +191,8 @@ pub fn answer(src: &mut impl Source, asked: &Asked) -> Vec<Out> {
 /// Between `header` and `end`; failed: `locate` or `read`, and why.
 fn told(src: &mut impl Source, asked: &Asked) -> Result<Vec<Out>, (&'static str, String)> {
     let key = key(asked);
-    let before = asked.cursor.clone().filter(|c| c.key == key);
-    let session = match before.as_ref().filter(|c| !c.path.is_empty()) {
+    let before = asked.cursor.clone();
+    let session = match before.as_ref().filter(|c| c.key == key && !c.path.is_empty()) {
         Some(c) => Some(locate::Session { path: c.path.clone(), guessed: c.guessed }),
         None => locate::session(src, asked).map_err(|why| ("locate", format!("can't tell which session it is: {why}")))?,
     };
@@ -203,14 +208,16 @@ fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor
     if let Some(c) = &before
         && !asked.earlier
         && asked.calls.is_empty()
+        && c.key == key
         && total == c.total
         && c.whole == c.total
     {
         return Ok(vec![Out::Log { path: Some(path), cursor: c.encode(), cut: c.start > 1, guessed, context: None }, Out::Unchanged]);
     }
     let tail = (total.saturating_sub(TAIL) + 1).max(1);
-    // Shorter than read (made again): from its end, as at first.
-    let kept = before.as_ref().filter(|c| c.start > 0 && total >= c.whole && c.start <= total.max(1));
+    // Shorter than read (made again), or grown long since, as a turn
+    // begins: from its end, as at first.
+    let kept = before.as_ref().filter(|c| c.start > 0 && total >= c.whole && c.start <= total.max(1) && (c.key == key || asked.earlier || total - c.start < GROWN));
     let mut start = kept.map_or(tail, |c| c.start);
     if asked.earlier {
         start = start.saturating_sub(TAIL).max(1);
@@ -459,6 +466,37 @@ mod tests {
         assert_eq!(shown.rows[0].said, crate::Said::You { text: "m0".into(), images: 0 });
         // And from there on.
         assert_eq!(answer(&mut src, &asked(shown.cursor.as_deref()))[2], Out::Unchanged);
+    }
+
+    /// A turn later the session is looked for again; the same one, only
+    /// what came since goes, until much has.
+    #[test]
+    fn a_turn_later_only_what_came_since_is_sent() {
+        let path = "/s/a1.jsonl".to_owned();
+        let mut src = told(&path);
+        src.files.insert(path.clone(), user("1", None, "hi") + &said("2", "1", "hello"));
+        let mut shown = Shown::default();
+        through(&mut shown, &answer(&mut src, &asked(None)));
+        src.files.get_mut(&path).unwrap().push_str(&said("3", "2", "more"));
+        let next = |turn, cursor: Option<&str>| Asked { turn, ..asked(cursor) };
+        let more = answer(&mut src, &next(4, shown.cursor.as_deref()));
+        assert_eq!((src.finds, &more[2]), (2, &Out::Splice { at: 2, count: 3 }));
+        assert_eq!(more.len(), 5);
+        assert!(through(&mut shown, &more));
+        // Nothing since: so said; from then on the file isn't looked for.
+        let same = answer(&mut src, &next(5, shown.cursor.as_deref()));
+        assert_eq!((src.finds, &same[2]), (3, &Out::Unchanged));
+        through(&mut shown, &same);
+        assert_eq!(answer(&mut src, &next(5, shown.cursor.as_deref()))[2], Out::Unchanged);
+        assert_eq!(src.finds, 3);
+        // Much since: from near its end.
+        let much: String = (0..GROWN).map(|i| user(&format!("m{i}"), Some(&if i == 0 { "3".into() } else { format!("m{}", i - 1) }), "x")).collect();
+        src.files.get_mut(&path).unwrap().push_str(&much);
+        assert_eq!(answer(&mut src, &next(6, shown.cursor.as_deref()))[2], Out::Splice { at: 0, count: TAIL });
+        // Another session in its terminal: all of that one.
+        src.found = "/s/b.jsonl".into();
+        src.files.insert("/s/b.jsonl".into(), user("1", None, "hi"));
+        assert_eq!(answer(&mut src, &next(7, shown.cursor.as_deref()))[2], Out::Splice { at: 0, count: 1 });
     }
 
     #[test]
