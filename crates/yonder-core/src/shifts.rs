@@ -4,8 +4,8 @@
 //! nothing new is kept (`deliveries.run`) and wakes nobody; what it found,
 //! or that it could not be done, goes to the reminder's bot, which tells
 //! the owner what is worth it as of any reminder (`matters`). However else it
-//! ends (never started, crashed, its model gone, stopped without a word,
-//! out of time), it is one that could not be done. One reminder has one
+//! ends (never started, crashed, its model gone, stopped without a word
+//! and told so to no avail, out of time), it is one that could not be done. One reminder has one
 //! shift at a time: the next is due once the last is over.
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -15,7 +15,7 @@ use crate::firing::{how_of, told};
 use crate::flight::{DELIVERY, Edge, Kind, SHIFT};
 use crate::hc::NotGiven;
 use crate::jobs::{Ready, STOPPED, STUCK, Stands};
-use crate::matters::{Came, words};
+use crate::matters::{ANSWERS, Came, words};
 use crate::redact::redact;
 use crate::store::{Result, Store, StoreError, get_reminder};
 use crate::when::format_utc;
@@ -24,6 +24,8 @@ use crate::when::format_utc;
 const START_LIMIT: i64 = 600;
 /// The longest one takes.
 const LIMIT: i64 = 2 * 3600;
+/// Stopped without a word, it is told so this often; then it is over.
+const NUDGES: i64 = 3;
 /// Its terminal is kept for so long after: to end its turn; one that could
 /// not be done, to be looked at.
 const KEPT: i64 = 120;
@@ -48,6 +50,16 @@ pub enum Broke {
     OutOfTime,
 }
 
+/// How what came of reminder `id` is said by its worker.
+fn to_say(id: &str) -> String {
+    format!(
+        "say what came of it, by one of these:\n\
+         - nothing new: yonder remind done {id} '<what you looked at, one line>' --nothing-new\n\
+         - something new: yonder remind done {id} '<what, one line that stands on its own>' --file <your report>\n\
+         - it could not be done, or you can't tell: yonder remind done {id} '<why>' --failed"
+    )
+}
+
 /// Writes that `r`'s worker is to start, for the time it was due (`trigger`
 /// as in `firing::deliver`); false if
 /// the one before is not over.
@@ -58,14 +70,7 @@ pub(crate) fn due(tx: &Transaction, home: &std::path::Path, r: &Reminder, worker
     }
     let header = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", trigger), ("due", r.due_at())]);
     let how = how_of(home, r, "").map(|how| format!("\n\n{how}")).unwrap_or_default();
-    let id = &r.id;
-    let task = format!(
-        "{header}\n{}{how}\n\nOnce it is all done, and last of all, say what came of it, by one of these:\n\
-         - nothing new: yonder remind done {id} '<what you looked at, one line>' --nothing-new\n\
-         - something new: yonder remind done {id} '<what, one line that stands on its own>' --file <your report>\n\
-         - it could not be done, or you can't tell: yonder remind done {id} '<why>' --failed",
-        envelope::escape(&r.content)
-    );
+    let task = format!("{header}\n{}{how}\n\nOnce it is all done, and last of all, {}", envelope::escape(&r.content), to_say(&r.id));
     tx.execute(
         "INSERT INTO shifts (reminder, worker, task, due_at, state, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (reminder, due_at) DO NOTHING",
         params![r.id, worker, task, r.due_at(), SHIFT.start, at],
@@ -82,6 +87,8 @@ fn end(tx: &Transaction, id: i64, edge: Edge, said: &str, file: Option<&str>, no
         return Err(StoreError::WrongState { id: format!("shift {id}"), state, want: edge.from });
     }
     let (reminder, worker, due): (String, String, String) = tx.query_row("SELECT reminder, worker, due_at FROM shifts WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    // Told no more to go on.
+    tx.execute("DELETE FROM deliveries WHERE state = ?1 AND message_id LIKE ?2", params![DELIVERY.start, format!("{ANSWERS}{reminder}-{id}/%")])?;
     let r = get_reminder(tx, &reminder)?;
     let nothing = edge == NOTHING;
     let mut body = envelope::header(&[("kind", "remind"), ("id", &r.id), ("due", &due), ("by", &worker), ("end", edge.to)]);
@@ -164,8 +171,10 @@ impl Store {
     }
 
     /// How shift `id`'s worker stands at `now`; why it is over, if it is.
+    /// One that stopped without a word is told to go on, `NUDGES` times.
     pub fn watch_shift(&mut self, id: i64, stands: Stands, now: i64) -> Result<Option<Broke>> {
-        let (was, since, started): (Option<String>, Option<String>, String) = self.conn.query_row("SELECT stands, stands_since, at FROM shifts WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let (was, since, started, nudged): (Option<String>, Option<String>, String, i64) =
+            self.conn.query_row("SELECT stands, stands_since, at, nudged FROM shifts WHERE id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         if started <= format_utc(now - LIMIT) {
             return Ok(Some(Broke::OutOfTime));
         }
@@ -179,7 +188,29 @@ impl Store {
             Stands::Blocked | Stands::Error | Stands::Gone => STUCK,
         };
         let long = since.is_some_and(|s| s <= format_utc(now - limit));
+        if long && stands == Stands::Stopped && nudged < NUDGES {
+            self.nudge(id, nudged + 1, now)?;
+            return Ok(None);
+        }
         Ok(long.then(|| Broke::Off(if stands == Stands::Stopped { "it stopped without saying what came of it" } else { stands.trouble() })))
+    }
+
+    /// Tells shift `id`'s worker, for the `nth` time, that it stopped.
+    fn nudge(&mut self, id: i64, nth: i64, now: i64) -> Result<()> {
+        let at = format_utc(now);
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (reminder, content, terminal): (String, String, String) =
+            tx.query_row("SELECT r.id, r.content, s.terminal FROM shifts s JOIN reminders r ON r.id = s.reminder WHERE s.id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let header = envelope::header(&[("kind", "remind"), ("id", &reminder), ("end", "stopped"), ("at", &at)]);
+        let title = content.lines().next().unwrap_or_default();
+        let body = format!("{header}\n{}: you stopped, and did not say what came of it.\n\nWhat is not done yet, do now. Once it is all done, {}", envelope::escape(title), to_say(&reminder));
+        tx.execute("UPDATE shifts SET nudged = ?2, stands_since = ?3 WHERE id = ?1", params![id, nth, at])?;
+        tx.execute(
+            "INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, created_at) VALUES (?1, ?2, 'message', ?3, ?4, ?3)",
+            params![format!("@{terminal}"), format!("{ANSWERS}{reminder}-{id}/{nth}"), at, body],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Shift `id` is over, as `watch_shift` said; `screen` is what its
@@ -303,6 +334,26 @@ mod tests {
         s.end_shift("R-0001", "t5", Came::Nothing, Some("looked at 6"), None, T0 + 7201).unwrap();
         assert!(send(&mut s, T0 + 7202).is_empty());
         assert_eq!(run(&s), ("nothing".into(), Some("looked at 6".into())));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// One that stopped is told so; done before it is told, it is told no
+    /// more.
+    #[test]
+    fn one_that_stopped_is_told_to_go_on() {
+        let (mut s, dir) = store("one_that_stopped_is_told_to_go_on");
+        goes_off(&mut s, T0);
+        let told = |s: &mut Store| s.claim_pending("@t5", BATCH_BYTES, true).unwrap().0;
+        for at in [T0, T0 + 600] {
+            assert_eq!(s.watch_shift(1, Stands::Stopped, at).unwrap(), None);
+        }
+        let said = told(&mut s).remove(0).body;
+        let card = &posts(&said)[0];
+        assert_eq!((card.what, card.title.as_str()), (What::Stopped, "the releases"));
+        assert!(said.contains("yonder remind done R-0001 '<what you looked at, one line>' --nothing-new"), "{said}");
+        assert_eq!(s.watch_shift(1, Stands::Stopped, T0 + 1200).unwrap(), None);
+        s.end_shift("R-0001", "t5", Came::Nothing, Some("x"), None, T0 + 1201).unwrap();
+        assert!(told(&mut s).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

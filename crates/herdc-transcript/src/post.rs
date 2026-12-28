@@ -26,7 +26,7 @@ pub enum What {
     Answer,
     PutAway,
     /// A job: given to it, sent back, its check failed, all its parts over,
-    /// stopped without handing in, words added, called off; another's words;
+    /// stopped without handing in (or a worker at a reminder, without a word), words added, called off; another's words;
     /// to its lead: handed in, in trouble.
     Given,
     Back,
@@ -115,6 +115,7 @@ fn post(fields: &[(&str, &str)], body: String) -> Post {
             let (what, mark) = if end == "done" { (What::Found, format!("\n\n{by} says: ")) } else { (What::NotDone, format!("\n\n{by} could not do it: ")) };
             (what, first.to_owned(), until(body.split_once(&mark).map_or("", |(_, w)| w), &["\nIts report: ", "\n\n"]))
         }
+        ("remind", "stopped") => named(What::Stopped, titled(": you stopped")),
         ("remind", _) => {
             let asked = until(&body, &["\n\nHow to do it", "\n\nOnce it is all done"]);
             let (title, more) = asked.split_once('\n').unwrap_or((&asked, ""));

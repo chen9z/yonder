@@ -13,10 +13,10 @@ use crate::redact::redact;
 use crate::when::{Rule, format_utc};
 
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
-/// (`schema.sql`); one a version older is brought to it (`schema21.sql`).
-const VERSION: i64 = 21;
+/// (`schema.sql`); one a version older is brought to it (`schema22.sql`).
+const VERSION: i64 = 22;
 const SCHEMA: &str = include_str!("schema.sql");
-const FROM_20: &str = include_str!("schema21.sql");
+const FROM_21: &str = include_str!("schema22.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
@@ -358,7 +358,7 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        20 => tx.execute_batch(FROM_20)?,
+        21 => tx.execute_batch(FROM_21)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
     }
@@ -538,35 +538,36 @@ mod tests {
         shape
     }
 
-    /// A version 20 ledger keeps everything, ending as a new one is made.
+    /// A version 21 ledger keeps everything, ending as a new one is made.
     #[test]
-    fn a_version_20_ledger_is_brought_up_to_date() {
-        let dir = crate::test_dir("a_version_20_ledger_is_brought_up_to_date");
+    fn a_version_21_ledger_is_brought_up_to_date() {
+        let dir = crate::test_dir("a_version_21_ledger_is_brought_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
         conn.execute_batch(&format!(
             "{SCHEMA}
-             DROP TABLE shifts;
-             ALTER TABLE reminders DROP COLUMN worker;
+             ALTER TABLE shifts DROP COLUMN nudged;
              INSERT INTO jobs (id, title, said, good, judge, cwd, path, state, due_at, opened_at, word_at, moved_at) VALUES ('J-0001', 'a', 'b', 'c', 'lead', '/', '/bin', 'open', 'z', 't', 't', 't');
              INSERT INTO asks (id, bot, question, options, state, asked_at) VALUES ('Q-0001', 'ops', 'go on?', '[]', 'open', 't');
              INSERT INTO reminders (id, content, state, next_fire_at, every_spec, created_at, updated_at, bot) VALUES ('R-0001', 'stand-up', 'active', 'n', 'daily@09:00', 't', 't', 'ops');
+             INSERT INTO shifts (reminder, worker, task, due_at, state, at, terminal, live) VALUES ('R-0001', 'scout', 'x', 'c', 'open', 't', 't5', 1);
              INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('ops', 'R-0001', 'time', 'a', 'x', 'sent', 't');
              INSERT INTO deliveries (bot, reminder_id, trigger_kind, due_at, body, state, created_at) VALUES ('ops', 'R-0001', 'time', 'b', 'x', 'pending', 't');
              INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at, reply, reply_turn) VALUES ('ops', 'wechat/7', 'message', 'b', 'y', 'sent', 't', 'waiting', 3);
              INSERT INTO held (bot, platform, text, state, held_at, updated_at) VALUES ('ops', 'wechat', 'later', 'held', 'h', 'u');"
         ))
         .unwrap();
-        conn.pragma_update(None, "user_version", 20).unwrap();
+        conn.pragma_update(None, "user_version", 21).unwrap();
         drop(conn);
         let mut s = Store::open(&dir).unwrap();
         assert_eq!(s.version().unwrap(), VERSION);
         assert_eq!((count(&s, "reminders"), count(&s, "deliveries"), count(&s, "held"), count(&s, "asks"), count(&s, "waits")), (1, 3, 1, 1, 0));
         assert_eq!(s.job("J-0001", T0).map(|j| (j.title, j.whole, j.waits)).unwrap(), ("a".into(), None, false));
+        assert_eq!(s.open_shifts().unwrap(), [(1, "t5".into())]);
         let reply: String = s.conn.query_row("SELECT reply FROM deliveries WHERE message_id = 'wechat/7'", [], |r| r.get(0)).unwrap();
         assert_eq!(reply, "waiting");
         assert_eq!(s.runs(0, T0).unwrap().iter().map(|r| r.state.as_str()).collect::<Vec<_>>(), ["waiting"], "the one sent before: not known");
         assert_eq!(s.add_reminder(&once("next", T0), T0).unwrap().id, "R-0002");
-        let (new, new_dir) = store("a_version_20_ledger_is_brought_up_to_date_new");
+        let (new, new_dir) = store("a_version_21_ledger_is_brought_up_to_date_new");
         assert_eq!(shape(&s.conn), shape(&new.conn));
         drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();

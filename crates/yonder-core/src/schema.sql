@@ -27,6 +27,7 @@ CREATE TABLE shifts (
     live            INTEGER NOT NULL DEFAULT 0,  -- that terminal is yet to be ended
     stands          TEXT,                      -- how its terminal stands, unless it works; since when
     stands_since    TEXT,
+    nudged          INTEGER NOT NULL DEFAULT 0,  -- times it was told that it stopped without a word
 
     UNIQUE (reminder, due_at)
 );

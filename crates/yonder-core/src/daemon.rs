@@ -1128,20 +1128,37 @@ mod tests {
         assert!(hc.sent.borrow()[0].1.contains("scout could not do it: its session is gone"), "{}", hc.sent.borrow()[0].1);
         d.store.end_run("R-0001", Came::Failed, Some("gone"), None, t + 400).unwrap();
 
-        // Stopped without a word (its model is down, say): what it shows is told.
+        // Stopped without a word: told so, three times at most, and not
+        // while it works; then what it shows is told.
         let t = T0 + 7200;
         at(&hc, "t7", "idle");
+        for s in [0, 15, 600] {
+            d.tick(t + s).unwrap();
+        }
+        assert_eq!(hc.sent.borrow().len(), 1, "not yet");
+        d.tick(t + 615).unwrap();
+        let last = hc.sent.borrow().last().cloned().unwrap();
+        assert!(hc.sent.borrow().len() == 2 && last.0 == "t7" && last.1.contains("the releases: you stopped") && last.1.contains("yonder remind done R-0001 "), "{last:?}");
+        at(&hc, "t7", "working");
+        for s in [630, 2000] {
+            d.tick(t + s).unwrap();
+        }
+        at(&hc, "t7", "idle");
+        for s in [2015, 2615, 3200, 3215] {
+            d.tick(t + s).unwrap();
+        }
+        assert_eq!((hc.sent.borrow().len(), runs(&d, t + 3215).len()), (4, 2), "told three times, and no result yet");
         hc.screens.borrow_mut().push_back("\nError: connection refused\n\n────\n".into());
-        for s in [0, 15, 600, 615] {
+        for s in [3800, 3815] {
             d.tick(t + s).unwrap();
         }
         let last = hc.sent.borrow().last().cloned().unwrap();
-        assert!(hc.sent.borrow().len() == 2 && last.0 == "t9" && last.1.contains("stopped without saying what came of it") && last.1.contains("> Error: connection refused\n\nSee to it"), "{last:?}");
+        assert!(hc.sent.borrow().len() == 5 && last.0 == "t9" && last.1.contains("stopped without saying what came of it") && last.1.contains("> Error: connection refused\n\nSee to it"), "{last:?}");
         // A word that comes too late changes nothing.
-        assert!(d.store.end_shift("R-0001", "t7", Came::Done, Some("late"), None, t + 700).is_err());
+        assert!(d.store.end_shift("R-0001", "t7", Came::Done, Some("late"), None, t + 3830).is_err());
 
         // At it too long: ended at once, and the next waits for it.
-        let t = T0 + 10_800;
+        let t = T0 + 14_400;
         at(&hc, "t8", "working");
         d.tick(t).unwrap();
         d.tick(t + 3600).unwrap();
