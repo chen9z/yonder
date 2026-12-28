@@ -3423,6 +3423,28 @@ fn an_agent_in_no_space_asks_and_is_answered() {
     app.wait_for_within("text:You chose Banana", SLOW).unwrap();
 }
 
+/// Kept by macOS from telling anything, the app says so where one chooses
+/// what it tells, and leads to where that is changed.
+#[test]
+fn on_a_mac_the_system_s_refusal_is_said_in_settings() {
+    use nsh_core::notifications::{NotificationCommand as N, NotificationEvent as E};
+    use nsh_core::{Command, EventKind, EventPayload, PayloadValue, ROOT_ID};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = Session::new();
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let mut app = on_a_mac(&served);
+    app.set_environment("a computer that tells", |e| e.notifications = true).unwrap();
+    app.press("id:settings").unwrap();
+    let asked = |s: &nsh_testing::Screen| s.commands().iter().rev().find_map(|(_, c)| if let Command::Notification(N::Permission { id, ask: false }) = c { Some(*id) } else { None });
+    app.wait_until("the system is asked", SLOW, |s| asked(s).is_some()).unwrap();
+    let id = asked(app.screen()).unwrap();
+    app.wait_for("text:Important only").unwrap();
+    app.engine().control().dispatch_event(ROOT_ID, EventKind::Notification, EventPayload::Map(vec![(E::ID, PayloadValue::Number(id.into())), (E::PERMISSION, PayloadValue::Str("denied".into()))]));
+    app.wait_for_within("text:Turned off in the system's settings", SLOW).unwrap();
+    app.press("text:Turned off in the system's settings").unwrap();
+    app.wait_until("macOS's own page", SLOW, |s| s.commands().iter().any(|(_, c)| matches!(c, Command::OpenUrl { url, .. } if url.contains("Notifications-Settings") && url.ends_with("dev.yonder.mac")))).unwrap();
+}
+
 /// On a Mac (ADR 0073): whom one talks to stays on the left; each
 /// conversation keeps what is written to it; Return sends, but not while a
 /// file is meant, and a question's answers are chosen by their numbers;

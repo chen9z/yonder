@@ -1,6 +1,7 @@
 #!/bin/sh
 # sh app/e2e/mac.sh: the Mac app in a real (unshown) window, on an hc core, a
 # Yonder home and pretend agents of its own. Pictures come to /tmp/yonder-e2e.
+# --release: as it is installed, for how quick it is.
 set -eu
 cd "$(dirname "$0")/.."
 . ../env.sh
@@ -40,4 +41,4 @@ agent nova $R/home/work --label yonder.bot=nova -- sh $R/nova.sh
 yonder YONDER_BOT=nova "$Y" ask set '今晚停掉 gpu-box？' --why '空了 9 天' --option '停' --option '留着'
 
 export CARGO_HOME="${CARGO_HOME:-$REAL/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$REAL/.rustup}"
-HOME=$R/home SHELL=/bin/sh HC_SESSION=test XDG_RUNTIME_DIR=$R/run XDG_STATE_HOME=$R/state XDG_CONFIG_HOME=$R/config PATH=$R/bin:$PATH nsh test e2e/mac.test.ts --target macos --headless
+HOME=$R/home SHELL=/bin/sh HC_SESSION=test XDG_RUNTIME_DIR=$R/run XDG_STATE_HOME=$R/state XDG_CONFIG_HOME=$R/config PATH=$R/bin:$PATH nsh test e2e/mac.test.ts --target macos --headless "$@"
