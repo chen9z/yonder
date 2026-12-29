@@ -54,6 +54,7 @@ pub enum Came {
 /// Something a bot asks of the owner.
 #[derive(Clone, Debug, Default)]
 pub struct NewAsk {
+    /// Who asks: a bot, or a conversation by its terminal (`@t5`).
     pub bot: String,
     pub question: String,
     pub why: Option<String>,
@@ -94,7 +95,7 @@ pub struct Ask {
     pub asked_at: String,
     pub closed_at: Option<String>,
     /// The state of the answer's delivery (`pending`, `sending`, `sent`,
-    /// `lost`), if there is one.
+    /// `lost`; `undelivered`: lost, and surely never typed), if there is one.
     pub sent: Option<String>,
 }
 
@@ -115,7 +116,7 @@ pub struct Run {
 }
 
 const ASK_COLS: &str = "a.id, a.bot, a.question, a.why, a.options, a.file, a.state, a.answer, a.told, a.came, a.asked_at, a.closed_at,
-    (SELECT d.state FROM deliveries d WHERE d.id = a.delivery)";
+    (SELECT CASE WHEN d.state = 'lost' AND d.last_error = 'its terminal is gone' THEN 'undelivered' ELSE d.state END FROM deliveries d WHERE d.id = a.delivery)";
 
 fn ask_row(r: &Row) -> rusqlite::Result<Ask> {
     let options: String = r.get(4)?;

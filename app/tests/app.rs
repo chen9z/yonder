@@ -2794,6 +2794,64 @@ fn from_what_a_bot_asks_to_its_conversation_and_back() {
     app.wait_until("home", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:bot-title") == Ok(0)).unwrap();
 }
 
+/// A conversation that is no bot's asks and leads as a bot does: called on
+/// the Tasks page as its project is in the list, opened from there; and
+/// once it is closed, an answer is said to have reached nobody.
+#[test]
+fn a_conversation_asks_and_leads_and_is_said_to_be_closed() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, &format!("mkdir -p \"$HOME/garden\"; cd \"$HOME/garden\"\n{FAKE_PI}"));
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let run = |at: &str, args: &[&str]| {
+        let ran = session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).env("HC_TERMINAL_ID", at).env("YONDER_BOT", "").current_dir(session.home()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    run("", &["bot", "new", "nova", "--harness", "pi"]);
+    run("", &["bot", "new", "ops", "--harness", "pi"]);
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.wait_for_within("text:garden", SLOW).unwrap();
+    app.press(&row).unwrap();
+    app.wait_until("the conversation", SLOW, |s| s.count("id:talk") == Ok(1)).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    app.back().unwrap();
+
+    // Asked and handed out from where it is, with nobody named.
+    run(&address, &["ask", "set", "Stop gpu-box, idle for so many days, for good?", "--option", "Stop it", "--option", "Keep it"]);
+    run(&address, &["job", "new", "Count the files", "--said", "how many", "--good", "a number", "--give", "ops"]);
+    app.wait_for_within("id:matters-over", SLOW).unwrap();
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:ask:Q-0001 >> text:/^· garden · /", SLOW).unwrap();
+    app.press(&format!("id:see:@{address}")).unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.wait_for_within("id:talk-job:J-0001", SLOW).unwrap();
+    app.wait_until("what was told put away", SLOW, |s| s.count("text:garden needs you") == Ok(0)).unwrap();
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:fold:going", SLOW).unwrap();
+    app.press("id:fold:going").unwrap();
+    run("", &["job", "done", "J-0001", "nine"]);
+    app.wait_for_within("id:job:J-0001 >> text:garden looks at it · ops", SLOW).unwrap();
+
+    runtime.block_on(async { session.connect().await.call("terminal.kill", serde_json::json!({ "terminal": address })).await.unwrap() });
+    app.wait_for_within("id:ask:Q-0001 >> text:/A conversation that is closed/", SLOW).unwrap();
+    assert_eq!(app.screen().count(&format!("id:see:@{address}")), Ok(0));
+    app.press("id:answer:Q-0001:2").unwrap();
+    app.wait_until("answered", SLOW, |s| s.count("id:ask:Q-0001") == Ok(0)).unwrap();
+    run("", &["daemon", "--once"]);
+    // In sight, not folded away.
+    app.wait_for_within("id:handled:Q-0001 >> text:/^A conversation that is closed · Reached nobody|^Reached nobody/", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:fold:over"), Ok(0));
+    app.press("id:handled:Q-0001").unwrap();
+    app.wait_for_within("id:matter >> text:Reached nobody: the conversation is closed · Keep it", SLOW).unwrap();
+}
+
 /// A large one in parts is one thing to the person: over the conversation,
 /// on the Tasks page and in what they are told; its page is a board of its
 /// parts, each with a page of its own.

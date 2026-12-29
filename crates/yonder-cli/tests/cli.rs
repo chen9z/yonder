@@ -408,6 +408,58 @@ fn a_job_goes_from_the_owner_s_words_to_its_check() {
     assert!(stderr(&l.run(&["job", "say", "J-0009", "x"])).starts_with("not_found: no job J-0009; see yonder job ls --all"));
 }
 
+/// Handed out and asked from a conversation that is no bot's: it leads, and
+/// is told at its terminal; a shell, a worker and one not there don't.
+#[test]
+fn a_conversation_hands_out_and_asks_as_a_bot_does() {
+    let l = Ledger::new("a_conversation_hands_out_and_asks_as_a_bot_does");
+    l.nova();
+    worker(&l, "builder", "name = \"builder\"\ndescription = \"writes code\"\nharness = \"pi\"\n");
+    std::fs::create_dir_all(l.0.join("hc/terms")).unwrap();
+    std::fs::write(l.0.join("hc/terms/t16"), "t16\n").unwrap();
+    let now = when::now();
+    let at = |t: &str, args: &[&str]| l.cmd(args).env("YONDER_BOT", "").env("HC_TERMINAL_ID", t).current_dir(&l.0).output().unwrap();
+    let new = |more: &[&'static str]| [&["job", "new", "Keep the place", "--said", "it jumps", "--good", "it stays"], more].concat();
+    let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
+
+    let out = at("t16", &new(&["--give", "builder"]));
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!((&matters()["jobs"][0]["lead"], &matters()["jobs"][0]["target"]), (&"@t16".into(), &"@t50".into()));
+    let done = l.cmd(&["job", "done", "J-0001", "it stays"]).env("YONDER_BOT", "").env("YONDER_WORKER", "builder").env("HC_TERMINAL_ID", "t50").output().unwrap();
+    assert!(done.status.success(), "{}", stderr(&done));
+    l.round(now + 15, "t9");
+    assert!(l.sent().contains(">>> send to t16\n[yonder kind=job id=J-0001 end=handed-in "), "{}", l.sent());
+    assert!(at("t16", &["job", "ok", "J-0001", "looked"]).status.success());
+    assert_eq!((&matters()["jobs"][0]["state"], &matters()["jobs"][0]["ended_by"]), (&"done".into(), &"lead".into()));
+
+    let asked = at("t16", &["ask", "set", "Stop gpu-box?"]);
+    assert_eq!(String::from_utf8_lossy(&asked.stdout), "Q-0001 asked; the answer comes to t16 as a message\n", "{}", stderr(&asked));
+    l.ok(&["ask", "answer", "Q-0001", "--", "yes"]);
+    l.round(now + 30, "t9");
+    assert!(l.sent().contains(">>> send to t16\n[yonder kind=answer id=Q-0001 "), "{}", l.sent());
+    // Named by its terminal, from elsewhere; a bot's is that bot.
+    l.ok(&["ask", "set", "b", "--to", "t16"]);
+    std::fs::write(l.0.join("hc/terms/t17"), "t17\nyonder.bot=nova\n").unwrap();
+    l.ok(&["ask", "set", "c", "--to", "t17"]);
+    let of = |id: &str| matters()["asks"].as_array().unwrap().iter().find(|a| a["id"] == id).unwrap().clone();
+    assert_eq!((&of("Q-0002")["bot"], &of("Q-0003")["bot"]), (&"@t16".into(), &"nova".into()));
+    // Closed before the answer went.
+    std::fs::remove_file(l.0.join("hc/terms/t16")).unwrap();
+    l.ok(&["ask", "answer", "Q-0002", "--", "no"]);
+    l.round(now + 45, "t9");
+    assert_eq!(of("Q-0002")["sent"], "undelivered");
+    assert!(l.ok(&["matters"]).contains("never told: the conversation that asked is closed"));
+
+    // From a shell nobody leads, and nobody asks.
+    let shell = |args: &[&str]| l.cmd(args).env("YONDER_BOT", "").env("HC_TERMINAL_ID", "t9").env("FAKE_HC_AGENT", "zsh").current_dir(&l.0).output().unwrap();
+    assert!(shell(&new(&[])).status.success());
+    assert_eq!(matters()["jobs"][0]["lead"], serde_json::Value::Null);
+    assert!(stderr(&shell(&["ask", "set", "x"])).starts_with("no_bot: say who asks"));
+    assert!(stderr(&shell(&["ask", "set", "x", "--to", "t9"])).starts_with("no_agent: no agent runs at t9"));
+    assert!(stderr(&l.run(&["ask", "set", "x", "--to", "trainer"])).starts_with("not_found: no bot trainer"));
+    assert!(stderr(&l.run(&["ask", "set", "x", "--to", "builder"])).starts_with("not_a_bot: builder is a worker"));
+}
+
 /// A large one in parts, by the daemon alone: the second is given once the
 /// first is done, with what came of it; those at them talk; then whoever
 /// has the whole is told.
@@ -2651,10 +2703,22 @@ fn the_web_page_talks_to_agents_only_for_itself() {
             }
         };
         s.write_all(raw.as_bytes()).unwrap();
-        let mut out = String::new();
-        s.read_to_string(&mut out).unwrap();
-        let code = out.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
-        (code, out.split_once("\r\n\r\n").map(|(_, b)| b.to_owned()).unwrap_or_default())
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        let after = |b: &[u8], what: &[u8]| b.windows(what.len()).position(|w| w == what).map(|at| at + what.len());
+        let (head, mut rest) = out.split_at(after(&out, b"\r\n\r\n").unwrap_or(out.len()));
+        let head = String::from_utf8_lossy(head);
+        // In pieces, a character may be in two of them.
+        let mut body = Vec::new();
+        while head.contains("chunked") {
+            let (size, more) = rest.split_at(after(rest, b"\r\n").unwrap());
+            match usize::from_str_radix(std::str::from_utf8(size).unwrap().trim(), 16).unwrap() {
+                0 => break,
+                n => (body, rest) = ([&body, &more[..n]].concat(), &more[n + 2..]),
+            }
+        }
+        let body = if head.contains("chunked") { body } else { rest.to_vec() };
+        (head.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), String::from_utf8(body).unwrap())
     };
     let get = |path: &str, host: &str| ask(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"));
     let post = |path: &str, body: &str, extra: &str| ask(format!("POST {path} HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n{body}", body.len()));

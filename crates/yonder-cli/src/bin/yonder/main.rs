@@ -742,6 +742,27 @@ fn a_bot(home: &std::path::Path, name: &str) -> Result<Bot, Fail> {
     }
 }
 
+/// Who leads a job or asks the owner something, as Yonder finds them later:
+/// a bot, or the conversation at a terminal (`t5`), kept as `@t5`
+/// (ADR 0077). Unless named, whoever this is run by; None: a shell.
+fn talks(name: Option<String>) -> Result<Option<String>, Fail> {
+    let home = store::home_dir()?;
+    let var = |k| std::env::var(k).ok().filter(|v: &String| !v.is_empty());
+    let at = |t: &str| hc_for(&home)?.agent_at(t).map_err(|msg| Fail { code: "no_agent", msg, hint: "say a bot (yonder bot ls) or an agent's terminal (hc ls)" });
+    let Some(name) = name.filter(|n| !n.is_empty()).or_else(|| var("YONDER_BOT")) else {
+        return var("HC_TERMINAL_ID").map_or(Ok(None), |t| at(&t));
+    };
+    let terminal = name.trim_start_matches('@');
+    let digits = terminal.rsplit('/').next().and_then(|t| t.strip_prefix('t')).unwrap_or_default();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) || bot::find_in(&home, Kind::Bot, &name).is_ok() {
+        return a_bot(&home, &name).map(|_| Some(name));
+    }
+    match at(terminal)? {
+        Some(who) => Ok(Some(who)),
+        None => Err(Fail { code: "no_agent", msg: format!("no agent runs at {terminal}"), hint: "say a bot (yonder bot ls) or an agent's terminal (hc ls)" }),
+    }
+}
+
 /// Saying something to the owner is a bot's: a worker (`$YONDER_WORKER`)
 /// reports to whoever started it.
 fn not_a_worker() -> Result<(), Fail> {

@@ -20,6 +20,9 @@ use crate::when::{Rule, format_utc};
 pub const BATCH_BYTES: usize = 256 << 10;
 /// Envelopes in one message are apart by this.
 pub const SEPARATOR: &str = "\n\n";
+/// Why what waited for a terminal no longer there is `lost`: nothing of it
+/// was ever typed.
+pub const GONE: &str = "its terminal is gone";
 
 /// A firing written down as a delivery.
 #[derive(Clone, Debug, PartialEq)]

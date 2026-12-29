@@ -1,7 +1,8 @@
 //! What the owner hands over (`jobs`, ADR 0063): something not answered on
 //! the spot, with their words and how it is known to be done. Who does it
 //! hands it in; whether it is done is not theirs to say, but the check's
-//! (a command, run here: `check`), its lead's (the bot the owner told), or
+//! (a command, run here: `check`), its lead's (the bot the owner told, or
+//! the conversation at a terminal, `@t5`: ADR 0077), or
 //! the owner's. One found not done goes back to whoever did it.
 //!
 //! Its doer is watched (`watch`): one that stops without handing in is
@@ -218,7 +219,7 @@ impl Stands {
 }
 
 const COLS: &str = "id, title, said, good, brief, judge, command, command_was, cwd, lead, doer, target, ours, state, ended_by, result, file, news, trouble,
-    trouble IS NOT NULL AND state = 'open' AND (lead IS NULL OR trouble_at <= ?1), back, opened_at, moved_at,
+    trouble IS NOT NULL AND state = 'open' AND (lead IS NULL OR lead = target AND lead LIKE '@%' OR trouble_at <= ?1), back, opened_at, moved_at,
     whole, (SELECT group_concat(after, ' ') FROM job_after WHERE job = jobs.id), state = 'open' AND doer IS NULL AND EXISTS (SELECT 1 FROM job_after a JOIN jobs b ON b.id = a.after WHERE a.job = jobs.id AND b.state NOT IN ('done', 'closed')), who,
     (SELECT count(*) FROM jobs p WHERE p.whole = jobs.id AND p.state NOT IN ('dropped', 'expired')), (SELECT count(*) FROM jobs p WHERE p.whole = jobs.id AND p.state IN ('done', 'closed'))";
 
@@ -327,7 +328,7 @@ impl Job {
             text += &format!("\nYonder checks that, in {}: {command}", self.cwd);
         }
         if let Some(brief) = &self.brief {
-            text += &format!("\n\nTo do it (from {}):\n{brief}", self.lead.as_deref().unwrap_or("whoever handed it out"));
+            text += &format!("\n\nTo do it (from {}):\n{brief}", self.lead.as_deref().map_or("whoever handed it out", |l| l.trim_start_matches('@')));
         }
         if let Some(result) = &self.result {
             text += &format!("\n\nHanded in before: {result}");
@@ -1132,6 +1133,11 @@ mod tests {
         watch(&mut s, Stands::Working, 500 + 25 * HOUR - 1);
         assert_eq!(told(&mut s, "nova"), "");
         // With nobody to see to it, it is the owner's at once.
+        // A conversation doing its own, its terminal gone: nobody else to tell.
+        let own = s.add_job(&NewJob { lead: Some("@t7".into()), ..new(Judge::Lead, "") }, T0).unwrap().id;
+        s.give_job(&own, &Doer { name: "pi".into(), target: "@t7".into(), ours: false, told: true }, T0).unwrap();
+        s.watch_job(&own, Some(Stands::Gone), T0).unwrap();
+        assert!(s.watch_job(&own, Some(Stands::Gone), T0 + STUCK).unwrap().needs_owner);
         let alone = s.add_job(&NewJob { lead: None, ..new(Judge::Lead, "") }, T0).unwrap().id;
         s.watch_job(&alone, None, T0).unwrap();
         let job = s.watch_job(&alone, None, T0 + 120).unwrap();

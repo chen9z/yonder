@@ -440,7 +440,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             Ok(Some(on)) => on,
             // A terminal gone is never back: whoever sees to its job is told.
             Ok(None) if terminal_of(bot).is_some() => {
-                let lost = self.store.lose_pending(bot, "its terminal is gone")?;
+                let lost = self.store.lose_pending(bot, crate::firing::GONE)?;
                 (self.log)(&format!("lost {lost} for {bot}: its terminal is gone"));
                 self.trouble.remove(bot);
                 return Ok(());
@@ -1083,6 +1083,45 @@ mod tests {
         // hc not answering says nothing of it.
         *hc.ls_fails.borrow_mut() = true;
         d.tick(T0 + 700).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A conversation leads and asks at its own terminal, as a bot does: told
+    /// there once it is free. Closed: an answer is known to have reached
+    /// nobody, and what it was to look at is the owner's 12 hours on.
+    #[test]
+    fn a_conversation_leads_and_asks_at_its_terminal() {
+        use crate::jobs::{Doer, Judge, NewJob};
+        use crate::matters::{Close, NewAsk};
+        let (mut d, hc, _, dir) = daemon("a_conversation_leads_and_asks_at_its_terminal");
+        hc.to.borrow_mut().insert("@t16".into(), "t16".into());
+        let ask = |d: &mut Daemon<FakeHc, FakeNotifier>| d.store.add_ask(&NewAsk { bot: "@t16".into(), question: "stop it?".into(), ..NewAsk::default() }, T0).unwrap().id;
+        let handed_in = |d: &mut Daemon<FakeHc, FakeNotifier>, now| {
+            let new = NewJob { title: "fix it".into(), said: "it breaks".into(), good: "it holds".into(), judge: Judge::Lead, lead: Some("@t16".into()), ..Default::default() };
+            let id = d.store.add_job(&new, now).unwrap().id;
+            d.store.give_job(&id, &Doer { name: "builder".into(), target: "@t5".into(), ours: true, told: true }, now).unwrap();
+            d.store.hand_in(&id, "it holds now", None, now).unwrap();
+            id
+        };
+        let sent = |d: &Daemon<FakeHc, FakeNotifier>, id: &str| d.store.asks(0).unwrap().into_iter().find(|a| a.id == id).unwrap().sent;
+
+        let (first, second) = (ask(&mut d), ask(&mut d));
+        handed_in(&mut d, T0);
+        d.store.close_ask(&first, Close::Answer("yes"), T0).unwrap();
+        d.tick(T0).unwrap();
+        let (to, text) = hc.sent.borrow().last().cloned().unwrap();
+        assert!(to == "t16" && text.contains("end=handed-in") && text.contains("]\nyes\n"), "{to}: {text}");
+        assert_eq!(sent(&d, &first).as_deref(), Some("sent"));
+
+        hc.to.borrow_mut().remove("@t16");
+        d.store.close_ask(&second, Close::Answer("no"), T0 + 15).unwrap();
+        let id = handed_in(&mut d, T0 + 15);
+        d.tick(T0 + 15).unwrap();
+        assert_eq!((hc.sent.borrow().len(), sent(&d, &second).as_deref()), (1, Some("undelivered")));
+        d.tick(T0 + 15 + crate::jobs::WORD - 1).unwrap();
+        assert_eq!(d.store.job(&id, T0).unwrap().state, "looking");
+        d.tick(T0 + 15 + crate::jobs::WORD).unwrap();
+        assert_eq!(d.store.job(&id, T0).unwrap().state, "showing");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

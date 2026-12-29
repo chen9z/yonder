@@ -108,9 +108,9 @@ pub struct NewArgs {
     /// done, with what came of them.
     #[arg(long, value_name = "IDS", value_delimiter = ',', requires = "part_of", requires = "give")]
     after: Vec<String>,
-    /// The bot that sees to it. In a bot's terminal ($YONDER_BOT), that bot
-    /// unless said otherwise.
-    #[arg(long, value_name = "BOT")]
+    /// Who sees to it: a bot, or the conversation at a terminal (t5).
+    /// Whoever hands it out, unless said otherwise.
+    #[arg(long, value_name = "WHO")]
     lead: Option<String>,
 }
 
@@ -118,10 +118,7 @@ pub fn job(store: &mut Store, cmd: JobCmd, now: i64) -> Result<(), Fail> {
     let job = match cmd {
         JobCmd::New(args) => {
             hands_out()?;
-            let lead = args.lead.or_else(|| var("YONDER_BOT"));
-            if let Some(lead) = &lead {
-                crate::a_bot(&store::home_dir()?, lead)?;
-            }
+            let lead = crate::talks(args.lead)?;
             let judge = match (args.owner_judges, &args.check) {
                 (true, _) => Judge::Owner,
                 (_, Some(_)) => Judge::Check,

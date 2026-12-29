@@ -82,6 +82,22 @@ pub fn named(v: &World, t: &Value) -> String {
     called(v, t, &project_of(v, t).1)
 }
 
+/// Who a job's lead or whoever asks is: a bot by its name, a conversation
+/// (`@t5`) by its project's, as the lists have it, and which of several
+/// there it is (docs/adr/0077).
+pub fn whom(v: &World, who: &str) -> String {
+    let Some(at) = who.strip_prefix('@') else { return who.to_owned() };
+    let Some(t) = v.terminal(at).filter(|t| t["state"] != "finished") else {
+        return if crate::live::known(v) { t!("A conversation that is closed").to_owned() } else { at.to_owned() };
+    };
+    let (_, name, _) = project_of(v, t);
+    let all = projects(v).into_iter().find(|p| p.name == name).map(|p| p.talks).unwrap_or_default();
+    match all.iter().position(|t| t.address == at) {
+        Some(n) if all.len() > 1 => format!("{name} · {}", n + 1),
+        _ => name,
+    }
+}
+
 /// How `t` is; done, and looked at since: idle.
 fn status(v: &World, t: &Value) -> &'static str {
     match agents::status_at(v, t["address"].as_str().unwrap_or_default()) {
@@ -287,6 +303,17 @@ mod tests {
         let said: Vec<_> = all.iter().map(|p| (p.name.as_str(), p.talks.iter().map(|t| (t.name.as_str(), t.status)).collect::<Vec<_>>())).collect();
         // One in no space is under its folder's name: with that space, if there is one.
         assert_eq!(said, [("nova", vec![("Codex", "done")]), ("ops", vec![("Fix the build", "idle"), ("Codex", "idle")]), ("lab", vec![("Tidy up", "blocked")])]);
+    }
+
+    #[test]
+    fn who_leads_or_asks_is_called_as_the_lists_call_it() {
+        let mut v = world();
+        // The only one of its project; the second of another; a bot.
+        assert_eq!([whom(&v, "@t2"), whom(&v, "@t1"), whom(&v, "@t3"), whom(&v, "nova")], ["nova", "ops · 1", "ops · 2", "nova"]);
+        // Not reached yet, nobody knows whether it is closed.
+        assert_eq!([whom(&v, "@t8"), whom(&v, "@t77")], ["t8", "t77"]);
+        v.terminals.retain(|t| t["address"] != "t1");
+        assert_eq!(whom(&v, "@t3"), "ops");
     }
 
     /// A row made again under a finger loses its press.

@@ -205,7 +205,7 @@ svg { display: block; }
 .sum { margin: 10px 6px; color: var(--muted); font-size: 13px; }
 .box2 { background: var(--pop); border: 1px solid var(--border); border-radius: 12px; overflow: hidden; margin-bottom: 10px; }
 .ask { padding: 14px 16px; }
-.look { display: block; width: 100%; text-align: left; } .look:hover { background: var(--hover); }
+.ask.look { display: block; width: 100%; text-align: left; } .ask.look:hover { background: var(--hover); }
 .by { display: flex; color: var(--dim); font-size: 12px; } .by span { margin-left: auto; }
 .by b { color: var(--working); font-weight: 600; margin-right: 4px; }
 .by button { color: var(--accent); margin-left: 10px; }
@@ -448,6 +448,16 @@ const postName = (p) => POST[p.what] ? T(POST[p.what][0], POST[p.what][1]) : "";
 // As the app names them: its own name, else its folder's.
 const folder = (a) => (a.cwd || "").replace(/\/+$/, "").split("/").pop();
 const title = (a) => a.bot || a.name || a.template || folder(a) || harness(a.harness);
+// Who a job's lead or whoever asks is: a bot, or the conversation at
+// `@<terminal>` (ADR 0077) as the list has it, its tab too if another has
+// its name.
+function whom(who) {
+  if (!who || who[0] !== "@") return who || "";
+  const a = agents.find((a) => a.address === who.slice(1)), tab = a && (a.where || "").split(" / ")[1];
+  return !a ? (agents.length ? T("A conversation that is closed", "已关闭的会话") : who.slice(1)) : tab && agents.some((b) => b !== a && title(b) === title(a)) ? `${title(a)} · ${tab}` : title(a);
+}
+// Those the tasks are of who go by where they are, as they are called now.
+const called = () => matters ? matters.asks.map((a) => a.bot).concat(matters.jobs.map((j) => j.lead)).filter((w) => w && w[0] === "@").map(whom).join() : "";
 
 // A bot's face, as the phone gives them (app/src/face.rs): each a shape
 // and a color not used yet, kept.
@@ -745,15 +755,18 @@ document.addEventListener("visibilitychange", () => {
 function hear(m) {
   fell = 0;
   switch (m.k) {
-    case "agents":
+    case "agents": {
       // Those read before stay.
+      const before = called();
       if (m.agents) agents = m.agents;
+      if (called() !== before) drawMatters();
       unlisted = m.wrong || "";
       begin();
       drawRestart(); drawList();
       if (on) { head(); sawEnd(); }
       fresher();
       break;
+    }
     case "last": {
       const a = agents.find((a) => a.address === m.t);
       if (a && !(who(m.t) in seen)) saw(who(m.t), m.line.id);
@@ -969,7 +982,7 @@ function place(j) {
 // A part is its lead's to see to: the owner is shown the whole, and a part
 // only when it needs them.
 const alone = (j) => !j.whole || ["stuck", "look"].includes(place(j));
-const isOf = (j, a) => a.bot ? j.target === a.bot || !j.whole && j.lead === a.bot : j.target === "@" + a.address;
+const isOf = (j, a) => { const who = a.bot || "@" + a.address; return j.target === who || !j.whole && j.lead === who; };
 const partsOf = (id) => matters.jobs.filter((j) => j.whole === id).sort((a, b) => a.id.length - b.id.length || (a.id < b.id ? -1 : 1));
 const doer = (j) => j.doer || j.who;
 const column = (j) => j.state === "open" ? (j.doer || j.trouble ? "doing" : "new") : ["checking", "looking", "showing"].includes(j.state) ? "checked" : "over";
@@ -983,13 +996,13 @@ function how(j) {
   switch (j.state) {
     case "open": return j.trouble ? trouble(j.trouble) : j.whole && !j.doer ? T("Not begun", "没开始") : j.parts_done < j.parts ? T(`${j.parts_done} of ${j.parts} done`, `办完 ${j.parts_done}/${j.parts}`) : j.back ? T("Being put right", "退回去在改") : T("Under way", "在办");
     case "checking": return T("Being checked", "正在检查");
-    case "looking": return T(`${j.lead} looks at it`, `${j.lead} 在看`);
+    case "looking": return T(`${whom(j.lead)} looks at it`, `${whom(j.lead)} 在看`);
     case "showing": return T("For you to look at", "等你看");
     case "dropped": return T("Called off", "不做了");
     case "expired": return T("Nobody was at it", "一直没人做，放下了");
   }
   if (j.ended_by === "check") return j.command_was ? T("Its check passed, though changed", "检查通过（检查改过）") : T("Its check passed", "检查通过");
-  return j.ended_by === "lead" ? T(`${j.lead} looked at it`, `${j.lead} 看过了`) : j.ended_by === "unseen" ? T("You never looked", "你没看过") : T("You took it", "你收下了");
+  return j.ended_by === "lead" ? T(`${whom(j.lead)} looked at it`, `${whom(j.lead)} 看过了`) : j.ended_by === "unseen" ? T("You never looked", "你没看过") : T("You took it", "你收下了");
 }
 const LOG = {
   opened: ["You handed it over", "你交出去"], nudged: ["Told that it stopped without handing in", "它停下了没交，提醒了它"], said: ["How it goes", "进展"], added: ["You added", "你补充"], "handed in": ["Handed in", "交上来"],
@@ -1014,7 +1027,7 @@ const by = (what, ...more) => `<div class="by"><b>${what}</b>${esc(["", ...more.
 
 function askCard(a) {
   const own = writing.has(a.id);
-  return `<div class="box2 ask${doing.has(a.id) ? " doing" : ""}">${by(T("Needs your word", "等你定"), a.bot, ago(a.asked_at))}<div class="q">${esc(a.question)}</div>${a.why ? `<div class="s2">${esc(a.why)}</div>` : ""}${a.file ? `<div class="s2">${esc(a.file)}</div>` : ""}
+  return `<div class="box2 ask${doing.has(a.id) ? " doing" : ""}">${by(T("Needs your word", "等你定"), whom(a.bot), ago(a.asked_at))}<div class="q">${esc(a.question)}</div>${a.why ? `<div class="s2">${esc(a.why)}</div>` : ""}${a.file ? `<div class="s2">${esc(a.file)}</div>` : ""}
     ${(a.options || []).map((o, n) => { const pick = n === 0 && a.options.length > 1; return `<button class="opt${pick ? " pick" : ""}" data-do="answer" data-id="${esc(a.id)}" data-text="${esc(o)}">${esc(o)}${pick ? `<em>${T("Suggested", "推荐")}</em>` : ""}</button>`; }).join("")}
     ${own ? field(a.id, T("Your answer", "你的回答")) + `<div class="act">${press("unwrite", a.id, T("Cancel", "取消")) + press("answer", a.id, T("Send", "发送"), true)}</div>` : `<div class="quiets">${press("write", a.id, T("Your own words…", "自己写…")) + press("dismiss", a.id, T("Never mind", "不用管")) + see(a.bot)}</div>`}</div>`;
 }
@@ -1043,10 +1056,13 @@ const section = (title, rows) => rows.length ? `<div class="sec">${title}</div><
 const fold = (id, name, rows) => rows.length ? `<div class="box2"><button class="item" data-fold="${id}"><span class="t">${name}</span><em>${rows.length}</em>${shown.has(id) ? I.down : I.chevron}</button>${shown.has(id) ? rows.join("") : ""}</div>` : "";
 function jobsPart() {
   const of = (p) => matters.jobs.filter((j) => place(j) === p && alone(j)), box = (j) => `<div class="box2">${jobRow(j)}</div>`;
-  const past = of("over").map(jobRow).concat(matters.asks.filter((a) => a.state !== "open").map((a) => item(a.id, "", a.question, [a.answer || T("Put away", "放下了"), a.bot].join(" · "), ago(a.closed_at))
-    + (unfolded === a.id ? `<div class="more"><div>${esc(a.question)}</div>${a.why ? `<div class="s2">${esc(a.why)}</div>` : ""}${a.state === "answered" ? `<h4>${T("Your answer", "你的回答")}</h4>` : ""}<div>${esc(a.answer || T("Put away", "放下了"))}</div></div>` : "")));
+  // An answer that reached nobody is in sight for a day, as what is just over is.
+  const missed = (a) => a.sent === "undelivered", lost = (a) => missed(a) && Date.now() < Date.parse(a.closed_at) + DAY;
+  const closed = (all) => all.map((a) => item(a.id, missed(a) ? "look" : "", a.question, [missed(a) ? T("Reached nobody: the conversation is closed", "没送到，那个会话已经关了") : "", a.answer || T("Put away", "放下了"), missed(a) ? "" : whom(a.bot)].filter(Boolean).join(" · "), ago(a.closed_at))
+    + (unfolded === a.id ? `<div class="more"><div>${esc(a.question)}</div>${a.why ? `<div class="s2">${esc(a.why)}</div>` : ""}${a.state === "answered" ? `<h4>${T("Your answer", "你的回答")}</h4>` : ""}<div>${esc(a.answer || T("Put away", "放下了"))}</div></div>` : ""));
+  const past = of("over").map(jobRow).concat(closed(matters.asks.filter((a) => a.state !== "open" && !lost(a))));
   return (needs().length ? "" : `<div class="sum">${T("Nothing needs your word", "没有等你定的事")}</div>`)
-    + matters.asks.filter((a) => a.state === "open").map(askCard).join("") + of("stuck").map(box).join("") + of("look").map(box).join("") + of("fresh").map(box).join("")
+    + matters.asks.filter((a) => a.state === "open").map(askCard).join("") + of("stuck").map(box).join("") + of("look").map(box).join("") + of("fresh").map(box).join("") + (matters.asks.some(lost) ? `<div class="box2">${closed(matters.asks.filter(lost)).join("")}</div>` : "")
     + fold("going", T("Under way", "在办"), of("going").map(jobRow)) + fold("over", T("Over", "办完的"), past);
 }
 
@@ -1289,7 +1305,7 @@ function drawBoard() {
   if (!j) { $("board").innerHTML = ""; return; }
   const parts = partsOf(j.id), ink = (p) => p.trouble ? "look" : { over: "good", new: "" }[column(p)] ?? "going";
   const card = (p) => `<button class="part${unfolded === p.id ? " on" : ""}" data-item="${esc(p.id)}">${esc(p.title)}${column(p) === "over" && p.result ? `<small>${esc(p.result)}</small>` : ""}<small class="${p.trouble ? "look" : p.state === "done" || p.state === "closed" ? "good" : ""}">${esc(beside(p))}${column(p) === "doing" && !p.trouble ? " · " + esc(ago(p.moved_at)) : ""}</small></button>`;
-  $("board").innerHTML = `<header><h2>${esc(j.title)}</h2><span class="s2">${esc([doer(j) || j.lead, how(j)].filter(Boolean).join(" · "))}</span>${see(j.target)}<button id="unboard" aria-label="close">${I.close}</button></header><p class="words">${esc(j.said)}</p>
+  $("board").innerHTML = `<header><h2>${esc(j.title)}</h2><span class="s2">${esc([doer(j) || whom(j.lead), how(j)].filter(Boolean).join(" · "))}</span>${see(j.target)}<button id="unboard" aria-label="close">${I.close}</button></header><p class="words">${esc(j.said)}</p>
     <div class="bar">${parts.filter((p) => !["dropped", "expired"].includes(p.state)).map((p) => `<i class="${ink(p)}"></i>`).join("")}</div>
     <div class="cols">${COLUMNS.map(([id, en, cn]) => { const mine = parts.filter((p) => column(p) === id); return `<div class="col"><h3>${T(en, cn)}${mine.length ? " " + mine.length : ""}</h3>${mine.map(card).join("")}</div>`; }).join("")}</div>`;
 }
