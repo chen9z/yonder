@@ -40,8 +40,6 @@ sh mac/build.sh --install # Mac app，装到 ~/Applications
 
 ## 做到底
 
-开工先看 `~/.yonder/projects/yonder.md`（目标、分工、没做完的），验收后更新它。
-
 owner 交代的改动，从动手到用上都由你接着做，中间不停下来问「要不要继续」「要不要推」：
 
 1. 大改动先用五行以内说清怎么做、怎么算做完，说完接着做；界面的大改先出一张截图给 owner 看方向。

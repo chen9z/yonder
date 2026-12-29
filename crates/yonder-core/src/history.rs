@@ -16,13 +16,12 @@ use crate::when::Rule;
 /// When the day's commit is made: each day at 23:50, local time.
 pub const AT: Rule = Rule::Daily { hour: 23, min: 50 };
 
-/// What is committed, as git pathspecs from the home: `USER.md`, how each
-/// project stands (ADR 0078), the files saying how to do reminders, and in each bot's folder `bot.toml`,
+/// What is committed, as git pathspecs from the home: `USER.md`, the
+/// files saying how to do reminders, and in each bot's folder `bot.toml`,
 /// `SOUL.md` and everything in `memory/` and `scripts/`; in each
 /// worker's, the same with `worker.toml`.
-const KEPT: [&str; 11] = [
+const KEPT: [&str; 10] = [
     "USER.md",
-    ":(glob)projects/*.md",
     ":(glob)reminders/*.md",
     ":(glob)bots/*/bot.toml",
     ":(glob)bots/*/SOUL.md",
@@ -200,7 +199,7 @@ mod tests {
     #[test]
     fn workers_are_kept_as_bots_are() {
         let home = crate::test_dir("history-workers");
-        for d in ["projects", "bots/trainer/memory", "workers/ops/memory/procedures", "workers/ops/scripts", "workers/ops/runs"] {
+        for d in ["bots/trainer/memory", "workers/ops/memory/procedures", "workers/ops/scripts", "workers/ops/runs"] {
             std::fs::create_dir_all(home.join(d)).unwrap();
         }
         run(&home, &["init", "-q"]);
@@ -208,8 +207,7 @@ mod tests {
         run(&home, &["config", "user.email", "nova@example.com"]);
         std::fs::write(home.join("bots/trainer/bot.toml"), "x\n").unwrap();
         std::fs::write(home.join("bots/trainer/memory/MEMORY.md"), "# Memory: trainer\n").unwrap();
-        std::fs::write(home.join("projects/garden.md"), "# Garden\n").unwrap();
-        assert_eq!(commit(&home), Ok(Done::Committed(3, vec![])));
+        assert_eq!(commit(&home), Ok(Done::Committed(2, vec![])));
         for f in ["worker.toml", "SOUL.md", "memory/MEMORY.md", "memory/procedures/run.md", "scripts/check.sh", "runs/r1.md", "notes.md"] {
             std::fs::write(home.join("workers/ops").join(f), "x\n").unwrap();
         }
