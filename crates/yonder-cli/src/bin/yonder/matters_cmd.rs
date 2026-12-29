@@ -110,10 +110,15 @@ pub fn ask(store: &mut Store, cmd: AskCmd, now: i64) -> Result<(), Fail> {
     Ok(())
 }
 
-pub fn matters(store: &Store, days: u32, json: bool, now: i64) -> Result<(), Fail> {
+pub fn matters(store: &Store, days: u32, json: bool, had: Option<&str>, now: i64) -> Result<(), Fail> {
     let since = now - i64::from(days) * 86_400;
     if json {
-        println!("{}", store.followed(since, now)?);
+        let all = store.followed(since, now)?;
+        if had.is_some_and(|had| all["mark"] == had) {
+            println!("{{\"same\":true}}");
+        } else {
+            println!("{all}");
+        }
         return Ok(());
     }
     let (asks, runs) = (store.asks(since)?, store.runs(since, now)?);

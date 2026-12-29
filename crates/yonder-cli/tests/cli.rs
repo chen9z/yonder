@@ -259,7 +259,8 @@ fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
     let l = Ledger::new("the_owner_follows_what_bots_do_and_answers_what_they_ask");
     let now = when::now();
     let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
-    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": [], "workers": [], "bots": [], "lead": null}));
+    let none = matters();
+    assert_eq!(none, serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": [], "workers": [], "bots": [], "lead": null, "mark": none["mark"]}));
     l.ok(&["remind", "set", "news", "--in", "1m"]);
     assert_eq!(matters()["reminders"][0]["id"], "R-0001");
     let early = l.run(&["remind", "done", "R-0001", "x"]);
@@ -2598,6 +2599,13 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     let matters = || -> serde_json::Value { serde_json::from_str(&get("/api/matters", &at).1).unwrap() };
     assert_eq!(matters(), serde_json::from_str::<serde_json::Value>(&l.ok(&["matters", "--json"])).unwrap());
     assert_eq!((&matters()["asks"][0]["state"], &matters()["jobs"].as_array().unwrap().len()), (&"open".into(), &2));
+    // Asked with the mark of what the phone has: all of it only once any of
+    // it changed.
+    let mark = matters()["mark"].as_str().unwrap().to_owned();
+    assert_eq!(l.ok(&["matters", "--json", "--had", &mark]).trim(), r#"{"same":true}"#);
+    l.ok(&["job", "say", "J-0002", "half of it"]);
+    let now: serde_json::Value = serde_json::from_str(&l.ok(&["matters", "--json", "--had", &mark])).unwrap();
+    assert!(now["mark"] != mark.as_str() && now["jobs"].as_array().unwrap().len() == 2, "{now}");
     let shown: serde_json::Value = serde_json::from_str(&get("/api/job?id=J-0001", &at).1).unwrap();
     assert_eq!((&shown["job"]["state"], &shown["log"][0]["what"]), (&"showing".into(), &"opened".into()));
     assert_eq!(get("/api/job?id=J-0009", &at).0, 502);

@@ -270,13 +270,15 @@ impl Store {
     }
 
     /// All the owner follows, as their phone and the web page read it:
-    /// what is over, since `since`.
+    /// what is over, since `since`; its `mark` is another once any of it is.
     pub fn followed(&self, since: i64, now: i64) -> Result<serde_json::Value> {
         // Not known: said as not linked, which only leaves out a word.
         let links = self.links().unwrap_or_default();
         let linked = |bot: &str| links.iter().any(|l| l.bot == bot && l.state == "linked");
         let defined = |kind| crate::edit::defined(&self.dir, kind, linked);
-        Ok(serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": defined(bot::Kind::Worker), "bots": defined(bot::Kind::Bot), "lead": crate::edit::lead(&self.dir).unwrap_or_default()}))
+        let mut all = serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": defined(bot::Kind::Worker), "bots": defined(bot::Kind::Bot), "lead": crate::edit::lead(&self.dir).unwrap_or_default()});
+        all["mark"] = mark(&all.to_string()).into();
+        Ok(all)
     }
 
     /// The asks open, oldest first, then those closed since `since`, last
@@ -305,6 +307,12 @@ impl Store {
         };
         Ok(stmt.query_map(params![format_utc(since), format_utc(now - QUIET), RUN.start], row)?.collect::<rusqlite::Result<_>>()?)
     }
+}
+
+/// FNV-1a, 64 bits: told apart, not kept safe.
+fn mark(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
 }
 
 #[cfg(test)]

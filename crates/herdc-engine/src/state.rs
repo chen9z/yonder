@@ -83,6 +83,9 @@ pub(crate) struct Here {
     pub headless: Option<(u16, u16)>,
 }
 
+/// With nothing new, all is tended to every so many ticks.
+const IDLE_TICKS: u64 = 10;
+
 /// The view kept is looked at this often at most.
 const VIEW_EVERY: Duration = Duration::from_secs(1);
 
@@ -130,6 +133,10 @@ pub(crate) struct State {
     listed_once: bool,
     /// The person has the app in front.
     pub(crate) active: bool,
+    /// The app is on screen.
+    pub(crate) shown: bool,
+    /// Something came since the last tick that tended to it all.
+    pub(crate) touched: bool,
     /// What the screen shows, as it says (else the shown tab's panes).
     pub(crate) looking: Option<Vec<String>>,
     pub(crate) here: Arc<Mutex<Here>>,
@@ -191,6 +198,8 @@ impl State {
             machines_asked: None,
             listed_once: false,
             active: true,
+            shown: true,
+            touched: true,
             looking: None,
             here: Arc::default(),
             display: Value::Null,
@@ -336,16 +345,23 @@ impl State {
         self.terminals_listed(live);
     }
 
-    pub(crate) fn tick(&mut self) {
-        if self.core.is_none() {
-            return;
-        }
+    /// Whether there was anything to do: something came since the last, or
+    /// only time tells (a terminal without a pane, one just made; a folder
+    /// looked at again, every [`IDLE_TICKS`]).
+    pub(crate) fn tick(&mut self) -> bool {
         self.ticks += 1;
+        let due = std::mem::take(&mut self.touched) || !self.orphaned.is_empty() || !self.born.is_empty() || self.ticks.is_multiple_of(IDLE_TICKS);
+        if self.core.is_none() {
+            return due;
+        }
         // Machines send no events: asked now and then, while someone looks.
         if self.active && self.ticks.is_multiple_of(5) && self.machines_asked.is_none_or(|at| at.elapsed() >= MACHINES_AGAIN) {
             self.ask_machines();
         }
-        self.tend_terminals(false);
+        if due {
+            self.tend_terminals(false);
+        }
+        due
     }
 
     /// Asks the core for its machines, and its templates with them, one

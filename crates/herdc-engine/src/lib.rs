@@ -87,10 +87,16 @@ impl Engine {
             loop {
                 tokio::select! {
                     job = queue.recv() => match job {
-                        Some(job) => job(&mut state),
+                        Some(job) => {
+                            job(&mut state);
+                            state.touched = true;
+                        }
                         None => break,
                     },
-                    _ = tick.tick() => state.tick(),
+                    // Out of sight, nothing goes by the clock.
+                    _ = tick.tick(), if state.shown => if !state.tick() {
+                        continue;
+                    },
                 }
                 // Everything that arrived together, then one settle.
                 while let Ok(job) = queue.try_recv() {
@@ -178,6 +184,12 @@ impl Engine {
     /// start again at the screen as it is. Statuses keep coming.
     pub fn set_shown(&self, shown: bool) {
         self.shown.send_replace(shown);
+        self.job(move |s| {
+            s.shown = shown;
+            if !shown {
+                s.save_view(true);
+            }
+        });
     }
 
     /// The terminals the screen shows now; None: the shown tab's panes.
@@ -417,24 +429,23 @@ mod lifecycle_tests {
         assert!(result.is_err());
     }
 
-    /// Checked, a line that is slow but brings something stays; one that
-    /// brings nothing is dialed again, and who waited on it is told.
-    #[tokio::test]
-    async fn a_slow_line_stays_and_a_silent_one_is_dialed_again() {
-        use herdc_wire::{frame, Client};
+    /// An engine on a core that answers everything with next to nothing;
+    /// what each line was asked.
+    fn on_a_core() -> (Engine, Arc<Mutex<Vec<String>>>, Arc<std::sync::atomic::AtomicUsize>) {
         use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
         // On the first line the status takes 5 s, a little of it at a time;
         // asked again, it never comes.
-        async fn core(pipe: tokio::io::DuplexStream) {
+        async fn core(pipe: tokio::io::DuplexStream, heard: Arc<Mutex<Vec<String>>>) {
             let (read, mut write) = tokio::io::split(pipe);
             let mut read = BufReader::new(read);
             read.read_line(&mut String::new()).await.unwrap();
             write.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"framed\":true}}\n").await.unwrap();
             let mut asked = 0;
-            while let Ok(Some(f)) = frame::read(&mut read).await {
+            while let Ok(Some(f)) = herdc_wire::frame::read(&mut read).await {
                 let Ok(call) = serde_json::from_slice::<Value>(&f.payload) else { continue };
-                let reply = frame::encode(0, frame::DATA, json!({"id": call["id"], "result": {"channel": 1, "seq": 1, "terminals": []}}).to_string().as_bytes());
+                heard.lock().unwrap().push(call["method"].as_str().unwrap_or_default().to_owned());
+                let reply = herdc_wire::frame::encode(0, herdc_wire::frame::DATA, json!({"id": call["id"], "result": {"channel": 1, "seq": 1, "terminals": []}}).to_string().as_bytes());
                 if call["method"] == "server.status" {
                     asked += 1;
                     if asked > 1 {
@@ -450,17 +461,52 @@ mod lifecycle_tests {
             }
         }
         let dialed = Arc::new(AtomicUsize::new(0));
-        let count = dialed.clone();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let (count, hears) = (dialed.clone(), heard.clone());
         let connector: Connector = Arc::new(move || {
             count.fetch_add(1, SeqCst);
-            Box::pin(async {
+            let heard = hears.clone();
+            Box::pin(async move {
                 let (near, far) = tokio::io::duplex(64 * 1024);
-                tokio::spawn(core(far));
+                tokio::spawn(core(far, heard));
                 let (read, write) = tokio::io::split(near);
-                Client::handshake(read, write).await.map_err(|e| e.to_string())
+                herdc_wire::Client::handshake(read, write).await.map_err(|e| e.to_string())
             })
         });
-        let engine = Engine::start(connector, Options::default());
+        (Engine::start(connector, Options::default()), heard, dialed)
+    }
+
+    /// With nothing new nothing is done over; out of sight nothing goes by
+    /// the clock at all, and back, it does again.
+    #[tokio::test]
+    async fn out_of_sight_the_engine_rests() {
+        let (engine, heard, _) = on_a_core();
+        let asks = || heard.lock().unwrap().iter().filter(|m| *m == "machine.list").count();
+        tokio::time::timeout(Duration::from_secs(10), async { while asks() < 2 { tokio::time::sleep(Duration::from_millis(50)).await } }).await.expect("asked now and then");
+        engine.set_shown(false);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let was = asks();
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(asks(), was);
+        engine.set_shown(true);
+        tokio::time::timeout(Duration::from_secs(10), async { while asks() == was { tokio::time::sleep(Duration::from_millis(50)).await } }).await.expect("asked again");
+
+        let (jobs, _queue) = mpsc::unbounded_channel::<Job>();
+        let out = Outlets { view: watch::channel(Arc::new(View::default())).0, notes: broadcast::channel(1).0, clients: watch::channel(None).0 };
+        let mut state = State::new(jobs, out, None, tasks::Session::new().1);
+        assert!(state.tick(), "something came");
+        assert!((0..8).all(|_| !state.tick()), "nothing since");
+        assert!(state.tick(), "now and then all the same");
+        state.touched = true;
+        assert!(state.tick());
+    }
+
+    /// Checked, a line that is slow but brings something stays; one that
+    /// brings nothing is dialed again, and who waited on it is told.
+    #[tokio::test]
+    async fn a_slow_line_stays_and_a_silent_one_is_dialed_again() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (engine, _, dialed) = on_a_core();
         let mut clients = engine.clients();
         let old = tokio::time::timeout(Duration::from_secs(5), clients.wait_for(Option::is_some)).await.expect("reached").unwrap().clone().unwrap();
         engine.check().await;

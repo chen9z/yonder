@@ -107,6 +107,9 @@ enum Cmd {
         days: u32,
         #[arg(long)]
         json: bool,
+        /// Only if it isn't what had this `mark`: else `{"same":true}`.
+        #[arg(long, requires = "json", hide = true)]
+        had: Option<String>,
     },
     /// Internal: a reminder (by its id), a worker or a bot (by its name) as the
     /// owner's phone changes it, as JSON: without it, how it is now.
@@ -593,7 +596,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Ask(cmd) => matters_cmd::ask(&mut store, cmd, now)?,
         Cmd::Wait(cmd) => wait_cmd::wait(&mut store, cmd, now)?,
         Cmd::Job(cmd) => job_cmd::job(&mut store, cmd, now)?,
-        Cmd::Matters { days, json } => matters_cmd::matters(&store, days, json, now)?,
+        Cmd::Matters { days, json, had } => matters_cmd::matters(&store, days, json, had.as_deref(), now)?,
         Cmd::Remind(RemindCmd::Cancel { id }) => print_reminder(&store.cancel_reminder(&id, now)?),
         Cmd::Remind(RemindCmd::How { id, file, none }) => {
             let r = match (file, none) {

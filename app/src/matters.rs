@@ -124,6 +124,10 @@ struct Matters {
     /// chosen there, or a Yonder that doesn't keep it.
     #[serde(default)]
     lead: Option<String>,
+    /// What this is known by there, to be sent only once it changed; none
+    /// from a Yonder that always sends it.
+    #[serde(default)]
+    mark: Option<String>,
 }
 
 impl Matters {
@@ -172,6 +176,9 @@ thread_local! {
     static READS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
+/// What it says when nothing changed since.
+const SAME: &str = r#"{"same":true}"#;
+
 enum Read {
     Done,
     /// This Yonder keeps none, or it isn't there.
@@ -208,7 +215,18 @@ async fn read(live: &Live) -> Read {
         r.set((begun + 1, shown));
         begun + 1
     });
-    let text = match yonder(live, "matters --json").await {
+    let (every, id) = (all(), live.computer.id());
+    let had = every.with_untracked(|a| a.read.get(&id).and_then(|m| m.mark.clone()));
+    let mut said = match &had {
+        Some(mark) => yonder(live, &format!("matters --json --had {}", quoted(mark))).await,
+        None => yonder(live, "matters --json").await,
+    };
+    // An older Yonder there now, which doesn't know of marks.
+    if had.is_some() && matches!(said, Ok(Err(_))) {
+        said = yonder(live, "matters --json").await;
+    }
+    let text = match said {
+        Ok(Ok(text)) if text.trim() == SAME => return Read::Done,
         Ok(Ok(text)) => text,
         Ok(Err(why)) => {
             log::info!("yonder matters: {why}");
