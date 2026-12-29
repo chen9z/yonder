@@ -301,6 +301,7 @@ pub fn press_named(live: Live, on: Option<String>, whence: impl Fn(&str) -> (Str
     Rc::new(move |e| {
         let (path, line) = match leads(&e.url) {
             Some(Named::Page(url)) => return drop(open_url(url)),
+            Some(Named::Record(id)) => return crate::matters::look_at(&live, &id),
             Some(Named::File(path, line)) => (path, line),
             None => return,
         };

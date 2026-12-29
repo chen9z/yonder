@@ -347,7 +347,8 @@ let agents = [], unlisted = "…";
 let on = null, rows = [], cursor = null, cut = false, path = null, pending = [], opened = new Set(), failed = null;
 let idleOpen = localStorage.getItem("yonder.idle") === "1";
 
-// What the words shown name: a page by its address, a file as null.
+// What the words shown name: a page by its address, one of the tasks by
+// `#` and its number, a file as null.
 let names = {};
 const isNamed = (name) => Object.hasOwn(names, name);
 function inline(s) {
@@ -363,7 +364,12 @@ function inline(s) {
     .replace(/\x01(\d+)\x01/g, (m, n) => shown(n))
     .replace(/\0(\d+)\0/g, (m, n) => {
       const page = isNamed(codes[n]) ? names[codes[n]] : undefined;
-      return page ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">${shown(n)}</a>` : page === null ? `<button class="file" data-file="${esc(codes[n])}">${shown(n)}</button>` : shown(n);
+      return page && page[0] === "#" ? shown(n) : page ? `<a href="${esc(page)}" target="_blank" rel="noopener noreferrer">${shown(n)}</a>` : page === null ? `<button class="file" data-file="${esc(codes[n])}">${shown(n)}</button>` : shown(n);
+    })
+    // A number of Yonder's, as code or not; not in a link, nor within code.
+    .replace(/<(a|button|span)\b.*?<\/\1>|<code>([JQRW]-\d+)<\/code>|<code>.*?<\/code>|<[^>]*>|(?<![\w/.-])[JQRW]-\d+(?![\w/-]|\.\w)/g, (m, tag, code) => {
+      const id = code || m;
+      return !tag && isNamed(id) && names[id] === "#" + id ? `<button class="file" data-record="${id}">${m}</button>` : m;
     });
 }
 
@@ -650,9 +656,10 @@ function drawRows(keepAt) {
   $("inner").innerHTML = out.join("");
   for (const b of $("inner").querySelectorAll("[data-open]")) b.onclick = () => { const id = b.dataset.open; opened.has(id) ? opened.delete(id) : opened.add(id); drawRows(true); };
   for (const b of $("inner").querySelectorAll("[data-file]")) b.onclick = () => openFile(b.dataset.file);
+  for (const b of $("inner").querySelectorAll("[data-record]")) b.onclick = () => openRecord(b.dataset.record);
   for (const b of $("inner").querySelectorAll("[data-edited]")) b.onclick = () => openEdited(b.dataset.edited);
   for (const b of $("inner").querySelectorAll("[data-call]")) b.onclick = () => step(b.dataset.call);
-  for (const b of $("inner").querySelectorAll("[data-job]")) b.onclick = () => { reveal(b.dataset.job); if (!narrow() && partsOf(b.dataset.job).length) openBoard(b.dataset.job); };
+  for (const b of $("inner").querySelectorAll("[data-job]")) b.onclick = () => openRecord(b.dataset.job);
   if ($("earlier")) $("earlier").onclick = () => { further++; look(); };
   // Earlier rows put above: what was shown stays where it was.
   if (keepAt === "earlier") box.scrollTop = box.scrollHeight - height + box.scrollTop;
@@ -1036,7 +1043,8 @@ const section = (title, rows) => rows.length ? `<div class="sec">${title}</div><
 const fold = (id, name, rows) => rows.length ? `<div class="box2"><button class="item" data-fold="${id}"><span class="t">${name}</span><em>${rows.length}</em>${shown.has(id) ? I.down : I.chevron}</button>${shown.has(id) ? rows.join("") : ""}</div>` : "";
 function jobsPart() {
   const of = (p) => matters.jobs.filter((j) => place(j) === p && alone(j)), box = (j) => `<div class="box2">${jobRow(j)}</div>`;
-  const past = of("over").map(jobRow).concat(matters.asks.filter((a) => a.state !== "open").map((a) => item(a.id, "", a.question, [a.answer || T("Put away", "放下了"), a.bot].join(" · "), ago(a.closed_at))));
+  const past = of("over").map(jobRow).concat(matters.asks.filter((a) => a.state !== "open").map((a) => item(a.id, "", a.question, [a.answer || T("Put away", "放下了"), a.bot].join(" · "), ago(a.closed_at))
+    + (unfolded === a.id ? `<div class="more"><div>${esc(a.question)}</div>${a.why ? `<div class="s2">${esc(a.why)}</div>` : ""}${a.state === "answered" ? `<h4>${T("Your answer", "你的回答")}</h4>` : ""}<div>${esc(a.answer || T("Put away", "放下了"))}</div></div>` : "")));
   return (needs().length ? "" : `<div class="sum">${T("Nothing needs your word", "没有等你定的事")}</div>`)
     + matters.asks.filter((a) => a.state === "open").map(askCard).join("") + of("stuck").map(box).join("") + of("look").map(box).join("") + of("fresh").map(box).join("")
     + fold("going", T("Under way", "在办"), of("going").map(jobRow)) + fold("over", T("Over", "办完的"), past);
@@ -1299,17 +1307,34 @@ $("board").onclick = async (e) => {
   await reveal(p.id);
 };
 
+// One of the tasks, by its number.
+function openRecord(id) {
+  const has = (all, key = "id") => (all || []).some((x) => x[key] === id);
+  if (!matters || !(has(matters.jobs) || has(matters.asks) || has(matters.waits) || has(matters.reminders) || has(matters.runs, "reminder"))) {
+    $("sheet-box").innerHTML = `<h3 class="path">${esc(id)}</h3><div class="s2">${T("No longer among the tasks", "任务里已经没有它了")}</div>`;
+    $("sheet").className = "";
+    $("sheet").style.display = "flex";
+    return;
+  }
+  reveal(id);
+  if (!narrow() && partsOf(id).length) openBoard(id);
+}
+
 async function reveal(id) {
-  part = id[0] === "R" ? "scheduled" : "jobs";
-  unfolded = id[0] === "Q" ? null : id;
+  part = "RW".includes(id[0]) ? "scheduled" : "jobs";
+  unfolded = id;
   const j = matters.jobs.find((j) => j.id === id);
   const whole = j && !alone(j) && matters.jobs.find((w) => w.id === j.whole);
   if (j) shown.add(place(whole || j));
+  if (id[0] === "Q") shown.add("over");
+  if (id[0] === "R") shown.add("stopped");
   wide = true;
   logged = false;
   $("app").classList.add("tasking");
   if (id[0] === "J") await readLog(id);
   drawMatters();
+  const at = $("matters").querySelector(`[data-item="${id}"], [data-id="${id}"]`);
+  if (at) (at.closest(".ask") || at).scrollIntoView({ block: "start" });
 }
 
 // Those waiting to hear what is so now.

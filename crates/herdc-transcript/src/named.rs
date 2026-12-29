@@ -1,6 +1,6 @@
-//! What an agent names in its words, as code: a file (`app/src/chat.rs:12`)
-//! or a page's address, pressed to open (ADR 0067); and where a file named
-//! so is: what the agent used by that name, in its folder, in its
+//! What an agent names in its words: as code, a file (`app/src/chat.rs:12`)
+//! or a page's address; anywhere, what Yonder keeps by its number (`J-0019`);
+//! pressed to open (ADR 0067, 0076). And where a file named so is: what the agent used by that name, in its folder, in its
 //! repository.
 
 use crate::{Line, Said};
@@ -25,6 +25,29 @@ pub enum Named {
     /// A file or folder as it is written (from `/`, `~/`, or neither), and
     /// the line.
     File(String, Option<u32>),
+    /// A job, an ask, a reminder or a wait of Yonder's, by its number.
+    Record(String),
+}
+
+/// Where `text` has the number of something Yonder keeps: `J-0019`, not one
+/// in a path or a longer name.
+pub fn records(text: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    for (at, _) in text.match_indices('-') {
+        let digits = text[at + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        let Some(start) = at.checked_sub(1).filter(|s| matches!(text.as_bytes()[*s], b'J' | b'Q' | b'R' | b'W')) else { continue };
+        let end = at + 1 + digits;
+        let mut after = text[end..].chars();
+        let more = match after.next() {
+            Some('.') => after.next().is_some_and(|c| c.is_ascii_alphanumeric()),
+            next => next.is_some_and(|c| c.is_ascii_alphanumeric() || "-_/".contains(c)),
+        };
+        let within = text[..start].ends_with(|c: char| c.is_ascii_alphanumeric() || "-_/.".contains(c));
+        if digits >= 4 && !more && !within {
+            out.push(start..end);
+        }
+    }
+    out
 }
 
 /// What `code` names, all of it: not a command with a path in it. An
@@ -33,6 +56,9 @@ pub fn named(code: &str) -> Option<Named> {
     let code = code.trim();
     if code.is_empty() || code.len() > 1024 || code.contains(|c: char| c.is_whitespace() || c.is_control()) {
         return None;
+    }
+    if records(code).first() == Some(&(0..code.len())) {
+        return Some(Named::Record(code.to_owned()));
     }
     if let Some(rest) = code.strip_prefix("http://").or_else(|| code.strip_prefix("https://")) {
         return (!own(host(rest))).then(|| Named::Page(code.to_owned()));
@@ -105,10 +131,13 @@ pub fn leads(url: &str) -> Option<Named> {
 }
 
 /// What `words` name, each as it is written there: the code that is a file
-/// or a page, and the files linked to.
+/// or a page, the files linked to, and Yonder's numbers.
 pub fn names(words: &str) -> std::collections::BTreeMap<String, Named> {
     let mut out = std::collections::BTreeMap::new();
     for line in words.lines() {
+        for (_, text) in line.split('`').enumerate().filter(|(n, _)| n % 2 == 0) {
+            out.extend(records(text).into_iter().map(|at| (text[at.clone()].to_owned(), Named::Record(text[at].to_owned()))));
+        }
         for code in line.split('`').skip(1).step_by(2) {
             out.extend(named(code).map(|is| (code.to_owned(), is)));
         }
@@ -263,6 +292,20 @@ mod tests {
         ] {
             assert_eq!(named(code), None, "{code}");
         }
+    }
+
+    #[test]
+    fn a_number_of_yonders_is_one_wherever_it_is_written() {
+        let all = |text: &str| records(text).into_iter().map(|at| text[at].to_owned()).collect::<Vec<_>>();
+        assert_eq!(all("取消 R-0021 就行（J-0019）。Q-0006, W-0003."), ["R-0021", "J-0019", "Q-0006", "W-0003"]);
+        assert_eq!(all("提醒R-0021要留着，J-12345"), ["R-0021", "J-12345"]);
+        for none in ["reminders/R-0021.md", "R-0021.md", "R-0021/x", "R-0021-old", "XR-0021", "a-R-0021", "R-002", "A-0021", "r-0021", "R-0021b", "R-", "-0021"] {
+            assert_eq!(all(none), Vec::<String>::new(), "{none}");
+        }
+        assert_eq!(named("J-0019"), Some(Named::Record("J-0019".into())));
+        assert_eq!(named("yonder remind now R-0021"), None, "a command");
+        let said = names("Gave `J-0019`, see R-0021; `cat R-0004` [it](file:///tmp/R-0005.md)");
+        assert_eq!(said.keys().collect::<Vec<_>>(), ["J-0019", "R-0021", "file:///tmp/R-0005.md"]);
     }
 
     #[test]

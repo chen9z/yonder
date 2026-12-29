@@ -326,12 +326,16 @@ fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
 }
 
 /// A line of an answer; with a reply, what it names (the page a
-/// name is, or null for a file), with tools, what they did, with the owner's
+/// name is, `#` and its number for what Yonder keeps, or null for a file), with tools, what they did, with the owner's
 /// words, which of them are Yonder's.
 fn shown_line(o: &Out) -> String {
     let more = match o {
         Out::Row(Line { said: Said::Reply(words), .. }) => {
-            let names: HashMap<String, Option<String>> = named::names(words).into_iter().map(|(name, is)| (name, if let Named::Page(url) = is { Some(url) } else { None })).collect();
+            let names: HashMap<String, Option<String>> = named::names(words).into_iter().map(|(name, is)| (name, match is {
+                Named::Page(url) => Some(url),
+                Named::Record(id) => Some(format!("#{id}")),
+                Named::File(..) => None,
+            })).collect();
             Some(("names", json!(names)))
         }
         Out::Row(Line { said: Said::You { text, .. }, .. }) => Some(("posts", json!(post::posts(text)))),

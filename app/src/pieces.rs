@@ -3,7 +3,7 @@
 //! the screen, so points from the top of a long one mean another place
 //! each time it is made.
 
-use herdc_engine::tools::transcript::named::{named, Named};
+use herdc_engine::tools::transcript::named::{named, records, Named};
 use nsh_base::text_view::{Block, Document, Inline, TextView};
 use nsh_core::prelude::*;
 
@@ -84,7 +84,7 @@ fn broken(words: &str) -> String {
 pub fn of(words: &str) -> Vec<Piece> {
     let words = &broken(words);
     let short = words.chars().count() < LONG;
-    if short && !words.contains('`') {
+    if short && !words.contains('`') && records(words).is_empty() {
         return vec![Piece::Whole(words.to_owned().into())];
     }
     let (doc, linked) = parsed(words);
@@ -110,9 +110,9 @@ pub fn of(words: &str) -> Vec<Piece> {
     pieces.into_iter().map(|blocks| Piece::Blocks(Document::new(blocks))).collect()
 }
 
-/// `words` with the files and pages their code names as links to them (as
-/// they are written: `crate::files::Press` finds them), and whether there
-/// are any.
+/// `words` with the files and pages their code names, and Yonder's numbers,
+/// as links to them (as they are written: `crate::files::Press` finds
+/// them), and whether there are any.
 pub fn parsed(words: &str) -> (Document, bool) {
     let mut doc = TextView::parse(words.to_owned(), None, None);
     let mut any = link_blocks(&mut doc.blocks);
@@ -137,15 +137,39 @@ fn link_blocks(blocks: &mut [Block]) -> bool {
     any
 }
 
-fn link_code(inlines: &mut [Inline]) -> bool {
-    let mut any = false;
+/// Text with Yonder's numbers in it, cut around them.
+fn link_records(inlines: &mut Vec<Inline>) -> bool {
+    let has = |i: &Inline| matches!(i, Inline::Text { text } if !records(text).is_empty());
+    if !inlines.iter().any(has) {
+        return false;
+    }
+    *inlines = std::mem::take(inlines)
+        .into_iter()
+        .flat_map(|inline| {
+            let Inline::Text { text } = &inline else { return vec![inline] };
+            let (mut out, mut from) = (Vec::new(), 0);
+            let plain = |s: &str| Inline::Text { text: s.to_owned() };
+            for at in records(text) {
+                out.extend((from < at.start).then(|| plain(&text[from..at.start])));
+                out.push(Inline::Link { url: text[at.clone()].to_owned(), title: None, content: vec![plain(&text[at.clone()])] });
+                from = at.end;
+            }
+            out.extend((from < text.len()).then(|| plain(&text[from..])));
+            out
+        })
+        .collect();
+    true
+}
+
+fn link_code(inlines: &mut Vec<Inline>) -> bool {
+    let mut any = link_records(inlines);
     for inline in inlines {
         any |= match inline {
             Inline::Code { code } => match named(code) {
                 Some(is) => {
                     let url = match is {
                         Named::Page(url) => url,
-                        Named::File(..) => code.trim().to_owned(),
+                        Named::File(..) | Named::Record(_) => code.trim().to_owned(),
                     };
                     *inline = Inline::Link { url, title: None, content: vec![inline.clone()] };
                     true
@@ -216,5 +240,13 @@ mod tests {
         assert_eq!(all, ["src/a.rs:12", "~/b.md", "https://example.com", "http://10.0.0.5:80/x", "d.md", "e.md"]);
         assert!(matches!(of("In `a.rs`")[..], [Piece::Blocks(_)]));
         assert_eq!(of("Run `ls`"), [Piece::Whole("Run `ls`".into())]);
+        // Yonder's numbers, as code or not; the words around them stay.
+        let (doc, _) = parsed("Of R-0021, **J-0019** and `Q-0006`: [R-0004](https://example.com).");
+        assert_eq!(doc.plain_text().trim(), "Of R-0021, J-0019 and Q-0006: R-0004.");
+        let Block::Paragraph { content, .. } = &doc.blocks[0] else { panic!() };
+        let mut all = Vec::new();
+        urls(content, &mut all);
+        assert_eq!(all, ["R-0021", "J-0019", "Q-0006", "https://example.com"]);
+        assert!(matches!(of("Stop R-0021?")[..], [Piece::Blocks(_)]));
     }
 }

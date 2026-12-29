@@ -2620,7 +2620,7 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     std::fs::write(home.join("raw.md"), [0u8, 1, 2]).unwrap();
     let dir = l.0.join("dir").display().to_string();
     let step = |id: &str, name: &str, args: serde_json::Value| serde_json::json!({"type": "toolCall", "id": id, "name": name, "arguments": args});
-    let said = format!("Changed `plan.txt:2`, see `{dir}/shot.png`, `{dir}/`, `~/raw.md`, `gone.md`, `10.0.0.5:80/x` and [it](file://{dir}/plan.txt). `/etc/hosts x`");
+    let said = format!("Changed `plan.txt:2`, see `{dir}/shot.png`, `{dir}/`, `~/raw.md`, `gone.md`, `10.0.0.5:80/x` and [it](file://{dir}/plan.txt). `/etc/hosts x` Of R-0001 and `J-0002`.");
     let turns: String = [
         serde_json::json!({"type": "message", "id": "2", "parentId": "1", "message": {"role": "assistant", "stopReason": "toolUse", "content": [step("c1", "edit", serde_json::json!({"path": format!("{dir}/plan.txt"), "edits": [{"oldText": "one", "newText": "one\ntwo"}]})), step("c2", "bash", serde_json::json!({"command": "ls"})), step("c3", "bash", serde_json::json!({"command": "ls"}))]}}),
         serde_json::json!({"type": "message", "id": "3", "parentId": "2", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": said}]}}),
@@ -2722,7 +2722,8 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     assert_eq!((code, serde_json::from_str::<serde_json::Value>(&edits).unwrap()), (200, serde_json::json!({ "files": [{ "path": format!("{dir}/plan.txt"), "rows": [["=", "one"], ["+", "two"]] }] })));
     assert_eq!(get("/api/edits?t=t9&call=c404", &at).0, 502);
     let names = row("reply")["names"].clone();
-    assert_eq!((names["10.0.0.5:80/x"].as_str(), names.get("plan.txt:2"), names.as_object().unwrap().len()), (Some("http://10.0.0.5:80/x"), Some(&serde_json::Value::Null), 7), "{names}");
+    assert_eq!((names["10.0.0.5:80/x"].as_str(), names.get("plan.txt:2"), names.as_object().unwrap().len()), (Some("http://10.0.0.5:80/x"), Some(&serde_json::Value::Null), 9), "{names}");
+    assert_eq!((&names["R-0001"], &names["J-0002"]), (&"#R-0001".into(), &"#J-0002".into()));
     let open = |name: &str, more: &str| get(&format!("/api/file?t=t9&name={}{more}", name.replace('/', "%2F")), &at);
     let opened = |name: &str| -> serde_json::Value { let (code, v) = open(name, ""); assert_eq!(code, 200, "{name}: {v}"); serde_json::from_str(&v).unwrap() };
     assert_eq!(opened("plan.txt:2"), serde_json::json!({"path": format!("{dir}/plan.txt"), "line": 2, "text": "one\ntwo\n"}));

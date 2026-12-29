@@ -972,6 +972,7 @@ while IFS= read -r m; do
        add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"n1","name":"write","arguments":{"path":"'"$HOME"'/named/plan-of-it.txt","content":"x"}},{"type":"toolCall","id":"n2","name":"bash","arguments":{"command":"ls"}}]}'
        add '{"role":"toolResult","toolCallId":"n1","content":[{"type":"text","text":"ok"}]}'; add '{"role":"toolResult","toolCallId":"n2","content":[{"type":"text","text":"ok"}]}'
        reply 'Wrote `plan-of-it.txt:2`, not `gone-from-here.md`; drew `~/named/drawn.png`; run `ls -l`.';;
+    numbers) you numbers; reply 'Shall `R-0001` go on? Of Q-0001, **J-0001** and W-0009.';;
     told) t='<hc from=\"t9 ivy\">all done</hc>'; printf 'e%s|%s|%s\n' "$((n+1))" "$p" "ivy" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$t\"}]}"; reply "Thanks ivy";;
     long) you long; say working; t='It begins `tail_f`'; i=0; while [ $i -lt 60 ]; do i=$((i+1)); t="$t\\n\\nLine $i of it"; done; reply "$t"; say idle;;
     /name\ *) printf '{"type":"session_info","id":"i%s","parentId":"%s","name":"%s"}\n' "$n" "$p" "${m#/name }" >> "$f";;
@@ -1335,6 +1336,63 @@ fn what_a_pi_agent_names_opens() {
     app.wait_for_within("id:picture", SLOW).unwrap();
     app.back().unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
+}
+
+/// A number of Yonder's in a conversation, as code or not, opens what it
+/// is: a job's page, else its sheet over the conversation, where an ask is
+/// answered; one no longer kept, that is said. On the desktop too.
+#[test]
+fn a_number_in_a_conversation_opens_what_it_is() {
+    let (mut app, out) = away_from_nova("Off");
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let yonder = |args: &[&str]| {
+        let ran = out.session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    yonder(&["bot", "new", "nova", "--harness", "pi"]);
+    yonder(&["remind", "set", "read the news: all of it", "--every", "6h", "--to", "nova"]);
+    yonder(&["ask", "set", "Stop gpu-box, idle for so many days, for good?", "--option", "Stop it", "--option", "Keep it", "--to", "nova"]);
+    yonder(&["job", "new", "Count the files", "--said", "how many there are", "--good", "a number", "--check", "true", "--lead", "nova", "--give", "nova"]);
+    let gone = |s: &nsh_testing::Screen| s.count("id:matter") == Ok(0) && s.count("text:read the news") == Ok(0);
+    let look = |app: &mut Headless| {
+        app.wait_for_within("text:R-0001", SLOW).unwrap();
+        // (Its asks are here once this shows: the tasks are.)
+        app.wait_for_within("id:waits-strip", SLOW).unwrap();
+        app.press("text:R-0001").unwrap();
+        app.wait_for_within("id:matter >> text:read the news", SLOW).unwrap();
+        assert_eq!(app.screen().count("id:conversation"), Ok(1), "over it");
+        assert_eq!(app.screen().count("id:matters"), Ok(0), "not the page of them all");
+    };
+    app.type_text("id:talk", "numbers").unwrap();
+    app.press("label:Send").unwrap();
+    look(&mut app);
+    app.back().unwrap();
+    app.wait_until("the conversation", SLOW, gone).unwrap();
+    app.press("text:W-0009").unwrap();
+    app.wait_for_within("text:No longer among the tasks", SLOW).unwrap();
+    app.press("text:J-0001").unwrap();
+    app.wait_for_within("text:how many there are", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_until("the conversation", SLOW, |s| s.count("text:how many there are") == Ok(0) && s.count("id:conversation") == Ok(1)).unwrap();
+    app.press("text:Q-0001").unwrap();
+    app.wait_for_within("id:answer:Q-0001:2", SLOW).unwrap();
+    app.press("id:answer:Q-0001:2").unwrap();
+    // Answered, it says so.
+    app.wait_for_within("id:matter >> text:You: Keep it", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_until("the conversation", SLOW, |s| s.count("id:matter") == Ok(0)).unwrap();
+    drop(app);
+
+    yonder(&["ask", "set", "Stop the other, idle for so many days, for good?", "--to", "nova"]);
+    let mut app = on_a_mac(&out._served);
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
+    app.press("id:bot:nova").unwrap();
+    look(&mut app);
+    app.back().unwrap();
+    app.wait_until("the conversation", SLOW, gone).unwrap();
+    app.press("text:J-0001").unwrap();
+    app.wait_until("beside the conversation", SLOW, |s| s.count("text:how many there are") == Ok(1) && s.count("id:conversation") == Ok(1)).unwrap();
 }
 
 /// A pi whose session isn't named on its terminal is read from the

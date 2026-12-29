@@ -548,6 +548,32 @@ pub fn show(which: &str) {
     nav::to(Route::Matters);
 }
 
+/// Shows what Yonder keeps by number `id`, named in a conversation: a job's
+/// page, else its sheet, over the conversation.
+pub fn look_at(live: &Live, id: &str) {
+    let computer = live.computer.id();
+    let kept = all().with_untracked(|a| {
+        a.read.get(&computer).is_some_and(|m| match id.as_bytes()[0] {
+            b'J' => m.jobs.iter().any(|j| j.id == id),
+            b'Q' => m.asks.iter().any(|a| a.id == id),
+            b'W' => m.waits.iter().any(|w| w.id == id),
+            _ => m.reminders.iter().any(|r| r.id == id) || m.runs.iter().any(|r| r.reminder == id),
+        })
+    });
+    let id = id.to_owned();
+    if !kept {
+        return live.say(Note::info(t!("No longer among the tasks"), id));
+    }
+    dismiss_keyboard();
+    let open = match id.as_bytes()[0] {
+        b'J' => return nav::to(Route::Job(id)),
+        b'Q' => Open::Ask(id),
+        b'W' => Open::Wait(id),
+        _ => Open::Task(id),
+    };
+    global::<Option<Open>>().set(Some(open));
+}
+
 /// The page, over the one it is looked at from, which is under it as it was.
 pub fn over_page(live: Live) -> nsh_core::element::NavPage {
     ui::page(t!("Tasks")).child(scroll().flex_1().child(view().pb(ui::bottom_inset).child(page(live))))
@@ -720,10 +746,10 @@ fn page(live: Live) -> impl IntoElement {
     let known = computed(move || all.with(|a| a.read.get(&computer).cloned().unwrap_or_default()));
     let shown = global::<Shown>();
     let waits = waits(&live);
-    let open = signal(None::<Open>);
+    let open = global::<Option<Open>>();
     // Whose it is, said where there is more than one.
     let several = computed(move || known.with(|m| m.asks.iter().map(|a| &a.bot).chain(m.waits.iter().map(|w| &w.bot)).chain(m.runs.iter().map(|r| &r.bot)).collect::<BTreeSet<_>>().len() > 1));
-    let (own, scheduled) = (live.clone(), move || shown.get() == Shown::Scheduled);
+    let scheduled = move || shown.get() == Shown::Scheduled;
     view()
         .pb(px(16.0))
         .test_id("matters")
@@ -738,8 +764,7 @@ fn page(live: Live) -> impl IntoElement {
                 .child(part(t!("Jobs"), Shown::Jobs, "part:jobs", move || waits.with(Vec::len)))
                 .child(part(t!("Scheduled"), Shown::Scheduled, "part:scheduled", || 0)),
         )
-        .child(when(scheduled, move || scheduled_part(known, several, open)).otherwise(move || jobs_part(own.clone(), known, waits, several, open)))
-        .child(sheet(live, known, open))
+        .child(when(scheduled, move || scheduled_part(known, several, open)).otherwise(move || jobs_part(live.clone(), known, waits, several, open)))
 }
 
 /// One of the two parts, to turn to.
@@ -1011,8 +1036,8 @@ fn at_a_choice(bot: String) -> impl IntoElement {
 }
 
 /// An ask, open: what it is, its answers to press, the person's own
-/// words (`first`: what is done before they are asked for), or none of it.
-fn ask_card(live: Live, a: Ask, first: impl Fn() + 'static) -> impl IntoElement {
+/// words, or none of it (`first`: what is done before it leads elsewhere).
+fn ask_card(live: Live, a: Ask, first: impl Fn() + Copy + 'static) -> impl IntoElement {
     let (all, id, world) = (going(), a.id.clone(), live.view);
     let going = computed(move || all.with(|g| g.contains(&id)));
     let off = move || going.get() || !world.with(|v| v.connected());
@@ -1043,7 +1068,7 @@ fn ask_card(live: Live, a: Ask, first: impl Fn() + 'static) -> impl IntoElement 
             }))
             .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true))
             .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true)))
-            .children(a.file.clone().map(|f| file_button(f, None, || {})))
+            .children(a.file.clone().map(|f| file_button(f, None, first)))
             .child(
                 view()
                     .gap(px(8.0))
@@ -1056,7 +1081,7 @@ fn ask_card(live: Live, a: Ask, first: impl Fn() + 'static) -> impl IntoElement 
                             .justify_between()
                             .child(quiet(t!("In your own words…"), write).disabled(off).test_id(&format!("own-words:{}", a.id)))
                             .child(quiet(t!("Never mind"), move || act(&away, &away_id, format!("ask dismiss {}", quoted(&away_id)))).disabled(off).test_id(&format!("put-away:{}", a.id)))
-                            .child(see_button(&live, &a.bot, true, || {})),
+                            .child(see_button(&live, &a.bot, true, first)),
                     ),
             )
             .child(when(move || going.get(), || text(t!("Sending…")).text_size(theme::CAPTION).text_color(theme::MUTED))),
@@ -1247,8 +1272,10 @@ fn went_off(r: Run, last: bool, close: impl Fn() + 'static) -> View {
 }
 
 /// The whole of an ask, of what is waited for, or of a reminder: each
-/// time it went off.
-fn sheet(live: Live, known: Memo<Matters>, open: Signal<Option<Open>>) -> impl IntoElement {
+/// time it went off. Over whatever page it is asked for from.
+pub fn sheet(live: Live) -> impl IntoElement {
+    let (all, computer, open) = (all(), live.computer.id(), global::<Option<Open>>());
+    let known = computed(move || all.with(|a| a.read.get(&computer).cloned().unwrap_or_default()));
     let close = move || open.set(None);
     let own = live.clone();
     // Whose, with the way to its conversation.
@@ -1262,6 +1289,9 @@ fn sheet(live: Live, known: Memo<Matters>, open: Signal<Option<Open>>) -> impl I
                     None => view().into_element(),
                     Some(Open::Ask(id)) => {
                         let Some(a) = known.with(|m| m.asks.iter().find(|a| a.id == id).cloned()) else { return view().into_element() };
+                        if a.state == "open" {
+                            return ask_card(own.clone(), a, close).into_element();
+                        }
                         let reached = match (a.told, a.sent.as_deref()) {
                             (true, _) => Some(t!("You told it in the conversation")),
                             (_, Some("sent")) => Some(t!("Told to it")),

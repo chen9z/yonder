@@ -196,7 +196,9 @@ fn connected(live: Live) -> impl IntoElement {
     view()
         .flex_1()
         .child(stack)
-        // Over every page: toasts, and the words a command asks for.
+        // Over every page: one of the tasks, toasts, and the words a command
+        // asks for.
+        .child(matters::sheet(live.clone()))
         .child(notes::notes(live.clone()))
         .child(ui::prompt_dialog(live.asking, {
             let live = live.clone();

@@ -449,6 +449,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "used 1 agent" => "用了 1 个 agent",
         "used {} agents" => "用了 {} 个 agent",
         "{} files are named so" => "有 {} 个文件叫这个名字",
+        "No longer among the tasks" => "任务里已经没有它了",
         "No such file on its computer" => "它所在的电脑上没有这个文件",
         "Can't look for it" => "没法去找它",
         "1 message" => "1 条消息",

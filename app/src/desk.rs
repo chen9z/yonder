@@ -243,6 +243,7 @@ pub fn connected(live: Live) -> impl IntoElement {
         }))
         // Over all of it: toasts, what a command asks for, and ⌘K's list.
         .child(view().absolute().top(px(BAR)).right(px(4.0)).w(px(380.0)).pointer_events(PointerEvents::BoxNone).child(crate::notes::notes(live.clone())))
+        .child(matters::sheet(live.clone()))
         .child(ui::prompt_dialog(live.asking, {
             let live = live.clone();
             move |words| live.answered(words)
