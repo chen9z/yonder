@@ -135,7 +135,8 @@ fn contents() -> impl IntoElement {
     effect(move || {
         let now = lifecycle();
         let active = now == nsh_core::platform::Lifecycle::Active;
-        let back = active && !was.replace(active);
+        let before = was.replace(active);
+        let back = active && !before;
         if !active {
             untracked(terminal::keep_draft_now);
         }

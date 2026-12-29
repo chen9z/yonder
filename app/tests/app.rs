@@ -2187,6 +2187,9 @@ struct Between {
     held: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// What the computer says is lost, what is said to it is not.
     mute: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The lines there are now pass nothing more and don't end, as when a
+    /// phone changes networks; new ones do.
+    gone: tokio::sync::watch::Sender<()>,
     /// When each line was asked for.
     asked: std::sync::Arc<std::sync::Mutex<Vec<std::time::Instant>>>,
     /// How many bytes the computer said.
@@ -2196,12 +2199,12 @@ struct Between {
 async fn between(to: u16) -> Between {
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
-    let made = Between { port, cut: tokio::sync::watch::Sender::new(()), held: Default::default(), mute: Default::default(), asked: Default::default(), heard: Default::default() };
-    let (cut, held, mute, asked, heard) = (made.cut.clone(), made.held.clone(), made.mute.clone(), made.asked.clone(), made.heard.clone());
+    let made = Between { port, cut: tokio::sync::watch::Sender::new(()), gone: tokio::sync::watch::Sender::new(()), held: Default::default(), mute: Default::default(), asked: Default::default(), heard: Default::default() };
+    let (cut, gone, held, mute, asked, heard) = (made.cut.clone(), made.gone.clone(), made.held.clone(), made.mute.clone(), made.asked.clone(), made.heard.clone());
     tokio::spawn(async move {
         while let Ok((near, _)) = socket.accept().await {
             asked.lock().unwrap().push(std::time::Instant::now());
-            let (mut cut, held, mute, heard) = (cut.subscribe(), held.clone(), mute.clone(), heard.clone());
+            let (mut cut, mut gone, held, mute, heard) = (cut.subscribe(), gone.subscribe(), held.clone(), mute.clone(), heard.clone());
             tokio::spawn(async move {
                 while held.load(std::sync::atomic::Ordering::SeqCst) {
                     tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2222,11 +2225,54 @@ async fn between(to: u16) -> Between {
                     _ = tokio::io::copy(&mut hears, &mut into) => {}
                     _ = back => {}
                     _ = cut.changed() => {}
+                    _ = gone.changed() => std::future::pending().await,
                 }
             });
         }
     });
     made
+}
+
+/// The line gone and not saying so (another network), what an agent said
+/// meanwhile shows soon after the app is back in front, or, looked at all
+/// the while, once a read brings nothing: not as the line's keepalives
+/// fail, over a minute later.
+#[test]
+fn what_came_over_a_line_that_died_in_silence_shows_soon() {
+    use nsh_core::platform::Lifecycle;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let between = runtime.block_on(between(served.port));
+    let mut app = connected(&computer::Computer { port: between.port, fingerprint: served.fingerprint.clone() });
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    let send = |text: &str| runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap() });
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    send("hello");
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+
+    // (On the list, where no read is watched for being slow.)
+    app.back().unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    app.set_environment("away", |e| e.lifecycle = Lifecycle::Background).unwrap();
+    app.wait(Duration::from_millis(500)).unwrap();
+    between.gone.send_replace(());
+    send("one");
+    app.wait(Duration::from_secs(1)).unwrap();
+    app.set_environment("back", |e| e.lifecycle = Lifecycle::Active).unwrap();
+    app.wait_for_within("text:Done with one", Duration::from_secs(20)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.wait_for_within("text:Done with one", Duration::from_secs(5)).unwrap();
+
+    app.wait(Duration::from_secs(2)).unwrap();
+    between.gone.send_replace(());
+    send("two");
+    app.wait_for_within("text:Done with two", Duration::from_secs(28)).unwrap();
 }
 
 /// A line lost and back in a moment (the app put away a while) moves

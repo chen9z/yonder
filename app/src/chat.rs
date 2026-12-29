@@ -1641,6 +1641,8 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
     let mut untold = None::<Instant>;
     let mut earlier_seen = 0u32;
     let mut last = Instant::now() - RESTING;
+    // The last read brought no answer.
+    let mut missed = false;
     // Why it isn't reading, logged as that changes ("": reading): a page
     // once stopped showing what came, and nothing told why.
     let mut not_reading = String::new();
@@ -1664,7 +1666,7 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
         let harness = held.harness;
         let on = machine_of(&live, &address);
         let now = (turn, word.clone(), again.get_untracked(), yonder.clone());
-        let every = if word == "working" { WORKING } else { RESTING };
+        let every = if word == "working" || missed { WORKING } else { RESTING };
         let mut due = now != seen || last.elapsed() >= every;
         // Read only while looked at: the app in front, nothing over it.
         let there = if !crate::desk::in_sight() {
@@ -1730,6 +1732,14 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
                 if behind.get_untracked().is_none() {
                     behind.set(Some(Behind::Slow));
                 }
+                // Slow, or its line is gone and doesn't say so.
+                let engine = live.engine.clone();
+                let check = off(async move { engine.check().await });
+                tokio::pin!(check);
+                tokio::select! {
+                    got = &mut read => return got,
+                    _ = check => {}
+                }
                 read.await
             };
             let (screen, got) = tokio::join!(screen, session);
@@ -1757,6 +1767,7 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
             let before = held.shown.path.clone();
             // No answer: asked again from where it was, not for all of it.
             let unreached = !matches!(got, Some(Ok(ref ran)) if !ran.timed_out);
+            missed = unreached;
             let now = unreached.then_some(Behind::Failed);
             if behind.get_untracked() != now {
                 behind.set(now);

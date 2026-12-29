@@ -290,10 +290,14 @@ pub type Password = Arc<std::sync::Mutex<Option<String>>>;
 /// How long the core is given to answer on an SSH session.
 const CORE_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The same, on a session used before: one the network dropped without a
+/// word looks open.
+const STILL_WITHIN: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// Dials `computer`'s core, logging in again only once the SSH session is
-/// gone. `first`: a session the person just logged in with. A password
-/// refused is not tried again (the computer would count each try against
-/// the account) until another is put in `password`.
+/// gone, or doesn't answer. `first`: a session the person just logged in
+/// with. A password refused is not tried again (the computer would count
+/// each try against the account) until another is put in `password`.
 pub fn connector(computer: Computer, key: String, first: Option<Session>, password: Password) -> Connector {
     let held = Arc::new(tokio::sync::Mutex::new((first, None::<String>)));
     Arc::new(move || {
@@ -301,6 +305,13 @@ pub fn connector(computer: Computer, key: String, first: Option<Session>, passwo
         Box::pin(async move {
             let mut held = held.lock().await;
             let (held, refused) = &mut *held;
+            if let Some(session) = held.as_ref().filter(|s| !s.is_closed()) {
+                match tokio::time::timeout(STILL_WITHIN, session.connect_core(&computer.pipe())).await {
+                    Ok(Ok(core)) => return Ok(core),
+                    Ok(Err(e)) if !session.is_closed() => return Err(e.to_string()),
+                    _ => *held = None,
+                }
+            }
             if held.as_ref().is_none_or(Session::is_closed) {
                 computer.password = password.lock().unwrap().clone();
                 let wrong = herdc_ssh::Error::WrongPassword.to_string();
@@ -314,8 +325,6 @@ pub fn connector(computer: Computer, key: String, first: Option<Session>, passwo
                 *held = Some(session?);
             }
             let session = held.as_ref().expect("a session");
-            // A session the network dropped without a word looks open:
-            // given up on after a while, and logged in afresh next time.
             let core = match tokio::time::timeout(CORE_WITHIN, session.connect_core(&computer.pipe())).await {
                 Ok(core) => core.map_err(|e| e.to_string()),
                 Err(_) => {

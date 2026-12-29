@@ -6,10 +6,12 @@ use crate::frame::{self, AUTOMATIC_INPUT, CLOSE, CREDIT, DATA, FACTS, FOCUS, RES
 use crate::Error;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::sync::{mpsc, oneshot, watch};
 
 /// How long a call waits for its reply unless it says otherwise.
@@ -54,6 +56,23 @@ struct Shared {
     routes: Mutex<Routes>,
     next_id: AtomicU64,
     lost: watch::Receiver<bool>,
+    /// How many bytes came.
+    heard: Arc<AtomicU64>,
+}
+
+/// Counts what is read through it.
+struct Counted<R> {
+    from: R,
+    heard: Arc<AtomicU64>,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for Counted<R> {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let read = Pin::new(&mut self.from).poll_read(cx, buf);
+        self.heard.fetch_add((buf.filled().len() - before) as u64, Ordering::Relaxed);
+        read
+    }
 }
 
 /// The hello's reply is at most this long.
@@ -74,7 +93,8 @@ impl Client {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        let mut reader = BufReader::new(reader);
+        let heard = Arc::new(AtomicU64::new(0));
+        let mut reader = BufReader::new(Counted { from: reader, heard: heard.clone() });
         writer.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"hello\",\"params\":{\"framed\":true}}\n").await?;
         writer.flush().await?;
         // One line, not whatever a login shell prints instead (endless).
@@ -98,7 +118,7 @@ impl Client {
 
         let (out, mut frames) = mpsc::unbounded_channel::<Vec<u8>>();
         let (lost_tx, lost) = watch::channel(false);
-        let shared = Arc::new(Shared { hello, out, routes: Mutex::default(), next_id: AtomicU64::new(1), lost });
+        let shared = Arc::new(Shared { hello, out, routes: Mutex::default(), next_id: AtomicU64::new(1), lost, heard });
 
         tokio::spawn(async move {
             while let Some(bytes) = frames.recv().await {
@@ -142,7 +162,18 @@ impl Client {
     }
 
     pub fn is_closed(&self) -> bool {
-        *self.shared.lost.borrow()
+        *self.shared.lost.borrow() || self.shared.routes.lock().unwrap().closed
+    }
+
+    /// Given up on, though its pipe may look open: whoever waits on it is
+    /// told now that it is lost, not once their time is up.
+    pub fn give_up(&self) {
+        self.shared.lose();
+    }
+
+    /// How many bytes came so far: more, and the line is alive, if slow.
+    pub fn heard(&self) -> u64 {
+        self.shared.heard.load(Ordering::Relaxed)
     }
 
     /// Resolves once the connection is gone.
