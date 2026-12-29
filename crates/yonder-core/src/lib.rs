@@ -10,7 +10,7 @@
 //! do, `edit` for what the owner changes by hand), times and repeat rules (`when`), running a
 //! command to its end or its deadline (`check_exec`), hc (`hc`),
 //! yonderd's rounds (`daemon`) and its launchd plist (`service`), masking secrets (`redact`), the config file
-//! (`config`) and personal WeChat (`wechat`, and `links` for what the
+//! (`config`), what a screen looks at told as it changes (`follow`) and personal WeChat (`wechat`, and `links` for what the
 //! ledger keeps of it).
 
 pub mod agy;
@@ -24,6 +24,7 @@ pub mod exec;
 pub mod feed;
 pub mod firing;
 pub mod flight;
+pub mod follow;
 pub mod hc;
 pub mod history;
 pub mod home;

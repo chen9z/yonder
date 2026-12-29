@@ -7,6 +7,9 @@ publish.workspace = true
 version.workspace = true
 
 [dependencies]
+# What goes to the web page, over a line that may be slow.
+flate2 = "1"
+herdc-model.workspace = true
 herdc-transcript.workspace = true
 # WeChat's pictures and files (I1): AES-128-ECB on Tencent's CDN, MD5 of an upload.
 aes = { version = "0.9", default-features = false }

@@ -55,7 +55,7 @@ struct Shared {
     out: mpsc::UnboundedSender<Vec<u8>>,
     routes: Mutex<Routes>,
     next_id: AtomicU64,
-    lost: watch::Receiver<bool>,
+    lost: watch::Sender<bool>,
     /// How many bytes came.
     heard: Arc<AtomicU64>,
 }
@@ -117,8 +117,7 @@ impl Client {
         }
 
         let (out, mut frames) = mpsc::unbounded_channel::<Vec<u8>>();
-        let (lost_tx, lost) = watch::channel(false);
-        let shared = Arc::new(Shared { hello, out, routes: Mutex::default(), next_id: AtomicU64::new(1), lost, heard });
+        let shared = Arc::new(Shared { hello, out, routes: Mutex::default(), next_id: AtomicU64::new(1), lost: watch::Sender::new(false), heard });
 
         tokio::spawn(async move {
             while let Some(bytes) = frames.recv().await {
@@ -146,7 +145,6 @@ impl Client {
             if let Some(shared) = routes.upgrade() {
                 shared.lose();
             }
-            let _ = lost_tx.send(true);
         });
 
         Ok(Client { shared })
@@ -162,7 +160,7 @@ impl Client {
     }
 
     pub fn is_closed(&self) -> bool {
-        *self.shared.lost.borrow() || self.shared.routes.lock().unwrap().closed
+        *self.shared.lost.borrow()
     }
 
     /// Given up on, though its pipe may look open: whoever waits on it is
@@ -178,7 +176,7 @@ impl Client {
 
     /// Resolves once the connection is gone.
     pub async fn closed(&self) {
-        let mut lost = self.shared.lost.clone();
+        let mut lost = self.shared.lost.subscribe();
         let _ = lost.wait_for(|l| *l).await;
     }
 
@@ -314,6 +312,7 @@ impl Shared {
             let _ = tx.try_send(Item::Lost);
         }
         routes.replies.clear();
+        self.lost.send_replace(true);
     }
 }
 

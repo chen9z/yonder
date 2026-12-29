@@ -925,6 +925,7 @@ name = "herdc-wire"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "herdc-model",
  "herdc-testkit",
  "serde_json",
  "thiserror",
@@ -2620,6 +2621,8 @@ name = "yonder-core"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "flate2",
+ "herdc-model",
  "herdc-transcript",
  "libc",
  "md-5",

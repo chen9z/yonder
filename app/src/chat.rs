@@ -22,7 +22,8 @@ use herdc_engine::tools::transcript::did::{did, Did};
 use herdc_engine::tools::transcript::edits;
 use herdc_engine::tools::transcript::feed::{Out, Shown};
 use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, NotSent, Question, Said};
-use herdc_engine::{Note, Ran, Viewer};
+use herdc_engine::{Note, Viewer};
+use crate::follow::Heard;
 use nsh_base::{input, text_view, TextViewCodeAction, TextViewLinkPressEvent};
 use nsh_core::element::{NavPage, TextSelectionEvent};
 use nsh_core::prelude::*;
@@ -31,10 +32,6 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-/// How often the session is read again: while the agent works, else.
-const WORKING: Duration = Duration::from_secs(2);
-const RESTING: Duration = Duration::from_secs(10);
 
 /// A computer just reached says how Yonder runs there within this, or
 /// Yonder isn't there.
@@ -429,7 +426,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let shows = signal(Screen::default());
     // What its context holds, as its session says.
     let context = signal(None::<transcript::Context>);
-    let behind = signal(None::<Behind>);
+    let behind = signal(false);
     let opened = signal(HashSet::<String>::new());
     // Its last line when its turn was last seen done: at work again, that
     // turn is still done until more is read.
@@ -440,8 +437,6 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     // When this turn began: the last thing said to it (0, not known while
     // what was sent isn't in its file yet).
     let began = computed(move || if sent.with(|s| s.iter().any(|m| m.went)) { 0 } else { lines.with(|l| l.iter().rev().find(|l| starts_turn(&l.said)).map_or(0, |l| l.at)) });
-    // A read wanted now (a message went in, it was stopped).
-    let again = signal(0u32);
     // Earlier lines asked for, and being read.
     let earlier = signal(0u32);
     let loading = signal(false);
@@ -548,7 +543,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         let computer = live.computer.id();
         effect(move || lines.with(|l| untracked(|| crate::lasts::seen(&computer, &bot, l))));
     }
-    spawn(follow(live.clone(), address.clone(), on_top, Reading { lines, done, cut, found, sent, again, earlier, loading, shows, context, behind, faced, panel }, spot.clone(), held));
+    spawn(follow(live.clone(), address.clone(), on_top, Reading { lines, done, cut, found, sent, earlier, loading, shows, context, behind, faced, panel }, spot.clone(), held));
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
@@ -608,7 +603,6 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                     if !lines.with_untracked(|l| l.iter().any(|l| l.at >= m.went && matches!(&l.said, Said::You { text, .. } if text == m.text.trim()))) {
                         row_sent(&m.text, false, false, true, !reading);
                     }
-                    again.update(|a| *a += 1);
                 });
             }
         });
@@ -744,7 +738,6 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                             m.went = true;
                             m.at = Instant::now();
                         }));
-                        again.update(|a| *a += 1);
                         // A command: what it shows is under the conversation,
                         // or in it as it changes; the line goes.
                         if let Some(there) = command {
@@ -772,7 +765,6 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                         }
                         ui::felt(ui::Felt::Failed);
                         crate::terminal::unsent(&text);
-                        again.update(|a| *a += 1);
                         match not {
                             // Still being edited, as it was.
                             Failed::Unchanged(why) => {
@@ -835,7 +827,6 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                     }
                     _ => {}
                 }
-                again.update(|a| *a += 1);
             }));
         })
     };
@@ -1148,7 +1139,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                     .into_element()
             }
         }))
-        .child(when(move || behind.get().is_some() && page.get() == Found::Read, move || crate::desk::column(behind_line(behind))))
+        .child(when(move || behind.get() && page.get() == Found::Read, move || crate::desk::column(behind_line())))
         .child(when(move || !desk && !offered.with(Vec::is_empty), move || commands(offered)))
         .child(when(move || editing.with(Option::is_some), move || edited(editing)))
         // Not while typing: the room above the keyboard is small.
@@ -1254,12 +1245,11 @@ struct Reading {
     cut: Signal<bool>,
     found: Signal<Found>,
     sent: Signal<Vec<Sent>>,
-    again: Signal<u32>,
     earlier: Signal<u32>,
     loading: Signal<bool>,
     shows: Signal<Screen>,
     context: Signal<Option<transcript::Context>>,
-    behind: Signal<Option<Behind>>,
+    behind: Signal<bool>,
     faced: Memo<bool>,
     /// What is open on its screen, or was said back there.
     panel: Signal<Option<Panel>>,
@@ -1534,21 +1524,6 @@ pub(crate) mod on_phone {
     }
 }
 
-/// A step of reading `address`'s conversation, off the UI thread; logged
-/// when it fails, is lost, or takes long.
-async fn reading<T: Send + 'static>(address: &str, what: &str, work: impl std::future::Future<Output = Result<T, String>> + Send + 'static) -> Option<Result<T, String>> {
-    let at = Instant::now();
-    let got = off(work).await;
-    let ms = at.elapsed().as_millis();
-    match &got {
-        None => log::warn!("conversation {address}: {what}: lost after {ms} ms"),
-        Some(Err(e)) => log::warn!("conversation {address}: {what}: {e} ({ms} ms)"),
-        Some(Ok(_)) if ms > 5000 => log::warn!("conversation {address}: {what}: {ms} ms"),
-        Some(Ok(_)) => {}
-    }
-    got
-}
-
 /// `yonder feed` as the computer runs it: Yonder as its templates run it
 /// (`line`), then `args`.
 fn feed_argv(line: &str, args: &[String]) -> Vec<String> {
@@ -1559,17 +1534,8 @@ fn feed_argv(line: &str, args: &[String]) -> Vec<String> {
 
 /// Runs `argv` on the computer: what it printed, if it exited 0.
 pub async fn on_computer(there: There, argv: Vec<String>) -> Result<String, String> {
-    printed(ran_on(there, argv).await?)
-}
-
-/// Runs `argv` on the computer; failed: it wasn't reached, or no answer
-/// came back.
-async fn ran_on(there: There, argv: Vec<String>) -> Result<Ran, String> {
     let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-    there.run(&args, None, FEED_TIMEOUT).await
-}
-
-fn printed(ran: Ran) -> Result<String, String> {
+    let ran = there.run(&args, None, FEED_TIMEOUT).await?;
     if ran.ok() {
         Ok(ran.out())
     } else {
@@ -1578,19 +1544,11 @@ fn printed(ran: Ran) -> Result<String, String> {
     }
 }
 
-/// What shows may not be the newest.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Behind {
-    /// What came since is long on its way.
-    Slow,
-    /// It couldn't be read; tried again.
-    Failed,
-}
-
-/// Said once a read takes this long.
+/// Once an answer is this long on its way, it is said that what shows may
+/// not be the newest.
 const SLOW: Duration = Duration::from_secs(4);
 
-fn behind_line(behind: Signal<Option<Behind>>) -> View {
+fn behind_line() -> View {
     view()
         .flex_row()
         .items_center()
@@ -1599,14 +1557,14 @@ fn behind_line(behind: Signal<Option<Behind>>) -> View {
         .pt(px(6.0))
         .test_id("behind")
         .child(ui::glyph("spinner", 12.0, theme::DIM).animate_spin())
-        .child(text(move || if behind.get() == Some(Behind::Failed) { t!("The newest couldn't be read. Trying again…") } else { t!("Getting the newest…") }).flex_1().text_size(theme::CAPTION).text_color(theme::MUTED).number_of_lines(1))
+        .child(text(move || t!("Getting the newest…")).flex_1().text_size(theme::CAPTION).text_color(theme::MUTED).number_of_lines(1))
 }
 
-/// Reads `address`'s conversation as it goes, told on the computer
-/// (`yonder feed`, [`herdc_transcript::feed`]): what changed since, earlier
-/// lines when asked, and the messages sent let go of once they show.
+/// Keeps `address`'s conversation as it is on the computer while it is
+/// looked at ([`crate::follow`]): what changed since, earlier lines when
+/// asked, and the messages sent let go of once they show.
 async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spot: Rc<RefCell<Spot>>, mut held: Held) {
-    let Reading { lines, done, cut, found, sent, again, earlier, loading, shows, context, behind, faced, panel } = r;
+    let Reading { lines, done, cut, found, sent, earlier, loading, shows, context, behind, faced, panel } = r;
     let world = live.view;
     // Read afresh (another file, or it was made again): shown whole, at once.
     let mut fresh = false;
@@ -1636,16 +1594,25 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
         shows.set(Screen { footer: held.footer.clone(), ..Screen::default() });
         found.set(Found::Read);
     }
-    let mut seen = (u64::MAX, String::new(), 0u32, None);
     // Reached, the computer not saying yet how Yonder runs there: since when.
     let mut untold = None::<Instant>;
-    let mut earlier_seen = 0u32;
-    let mut last = Instant::now() - RESTING;
-    // The last read brought no answer.
-    let mut missed = false;
-    // Why it isn't reading, logged as that changes ("": reading): a page
+    let mut earlier_seen = earlier.get_untracked();
+    // Its look, while looked at; over with this.
+    let mut look = None::<Look>;
+    // An answer is on its way, since.
+    let mut awaited = None::<Instant>;
+    // Earlier lines answered so far; those the person asked for.
+    let (mut went_back, mut asked_back) = (0, false);
+    // Read back for the words being read, so many times more; `first`, as
+    // it is to be shown then.
+    let mut reaching = None::<(usize, bool)>;
+    // What its terminal showed last, and as it was then.
+    let (mut screen, mut screen_seen) = (None::<(String, String)>, String::new());
+    // Whether something open there was shown; whether it was at work.
+    let (mut opened, mut worked) = (false, false);
+    // Why it isn't followed, logged as that changes ("": it is): a page
     // once stopped showing what came, and nothing told why.
-    let mut not_reading = String::new();
+    let mut not_reading = String::from("not yet");
     // Kept on the phone last: again while it changes, at most this often.
     let mut kept_at = Instant::now();
     loop {
@@ -1662,23 +1629,20 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
             && h != held.harness
         {
             (held.shown, held.harness, fresh) = (Shown::default(), h, true);
+            look = None;
         }
         let harness = held.harness;
-        let on = machine_of(&live, &address);
-        let now = (turn, word.clone(), again.get_untracked(), yonder.clone());
-        let every = if word == "working" || missed { WORKING } else { RESTING };
-        let mut due = now != seen || last.elapsed() >= every;
-        // Read only while looked at: the app in front, nothing over it.
-        let there = if !crate::desk::in_sight() {
-            Err("in the background".to_owned())
+        let reached = live.there(None).is_ok();
+        // Only while looked at: the app in front, nothing over it.
+        let why = if !crate::desk::in_sight() {
+            "in the background"
         } else if !on_top.get_untracked() {
-            Err("covered".to_owned())
+            "covered"
         } else if !faced.get_untracked() {
-            Err("its terminal shows".to_owned())
+            "its terminal shows"
         } else {
-            live.there(on.clone()).and_then(|t| Ok((t, live.there(None)?)))
+            ""
         };
-        let why = there.as_ref().err().cloned().unwrap_or_default();
         // Kept as it is when it goes out of sight (Android may stop the
         // app then), and now and then while it changes.
         if !why.is_empty() || kept_at.elapsed() >= KEEP_EVERY {
@@ -1686,109 +1650,115 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
             held.keep();
         }
         if why != not_reading {
-            log::info!("conversation {address}: {}", if why.is_empty() { "reading" } else { &why });
-            // Looked at again: what came meanwhile, now.
-            due |= why.is_empty();
-            not_reading = why;
+            log::info!("conversation {address}: {}", if why.is_empty() { "reading" } else { why });
+            not_reading = why.to_owned();
         }
-        let mut args = vec!["--harness".to_owned(), harness.name().to_owned(), "--terminal".to_owned(), address.clone(), "--turn".to_owned(), turn.to_string()];
-        if let Some(pid) = pid {
-            args.extend(["--pid".to_owned(), pid.to_string()]);
-        }
+        // How a step is asked for whole ([`whole`]), and an edit.
+        let asked = |cursor: &Option<String>| {
+            let mut args = vec!["--harness".to_owned(), harness.name().to_owned(), "--terminal".to_owned(), address.clone(), "--turn".to_owned(), turn.to_string()];
+            args.extend(pid.iter().flat_map(|p| ["--pid".to_owned(), p.to_string()]));
+            args.extend(cursor.iter().flat_map(|c| ["--cursor".to_owned(), c.clone()]));
+            args
+        };
         // Just reached, it has not said all: that Yonder isn't there is not
         // known yet, and what was kept stays shown.
-        if there.is_err() || yonder.is_some() {
+        if !reached || yonder.is_some() {
             untold = None;
-        } else if !all_told && untold.get_or_insert_with(Instant::now).elapsed() < TELLS {
-            off(tokio::time::sleep(Duration::from_millis(300))).await;
-            continue;
+        } else if why.is_empty() && (all_told || untold.get_or_insert_with(Instant::now).elapsed() >= TELLS) {
+            behind.set(false);
+            found.set(Found::Not(t!("Yonder isn't on the computer: the conversation is read there.").into()));
+            held.ready = false;
         }
-        if due && let Ok((there, computer)) = there {
-            seen = now;
-            last = Instant::now();
-            // What its screen shows: at work, what it writes; at rest,
-            // whether something is open there.
-            // Both asked at once: a far computer answers in one round trip.
-            let screen = async {
-                if !matches!(harness, Harness::Pi | Harness::Codex | Harness::Agy) {
-                    return None;
+        // What was open there is put away: what it shows now, though it
+        // were the same open again.
+        let open = panel.with_untracked(Option::is_some);
+        if std::mem::replace(&mut opened, open) && !open {
+            (look, screen) = (None, None);
+        }
+        if !why.is_empty() {
+            look = None;
+        } else if look.is_none() {
+            // Not shown yet as it was read back to.
+            fresh |= reaching.is_some();
+            look = Some(Look::begin(&live, &address, held.shown.cursor.clone()));
+            (awaited, went_back, reaching, asked_back) = (Some(Instant::now()), 0, None, false);
+            loading.set(false);
+        }
+        let late = (yonder.is_some() || !reached) && look.is_some() && awaited.is_some_and(|at| at.elapsed() >= SLOW);
+        if behind.get_untracked() != late {
+            behind.set(late);
+        }
+        // Earlier lines, asked for: put in above, the place kept.
+        let wanted = earlier.get_untracked();
+        if wanted != earlier_seen {
+            earlier_seen = wanted;
+            match look.as_ref().filter(|_| reached && awaited.is_none() && reaching.is_none()) {
+                Some(l) => {
+                    asked_back = true;
+                    live.follow.earlier(l.n);
                 }
-                let (t, a) = (there.clone(), address.clone());
-                reading(&address, "its screen", async move { transcript::screen(&t, &a).await }).await.and_then(Result::ok)
-            };
-            let session = async {
-                let mut asked = args.clone();
-                if let Some(c) = &held.shown.cursor {
-                    asked.extend(["--cursor".to_owned(), c.clone()]);
-                }
-                let argv = feed_argv(yonder.as_ref()?, &asked);
-                ASKED.with(|a| *a.borrow_mut() = Some(argv.clone()));
-                let read = reading(&address, "reading its session", ran_on(computer, argv));
-                tokio::pin!(read);
-                tokio::select! {
-                    got = &mut read => return got,
-                    _ = off(tokio::time::sleep(SLOW)) => {}
-                }
-                if behind.get_untracked().is_none() {
-                    behind.set(Some(Behind::Slow));
-                }
-                // Slow, or its line is gone and doesn't say so.
-                let engine = live.engine.clone();
-                let check = off(async move { engine.check().await });
-                tokio::pin!(check);
-                tokio::select! {
-                    got = &mut read => return got,
-                    _ = check => {}
-                }
-                read.await
-            };
-            let (screen, got) = tokio::join!(screen, session);
-            if let Some(screen) = &screen
-                && matches!(word.as_str(), "idle" | "done")
-                && panel.with_untracked(Option::is_none)
-                && panel::open(harness, screen, &[]).is_some()
-            {
-                panel.set(Some(Panel { command: String::new(), before: Rc::default() }));
+                None => loading.set(false),
             }
-            let now = screen.map(|s| shows.with_untracked(|before| Screen::of(harness, &s, word == "working", before)));
-            if let Some(now) = now
-                && shows.with_untracked(|p| *p != now)
-            {
-                held.footer = now.footer.clone();
-                shows.set(now);
+        }
+        let heard = match &mut look {
+            Some(l) => tokio::select! {
+                heard = l.heard.recv() => heard,
+                _ = off(tokio::time::sleep(TICK)) => None,
+            },
+            None => {
+                off(tokio::time::sleep(TICK)).await;
+                None
             }
-            let Some(yonder) = yonder.clone() else {
-                behind.set(None);
-                found.set(Found::Not(t!("Yonder isn't on the computer: the conversation is read there.").into()));
-                held.ready = false;
-                off(tokio::time::sleep(Duration::from_millis(300))).await;
-                continue;
-            };
-            let before = held.shown.path.clone();
-            // No answer: asked again from where it was, not for all of it.
-            let unreached = !matches!(got, Some(Ok(ref ran)) if !ran.timed_out);
-            missed = unreached;
-            let now = unreached.then_some(Behind::Failed);
-            if behind.get_untracked() != now {
-                behind.set(now);
+        };
+        match heard {
+            Some(Heard::Screen(status, text)) => (screen, screen_seen) = (Some((status, text)), String::new()),
+            Some(Heard::Lost) => {
+                (awaited, asked_back) = (Some(Instant::now()), false);
+                loading.set(false);
             }
-            match got.map(|g| g.and_then(printed).and_then(|text| held.shown.take(&text))) {
-                Some(Ok(changed)) => {
-                    if let Some(path) = &held.shown.path {
-                        spot.borrow_mut().session(path);
-                    }
-                    if held.shown.path != before {
+            Some(Heard::Wrong(why)) => {
+                loading.set(false);
+                if found.get_untracked() != Found::Read {
+                    let old = why.contains("unrecognized subcommand");
+                    found.set(Found::Not(if old { t!("Yonder on the computer is too old for this app: update it there.").into() } else { why }));
+                    held.ready = false;
+                }
+            }
+            Some(Heard::Talk { earlier: back, outs }) => {
+                awaited = None;
+                let back = back != std::mem::replace(&mut went_back, back);
+                let before = held.shown.path.clone();
+                let took = held.shown.take_outs(outs);
+                if let Some(l) = &look {
+                    if took.is_ok() && held.shown.cursor.is_none() {
+                        // Out of step: all of it again.
+                        look = None;
+                        held.shown = Shown::default();
                         fresh = true;
-                        // Another session chosen there: it shows itself.
-                        if before.is_some() {
-                            panel.set(None);
-                        }
+                        continue;
                     }
-                    let first = found.get_untracked() != Found::Read || std::mem::take(&mut fresh);
-                    match held.shown.path.clone() {
-                        // Not written yet (just started, a `/new`): the
-                        // session before gone.
-                        None => {
+                    live.follow.had(l.n, held.shown.cursor.clone());
+                }
+                if let Some(yonder) = &yonder {
+                    ASKED.with(|a| *a.borrow_mut() = Some(feed_argv(yonder, &asked(&held.shown.cursor))));
+                }
+                match took {
+                    Ok(changed) => {
+                        if let Some(path) = &held.shown.path {
+                            spot.borrow_mut().session(path);
+                        }
+                        if held.shown.path != before {
+                            fresh = true;
+                            // Another session chosen there: it shows itself.
+                            if before.is_some() {
+                                panel.set(None);
+                            }
+                        }
+                        let reached_back = reaching.take();
+                        let first = found.get_untracked() != Found::Read || std::mem::take(&mut fresh) || reached_back.is_some_and(|(_, first)| first);
+                        if held.shown.path.is_none() {
+                            // Not written yet (just started, a `/new`): the
+                            // session before gone.
                             if lines.with_untracked(|l| !l.is_empty()) {
                                 lines.set(Vec::new());
                                 cut.set(false);
@@ -1801,23 +1771,21 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
                             {
                                 on_phone::forget(file);
                             }
-                        }
-                        Some(_) if first || changed => {
-                            // A turn begun since, it is told from near its
-                            // end: what is being read may be before that.
-                            for _ in 0..REACHED_BACK {
-                                let lost = spot.borrow().reading().is_some_and(|row| line_of(&held.shown.rows, &row).is_none());
-                                let (true, Some(cursor), Ok(computer)) = (lost && held.shown.cut, held.shown.cursor.clone(), live.there(None)) else { break };
-                                let mut asked = args.clone();
-                                asked.extend(["--cursor".to_owned(), cursor, "--earlier".to_owned()]);
-                                let got = reading(&address, "reading back to where it was", on_computer(computer, feed_argv(&yonder, &asked))).await;
-                                if !matches!(got.map(|g| g.and_then(|text| held.shown.take(&text))), Some(Ok(_))) {
-                                    break;
-                                }
+                        } else if first || changed || reached_back.is_some() {
+                            // A long session is told from near its end: what
+                            // is being read may be before that.
+                            let lost = spot.borrow().reading().is_some_and(|row| line_of(&held.shown.rows, &row).is_none());
+                            let left = reached_back.map_or(REACHED_BACK, |(left, _)| left);
+                            if let Some(l) = look.as_ref().filter(|_| lost && held.shown.cut && left > 0) {
+                                live.follow.earlier(l.n);
+                                reaching = Some((left - 1, first));
+                                continue;
                             }
-                            // Not when a page came over it meanwhile: that
-                            // page's changes would move smoothly too.
-                            if !first && on_top.get_untracked() {
+                            if back && asked_back {
+                                spot.borrow_mut().hold();
+                            } else if !first && on_top.get_untracked() {
+                                // Not when a page came over it meanwhile: that
+                                // page's changes would move smoothly too.
                                 ui::smoothly();
                             }
                             lines.set(held.shown.rows.clone());
@@ -1826,40 +1794,43 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
                             found.set(Found::Read);
                             held.ready = true;
                         }
-                        Some(_) => {}
+                        held.going = matches!(word.as_str(), "working" | "blocked") && done.get() != held.shown.rows.last().map(|l| l.id.clone());
                     }
-                    held.going = matches!(word.as_str(), "working" | "blocked") && done.get() != held.shown.rows.last().map(|l| l.id.clone());
-                }
-                Some(Err(e)) => {
-                    if found.get_untracked() != Found::Read {
-                        found.set(Found::Not(e));
-                        held.ready = false;
-                    }
-                    if !unreached {
-                        held.shown.cursor = None;
+                    Err(e) => {
+                        log::info!("conversation {address}: {e}");
+                        if found.get_untracked() != Found::Read {
+                            found.set(Found::Not(e));
+                            held.ready = false;
+                        }
                     }
                 }
-                None => {}
+                if back && asked_back {
+                    asked_back = false;
+                    loading.set(false);
+                }
             }
+            None => {}
         }
-        // Earlier lines, asked for: put in above, the place kept.
-        let wanted = earlier.get_untracked();
-        if wanted != earlier_seen {
-            earlier_seen = wanted;
-            if let (Some(cursor), Some(yonder), Ok(computer)) = (held.shown.cursor.clone(), yonder, live.there(None)) {
-                let mut asked = args;
-                asked.extend(["--cursor".to_owned(), cursor, "--earlier".to_owned()]);
-                let got = reading(&address, "reading earlier lines", on_computer(computer, feed_argv(&yonder, &asked))).await;
-                if let Some(Ok(text)) = got
-                    && held.shown.take(&text).is_ok()
-                {
-                    spot.borrow_mut().hold();
-                    lines.set(held.shown.rows.clone());
-                    cut.set(held.shown.cut);
-                    context.set(held.shown.context.clone());
-                }
+        // What its screen shows: at work, what it writes; at rest, whether
+        // something is open there.
+        // What it showed in another status says nothing of this one, nor
+        // what it showed in one turn of the next.
+        if std::mem::replace(&mut worked, word == "working") && !worked && screen.as_ref().is_some_and(|(status, _)| status == "working") {
+            screen = None;
+        }
+        if let Some((status, text)) = &screen
+            && screen_seen != word
+        {
+            let rests = |s: &str| matches!(s, "idle" | "done");
+            if rests(&word) && rests(status) && panel.with_untracked(Option::is_none) && panel::open(harness, text, &[]).is_some() {
+                panel.set(Some(Panel { command: String::new(), before: Rc::default() }));
             }
-            loading.set(false);
+            let now = shows.with_untracked(|before| Screen::of(harness, text, word == "working" && status == "working", before));
+            if shows.with_untracked(|p| *p != now) {
+                held.footer = now.footer.clone();
+                shows.set(now);
+            }
+            screen_seen.clone_from(&word);
         }
         // What was sent and shows now is no longer waiting: once the
         // core took it, a message of yours not there when it went.
@@ -1871,7 +1842,31 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
         if sent.with_untracked(|s| s.iter().any(|m| m.went && m.at.elapsed() > SENT_KEPT)) {
             sent.update(|s| s.retain(|m| !(m.went && m.at.elapsed() > SENT_KEPT)));
         }
-        off(tokio::time::sleep(Duration::from_millis(300))).await;
+    }
+}
+
+/// What is only seen here is looked at this often: whether the page shows,
+/// what was sent shows. The computer isn't asked.
+const TICK: Duration = Duration::from_millis(300);
+
+/// A conversation looked at ([`crate::follow::Following::talk`]); dropped,
+/// no more.
+struct Look {
+    follow: crate::follow::Following,
+    n: u64,
+    heard: tokio::sync::mpsc::UnboundedReceiver<Heard>,
+}
+
+impl Look {
+    fn begin(live: &Live, address: &str, cursor: Option<String>) -> Look {
+        let (n, heard) = live.follow.talk(address.to_owned(), cursor);
+        Look { follow: live.follow.clone(), n, heard }
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        self.follow.leave(self.n);
     }
 }
 

@@ -20,6 +20,7 @@ use std::collections::HashMap;
 pub mod did;
 pub mod edits;
 pub mod feed;
+pub mod follow;
 pub mod locate;
 pub mod named;
 pub mod post;

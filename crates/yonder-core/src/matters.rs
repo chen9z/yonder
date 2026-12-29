@@ -310,7 +310,7 @@ impl Store {
 }
 
 /// FNV-1a, 64 bits: told apart, not kept safe.
-fn mark(text: &str) -> String {
+pub(crate) fn mark(text: &str) -> String {
     let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
     format!("{hash:016x}")
 }

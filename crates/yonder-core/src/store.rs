@@ -124,6 +124,11 @@ impl Store {
         Ok(Store { conn, dir: dir.into() })
     }
 
+    /// Another once anyone else has written to the ledger.
+    pub fn written(&self) -> Result<i64> {
+        Ok(self.conn.query_row("PRAGMA data_version", [], |r| r.get(0))?)
+    }
+
     #[cfg(test)]
     fn version(&self) -> Result<i64> {
         Ok(self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)

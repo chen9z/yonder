@@ -90,12 +90,6 @@ impl Job {
         self.whole.is_some() && !matches!(self.part(0), Part::Stuck | Part::Look)
     }
 
-    /// Something is about to come of it by itself: its check runs, or its
-    /// turn has come and it is given.
-    pub fn moves(&self) -> bool {
-        self.state == "checking" || self.whole.is_some() && self.column() == Column::NotBegun && self.who.is_some() && !self.waits
-    }
-
     fn column(&self) -> Column {
         match self.state.as_str() {
             "open" if self.doer.is_some() || self.trouble.is_some() => Column::Doing,
@@ -661,8 +655,6 @@ mod tests {
         let j = Job { target: Some("ops".into()), ..part(job("open", None)) };
         assert_eq!((j.is_of("nova"), j.is_of("ops"), job("open", None).is_of("nova")), (false, true, true));
         let given = Job { doer: Some("ops".into()), ..j.clone() };
-        let next = Job { who: Some("builder".into()), ..part(job("open", None)) };
-        assert!(next.moves() && !Job { waits: true, ..next.clone() }.moves() && !Job { doer: Some("builder".into()), ..next }.moves());
         assert_eq!((j.column(), given.column(), part(job("looking", None)).column()), (Column::NotBegun, Column::Doing, Column::Checked));
     }
 }

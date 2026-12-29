@@ -17,6 +17,7 @@ mod desk;
 mod face;
 mod edited;
 mod files;
+mod follow;
 mod home;
 mod jobs;
 mod lasts;

@@ -1,6 +1,6 @@
 # 对话在电脑上读成行，手机只收行（`yonder feed`）
 
-手机的聊天页不再自己读会话文件：它经 core 在电脑上跑 `yonder feed`（找 Yonder 的方式和读提醒一样，看 bot 或 worker 模板里的 yonder），拿回 JSON Lines——`header`、`log`（文件和游标）、`unchanged` 或 `splice` 加若干 `row`、`end`。解析在 `crates/herdc-transcript`，`yonder feed` 和手机共用它的类型。电脑上不留状态：游标里带着文件、行从哪一行起、读过几行和每行的哈希，每次从那一行重读重讲，只发第一处不同之后的行，换了一轮也是（游标里记着是哪一轮，变了只重新找会话文件；2026-12-29 之前会整段重发，一轮 164 KB，手机在外网时列表是新的、对话却停在旧的）；工具调用的输入和结果不随行走，点开某一步时再用 `--call <id>` 要。另一台机器上的会话由电脑经 hc 找（`hc exec --on`）和读（`hc file read --on`），那台机器什么都不装。背景：主 agent（agy）一次打开要经 SSH 下 2.7 MB 原始 JSONL 再在手机上解析，改后首次 180 KB，没变化时只有一行 `unchanged`（实测，2026-12-15）；网页端也要同一份对话，不想写第二个解析器。owner 定，2026-12-15。
+手机的聊天页不再自己读会话文件：它经 core 在电脑上跑 `yonder feed`（找 Yonder 的方式和读提醒一样，看 bot 或 worker 模板里的 yonder），拿回 JSON Lines——`header`、`log`（文件和游标）、`unchanged` 或 `splice` 加若干 `row`、`end`。解析在 `crates/herdc-transcript`，`yonder feed` 和手机共用它的类型。电脑上不留状态：游标里带着文件、行从哪一行起、读过几行和每行的哈希，每次从那一行重读重讲，只发第一处不同之后的行，换了一轮也是（游标里记着是哪一轮，变了只重新找会话文件；2026-12-29 之前会整段重发，一轮 164 KB，手机在外网时列表是新的、对话却停在旧的）；工具调用的输入和结果不随行走，点开某一步时再用 `--call <id>` 要。另一台机器上的会话由电脑经 hc 找（`hc exec --on`）和读（`hc file read --on`），那台机器什么都不装。背景：主 agent（agy）一次打开要经 SSH 下 2.7 MB 原始 JSONL 再在手机上解析，改后首次 180 KB，没变化时只有一行 `unchanged`（实测，2026-12-15）；网页端也要同一份对话，不想写第二个解析器。owner 定，2026-12-15。2026-12-29 起屏幕不再定时来问，由 `yonder follow` 在变了的时候送过去，行、游标和回答的格式不变（0075）。
 
 ## Considered Options
 

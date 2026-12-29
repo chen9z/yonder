@@ -12,7 +12,7 @@ use russh::keys::{decode_secret_key, Algorithm, HashAlg, PrivateKey, PrivateKeyW
 use russh::{ChannelMsg, Disconnect, MethodKind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncWriteExt, DuplexStream};
+use tokio::io::AsyncWriteExt;
 
 #[cfg(all(unix, not(target_os = "android")))]
 pub mod local;
@@ -266,7 +266,7 @@ pub struct Session {
 
 /// One running command's stdio.
 pub struct Exec {
-    pub stdout: DuplexStream,
+    pub stdout: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
     pub stdin: Box<dyn tokio::io::AsyncWrite + Unpin + Send>,
     /// What it wrote to stderr (the first 64 KiB).
     pub stderr: Arc<Mutex<Vec<u8>>>,
@@ -312,7 +312,7 @@ impl Session {
             }
             let _ = tx.shutdown().await;
         });
-        Ok(Exec { stdout, stdin, stderr, exit })
+        Ok(Exec { stdout: Box::new(stdout), stdin, stderr, exit })
     }
 
     /// Opens the pipe to herdr-core and says hello.

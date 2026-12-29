@@ -79,35 +79,12 @@ pub async fn connect(hc: &Path) -> Result<Client, Error> {
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| Error::Start(hc.display().to_string(), e))?;
-    let (stdin, stdout, mut stderr) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
-    // What it says on stderr: the first 64 KiB kept to explain a failure,
-    // the rest read and dropped (a full pipe would stop it).
-    let said = Arc::new(Mutex::new(Vec::new()));
-    let errors = said.clone();
-    tokio::spawn(async move {
-        let mut buf = [0u8; 4096];
-        while let Ok(n) = stderr.read(&mut buf).await {
-            if n == 0 {
-                break;
-            }
-            let mut e = errors.lock().unwrap();
-            let room = 65536usize.saturating_sub(e.len());
-            e.extend_from_slice(&buf[..n.min(room)]);
-        }
-    });
+    let (stdin, stdout, stderr) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    let said = words(stderr);
     let (gone, line_gone) = oneshot::channel();
     match Client::handshake(stdout, Closing { inner: stdin, _gone: gone }).await {
         Ok(client) => {
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = child.wait() => {}
-                    _ = line_gone => {
-                        if tokio::time::timeout(LEAVE_WITHIN, child.wait()).await.is_err() {
-                            let _ = child.kill().await;
-                        }
-                    }
-                }
-            });
+            tokio::spawn(leaves(child, line_gone));
             Ok(client)
         }
         Err(error) => {
@@ -118,6 +95,58 @@ pub async fn connect(hc: &Path) -> Result<Client, Error> {
             Err(Error::Core { error, stderr })
         }
     }
+}
+
+/// Runs `line` with `sh`, as [`crate::Session::exec`] does on another
+/// computer; it goes once its stdin is let go of.
+pub fn run(line: &str) -> Result<crate::Exec, Error> {
+    let mut child = tokio::process::Command::new("sh")
+        .args(["-c", line])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| Error::Start("sh".into(), e))?;
+    let (stdin, stdout, stderr) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+    let (gone, line_gone) = oneshot::channel();
+    let (code, exit) = tokio::sync::watch::channel(None);
+    tokio::spawn(async move {
+        let _ = code.send(leaves(child, line_gone).await);
+    });
+    Ok(crate::Exec { stdout: Box::new(stdout), stdin: Box::new(Closing { inner: stdin, _gone: gone }), stderr: words(stderr), exit })
+}
+
+/// What it says on stderr: the first 64 KiB kept to explain a failure,
+/// the rest read and dropped (a full pipe would stop it).
+fn words(mut stderr: tokio::process::ChildStderr) -> Arc<Mutex<Vec<u8>>> {
+    let said = Arc::new(Mutex::new(Vec::new()));
+    let errors = said.clone();
+    tokio::spawn(async move {
+        let mut buf = [0u8; 4096];
+        while let Ok(n @ 1..) = stderr.read(&mut buf).await {
+            let mut e = errors.lock().unwrap();
+            let room = 65536usize.saturating_sub(e.len());
+            e.extend_from_slice(&buf[..n.min(room)]);
+        }
+    });
+    said
+}
+
+/// Waits for `child` to leave, by itself or a moment after its line is
+/// gone, when it is killed; its exit code.
+async fn leaves(mut child: tokio::process::Child, line_gone: oneshot::Receiver<()>) -> Option<u32> {
+    let status = tokio::select! {
+        status = child.wait() => status.ok(),
+        _ = line_gone => match tokio::time::timeout(LEAVE_WITHIN, child.wait()).await {
+            Ok(status) => status.ok(),
+            Err(_) => {
+                let _ = child.kill().await;
+                None
+            }
+        },
+    };
+    status?.code().map(|c| c as u32)
 }
 
 /// The child's stdin, saying when it is dropped (the client is gone).

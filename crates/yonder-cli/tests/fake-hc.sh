@@ -10,6 +10,9 @@
 #                           then its labels), running $FAKE_HC_LS_AGENT
 #                           (else pi), idle
 #   read <t> --json         an empty screen
+#   events --json           the terminal $FAKE_HC_GET_OUT, then what is
+#                           written to $FAKE_HC_ROOT/events, as it is; its
+#                           process in $FAKE_HC_ROOT/events.pid
 #   interrupt <t> --json    logs ">>> interrupt <t>"; "stopped"
 #   keys <t> <key>...       logs ">>> keys <t> <key>..."
 #   label <t> <k=v>...      logs ">>> label <t> <k=v>..." and keeps the labels
@@ -150,6 +153,20 @@ send)
 read)
     echo '{"text":""}'
     ;;
+events)
+    mkdir -p "${FAKE_HC_ROOT:?set FAKE_HC_ROOT}"
+    echo $$ > "$FAKE_HC_ROOT/events.pid"
+    printf '{"channel":null,"seq":0,"terminals":[%s]}\n' "$FAKE_HC_GET_OUT"
+    : >> "$FAKE_HC_ROOT/events"
+    # As long as whoever runs it.
+    n=0
+    while kill -0 "$PPID" 2>/dev/null; do
+        now=$(wc -l < "$FAKE_HC_ROOT/events")
+        [ "$now" -gt "$n" ] && sed -n "$((n + 1)),$((now))p" "$FAKE_HC_ROOT/events"
+        n=$((now))
+        sleep 0.1
+    done
+    ;;
 interrupt)
     log ">>> interrupt $2"
     echo '{"key":"esc","outcome":"stopped"}'
@@ -197,7 +214,7 @@ print(json.dumps({"first": offset, "last": offset - 1 + len(got), "lines": len(l
     ;;
 *)
     # On stderr, as hc puts its errors.
-    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, get, send, run, kill, read, interrupt, keys, exec and file read"}}' >&2
+    echo '{"error":{"kind":"usage","message":"the fake hc knows --version, ls, label, get, send, run, kill, read, events, interrupt, keys, exec and file read"}}' >&2
     exit 2
     ;;
 esac

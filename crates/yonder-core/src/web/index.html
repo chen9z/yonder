@@ -344,7 +344,7 @@ const stateWord = (s) => STATE[s] ? T(...STATE[s]) : s || "";
 let agents = [], unlisted = "…";
 // The one talked to, and its conversation as told (rows, cursor) and what
 // was sent and doesn't show yet.
-let on = null, rows = [], cursor = null, cut = false, path = null, pending = [], opened = new Set(), busy = false, failed = null;
+let on = null, rows = [], cursor = null, cut = false, path = null, pending = [], opened = new Set(), failed = null;
 let idleOpen = localStorage.getItem("yonder.idle") === "1";
 
 // What the words shown name: a page by its address, a file as null.
@@ -458,38 +458,16 @@ function face(bot) {
 }
 const badge = (name) => `<span class="badge" style="background:${COLORS[[...name].reduce((n, c) => (n * 31 + c.codePointAt(0)) % 997, 7) % COLORS.length]}">${esc([...name][0] || "").toUpperCase()}</span>`;
 
-// What each said last, by terminal: asked again when its turn or how it
-// is changed, and now and then while it works. And the last
-// of each that was seen, by its name or its terminal.
+// What each said last, by terminal; and the last of each that was seen,
+// by its name or its terminal.
 const lasts = new Map(), seen = JSON.parse(localStorage.getItem("yonder.seen") || "{}");
-let asking = false;
-async function readLasts() {
-  if (asking) return;
-  asking = true;
-  const turned = (a) => `${a.turn} ${a.status}`;
-  const due = agents.filter((a) => a.bot || !a.address.includes("/")).filter((a) => { const l = lasts.get(a.address); return !l || l.state !== turned(a) || (a.status === "working" && Date.now() - l.at > 9000); });
-  const one = async () => {
-    for (let a; (a = due.shift());) {
-      const was = lasts.get(a.address), now = { state: turned(a), at: Date.now(), line: was && was.line };
-      try {
-        const res = await fetch("/api/feed?" + new URLSearchParams({ t: a.address, last: "1" }));
-        if (res.ok) now.line = (await res.text()).split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((o) => o.type === "row").pop() || now.line;
-      } catch { /* What was read stays. */ }
-      lasts.set(a.address, now);
-      if (now.line && !(who(a.address) in seen)) saw(who(a.address), now.line.id);
-      if ((was && was.line || {}).id !== (now.line || {}).id || !was) drawList();
-    }
-  };
-  await Promise.all([one(), one(), one(), one()]);
-  asking = false;
-}
 function saw(whom, id) {
   if (seen[whom] === id) return;
   for (const w in seen) if (w[0] === "@" && !agents.some((a) => "@" + a.address === w)) delete seen[w];
   seen[whom] = id;
   localStorage.setItem("yonder.seen", JSON.stringify(seen));
 }
-const lastOf = (a) => (lasts.get(a.address) || {}).line;
+const lastOf = (a) => lasts.get(a.address);
 const unread = (a) => { const l = lastOf(a); return !!l && said(l) !== "you" && seen[who(a.address)] !== l.id; };
 // Done, to hc, is a turn over; to the owner, one not seen yet.
 const state = (a) => a.status === "done" && !unread(a) ? "idle" : a.status;
@@ -675,15 +653,14 @@ function drawRows(keepAt) {
   for (const b of $("inner").querySelectorAll("[data-edited]")) b.onclick = () => openEdited(b.dataset.edited);
   for (const b of $("inner").querySelectorAll("[data-call]")) b.onclick = () => step(b.dataset.call);
   for (const b of $("inner").querySelectorAll("[data-job]")) b.onclick = () => { reveal(b.dataset.job); if (!narrow() && partsOf(b.dataset.job).length) openBoard(b.dataset.job); };
-  if ($("earlier")) $("earlier").onclick = () => read(true);
+  if ($("earlier")) $("earlier").onclick = () => { further++; look(); };
   // Earlier rows put above: what was shown stays where it was.
   if (keepAt === "earlier") box.scrollTop = box.scrollHeight - height + box.scrollTop;
   else if (!keepAt && atEnd) box.scrollTop = box.scrollHeight;
 }
 
 // An answer of `yonder feed`, taken in: whether the rows changed.
-function take(text) {
-  const outs = text.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+function take(outs) {
   if (!outs.length || outs[0].type !== "header" || outs[0].protocol !== 1) throw new Error("not protocol 1");
   const err = outs.find((o) => o.type === "error");
   if (err) throw new Error(err.message);
@@ -696,8 +673,9 @@ function take(text) {
   }
   if (splice) {
     rows.splice(splice.at, rows.length - splice.at, ...got);
-    if (rows.length !== splice.count) cursor = null;
     changed = true;
+    // Out of step: all of it again.
+    if (rows.length !== splice.count) { cursor = null; nth++; look(); }
   }
   return changed;
 }
@@ -707,36 +685,124 @@ function feedUrl(extra) {
   return "/api/feed?" + q;
 }
 
-async function read(earlier) {
-  if (!on || busy) return;
-  busy = true;
-  const t = on;
+// What is looked at, told as it changes (docs/adr/0075): one answer that
+// stays open. `line` is it, `heard` when anything last came on it (a word
+// comes every 4 s though nothing changed); gone or silent, it is asked for
+// again, and goes on from what is here. `nth` is the conversation looked
+// at, `further` how often its earlier rows were asked for.
+let line = null, heard = 0, fell = 0, nth = 0, further = 0, wentFurther = 0;
+const SILENT = 10000;
+const looks = () => ({ agents: true, lasts: true, matters: matters ? matters.mark : "", ...(on ? { talk: { t: on, n: nth, earlier: further, ...(cursor ? { cursor } : {}) } } : {}) });
+async function follow() {
+  if (line) line.stop.abort();
+  const me = line = { id: Math.random().toString(36).slice(2) + Date.now().toString(36), stop: new AbortController() };
+  heard = Date.now();
   try {
-    const res = await fetch(feedUrl(earlier ? { earlier: "1" } : {}));
-    if (t !== on) return;
-    if (!res.ok) throw new Error((await res.json()).error);
-    const changed = take(await res.text()) || failed !== null;
-    failed = null;
-    pending = pending.filter((p) => !(p.went && rows.some((r) => said(r) === "you" && r.said.v.text === p.text.trim() && !p.known.has(r.id))) && Date.now() - p.at < 120000);
-    if (changed || earlier) drawRows(earlier ? "earlier" : false);
-    head();
-    const a = agents.find((a) => a.address === on), end = rows.findLast((r) => ["you", "told", "reply", "failed", "stopped"].includes(said(r)));
-    if (a && end && !document.hidden && seen[who(on)] !== end.id) { saw(who(on), end.id); drawList(); head(); }
+    const res = await fetch("/api/follow?" + new URLSearchParams({ id: me.id, looks: JSON.stringify(looks()) }), { signal: me.stop.signal });
+    if (!res.ok) throw new Error(await res.text());
+    const words = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    for (let rest = [];;) {
+      const { done, value } = await words.read();
+      if (done || line !== me) break;
+      heard = Date.now();
+      const some = value.split("\n");
+      for (let i = 0; i < some.length - 1; i++) {
+        const whole = rest.join("") + some[i];
+        rest = [];
+        if (whole) hear(JSON.parse(whole));
+        if (line !== me) return;
+      }
+      rest.push(some.at(-1));
+    }
   } catch (e) {
-    if (t !== on) return;
-    // What was read stays.
-    failed = String(e.message || e);
-    cursor = null;
-    drawRows(false);
-  } finally {
-    busy = false;
+    if (line === me && !agents.length) { unlisted = String(e.message || e); drawList(); }
   }
+  if (line !== me) return;
+  line = null;
+  setTimeout(() => { if (!line && !document.hidden) follow(); }, Math.min(10000, 500 * 2 ** fell++));
+}
+// Something else is looked at.
+async function look() {
+  const me = line;
+  if (!me) return document.hidden ? undefined : follow();
+  try { await post("/api/look", { id: me.id, looks: looks() }); }
+  catch { if (line === me) follow(); }
+}
+setInterval(() => { if (line && Date.now() - heard > SILENT) follow(); }, 1000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return line ? undefined : follow();
+  if (line) line.stop.abort();
+  line = null;
+});
+
+function hear(m) {
+  fell = 0;
+  switch (m.k) {
+    case "agents":
+      // Those read before stay.
+      if (m.agents) agents = m.agents;
+      unlisted = m.wrong || "";
+      begin();
+      drawRestart(); drawList();
+      if (on) { head(); sawEnd(); }
+      fresher();
+      break;
+    case "last": {
+      const a = agents.find((a) => a.address === m.t);
+      if (a && !(who(m.t) in seen)) saw(who(m.t), m.line.id);
+      lasts.set(m.t, m.line);
+      drawList();
+      break;
+    }
+    case "talk": if (m.n === nth) talked(m); break;
+    case "matters": matter(m.all); break;
+    case "changed": { const now = applied(matters, m.set); if (now) matter(now); else { matters.mark = ""; follow(); } break; }
+  }
+}
+
+// The conversation looked at, as told.
+function talked(m) {
+  const first = path === undefined && !failed;
+  try {
+    const changed = take(m.outs) || failed !== null, earlier = m.earlier !== wentFurther;
+    wentFurther = m.earlier;
+    failed = null;
+    settle();
+    if (changed || earlier || first) drawRows(earlier ? "earlier" : false);
+    if (first) $("rows").scrollTop = $("rows").scrollHeight;
+    head();
+    sawEnd();
+  } catch (e) {
+    // What was read stays; the computer tries again by itself.
+    failed = String(e.message || e);
+    drawRows(false);
+  }
+}
+// What was sent and shows now is no longer waiting.
+function settle() {
+  const before = pending.length;
+  pending = pending.filter((p) => !(p.went && rows.some((r) => said(r) === "you" && r.said.v.text === p.text.trim() && !p.known.has(r.id))) && Date.now() - p.at < 120000);
+  return pending.length !== before;
+}
+function sawEnd() {
+  const a = agents.find((a) => a.address === on), end = rows.findLast((r) => ["you", "told", "reply", "failed", "stopped"].includes(said(r)));
+  if (a && end && !document.hidden && seen[who(on)] !== end.id) { saw(who(on), end.id); drawList(); head(); }
+}
+
+// `was` with what changed (herdc_transcript::follow); null: it doesn't fit.
+function applied(was, set) {
+  const now = { ...was };
+  for (const [k, to] of Object.entries(set)) {
+    now[k] = "is" in to ? to.is : to.ids.map((id) => to.new.concat(was[k]).find((x) => x.id === id));
+    if (Array.isArray(now[k]) && now[k].includes(undefined)) return null;
+  }
+  return now;
 }
 
 // The header: its name, how it is, and its jobs.
 function head() {
   const a = agents.find((a) => a.address === on);
-  if (!a) { $("title").textContent = on || ""; $("sub").textContent = ""; return; }
+  if (!a) { $("title").textContent = agents.length && on || ""; $("sub").textContent = ""; return; }
   const mine = jobs().filter((j) => isOf(j, a)), of = (p) => mine.filter((j) => place(j) === p).length;
   $("title").textContent = title(a);
   $("title").title = about(a);
@@ -748,16 +814,17 @@ function head() {
 
 function talkTo(t) {
   closeBoard(); closeSettings();
-  on = t; rows = []; cursor = null; cut = false; path = undefined; pending = []; opened = new Set(); failed = null;
+  on = t; rows = []; cursor = null; cut = false; path = undefined; pending = []; opened = new Set(); failed = null; nth++; further = wentFurther = 0;
   history.replaceState(null, "", "#" + encodeURIComponent(t));
-  localStorage.setItem("yonder.on", who(t));
+  localStorage.setItem("yonder.at", t);
+  if (agents.length) localStorage.setItem("yonder.on", who(t));
   $("compose").style.display = "block";
   $("top").style.display = "flex";
   $("app").classList.add("talking");
   $("inner").innerHTML = `<div class="empty">…</div>`;
   head();
   drawList();
-  read(false).then(() => { $("rows").scrollTop = $("rows").scrollHeight; });
+  look();
   if (matchMedia("(pointer: fine)").matches) $("text").focus();
 }
 
@@ -787,6 +854,9 @@ $("compose").onsubmit = async (e) => {
   try {
     await post("/api/send", { t: on, text });
     p.went = true;
+    // It may show already; never shown, it goes.
+    settle();
+    setTimeout(() => { if (settle()) drawRows(); }, 121000);
   } catch (err) {
     pending = pending.filter((x) => x !== p);
     $("text").value = text;
@@ -794,7 +864,6 @@ $("compose").onsubmit = async (e) => {
     alert(T("Not sent: ", "没发出去：") + (err.message || err));
   }
   drawRows();
-  read(false);
 };
 // Enter sends where there is a keyboard (Shift+Enter: a new line); on a
 // phone, Enter is a new line and the button sends.
@@ -810,7 +879,7 @@ function none() {
   $("inner").innerHTML = `<div class="empty"><div class="logo">${I.logo}</div>${T("Pick an agent to talk to", "选一个 agent 说话")}</div>`;
   $("compose").style.display = "none";
 }
-$("back").onclick = () => { $("app").classList.remove("talking"); on = null; history.replaceState(null, "", location.pathname); none(); drawList(); };
+$("back").onclick = () => { $("app").classList.remove("talking"); on = null; history.replaceState(null, "", location.pathname); none(); drawList(); look(); };
 const shut = () => { $("sheet").style.display = "none"; $("sheet").className = ""; };
 $("sheet").onclick = (e) => { if (e.target === $("sheet")) shut(); };
 $("close").onclick = shut;
@@ -867,28 +936,9 @@ async function step(id) {
   }
 }
 
-async function list() {
-  try {
-    const res = await fetch("/api/agents");
-    const v = await res.json();
-    if (!res.ok) throw new Error(v.error);
-    agents = v.agents;
-    unlisted = "";
-    drawRestart();
-    drawList();
-    if (on) head();
-    fresher();
-    readLasts();
-  } catch (e) {
-    // Those read before stay.
-    unlisted = String(e.message || e);
-    drawList();
-  }
-}
-
 // The third column, as the phone's Tasks page has it (app/src/matters.rs,
-// jobs.rs): `yonder matters --json`, read again and drawn when it changed.
-let matters = null, was = "", part = "jobs", unfolded = null, log = [], logged = false;
+// jobs.rs): what `yonder matters --json` has, drawn when it changed.
+let matters = null, part = "jobs", unfolded = null, log = [], logged = false;
 // Its folds opened; and whether it is open though nothing in it needs the
 // owner, or shut though something does (what did then).
 const shown = new Set();
@@ -1148,7 +1198,6 @@ async function restart(id) {
   try { await post("/api/do", { what: "restart", id }); }
   catch (e) { bad = true; said = e.code === "busy" ? T("Not restarted: it, or an agent it started, is at work.", "没重启：它或它带的 agent 正在干活。") : T("Not restarted: ", "没重启成：") + e.message; }
   restarting.delete(id);
-  await list();
   if (!changing || changing.id !== id) return bad && alert(said);
   drawRestart();
   says(said, bad);
@@ -1180,8 +1229,6 @@ async function save() {
   try {
     const got = await post("/api/edit", { ...e.to, was: e.read.was });
     unsaved.delete(e.id);
-    was = "";
-    readMatters();
     if (changing !== e) return;
     const said = [got.kind === "bot" ? T("Saved. It goes on as it was till it is restarted.", "已保存，重启后生效。") : T("Saved, from its next time on.", "已保存，下次运行起生效。")].concat(got.notes || []).join(" ");
     changing = { id: e.id, read: got, to: { ...got } };
@@ -1265,19 +1312,17 @@ async function reveal(id) {
   drawMatters();
 }
 
-async function readMatters() {
-  try {
-    const res = await fetch("/api/matters"), text = await res.text();
-    if (!res.ok || text === was) return;
-    was = text;
-    matters = JSON.parse(text);
-    if (unfolded && unfolded[0] === "J") await readLog(unfolded);
-    drawMatters();
-    drawSettings();
-    drawList();
-    if (on) head();
-    fresher();
-  } catch { /* What was read stays. */ }
+// Those waiting to hear what is so now.
+let hearing = [];
+async function matter(now) {
+  matters = now;
+  if (unfolded && unfolded[0] === "J") await readLog(unfolded).catch(() => {});
+  drawMatters();
+  drawSettings();
+  drawList();
+  if (on) head();
+  fresher();
+  hearing.splice(0).forEach((f) => f());
 }
 async function readLog(id) {
   const res = await fetch("/api/job?id=" + encodeURIComponent(id));
@@ -1286,7 +1331,7 @@ async function readLog(id) {
 
 async function decide(what, id, text) {
   if (doing.has(id)) return false;
-  const before = ranLast(id);
+  const before = ranLast(id), news = new Promise((f) => { hearing.push(f); setTimeout(f, 3000); });
   let done = true;
   doing.add(id);
   drawMatters();
@@ -1299,9 +1344,10 @@ async function decide(what, id, text) {
     const busy = /being done by (\S+?),/.exec(e.message);
     alert(T("Not done: ", "没办成：") + (busy ? T(`${busy[1]} is still at it`, `${busy[1]} 正在做，等它做完再跑`) : e.message || e));
   }
+  // Done, it is so shown at once, not as it was a moment more.
+  if (done) await news;
   doing.delete(id);
-  was = "";
-  await readMatters();
+  drawMatters();
   return done;
 }
 
@@ -1346,23 +1392,20 @@ for (const b of document.querySelectorAll(".tasks")) { b.textContent = T("Tasks"
 // By name where it has one: its terminal changes as it starts again.
 const who = (t) => { const a = agents.find((a) => a.address === t); return a && a.bot || "@" + t; };
 
-let last = 0;
-setInterval(() => {
-  if (document.hidden) return;
-  const a = agents.find((a) => a.address === on), every = a && a.status === "working" ? 2000 : 6000;
-  if (on && Date.now() - last >= every) { last = Date.now(); read(false); }
-}, 500);
-setInterval(() => { if (!document.hidden) { list(); readMatters(); } }, 5000);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { list(); read(false); readMatters(); } });
-
 none();
 // With whom it was left, else the first bot; a phone starts at the list.
-list().then(() => {
-  const t = decodeURIComponent(location.hash.slice(1)), bot = agents.find((a) => a.bot);
-  const first = agents.some((a) => a.address === t) ? t : matchMedia("(max-width: 760px)").matches ? null : at(localStorage.getItem("yonder.on")) || (bot && bot.address);
-  if (first) talkTo(first);
-  readMatters();
-});
+// Where it was left is asked for with the agents, in one round trip.
+const phone = small(), left = decodeURIComponent(location.hash.slice(1));
+let opening = false;
+function begin() {
+  if (opening || !agents.length) return;
+  opening = true;
+  if (agents.some((a) => a.address === on)) return localStorage.setItem("yonder.on", who(on));
+  const bot = agents.find((a) => a.bot), first = phone ? null : at(localStorage.getItem("yonder.on")) || (bot && bot.address);
+  if (first) talkTo(first); else if (on) $("back").onclick();
+}
+if (left || !phone && localStorage.getItem("yonder.at")) talkTo(left || localStorage.getItem("yonder.at"));
+else follow();
 </script>
 </body>
 </html>

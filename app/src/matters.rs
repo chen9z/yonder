@@ -2,8 +2,8 @@
 //! waits for the person (what bots ask of them, bots stopped at a choice
 //! in their terminals, jobs nobody else sees to), and what they handed
 //! over ([`crate::jobs`]). Scheduled: what came of each reminder, and what
-//! bots wait for (`docs/adr/0062`). Read from Yonder on the computer
-//! (`yonder matters --json`) each time a bot stops working, kept on the
+//! bots wait for (`docs/adr/0062`). Yonder on the computer tells it as it
+//! changes ([`crate::follow`]), the app looked at or not; it is kept on the
 //! phone, and what is new in it told ([`crate::away`]). An answer goes
 //! back with `yonder ask answer`: Yonder keeps the first, so one sent
 //! twice is one.
@@ -22,22 +22,13 @@ use herdc_engine::Note;
 use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
 use serde::Deserialize;
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Where the last answer of each computer is kept, as it came.
 const KEPT: &str = "matters";
-/// In front, read again this often even with nothing seen to change.
-const EVERY: Duration = Duration::from_secs(60);
-/// In front, with something on its way to a bot: its terminal is seen to
-/// move before the ledger says it went, so it is read again this soon, up
-/// to so many times after a change.
-const SOON: Duration = Duration::from_secs(3);
-const SOON_TIMES: u32 = 5;
-/// The line failed though it stands: tried again after.
-const AGAIN: Duration = Duration::from_secs(10);
+/// What came of what was done is told within this, or nothing did.
+const TELLS: Duration = Duration::from_secs(3);
 const TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -124,18 +115,9 @@ struct Matters {
     /// chosen there, or a Yonder that doesn't keep it.
     #[serde(default)]
     lead: Option<String>,
-    /// What this is known by there, to be sent only once it changed; none
-    /// from a Yonder that always sends it.
+    /// What this is known by there, to be told only what changed since.
     #[serde(default)]
     mark: Option<String>,
-}
-
-impl Matters {
-    /// Whether an answer or a reminder has yet to reach its bot, or a
-    /// job moves by itself.
-    fn on_its_way(&self) -> bool {
-        self.asks.iter().any(|a| matches!(a.sent.as_deref(), Some("pending" | "sending"))) || self.runs.iter().any(|r| r.state == "waiting") || self.jobs.iter().any(Job::moves)
-    }
 }
 
 /// By computer.
@@ -170,22 +152,6 @@ fn all() -> Signal<All> {
     all
 }
 
-thread_local! {
-    /// The reads begun, and the last of them shown: a slow one never
-    /// takes the place of one begun after it.
-    static READS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-}
-
-/// What it says when nothing changed since.
-const SAME: &str = r#"{"same":true}"#;
-
-enum Read {
-    Done,
-    /// This Yonder keeps none, or it isn't there.
-    None,
-    Failed,
-}
-
 /// Runs `yonder <words>` (shell words) on the computer: what it printed.
 pub async fn yonder(live: &Live, words: &str) -> Result<Result<String, String>, String> {
     yonder_within(live, words, TIMEOUT).await
@@ -204,56 +170,38 @@ pub async fn yonder_within(live: &Live, words: &str, limit: Duration) -> Result<
     }
 }
 
-/// Reads what is so now, after a change.
-pub async fn again(live: &Live) {
-    read(live).await;
+/// What is so now is shown, once this is awaited after a change (`before`:
+/// [`crate::follow::Following::matters`], from before it).
+pub async fn shown(mut before: tokio::sync::watch::Receiver<u64>) {
+    off(async move { tokio::time::timeout(TELLS, before.changed()).await.is_ok() }).await;
 }
 
-async fn read(live: &Live) -> Read {
-    let n = READS.with(|r| {
-        let (begun, shown) = r.get();
-        r.set((begun + 1, shown));
-        begun + 1
-    });
-    let (every, id) = (all(), live.computer.id());
-    let had = every.with_untracked(|a| a.read.get(&id).and_then(|m| m.mark.clone()));
-    let mut said = match &had {
-        Some(mark) => yonder(live, &format!("matters --json --had {}", quoted(mark))).await,
-        None => yonder(live, "matters --json").await,
-    };
-    // An older Yonder there now, which doesn't know of marks.
-    if had.is_some() && matches!(said, Ok(Err(_))) {
-        said = yonder(live, "matters --json").await;
-    }
-    let text = match said {
-        Ok(Ok(text)) if text.trim() == SAME => return Read::Done,
-        Ok(Ok(text)) => text,
-        Ok(Err(why)) => {
-            log::info!("yonder matters: {why}");
-            return Read::None;
-        }
-        Err(e) => {
-            log::warn!("yonder matters: {e}");
-            return Read::Failed;
-        }
-    };
-    let now: Matters = match serde_json::from_str(&text) {
+/// What this is known by on the computer; None: nothing of it is here.
+pub fn known_by(live: &Live) -> Option<String> {
+    all().with_untracked(|a| a.read.get(&live.computer.id()).and_then(|m| m.mark.clone()))
+}
+
+/// Takes in what changed; false: it doesn't fit what is here.
+pub fn changed(live: &Live, set: &serde_json::Value) -> bool {
+    let raw = all().with_untracked(|a| a.raw.get(&live.computer.id()).cloned());
+    let was = raw.and_then(|t| serde_json::from_str(&t).ok());
+    was.and_then(|was| herdc_engine::tools::transcript::follow::apply(&was, set)).is_some_and(|now| took(live, now))
+}
+
+/// Takes in all of it as it is now, and tells what is new; false: this
+/// can't read it.
+pub fn took(live: &Live, now: serde_json::Value) -> bool {
+    let text = now.to_string();
+    let now: Matters = match serde_json::from_value(now) {
         Ok(now) => now,
         Err(e) => {
-            log::warn!("yonder matters: {e}");
-            return Read::None;
+            log::warn!("yonder's matters: {e}");
+            // Asked again, it would be the same.
+            return true;
         }
     };
-    let (begun, shown) = READS.with(Cell::get);
-    if n < shown {
-        return Read::Done;
-    }
-    READS.with(|r| r.set((begun, n)));
     let (all, computer) = (all(), live.computer.id());
     let was = all.with_untracked(|a| a.read.get(&computer).cloned());
-    if was.as_ref() == Some(&now) {
-        return Read::Done;
-    }
     // The first ever read has nothing new in it: all of it is.
     let news = was.map(|was| told(&was, &now)).unwrap_or_default();
     all.update(|a| {
@@ -267,7 +215,7 @@ async fn read(live: &Live) -> Read {
     for (which, title, body) in news {
         crate::away::matter(live, &which, title, body, alone);
     }
-    Read::Done
+    true
 }
 
 /// What `now` has to tell that `was` had not: asks, and what came of
@@ -293,64 +241,6 @@ fn told(was: &Matters, now: &Matters) -> Vec<(String, String, String)> {
     asks.chain(runs).chain(jobs).collect()
 }
 
-/// Whether to read again, `since` the last time: at once when `told` of a
-/// change, each time round in `front`; out of sight, now and then, for what
-/// comes of time alone (a job nobody spoke of for 12 hours).
-fn due(told: bool, front: bool, since: Duration) -> bool {
-    const BEHIND: Duration = Duration::from_secs(600);
-    told || front || since >= BEHIND
-}
-
-/// Keeps what is known up to date: read as a bot, or one at a job, stops
-/// working (what it had to say of anything, it said by then), as the
-/// computer is reached and as the app comes back in front; and a little
-/// after, while something is on its way to a bot or checked.
-pub fn follow(live: &Live) {
-    let again = Arc::new(tokio::sync::Notify::new());
-    let view = live.view;
-    let changed = computed(move || {
-        let front = lifecycle() == nsh_core::platform::Lifecycle::Active;
-        view.with(|v| {
-            let stopped: Vec<(String, u64, String)> = v
-                .terminals
-                .iter()
-                .filter(|t| [crate::bots::LABEL, "yonder.job"].iter().any(|l| t["labels"][*l].as_str().is_some_and(|b| !b.is_empty())) && t["status"] != "working")
-                .map(|t| (t["address"].as_str().unwrap_or_default().to_owned(), t["turn"].as_u64().unwrap_or(0), t["status"].as_str().unwrap_or_default().to_owned()))
-                .collect();
-            (front, v.connected(), yonder_any(&v.templates), stopped)
-        })
-    });
-    {
-        let again = again.clone();
-        effect(move || {
-            changed.get();
-            again.notify_one();
-        });
-    }
-    let live = live.clone();
-    spawn(async move {
-        let (mut soon, mut last) = (0, Instant::now());
-        loop {
-            let waits = again.clone();
-            let on_its_way = all().with_untracked(|a| a.read.get(&live.computer.id()).is_some_and(Matters::on_its_way));
-            let wait = if soon > 0 && on_its_way { SOON } else { EVERY };
-            let Some(told) = off(async move { tokio::time::timeout(wait, waits.notified()).await.is_ok() }).await else { break };
-            soon = if told { SOON_TIMES } else { soon.saturating_sub(1) };
-            // A Mac out of sight doesn't sleep as a phone does.
-            let front = crate::desk::on() || lifecycle() == nsh_core::platform::Lifecycle::Active;
-            let ready = live.view.with_untracked(|v| v.connected() && yonder_any(&v.templates).is_some());
-            if !ready || !due(told, front, last.elapsed()) {
-                continue;
-            }
-            last = Instant::now();
-            if let Read::Failed = read(&live).await {
-                off(tokio::time::sleep(AGAIN)).await;
-                again.notify_one();
-            }
-        }
-    });
-}
-
 /// Whether the computer's Yonder keeps any of this (followed).
 pub fn any(live: &Live) -> Memo<bool> {
     let (all, computer) = (all(), live.computer.id());
@@ -373,9 +263,10 @@ pub fn follow_lead(live: &Live, prefs: crate::prefs::Prefs) {
 
 /// `bot` is talked to first from now on (empty: none), on every device.
 pub async fn choose_lead(live: &Live, bot: &str) -> Result<(), String> {
+    let before = live.follow.matters();
     match yonder(live, &format!("lead -- {}", quoted(bot))).await {
         Ok(Ok(_)) => {
-            again(live).await;
+            shown(before).await;
             Ok(())
         }
         Ok(Err(e)) | Err(e) => Err(if e.is_empty() { t!("Not connected").into() } else { e }),
@@ -468,9 +359,12 @@ pub fn act(live: &Live, id: &str, words: String) {
     });
     let (l, id) = (live.clone(), id.to_owned());
     live.outlive(async move {
+        let before = l.follow.matters();
         let did = yonder(&l, &words).await;
         // What is so now, whether or not it was heard to be done.
-        read(&l).await;
+        if !matches!(did, Ok(Err(_))) {
+            shown(before).await;
+        }
         going.update(|g| {
             g.0.remove(&id);
         });
@@ -1458,13 +1352,6 @@ mod tests {
         assert!(!quick(&ask("Go on?", &["Yes, but only the first half of it", "No"])) && !quick(&ask(&"长".repeat(31), &["好", "不"])) && !quick(&ask("One\ntwo", &["Yes"])));
         assert!(!quick(&Ask { file: Some("/tmp/a.md".into()), ..ask("Go on?", &["Yes"]) }));
         assert!(!quick(&Ask { why: Some("w".repeat(81)), ..ask("Go on?", &["Yes"]) }));
-    }
-
-    #[test]
-    fn out_of_sight_it_is_read_now_and_then() {
-        let after = |secs| due(false, false, Duration::from_secs(secs));
-        assert_eq!((after(60), after(599), after(600)), (false, false, true));
-        assert!(due(true, false, Duration::ZERO) && due(false, true, Duration::ZERO));
     }
 
     #[test]

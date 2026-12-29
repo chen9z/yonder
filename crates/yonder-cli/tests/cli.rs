@@ -2452,6 +2452,144 @@ fn feed_finds_a_session_and_tells_it_then_what_changed() {
     assert!(!l.cmd(&["feed", "--harness", "vim"]).output().unwrap().status.success());
 }
 
+/// `yonder follow`: what a screen looks at, first whole, then only what
+/// changed; its line gone, it goes on from what the screen has.
+#[test]
+fn a_screen_is_told_only_what_changes_of_what_it_looks_at() {
+    use serde_json::{Value, json};
+    use std::io::Write;
+    use std::sync::mpsc::{Receiver, channel};
+    let l = Ledger::new("follow");
+    l.nova();
+    let home = l.0.join("home");
+    let (sessions, state) = (home.join(".pi/agent/sessions/--work-nova--"), home.join(".local/state/herdr-core/default"));
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("terminals.json"), r#"{"terminals":{"1":{"address":"t9","pid":4242,"resume":{"words":{"1":{"record":{"argv":["pi","--session","01a1"],"gone_since":null}}}}}}}"#).unwrap();
+    let file = sessions.join("2026-11-05T17-59-33-091Z_01a1.jsonl");
+    let said = |n: usize| json!({"type": "message", "id": n.to_string(), "parentId": if n == 1 { Value::Null } else { (n - 1).to_string().into() }, "message": {"role": "user", "content": [{"type": "text", "text": format!("word {n}")}]}}).to_string() + "\n";
+    std::fs::write(&file, (1..=900).map(said).collect::<String>()).unwrap();
+    let add = |n: usize| std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(said(n).as_bytes()).unwrap();
+
+    struct Screen(std::process::Child, Receiver<Value>);
+    impl Screen {
+        fn looks(&mut self, looks: Value) {
+            writeln!(self.0.stdin.as_mut().unwrap(), "{looks}").unwrap();
+        }
+        /// The next word of kind `k`, others let by.
+        fn hears(&self, k: &str) -> Value {
+            let until = Instant::now() + Duration::from_secs(10);
+            loop {
+                let v = self.1.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or_else(|_| panic!("no {k}"));
+                if v["k"] == k {
+                    return v;
+                }
+            }
+        }
+        fn ends(&mut self) -> std::process::ExitStatus {
+            let since = Instant::now();
+            loop {
+                if let Some(how) = self.0.try_wait().unwrap() {
+                    return how;
+                }
+                if since.elapsed() > Duration::from_secs(10) {
+                    let _ = self.0.kill();
+                    panic!("goes on with its screen gone");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        fn quiet(&self, ms: u64) {
+            assert_eq!(self.1.recv_timeout(Duration::from_millis(ms)).ok(), None);
+        }
+    }
+    let screen = || {
+        let mut child = l
+            .cmd(&["follow"])
+            .env("HOME", &home)
+            .env("FAKE_HC_GET_OUT", r#"{"address":"t9","pid":4242,"state":"live","labels":{"yonder.bot":"nova"},"status":{"app":"pi","state":"idle"},"turn":3}"#)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (to, heard) = channel();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        std::thread::spawn(move || std::io::BufRead::lines(out).map_while(Result::ok).try_for_each(|l| to.send(serde_json::from_str(&l).unwrap())));
+        Screen(child, heard)
+    };
+    let of = |v: &Value, kind: &str| -> Vec<Value> { v["outs"].as_array().unwrap().iter().filter(|o| o["type"] == kind).cloned().collect() };
+    let words = |v: &Value| -> Vec<String> { of(v, "row").iter().map(|r| r["said"]["v"]["text"].as_str().unwrap().to_owned()).collect() };
+
+    let mut one = screen();
+    one.looks(json!({"talk": {"t": "t9", "n": 1}, "lasts": true, "matters": ""}));
+    assert_eq!(one.hears("header")["protocol"], 1);
+    assert_eq!(one.hears("matters")["all"]["asks"], json!([]));
+    let whole = one.hears("talk");
+    assert_eq!((whole["n"].as_u64(), words(&whole).len(), of(&whole, "log")[0]["cut"].as_bool()), (Some(1), 800, Some(true)));
+    let last = one.hears("last");
+    assert_eq!((&last["bot"], &last["line"]["said"]["v"]["text"]), (&"nova".into(), &"word 900".into()));
+    // Nothing changes: nothing is said.
+    one.quiet(1200);
+    // A line more: that line, in both.
+    add(901);
+    let more = one.hears("talk");
+    assert_eq!((words(&more), &of(&more, "splice")[0]["at"]), (vec!["word 901".to_owned()], &800.into()));
+    assert_eq!(one.hears("last")["line"]["id"], "901");
+    // Of what the owner follows, only what is new in it.
+    l.ok(&["ask", "set", "Stop gpu-box?", "--option", "Stop it"]);
+    let set = one.hears("changed")["set"].clone();
+    assert_eq!((&set["asks"]["ids"], set.get("workers"), set.get("reminders")), (&json!(["Q-0001"]), None, None), "{set}");
+    // Its turn ends with nothing new in the file: nothing to say.
+    let mut events = std::fs::OpenOptions::new().append(true).open(l.0.join("hc/events")).unwrap();
+    writeln!(events, "{}", json!({"method": "event", "params": {"seq": 1, "type": "turn", "terminal": "t9", "data": {"turn": 4}}})).unwrap();
+    one.quiet(1000);
+    // Its screen, and at once as it goes to work, not at the next look
+    // (two seconds on).
+    one.looks(json!({"talk": {"t": "t9", "n": 1, "screen": true}}));
+    assert_eq!(one.hears("screen")["status"], "idle");
+    writeln!(events, "{}", json!({"method": "event", "params": {"seq": 2, "type": "status", "terminal": "t9", "data": {"status": {"app": "pi", "state": "working"}}}})).unwrap();
+    let since = Instant::now();
+    assert_eq!(one.hears("screen")["status"], "working");
+    assert!(since.elapsed() < Duration::from_millis(800), "{:?}", since.elapsed());
+    // Earlier lines, once asked for; then on as before.
+    one.looks(json!({"talk": {"t": "t9", "n": 1, "earlier": 1}, "lasts": false}));
+    let back = one.hears("talk");
+    assert_eq!((back["earlier"].as_u64(), words(&back).len(), words(&back)[0].as_str(), of(&back, "log")[0]["cut"].as_bool()), (Some(1), 901, "word 1", Some(false)));
+    add(902);
+    let more = one.hears("talk");
+    assert_eq!(words(&more), ["word 902"]);
+    // Not looked at, it isn't read; looked at or not, a word now and then,
+    // where one is wanted.
+    one.looks(json!({"beat": true}));
+    std::thread::sleep(Duration::from_millis(300));
+    add(903);
+    assert_eq!(one.1.recv_timeout(Duration::from_secs(8)).unwrap(), json!({"k": "beat"}));
+
+    // The line gone, it ends, and what it ran; another goes on from what
+    // the screen has: no line twice, none left out.
+    let events: i32 = std::fs::read_to_string(l.0.join("hc/events.pid")).unwrap().trim().parse().unwrap();
+    drop(one.0.stdin.take());
+    assert!(one.ends().success());
+    assert!(!Command::new("kill").args(["-0", &events.to_string()]).stderr(Stdio::null()).status().unwrap().success());
+    add(904);
+    let cursor = of(&more, "log")[0]["cursor"].clone();
+    let mut two = screen();
+    two.looks(json!({"talk": {"t": "t9", "n": 5, "cursor": cursor, "earlier": 1}, "matters": set["mark"]["is"]}));
+    let more = two.hears("talk");
+    assert_eq!((words(&more), &of(&more, "splice")[0]["at"], &of(&more, "splice")[0]["count"]), (vec!["word 903".to_owned(), "word 904".to_owned()], &902.into(), &904.into()));
+    two.quiet(800);
+    // One that has all is told so, once: it knows it is up to date.
+    two.looks(json!({"talk": {"t": "t9", "n": 6, "cursor": of(&more, "log")[0]["cursor"]}, "matters": ""}));
+    let same = two.hears("talk");
+    assert_eq!((same["n"].as_u64(), of(&same, "unchanged").len()), (Some(6), 1));
+    // Another terminal, that is no agent's: said, once.
+    two.looks(json!({"talk": {"t": "t404", "n": 7}}));
+    assert_eq!(of(&two.hears("talk"), "error").len(), 1);
+    two.quiet(800);
+    drop(two.0.stdin.take());
+    two.ends();
+}
+
 /// `yonder serve`: the page, the agents, a conversation, a message sent
 /// and a turn stopped, through the fake hc; only on this computer or the
 /// tailnet, only for the host it listens as, changes only from itself.
@@ -2498,7 +2636,7 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     let served = Served(l
         .cmd(&["serve", "--listen", &at])
         .env("HOME", &home)
-        .env("FAKE_HC_GET_OUT", r#"{"address":"t9","pid":4242,"labels":{},"status":{"app":"pi","state":"idle"},"foreground":{"cwd":"/work/nova"},"turn":3}"#)
+        .env("FAKE_HC_GET_OUT", r#"{"address":"t9","pid":4242,"state":"live","labels":{"yonder.bot":"nova"},"status":{"app":"pi","state":"idle"},"foreground":{"cwd":"/work/nova"},"turn":3}"#)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -2527,19 +2665,48 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     assert!(page.contains("<title>Yonder</title>"));
     // Another host's name pointed here: refused.
     assert_eq!(get("/", &format!("evil.example:{port}")).0, 403);
-    let (code, agents) = get("/api/agents", &at);
-    assert_eq!(code, 200, "{agents}");
-    let agents: serde_json::Value = serde_json::from_str(&agents).unwrap();
-    assert_eq!(agents["agents"][0]["address"], "t9");
-    assert_eq!(agents["agents"][0]["bot"], "nova");
+    // Had already, it isn't sent again; else smaller for a browser.
+    let raw = |more: &str| {
+        let mut s = std::net::TcpStream::connect(&at).unwrap();
+        s.write_all(format!("GET / HTTP/1.1\r\nHost: {at}\r\nConnection: close\r\n{more}\r\n").as_bytes()).unwrap();
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).unwrap();
+        (String::from_utf8_lossy(&out).split("\r\n\r\n").next().unwrap().to_owned(), out.len())
+    };
+    let (head, packed) = raw("Accept-Encoding: gzip\r\n");
+    assert!(head.contains("gzip") && packed < page.len() / 2, "{packed}: {head}");
+    let tag = head.lines().find_map(|l| l.strip_prefix("ETag: ")).unwrap();
+    assert!(raw(&format!("If-None-Match: {tag}\r\n")).0.starts_with("HTTP/1.1 304"));
+
+    // What a page looks at, told over one answer that stays open: up to
+    // the first word that `is` it, which is given.
+    let told_when = |looks: &str, is: &dyn Fn(&serde_json::Value) -> bool| -> serde_json::Value {
+        use std::io::BufRead;
+        let looks: String = looks.bytes().map(|b| format!("%{b:02x}")).collect();
+        let mut s = std::net::TcpStream::connect(&at).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s.write_all(format!("GET /api/follow?id=page&looks={looks} HTTP/1.1\r\nHost: {at}\r\n\r\n").as_bytes()).unwrap();
+        let lines = std::io::BufReader::new(s).lines().map(|l| l.unwrap());
+        lines.filter(|l| l.starts_with('{')).map(|l| serde_json::from_str::<serde_json::Value>(&l).unwrap()).find(is).unwrap()
+    };
+    let told = |looks: &str, until: &str| told_when(looks, &|v| v["k"] == until);
+    assert_eq!(get("/api/follow?id=page", &at).0, 400);
+    assert_eq!(get("/api/follow?id=page&looks=%7B%7D", &format!("evil.example:{port}")).0, 403);
+    assert_eq!(post("/api/look", r#"{"id":"nobody","looks":{}}"#, json).0, 410);
+    let agents = told(r#"{"agents":true}"#, "agents");
+    assert_eq!((&agents["agents"][0]["address"], &agents["agents"][0]["bot"]), (&"t9".into(), &"nova".into()));
+    let talk = told(r#"{"talk":{"t":"t9","n":7}}"#, "talk");
+    assert_eq!((&talk["n"], &talk["outs"][3]["posts"][0]["body"]), (&7.into(), &"hi".into()), "{talk}");
     // The one the config puts at the top comes before nova once it runs.
     bot(&l, "ops", "name = \"ops\"\ndescription = \"the homelab\"\ncwd = \"/tmp/example\"\nharness = \"pi\"\n");
     std::fs::create_dir_all(l.0.join("hc/terms")).unwrap();
     std::fs::write(l.0.join("hc/terms/t5"), "t5\nyonder.bot=ops\n").unwrap();
-    let agents: serde_json::Value = serde_json::from_str(&get("/api/agents", &at).1).unwrap();
+    std::fs::write(l.0.join("hc/events"), "{\"method\":\"event\",\"params\":{\"seq\":1,\"type\":\"created\",\"terminal\":\"t5\",\"data\":{\"address\":\"t5\",\"state\":\"live\",\"labels\":{\"yonder.bot\":\"ops\"},\"status\":{\"app\":\"pi\",\"state\":\"idle\"}}}}\n").unwrap();
+    let agents = told_when(r#"{"agents":true}"#, &|v| v["agents"].as_array().is_some_and(|a| a.len() == 2));
     let listed: Vec<_> = agents["agents"].as_array().unwrap().iter().map(|a| (a["bot"].as_str(), a["lead"] == true)).collect();
     assert_eq!(listed, [(Some("ops"), true), (Some("nova"), false)]);
     std::fs::remove_file(l.0.join("hc/terms/t5")).unwrap();
+    std::fs::remove_file(l.0.join("hc/events")).unwrap();
     let (code, feed) = get("/api/feed?t=t9", &at);
     assert_eq!(code, 200, "{feed}");
     assert!(feed.contains(r#""said":{"k":"you","v":{"text":"hi","images":0}}"#), "{feed}");
@@ -2596,7 +2763,7 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     assert_eq!(get("/api/picture?id=J-0001", &at), (200, "a picture".to_owned()));
     assert_eq!((get("/api/picture?id=J-0002", &at).0, get("/api/picture?id=/etc/hosts", &at).0), (404, 404));
     l.ok(&["job", "back", "J-0002", "--owner", "not yet"]);
-    let matters = || -> serde_json::Value { serde_json::from_str(&get("/api/matters", &at).1).unwrap() };
+    let matters = || told(r#"{"matters":""}"#, "matters")["all"].clone();
     assert_eq!(matters(), serde_json::from_str::<serde_json::Value>(&l.ok(&["matters", "--json"])).unwrap());
     assert_eq!((&matters()["asks"][0]["state"], &matters()["jobs"].as_array().unwrap().len()), (&"open".into(), &2));
     // Asked with the mark of what the phone has: all of it only once any of

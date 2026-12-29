@@ -194,7 +194,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "The agent this was about has stopped." => "这条通知说的 agent 已经停了。",
         "Important only" => "只提醒要紧的",
         "Getting the newest…" => "正在取最新的内容…",
-        "The newest couldn't be read. Trying again…" => "最新的内容没取到，正在重试…",
+        "Yonder on the computer is too old for this app: update it there." => "电脑上的 Yonder 太旧，请先更新它。",
         "Turned off in the system's settings" => "系统设置里关着",
         "All" => "全部",
         "Off" => "不弹出",

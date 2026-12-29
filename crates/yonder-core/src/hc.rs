@@ -19,7 +19,7 @@
 
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -443,6 +443,21 @@ impl HcBots {
         let out = self.call(&["ls", "--json"], None, LS_TIMEOUT)?;
         let list = json_line(&out, "terminals").ok_or_else(|| HcFail::Other(format!("hc ls: no terminals in {:?}", first_line(&out))))?;
         Ok(list.as_array().cloned().unwrap_or_default())
+    }
+
+    /// `hc events --json`, running: all terminals on its first line, then
+    /// what changes in them, a line each (hc 0.1.23, tried 2026-12-29), till
+    /// it is killed or the core goes.
+    pub fn events(&self) -> std::io::Result<Child> {
+        let mut command = Command::new(&self.bin);
+        as_yonder(&mut command);
+        command.args(["events", "--json"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+    }
+
+    /// What terminal `address` shows now.
+    pub fn shows(&self, address: &str) -> Result<String, HcFail> {
+        let out = self.call(&["read", address, "--json"], None, LOOK_TIMEOUT)?;
+        json_line(&out, "text").and_then(|v| v.as_str().map(String::from)).ok_or_else(|| HcFail::Other(format!("hc read: no text in {:?}", first_line(&out))))
     }
 
     /// Terminal `address` as `hc get --json` has it, whole.

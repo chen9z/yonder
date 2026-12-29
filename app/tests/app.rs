@@ -2052,6 +2052,14 @@ fn a_turn_in_a_long_conversation_brings_only_what_is_new() {
     app.wait_until("its first words", SLOW, |_| now().contains("Done with hello")).unwrap();
     assert!(now().contains(first));
     std::fs::write(&file, said + &now().replace(first, r#""id":"e1","parentId":"o59""#)).unwrap();
+    // Much waits for the person too.
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let yonder = |args: &[&str]| assert!(session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).args(args).status().unwrap().success(), "{args:?}");
+    yonder(&["bot", "new", "nova", "--harness", "pi"]);
+    for i in 0..30 {
+        let why: String = (0..200).map(|_| { n ^= n << 13; n ^= n >> 7; n ^= n << 17; format!("{n:016x}") }).collect();
+        yonder(&["ask", "set", &format!("Question {i}?"), "--why", &why, "--to", "nova"]);
+    }
     app.press(&row).unwrap();
     app.wait_for_within("text:Done with hello", SLOW).unwrap();
     app.wait_until("read whole", SLOW, |_| between.heard.load(SeqCst) > 100_000).unwrap();
@@ -2067,9 +2075,28 @@ fn a_turn_in_a_long_conversation_brings_only_what_is_new() {
     assert!(took < 60_000, "{took} bytes for one turn");
     assert_eq!(app.screen().count("id:behind"), Ok(0));
 
+    // Its line cut, all of that is here still: only what is new comes.
+    let before = between.heard.load(SeqCst);
+    between.cut.send_replace(());
+    send("again");
+    app.wait_for_within("text:Done with again", SLOW).unwrap();
+    app.wait(Duration::from_millis(1500)).unwrap();
+    let took = between.heard.load(SeqCst) - before;
+    assert!(took < 40_000, "{took} bytes for a line made again");
+
+    // Out of sight it isn't followed; back, what came is there.
+    app.set_environment("away", |e| e.lifecycle = nsh_core::platform::Lifecycle::Background).unwrap();
+    app.wait(Duration::from_secs(1)).unwrap();
+    send("unseen");
+    app.wait_until("it is said", SLOW, |_| now().contains("Done with unseen")).unwrap();
+    app.wait(Duration::from_secs(2)).unwrap();
+    assert_eq!(app.screen().count("text:Done with unseen"), Ok(0));
+    app.set_environment("back", |e| e.lifecycle = nsh_core::platform::Lifecycle::Active).unwrap();
+    app.wait_for_within("text:Done with unseen", SLOW).unwrap();
+
     between.mute.store(true, SeqCst);
     app.wait_for_within("text:Getting the newest…", Duration::from_secs(30)).unwrap();
-    app.wait_for("text:Edited them").unwrap();
+    app.wait_for("text:Done with unseen").unwrap();
 }
 
 /// A phone makes a long conversation's rows only near the screen: one far
@@ -2273,6 +2300,65 @@ fn what_came_over_a_line_that_died_in_silence_shows_soon() {
     between.gone.send_replace(());
     send("two");
     app.wait_for_within("text:Done with two", Duration::from_secs(28)).unwrap();
+}
+
+/// Its lines cut in the middle of turn after turn, a conversation shows
+/// each word once and in order; and with nothing said, next to nothing
+/// crosses the line.
+#[test]
+fn a_line_cut_again_and_again_loses_and_doubles_nothing() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let between = runtime.block_on(between(served.port));
+    let mut app = connected(&computer::Computer { port: between.port, fingerprint: served.fingerprint.clone() });
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    let send = |text: &str| runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap() });
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    let words = ["apple", "brick", "cloud", "drum", "eagle", "flint"];
+    for (i, word) in words.iter().enumerate() {
+        send(word);
+        app.wait(Duration::from_millis(90 * i as u64)).unwrap();
+        between.cut.send_replace(());
+        app.wait_for_within(&format!("text:Done with {word}"), SLOW).unwrap();
+    }
+    app.wait(Duration::from_secs(2)).unwrap();
+    let texts = app.screen().texts();
+    let shown: Vec<&str> = texts.iter().map(|t| t.trim()).filter(|t| words.iter().any(|w| t == w || t.strip_prefix("Done with ") == Some(w))).collect();
+    let all: Vec<String> = words.iter().flat_map(|w| [w.to_string(), format!("Done with {w}")]).collect();
+    assert_eq!(shown, all);
+
+    let before = between.heard.load(SeqCst);
+    app.wait(Duration::from_secs(10)).unwrap();
+    let took = between.heard.load(SeqCst) - before;
+    // (Machines and templates send no events: the engine asks every 5 s.)
+    assert!(took < 6000, "{took} bytes in 10 s though nothing was said");
+}
+
+/// A Yonder there from before it could tell (`yonder follow`): what to do
+/// is said, not nothing.
+#[test]
+fn a_yonder_too_old_is_said() {
+    use std::os::unix::fs::PermissionsExt;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let old = session.root.join("yonder");
+    std::fs::write(&old, "#!/bin/sh\necho \"error: unrecognized subcommand 'follow'\" >&2\nexit 2\n").unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(session.root.join("config/herdr-core/templates/scout.md"), format!("---\nname: scout\ndescription: looks\ncommand: exec '{}' worker exec scout\n---\n", old.display())).unwrap();
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("text:/too old for this app/", SLOW).unwrap();
 }
 
 /// A line lost and back in a moment (the app put away a while) moves
@@ -2575,7 +2661,8 @@ fn from_what_a_bot_asks_to_its_conversation_and_back() {
     app.press("label:Send").unwrap();
     app.wait_until("the answer from its start", SLOW, |s| s.count("text:Line 60 of it") == Ok(1) && s.count("id:jump") == Ok(1)).unwrap();
     app.back().unwrap();
-    app.wait_until("home", SLOW, |s| s.count("id:home") == Ok(1)).unwrap();
+    // (What was just asked is told over the page's top for a moment.)
+    app.wait_until("home", SLOW, |s| s.count("id:home") == Ok(1) && s.count("text:Which disk?") == Ok(0)).unwrap();
     app.press("id:matters-over").unwrap();
     app.wait_for_within("id:ask:Q-0001", SLOW).unwrap();
     app.press("label:Open chat: nova").unwrap();
@@ -3425,6 +3512,22 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
     // Over the field: its model and the tokens its context holds.
     app.wait_for_within("text:131,419 tokens", SLOW).unwrap();
+    // Long since, it is told from near its end; what was before, asked for.
+    let filler = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"model-z\"}}\n".repeat(1700);
+    let made = std::process::Command::new("find").arg(session.path(".codex/sessions")).args(["-name", "*.jsonl"]).output().unwrap();
+    let file = String::from_utf8(made.stdout).unwrap();
+    std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).open(file.trim()).unwrap(), filler.as_bytes()).unwrap();
+    app.type_text("id:talk", "and the rest").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("told from near its end", SLOW, |s| s.count("text:Done with and the rest") == Ok(1) && s.count("text:Done with check the disk") == Ok(0)).unwrap();
+    for _ in 0..3 {
+        if app.screen().count("label:Show earlier messages") == Ok(1) {
+            app.press("label:Show earlier messages").unwrap();
+            app.wait(Duration::from_millis(1500)).unwrap();
+        }
+    }
+    app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
+    assert_eq!(app.screen().count("text:Done with and the rest"), Ok(1));
     app.wait_for("text:model-z").unwrap();
 }
 

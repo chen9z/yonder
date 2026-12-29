@@ -226,7 +226,6 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
                                 typed.iter().for_each(|(t, w)| now.write(*t, w));
                             }
                         });
-                        matters::again(&live).await;
                     }
                     Err(e) => {
                         ui::felt(ui::Felt::Failed);

@@ -27,6 +27,8 @@ pub struct Live {
     pub computer: Computer,
     pub engine: Engine,
     pub view: Signal<Arc<View>>,
+    /// What Yonder there tells as it changes ([`crate::follow`]).
+    pub follow: crate::follow::Following,
     /// Whether to say the line is down ([`crate::quiet`]).
     pub down: Signal<bool>,
     pub notes: Signal<Vec<(u64, Note)>>,
@@ -104,7 +106,7 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
     if let Some(was) = &was {
         link::carry_view(was, &computer);
     }
-    let engine = link::open(&computer, first, link::display(&palette, (cell.width, cell.height)), cell.fit((w - 2.0 * crate::terminal::INSET_X, h - 2.0 * crate::terminal::INSET_Y)), password.clone())?;
+    let (engine, runs) = link::open(&computer, first, link::display(&palette, (cell.width, cell.height)), cell.fit((w - 2.0 * crate::terminal::INSET_X, h - 2.0 * crate::terminal::INSET_Y)), password.clone())?;
     let previous = live();
     if let Some(old) = &previous { old.keep(); }
     let saved = match replacing {
@@ -151,6 +153,7 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
             computer,
             engine: engine.clone(),
             view,
+            follow: Default::default(),
             down: crate::quiet::said(move || view.with(|v| v.connected())),
             notes: signal(Vec::new()),
             asking: signal(None),
@@ -212,7 +215,7 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         });
         crate::away::follow_answers(&live);
         crate::later::follow(&live);
-        crate::matters::follow(&live);
+        crate::follow::start(&live, runs.clone());
         let mut said = engine.notes();
         let shown = live.clone();
         spawn(async move {

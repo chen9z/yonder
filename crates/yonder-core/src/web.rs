@@ -1,4 +1,4 @@
-//! `yonder serve`, the web page (ADR 0040): the owner's agents (`hc ls`,
+//! `yonder serve`, the web page (ADR 0040): the owner's agents (`hc`,
 //! bots first, known by their `yonder.bot` label) and the conversation
 //! with one, told here as for the phone (`herdc_transcript::feed`); a
 //! message sent to it as the phone sends one (`hc send`, as Yonder, not
@@ -6,7 +6,9 @@
 //! waits for the owner, what they handed over and what goes off by itself
 //! (ADR 0060, 0063), answered and judged there as on the phone; its words
 //! and the workers are changed there too (`edit`, ADR 0071). A file
-//! an agent names in its words opens (ADR 0067); no other does.
+//! an agent names in its words opens (ADR 0067); no other does. What the
+//! page looks at is told to it as it changes, over one answer that stays
+//! open (`follow`, ADR 0075); it asks for nothing again and again.
 //!
 //! It listens only on this computer's own address or the tailnet's
 //! (Tailscale's 100.64.0.0/10 and fd7a:115c:a1e0::/48), with no token:
@@ -15,23 +17,27 @@
 //! change asked for from another page (its `Origin`).
 
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use herdc_transcript::did::did;
 use herdc_transcript::edits::{self, Row};
 use herdc_transcript::feed::{Asked, Cursor, Out};
+use herdc_transcript::follow::{Looks, Told};
 use herdc_transcript::named::{self, Found, Named};
 use herdc_transcript::{Harness, Line, Said, post};
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
-use crate::bot::{self, Kind};
 use crate::edit::{self, EditError};
+use crate::follow::{Follow, Word};
 use crate::hc::{Deliver, Hc, HcBots};
 use crate::jobs::By;
 use crate::matters::Close;
@@ -45,17 +51,30 @@ const BODY_MOST: usize = 256 << 10;
 const PICTURE_MOST: u64 = 16 << 20;
 /// A file's text shown on it, at most.
 const TEXT_MOST: u64 = 1 << 20;
-/// What is over is shown for so many days, as on the phone.
-const DAYS: i64 = 14;
 /// Requests answered at once; more are told to come back.
 const AT_ONCE: usize = 16;
+/// Pages told what changes at once, each a thread.
+const PAGES: usize = 32;
+
+/// The page as it goes, and what it is known by.
+static PACKED: LazyLock<(Vec<u8>, String)> = LazyLock::new(|| {
+    let mut to = GzEncoder::new(Vec::new(), Compression::best());
+    to.write_all(PAGE.as_bytes()).expect("in memory");
+    (to.finish().expect("in memory"), format!("\"{}\"", crate::matters::mark(PAGE)))
+});
 
 pub struct Web {
     pub hc: PathBuf,
     /// Yonder's home: its bots.
     pub home: PathBuf,
     pub stop: &'static AtomicBool,
+    pub screens: Screens,
 }
+
+/// The pages being told, by the id each gave itself: what one looks at
+/// from now on goes to its own.
+#[derive(Default)]
+pub struct Screens(Mutex<HashMap<String, Sender<Word>>>);
 
 /// This computer's own address, or one on the tailnet.
 pub fn on_tailnet(ip: IpAddr) -> bool {
@@ -77,14 +96,15 @@ pub fn listen(at: &str) -> Result<Server, String> {
 /// Answers requests until `web.stop`, each in a thread of its own.
 pub fn serve(server: Server, web: Web) {
     let Some(me) = server.server_addr().to_ip() else { return };
-    let (web, busy) = (Arc::new(web), Arc::new(AtomicUsize::new(0)));
+    let (web, busy, pages) = (Arc::new(web), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     while !web.stop.load(Ordering::Relaxed) {
         let req = match server.recv_timeout(Duration::from_millis(500)) {
             Ok(Some(req)) => req,
             Ok(None) => continue,
             Err(_) => break,
         };
-        if busy.fetch_add(1, Ordering::SeqCst) >= AT_ONCE {
+        let (busy, most) = if req.url().starts_with(FOLLOW) { (&pages, PAGES) } else { (&busy, AT_ONCE) };
+        if busy.fetch_add(1, Ordering::SeqCst) >= most {
             busy.fetch_sub(1, Ordering::SeqCst);
             let _ = req.respond(plain(503, "busy, try again"));
             continue;
@@ -143,16 +163,17 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
     }
     let (path, query) = req.url().split_once('?').map_or((req.url().to_owned(), String::new()), |(p, q)| (p.to_owned(), q.to_owned()));
     let q = query_of(&query);
+    if (req.method(), path.as_str()) == (&Method::Get, FOLLOW) {
+        return follow(web, req, &q);
+    }
     let answer = match (req.method(), path.as_str()) {
-        (Method::Get, "/") => Response::from_string(PAGE).with_header(header("Content-Type", "text/html; charset=utf-8")).with_header(header("Cache-Control", "no-store")),
-        (Method::Get, "/api/agents") => answer(agents(web)),
+        (Method::Get, "/") => page(&req),
         (Method::Get, "/api/feed") => match feed(web, &q) {
             Ok(text) => Response::from_string(text).with_header(header("Content-Type", "application/x-ndjson")).with_header(header("Cache-Control", "no-store")),
             Err(e) => json_of(502, &json!({"error": e})),
         },
         (Method::Get, "/api/edits") => answer(edited(web, &q)),
         (Method::Get, "/api/file") => file(web, &q).unwrap_or_else(|(code, why)| json_of(code, &json!({"error": why}))),
-        (Method::Get, "/api/matters") => answer(matters(web)),
         (Method::Get, "/api/picture") => match picture(web, q.get("id").map_or("", String::as_str)) {
             Some((mime, bytes)) => shown(mime, bytes),
             None => plain(404, "no picture"),
@@ -160,7 +181,7 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
         (Method::Get, "/api/job") => answer(job(web, q.get("id").map_or("", String::as_str))),
         (Method::Get, "/api/edit") => edited_by_hand(Store::open(&web.home).map_err(EditError::from).and_then(|s| edit::read(&s, q.get("id").map_or("", String::as_str)))),
         (Method::Get, "/api/next") => edited_by_hand(edit::next_said(q.get("when").map_or("", String::as_str), when::now()).map(Value::from)),
-        (Method::Post, "/api/send" | "/api/stop" | "/api/do" | "/api/edit") => {
+        (Method::Post, "/api/send" | "/api/stop" | "/api/do" | "/api/edit" | "/api/look") => {
             let origin = header_of(&req, "Origin").map(str::to_owned);
             let typed = header_of(&req, "Content-Type").is_some_and(|t| t.starts_with("application/json"));
             if origin.is_some_and(|o| o != format!("http://{host}")) || !typed {
@@ -168,6 +189,7 @@ fn respond(web: &Web, me: SocketAddr, mut req: Request) {
             } else {
                 let mut body = String::new();
                 match req.as_reader().take(BODY_MOST as u64 + 1).read_to_string(&mut body) {
+                    Ok(n) if n <= BODY_MOST && path == "/api/look" => look(web, &body),
                     Ok(n) if n <= BODY_MOST && path == "/api/do" => decide(web, &body),
                     Ok(n) if n <= BODY_MOST && path == "/api/edit" => change(web, &body),
                     Ok(n) if n <= BODY_MOST => act(web, &path, &body),
@@ -208,57 +230,121 @@ fn hc(web: &Web) -> HcBots {
     HcBots { bin: web.hc.clone(), stop: web.stop }
 }
 
-/// The live terminals an agent runs in, bots first, the one talked to first (`config::Web`) before them.
-fn agents(web: &Web) -> Result<Value, String> {
-    let hc = hc(web);
-    let lead = crate::edit::lead(&web.home).unwrap_or_default();
-    let mut bots: HashMap<String, String> = HashMap::new();
-    for b in bot::list_in(&web.home, Kind::Bot).map_err(|e| e.to_string())? {
-        for holder in hc.holders(&Kind::Bot.label(&b.name), None).unwrap_or_default() {
-            bots.insert(holder.address, b.name.clone());
-        }
+const FOLLOW: &str = "/api/follow";
+
+fn packs(req: &Request) -> bool {
+    header_of(req, "Accept-Encoding").is_some_and(|e| e.contains("gzip"))
+}
+
+/// The page, unless the browser has it as it is.
+fn page(req: &Request) -> Answer {
+    let (packed, tag) = &*PACKED;
+    let told = |r: Answer| r.with_header(header("Cache-Control", "no-cache")).with_header(header("ETag", tag)).with_header(header("Vary", "Accept-Encoding"));
+    if header_of(req, "If-None-Match") == Some(tag) {
+        return told(Response::from_data(Vec::new()).with_status_code(304));
     }
-    let mut agents: Vec<Value> = hc
-        .terminals()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|t| t["state"].as_str().is_none_or(|s| s == "live"))
-        .filter_map(|t| {
-            let harness = t["agent"].as_str().and_then(Harness::of)?;
-            let address = t["address"].as_str()?.to_owned();
-            let bot = bots.get(&address);
-            Some(json!({"address": address, "harness": harness.name(), "status": t["status"], "where": t["where"], "turn": t["turn"], "bot": bot, "lead": bot.is_some() && bot == lead.as_ref(), "name": t["name"], "template": t["template"], "parent": t["parent"], "cwd": t["cwd"]}))
-        })
-        .collect();
-    agents.sort_by_key(|a| (a["lead"] != true, a["bot"].is_null(), a["bot"].as_str().unwrap_or_default().to_owned(), a["where"].as_str().unwrap_or_default().to_owned()));
-    Ok(json!({"agents": agents}))
+    let html = header("Content-Type", "text/html; charset=utf-8");
+    told(if packs(req) { Response::from_data(packed.clone()).with_header(header("Content-Encoding", "gzip")) } else { Response::from_data(PAGE) }.with_header(html))
+}
+
+/// Tells the page `id` what it looks at (`looks`, then what [`look`] is
+/// told) as it changes, till it goes: found out as a word no longer goes
+/// out, a beat at the latest.
+fn follow(web: &Web, req: Request, q: &HashMap<String, String>) {
+    let (Some(id), Some(Ok(looks))) = (q.get("id").filter(|id| !id.is_empty()), q.get("looks").map(|l| serde_json::from_str::<Looks>(l))) else {
+        let _ = req.respond(json_of(400, &json!({"error": "no id, or nothing looked at"})));
+        return;
+    };
+    let packed = packs(&req);
+    let (to, words) = channel();
+    let _ = to.send(Word::Looks(Looks { beat: true, ..looks }));
+    web.screens.0.lock().unwrap().insert(id.clone(), to.clone());
+    let mut raw = req.into_writer();
+    let run = || -> std::io::Result<()> {
+        let encoding = if packed { "Content-Encoding: gzip\r\n" } else { "" };
+        write!(raw, "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nTransfer-Encoding: chunked\r\n{encoding}\r\n")?;
+        {
+            let mut chunks = Chunks(&mut raw);
+            let mut out: Box<dyn Write> = if packed { Box::new(GzEncoder::new(&mut chunks, Compression::default())) } else { Box::new(&mut chunks) };
+            let mut tell = |told: &Told| {
+                out.write_all((as_shown(told) + "\n").as_bytes())?;
+                out.flush()
+            };
+            Follow { hc: &hc(web), home: &web.home }.run(to, words, &mut tell)?;
+        }
+        raw.write_all(b"0\r\n\r\n")?;
+        raw.flush()
+    };
+    let _ = run();
+    web.screens.0.lock().unwrap().remove(id);
+}
+
+/// What page `id` looks at from now on: `{"id", "looks"}`; 410: it isn't
+/// being told anything (any more), and asks to be.
+fn look(web: &Web, body: &str) -> Answer {
+    let Ok(v) = serde_json::from_str::<Value>(body) else { return json_of(400, &json!({"error": "not JSON"})) };
+    let Ok(looks) = serde_json::from_value::<Looks>(v["looks"].clone()) else { return json_of(400, &json!({"error": "nothing looked at"})) };
+    let to = web.screens.0.lock().unwrap().get(v["id"].as_str().unwrap_or_default()).cloned();
+    match to.map(|to| to.send(Word::Looks(Looks { beat: true, ..looks }))) {
+        Some(Ok(())) => json_of(200, &json!({"ok": true})),
+        _ => json_of(410, &json!({"error": "gone"})),
+    }
+}
+
+/// HTTP's chunks: each write one, as it is.
+struct Chunks<W>(W);
+
+impl<W: Write> Write for Chunks<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if !bytes.is_empty() {
+            write!(self.0, "{:x}\r\n", bytes.len())?;
+            self.0.write_all(bytes)?;
+            self.0.write_all(b"\r\n")?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// What is told, its lines as the page shows them ([`shown_line`]).
+fn as_shown(told: &Told) -> String {
+    match told {
+        Told::Talk { n, earlier, outs } => format!(r#"{{"k":"talk","n":{n},"earlier":{earlier},"outs":[{}]}}"#, outs.iter().map(shown_line).collect::<Vec<_>>().join(",")),
+        Told::Last { t, line, .. } => format!(r#"{{"k":"last","t":{},"line":{}}}"#, json!(t), shown_line(&Out::Row(line.clone()))),
+        told => serde_json::to_string(told).unwrap_or_default(),
+    }
 }
 
 /// `yonder feed`'s answer for terminal `t`, what it runs and where read
-/// from its record (`hc get`); with a reply, what it names (the page a
-/// name is, or null for a file), with tools, what they did, with the owner's
-/// words, which of them are Yonder's.
+/// from its record (`hc get`).
 fn feed(web: &Web, q: &HashMap<String, String>) -> Result<String, String> {
     let (asked, _) = asked(web, q)?;
-    let told = |o: &Out| {
-        let more = match o {
-            Out::Row(Line { said: Said::Reply(words), .. }) => {
-                let names: HashMap<String, Option<String>> = named::names(words).into_iter().map(|(name, is)| (name, if let Named::Page(url) = is { Some(url) } else { None })).collect();
-                Some(("names", json!(names)))
-            }
-            Out::Row(Line { said: Said::You { text, .. }, .. }) => Some(("posts", json!(post::posts(text)))),
-            Out::Row(Line { said: Said::Tools(calls), .. }) => Some(("did", json!(did(calls)))),
-            _ => None,
-        };
-        let mut row = serde_json::to_string(o).unwrap_or_default();
-        if let Some((what, v)) = more
-            && row.pop().is_some()
-        {
-            row += &format!(",\"{what}\":{v}}}");
+    Ok(crate::feed::answer(&hc(web), web.stop, &asked).iter().map(|o| shown_line(o) + "\n").collect())
+}
+
+/// A line of an answer; with a reply, what it names (the page a
+/// name is, or null for a file), with tools, what they did, with the owner's
+/// words, which of them are Yonder's.
+fn shown_line(o: &Out) -> String {
+    let more = match o {
+        Out::Row(Line { said: Said::Reply(words), .. }) => {
+            let names: HashMap<String, Option<String>> = named::names(words).into_iter().map(|(name, is)| (name, if let Named::Page(url) = is { Some(url) } else { None })).collect();
+            Some(("names", json!(names)))
         }
-        row + "\n"
+        Out::Row(Line { said: Said::You { text, .. }, .. }) => Some(("posts", json!(post::posts(text)))),
+        Out::Row(Line { said: Said::Tools(calls), .. }) => Some(("did", json!(did(calls)))),
+        _ => None,
     };
-    Ok(crate::feed::answer(&hc(web), web.stop, &asked).iter().map(told).collect())
+    let mut row = serde_json::to_string(o).unwrap_or_default();
+    if let Some((what, v)) = more
+        && row.pop().is_some()
+    {
+        row += &format!(",\"{what}\":{v}}}");
+    }
+    row
 }
 
 /// What the calls `q` names changed, file by file: each line and whether it
@@ -369,11 +455,6 @@ fn mime(file: &str) -> Option<&'static str> {
 
 fn shown(mime: &str, bytes: Vec<u8>) -> Answer {
     Response::from_data(bytes).with_header(header("Content-Type", mime)).with_header(header("X-Content-Type-Options", "nosniff")).with_header(header("Cache-Control", "no-store"))
-}
-
-fn matters(web: &Web) -> Result<Value, StoreError> {
-    let now = when::now();
-    Store::open(&web.home)?.followed(now - DAYS * 86_400, now)
 }
 
 /// One job, with all that happened to it.

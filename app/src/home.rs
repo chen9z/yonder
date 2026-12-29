@@ -82,7 +82,7 @@ pub fn home_page(live: Live) -> impl IntoElement {
             }
         });
     }
-    crate::lasts::follow(live.clone(), || lifecycle() == nsh_core::platform::Lifecycle::Active && nav::routes().with_untracked(|r| r.0.is_empty()));
+    crate::lasts::follow(live.clone(), || lifecycle() == nsh_core::platform::Lifecycle::Active && nav::routes().with(|r| r.0.is_empty()));
     let list = {
         let live = live.clone();
         move || {

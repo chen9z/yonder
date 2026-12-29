@@ -294,12 +294,29 @@ const CORE_WITHIN: std::time::Duration = std::time::Duration::from_secs(15);
 /// word looks open.
 const STILL_WITHIN: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// The SSH session a line goes over (the first, one the person just logged
+/// in with), and a password that was refused.
+type Held = Arc<tokio::sync::Mutex<(Option<Session>, Option<String>)>>;
+
+/// Runs a shell line on the computer, its stdio open for as long as it is
+/// kept: beside the core's line, on the same connection.
+pub type Runs = Arc<dyn Fn(String) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<herdc_ssh::Exec, String>> + Send>> + Send + Sync>;
+
+fn runs(held: Held, session: Option<String>) -> Runs {
+    Arc::new(move |line| {
+        let held = held.clone();
+        let line = session.as_ref().map_or_else(|| line.clone(), |s| format!("env HC_SESSION='{s}' {line}"));
+        Box::pin(async move {
+            let session = held.lock().await.0.clone().ok_or("not logged in")?;
+            session.exec(&line).await.map_err(|e| e.to_string())
+        })
+    })
+}
+
 /// Dials `computer`'s core, logging in again only once the SSH session is
-/// gone, or doesn't answer. `first`: a session the person just logged in
-/// with. A password refused is not tried again (the computer would count
+/// gone, or doesn't answer. A password refused is not tried again (the computer would count
 /// each try against the account) until another is put in `password`.
-pub fn connector(computer: Computer, key: String, first: Option<Session>, password: Password) -> Connector {
-    let held = Arc::new(tokio::sync::Mutex::new((first, None::<String>)));
+fn connector(computer: Computer, key: String, held: Held, password: Password) -> Connector {
     Arc::new(move || {
         let (held, mut computer, key, password) = (held.clone(), computer.clone(), key.clone(), password.clone());
         Box::pin(async move {
@@ -389,18 +406,21 @@ pub fn display(palette: &herdc_term::Palette, cell: (f32, f32)) -> Value {
     })
 }
 
-/// Starts the engine for `computer` on the app's runtime.
+/// Starts the engine for `computer` on the app's runtime; and what runs
+/// beside it there.
 /// `size`: the grid new terminals start at until a pane says its own.
-pub fn open(computer: &Computer, first: Option<Session>, display: Value, size: (u16, u16), password: Password) -> Result<Engine, String> {
+pub fn open(computer: &Computer, first: Option<Session>, display: Value, size: (u16, u16), password: Password) -> Result<(Engine, Runs), String> {
     let _entered = runtime().enter();
     let store = view_file(&computer.id());
     let options = Options { store, size: Some(size), display };
     #[cfg(all(unix, not(target_os = "android")))]
     if computer.host == HERE {
-        return Ok(Engine::start(local_connector(), options));
+        let here: Runs = Arc::new(|line| Box::pin(async move { herdc_ssh::local::run(&line).map_err(|e| e.to_string()) }));
+        return Ok((Engine::start(local_connector(), options), here));
     }
     let (key, _) = phone_key()?;
-    Ok(Engine::start(connector(computer.clone(), key, first, password), options))
+    let held: Held = Arc::new(tokio::sync::Mutex::new((first, None)));
+    Ok((Engine::start(connector(computer.clone(), key, held.clone(), password), options), runs(held, computer.session.clone())))
 }
 
 #[cfg(test)]

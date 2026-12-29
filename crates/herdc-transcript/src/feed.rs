@@ -289,7 +289,11 @@ impl Shown {
     /// Takes in an answer (its JSON Lines); whether the rows changed.
     /// An error, or an answer not of [`PROTOCOL`], changes nothing.
     pub fn take(&mut self, answer: &str) -> Result<bool, String> {
-        let outs: Vec<Out> = answer.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).map_err(|e| format!("{e}: {l:.80}"))).collect::<Result<_, _>>()?;
+        self.take_outs(answer.lines().filter(|l| !l.trim().is_empty()).map(|l| serde_json::from_str(l).map_err(|e| format!("{e}: {l:.80}"))).collect::<Result<_, _>>()?)
+    }
+
+    /// [`Shown::take`], its lines read already.
+    pub fn take_outs(&mut self, outs: Vec<Out>) -> Result<bool, String> {
         match outs.first() {
             Some(Out::Header { protocol: PROTOCOL }) => {}
             Some(Out::Header { protocol }) => return Err(format!("it speaks protocol {protocol}, this {PROTOCOL}")),

@@ -518,6 +518,7 @@ mod lifecycle_tests {
         engine.check().await;
         let told = tokio::time::timeout(Duration::from_secs(2), waits).await.expect("told at once").unwrap();
         assert!(told.is_err());
+        tokio::time::timeout(Duration::from_secs(2), old.closed()).await.expect("what goes by it ends too");
         assert_eq!(dialed.load(SeqCst), 2);
     }
 }

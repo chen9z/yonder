@@ -165,6 +165,10 @@ enum Cmd {
     /// and only what changed comes.
     #[command(hide = true)]
     Feed(FeedArgs),
+    /// For a screen: what it looks at (a JSON line on stdin each time that
+    /// changes), told as it changes (JSON Lines), till stdin closes.
+    #[command(hide = true)]
+    Follow,
     /// Send text (TEXT, or stdin without it) to the bot's owner, where it
     /// is linked (WeChat). --file sends a picture or a file after it. Not
     /// from a worker.
@@ -545,6 +549,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Log { lines } => return show_log(lines),
         Cmd::Serve { listen } => return serve(&listen),
         Cmd::Feed(args) => return feed(args),
+        Cmd::Follow => return follow(),
         Cmd::Send { text, files, to } => return send(text, files, to),
         Cmd::Wechat(WechatCmd::Link { name }) => return wechat_cmd::link(&name),
         Cmd::Wechat(WechatCmd::Send { text, files, to }) => return wechat_cmd::send(text, files, to),
@@ -561,7 +566,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
     match cmd {
         Cmd::Remind(RemindCmd::Set(args)) => set_reminder(&mut store, args, now)?,
         Cmd::Ctl(CtlCmd::Status { json }) => status(&store, json)?,
-        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Worker(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Send { .. } | Cmd::Wechat(_) | Cmd::Feed { .. } | Cmd::Serve { .. } => {
+        Cmd::Ctl(CtlCmd::ServicePlist) | Cmd::Daemon { .. } | Cmd::Bot(_) | Cmd::Worker(_) | Cmd::Manual | Cmd::Log { .. } | Cmd::Send { .. } | Cmd::Wechat(_) | Cmd::Feed { .. } | Cmd::Follow | Cmd::Serve { .. } => {
             unreachable!("handled before the ledger opens")
         }
         Cmd::Remind(RemindCmd::Ls { all, json }) => {
@@ -828,7 +833,7 @@ fn serve(listen: &str) -> Result<(), Fail> {
     let hc = hc_for(&home)?;
     let server = yonder_core::web::listen(listen).map_err(|msg| Fail { code: "listen", msg, hint: "give this computer's own address (127.0.0.1) or its tailnet one (tailscale ip -4), with a port" })?;
     eprintln!("the web page is at http://{listen}");
-    yonder_core::web::serve(server, yonder_core::web::Web { hc: hc.bin, home, stop: &NEVER });
+    yonder_core::web::serve(server, yonder_core::web::Web { hc: hc.bin, home, stop: &NEVER, screens: Default::default() });
     Ok(())
 }
 
@@ -846,6 +851,35 @@ fn feed(args: FeedArgs) -> Result<(), Fail> {
         out.push('\n');
     }
     print!("{out}");
+    Ok(())
+}
+
+fn follow() -> Result<(), Fail> {
+    use std::io::{BufRead, Write};
+    use yonder_core::follow::{Follow, Word};
+    let home = yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?;
+    let (to, words) = std::sync::mpsc::channel();
+    let looks = to.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            // Another version's word: what is looked at stays.
+            let Ok(l) = serde_json::from_str(&line) else { continue };
+            if looks.send(Word::Looks(l)).is_err() {
+                break;
+            }
+        }
+        let _ = looks.send(Word::Gone);
+    });
+    let mut out = std::io::stdout().lock();
+    let mut tell = |told: &_| {
+        let mut line = serde_json::to_vec(told)?;
+        line.push(b'\n');
+        out.write_all(&line)?;
+        out.flush()
+    };
+    // Its screen gone, there is nobody to tell why.
+    let _ = Follow { hc: &hc_for(&home)?, home: &home }.run(to, words, &mut tell);
     Ok(())
 }
 

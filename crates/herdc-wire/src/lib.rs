@@ -5,11 +5,10 @@
 
 mod client;
 pub mod compat;
-mod events;
 pub mod frame;
 
 pub use client::{Attach, Attached, Client, Item, Stream, ATTACH_CREDIT, CALL_TIMEOUT, EVENT_CREDIT};
-pub use events::{event_line, Pushed, Terminals};
+pub use herdc_model::events::{event_line, Pushed, Terminals};
 
 use serde_json::Value;
 
