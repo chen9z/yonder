@@ -162,6 +162,7 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
         let published = live.view;
         if let Some((prefs, id)) = leads.clone() {
             crate::bots::let_go_of_workers(live.view, prefs, id);
+            crate::matters::follow_lead(&live, prefs);
         }
         let mut world = engine.watch();
         let (selects, mut at) = (live.clone(), at);

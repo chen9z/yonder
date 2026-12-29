@@ -13,7 +13,6 @@ use crate::ui::{self, Prompt};
 use crate::{agents, theme};
 use nsh_core::prelude::*;
 use serde::Deserialize;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -112,11 +111,6 @@ impl Job {
         self.target.as_deref() == Some(bot) || self.whole.is_none() && self.lead.as_deref() == Some(bot)
     }
 
-    /// Its doer's terminal, unless that is a bot.
-    fn terminal(&self) -> Option<&str> {
-        self.target.as_deref()?.strip_prefix('@')
-    }
-
     fn who(&self) -> &str {
         self.doer.as_deref().or(self.who.as_deref()).unwrap_or_default()
     }
@@ -204,40 +198,6 @@ pub fn job_row(j: ReadSignal<Job>, below: impl Fn() -> bool + 'static) -> impl I
         below,
         move || nav::push(Route::Job(id.clone())),
     )
-}
-
-/// The terminals started for jobs still going, by address.
-pub fn at_work(live: &Live) -> Memo<Vec<Job>> {
-    let jobs = matters::jobs(live);
-    computed(move || jobs.with(|all| all.iter().filter(|j| j.part(0) == Part::Going || j.part(0) == Part::Stuck).filter(|j| j.ours && j.terminal().is_some()).cloned().collect()))
-}
-
-pub fn terminals(jobs: &[Job]) -> BTreeSet<String> {
-    jobs.iter().filter_map(|j| j.terminal().map(str::to_owned)).collect()
-}
-
-/// Those at work, on the home page: a tap is the conversation with one.
-pub fn workers(live: Live, jobs: Memo<Vec<Job>>) -> impl IntoElement {
-    when(move || jobs.with(|j| !j.is_empty()), move || {
-        let live = live.clone();
-        view().child(ui::card_heading(t!("At work on jobs"))).child(view().mx(theme::INSET).child(each(
-            move || jobs.get(),
-            |j| j.id.clone(),
-            move |j, _| {
-                let live = live.clone();
-                let id = j.with_untracked(|j| j.id.clone());
-                row(
-                    format!("worker:{id}"),
-                    move || j.with(|j| j.mark().to_owned()),
-                    move || j.with(|j| j.who().to_owned()),
-                    move || j.with(|j| j.title.clone()),
-                    move || j.with(|j| at(&j.moved_at)),
-                    || false,
-                    move || j.with_untracked(|j| if let Some(at) = j.terminal() { agents::open(&live, at) }),
-                )
-            },
-        )))
-    })
 }
 
 /// The jobs `bot` leads or does: its conversation shows each where it was

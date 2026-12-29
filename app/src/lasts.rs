@@ -77,9 +77,14 @@ pub fn last(computer: &str, bot: &str) -> Option<Line> {
     lasts().with(|l| l.said.get(&k).and_then(|s| s.rows.last().cloned()))
 }
 
+/// What the agent at `address` said last (followed).
+pub fn of_agent(computer: &str, address: &str) -> Option<Line> {
+    last(computer, &agent(address))
+}
+
 /// What the agent at `address` said last, on one line (followed).
 pub fn line_of(computer: &str, address: &str) -> Option<String> {
-    last(computer, &agent(address)).map(|l| preview(&l)).filter(|l| !l.is_empty())
+    of_agent(computer, address).map(|l| preview(&l)).filter(|l| !l.is_empty())
 }
 
 /// Whether what `bot` said last came after the last seen of it: not the
@@ -151,7 +156,7 @@ fn all_of(v: &herdc_engine::View) -> Vec<Asked> {
             let address = t["address"].as_str()?.to_owned();
             let who = match crate::bots::bot_of(t) {
                 Some(bot) => bot.to_owned(),
-                None if !address.contains('/') && (v.agents.iter().any(|a| a.address == address) || crate::desk::on() && crate::desk::lists(t)) => agent(&address),
+                None if !address.contains('/') && crate::talks::lists(t) => agent(&address),
                 None => return None,
             };
             let harness = crate::chat::harness_of(t)?;

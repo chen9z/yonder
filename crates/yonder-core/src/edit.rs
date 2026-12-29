@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use yonder_model::{Reminder, ReminderState};
 
 use crate::bot::{self, BotError, Kind, Level};
+use crate::config::{self, Config, ConfigError};
 use crate::{agy, exec};
 use crate::hc::{HcBots, NotRestarted};
 use crate::redact::redact;
@@ -38,6 +39,8 @@ pub enum EditError {
     #[error("{0}: {1}")]
     Io(PathBuf, std::io::Error),
     #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
     Restart(#[from] NotRestarted),
 }
 
@@ -53,6 +56,7 @@ impl EditError {
             EditError::Invalid(Kind::Worker, _) => "worker_invalid",
             EditError::Input(_) => "bad_input",
             EditError::Io(..) => "home",
+            EditError::Config(_) => "config",
             EditError::Restart(e) => e.code(),
         }
     }
@@ -121,6 +125,24 @@ fn put(path: &Path, text: &str) -> Result<()> {
         let _ = std::fs::remove_file(&aside);
         EditError::Io(path.into(), e)
     })
+}
+
+/// The bot talked to first, as `config.toml` says; none was ever chosen: None.
+pub fn lead(home: &Path) -> Result<Option<String>> {
+    Ok(Config::load(&crate::home::config_path(home))?.web.lead)
+}
+
+/// `bot` is talked to first from now on (empty: none), on every device.
+pub fn choose_lead(home: &Path, bot: &str) -> Result<()> {
+    if !bot.is_empty() {
+        bot::find_in(home, Kind::Bot, bot)?;
+    }
+    let path = crate::home::config_path(home);
+    // One that can't be read isn't written over.
+    if lead(home)?.as_deref() == Some(bot) {
+        return Ok(());
+    }
+    put(&path, &config::with_lead(&text_of(&path)?, bot))
 }
 
 fn is_reminder(id: &str) -> bool {

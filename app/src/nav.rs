@@ -120,7 +120,7 @@ impl Route {
 
     /// Of no one conversation: stays beside whichever is talked to.
     fn stays(&self) -> bool {
-        matches!(self, Route::Matters | Route::Job(_) | Route::Settings | Route::Change { .. })
+        matches!(self, Route::Matters | Route::Job(_) | Route::Change { .. })
     }
 }
 
@@ -129,11 +129,18 @@ impl Route {
 fn talk_to(route: Route) {
     routes().update(|r| {
         if r.0.first() == Some(&route) {
-            return;
+            // Under the settings: away with them.
+            return if setting(r) { r.0.truncate(1) };
         }
         let beside = r.0.iter().position(|b| !b.talk()).filter(|at| r.0[*at].stays()).map(|at| r.0[at..].to_vec());
         r.0 = std::iter::once(route).chain(beside.into_iter().flatten()).collect();
     });
+}
+
+/// Whether the desktop's window is the settings', and the pages opened
+/// from them, not the conversation ([`crate::desk`]).
+pub fn setting(routes: &Routes) -> bool {
+    crate::desk::on() && routes.0.contains(&Route::Settings)
 }
 
 /// On the desktop, `route` beside the conversation instead of what is.
@@ -206,7 +213,7 @@ pub fn back() {
 
 /// Whether `route`'s page is the one on top, with the app in front.
 pub fn looked_at(route: &Route) -> bool {
-    let shown = |r: &Routes| r.0.last() == Some(route) || crate::desk::on() && r.0.first() == Some(route);
+    let shown = |r: &Routes| r.0.last() == Some(route) || crate::desk::on() && r.0.first() == Some(route) && !setting(r);
     crate::desk::in_sight() && routes().with_untracked(shown)
 }
 

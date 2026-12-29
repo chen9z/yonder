@@ -43,6 +43,7 @@ mod search;
 mod settings;
 mod spot;
 mod suggest;
+mod talks;
 mod terminal;
 mod theme;
 mod ui;

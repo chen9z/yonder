@@ -7,7 +7,7 @@ use crate::i18n::t;
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::terminal::{terminal, Swipes};
-use crate::{agents, menu, theme, ui};
+use crate::{menu, theme, ui};
 use herdc_engine::{rects, Link, PaneView, Rect, TabView};
 use nsh_core::prelude::*;
 
@@ -160,7 +160,7 @@ fn header(
 /// sub-agent without a pane too, whoever started it).
 fn waiting_elsewhere(v: &herdc_engine::View) -> (usize, &'static str) {
     let here = v.active_space().map(|s| s.id.as_str());
-    crate::agents::waiting(v, |address| v.agents.iter().any(|a| a.address == address && Some(a.space.as_str()) == here))
+    crate::talks::waiting(v, |address| v.agents.iter().any(|a| a.address == address && Some(a.space.as_str()) == here))
 }
 
 /// A tab's menu, as the desktop's tab bar offers it.
@@ -697,7 +697,7 @@ fn mod_pane(live: Live, name: String) -> impl IntoElement {
         _ => None,
     };
     if name == "agents" {
-        return agents::agent_list(live).into_element();
+        return scroll().flex_1().bg(theme::CANVAS).child(view().pb(px(8.0)).child(crate::talks::list(live))).into_element();
     }
     view()
         .flex_1()

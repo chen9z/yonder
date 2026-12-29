@@ -120,6 +120,10 @@ struct Matters {
     /// None from a Yonder that can't have them changed.
     #[serde(default)]
     bots: Vec<Defined>,
+    /// The bot talked to first, on every device; empty: none; None: never
+    /// chosen there, or a Yonder that doesn't keep it.
+    #[serde(default)]
+    lead: Option<String>,
 }
 
 impl Matters {
@@ -335,6 +339,31 @@ pub fn any(live: &Live) -> Memo<bool> {
     computed(move || all.with(|a| a.read.contains_key(&computer)))
 }
 
+/// Keeps the bot talked to first as the computer's Yonder has it, chosen
+/// here or on another device (not one its templates say is a worker).
+pub fn follow_lead(live: &Live, prefs: crate::prefs::Prefs) {
+    let (all, computer, view) = (all(), live.computer.id(), live.view);
+    let lead = computed(move || {
+        let said = all.with(|a| a.read.get(&computer).and_then(|m| m.lead.clone()))?;
+        Some(view.with(|v| crate::bots::lead(v, Some(said).filter(|l| !l.is_empty()))))
+    });
+    let computer = live.computer.id();
+    effect(move || if let Some(lead) = lead.get() {
+        untracked(|| prefs.choose_lead(&computer, lead));
+    });
+}
+
+/// `bot` is talked to first from now on (empty: none), on every device.
+pub async fn choose_lead(live: &Live, bot: &str) -> Result<(), String> {
+    match yonder(live, &format!("lead -- {}", quoted(bot))).await {
+        Ok(Ok(_)) => {
+            again(live).await;
+            Ok(())
+        }
+        Ok(Err(e)) | Err(e) => Err(if e.is_empty() { t!("Not connected").into() } else { e }),
+    }
+}
+
 /// The jobs handed over (followed), last moved first.
 pub fn jobs(live: &Live) -> Memo<Vec<Job>> {
     let (all, computer) = (all(), live.computer.id());
@@ -368,13 +397,13 @@ pub fn waiting(live: &Live) -> Memo<usize> {
 }
 
 /// What the person may change by hand: its id, its title, what it is.
-pub fn changeable(live: &Live) -> Memo<Vec<(String, String, &'static str)>> {
+pub fn changeable(live: &Live) -> Memo<Vec<(String, String, Kind)>> {
     let (all, computer) = (all(), live.computer.id());
     computed(move || {
         let of = |m: &Matters| {
-            let tasks = tasks(m).into_iter().filter(|k| k.next.is_some()).map(|k| (k.id, k.name, t!("Scheduled")));
-            let workers = m.workers.iter().flatten().map(|w| (w.name.clone(), w.name.clone(), t!("Worker")));
-            tasks.chain(workers).chain(m.bots.iter().map(|b| (b.name.clone(), b.name.clone(), t!("Bot")))).collect::<Vec<_>>()
+            let tasks = tasks(m).into_iter().filter(|k| k.next.is_some()).map(|k| (k.id, k.name, Kind::Scheduled));
+            let workers = m.workers.iter().flatten().map(|w| (w.name.clone(), w.name.clone(), Kind::Workers));
+            tasks.chain(workers).chain(m.bots.iter().map(|b| (b.name.clone(), b.name.clone(), Kind::Bots))).collect::<Vec<_>>()
         };
         all.with(|a| a.read.get(&computer).map(of).unwrap_or_default())
     })
@@ -923,15 +952,53 @@ fn scheduled_part(known: Memo<Matters>, several: Memo<bool>, open: Signal<Option
         }))
 }
 
-/// The computer's workers and bots, in Settings (docs/adr/0072).
-pub fn definitions(live: &Live) -> impl IntoElement + use<> {
+/// What Settings lists to be changed (docs/adr/0072).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Scheduled,
+    Workers,
+    Bots,
+}
+
+/// One of them: its id, its name, what it is (or what is `wrong` with it).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Set {
+    id: String,
+    name: String,
+    about: String,
+    wrong: bool,
+}
+
+/// The computer's scheduled tasks, workers or bots (followed).
+pub fn set(live: &Live, kind: Kind) -> Memo<Vec<Set>> {
     let (all, computer) = (all(), live.computer.id());
-    let known = computed(move || all.with(|a| a.read.get(&computer).map(|m| (m.workers.clone().unwrap_or_default(), m.bots.clone())).unwrap_or_default()));
-    let (workers, bots) = (computed(move || known.with(|k| k.0.clone())), computed(move || known.with(|k| k.1.clone())));
-    let group = |title: &'static str, those: Memo<Vec<Defined>>| {
-        when(move || those.with(|w| !w.is_empty()), move || view().child(ui::card_heading(title)).child(card(each(move || those.get(), |w| w.name.clone(), defined_row))))
+    let joined = |parts: Vec<&str>| parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    let defined = move |d: &Defined| Set {
+        id: d.name.clone(),
+        name: d.name.clone(),
+        about: d.wrong.clone().unwrap_or_else(|| joined(vec![&d.description, &d.harness, d.model.as_deref().and_then(|m| m.rsplit('/').next()).unwrap_or_default()])),
+        wrong: d.wrong.is_some(),
     };
-    view().child(group(t!("WORKERS"), workers)).child(group(t!("BOTS"), bots))
+    computed(move || {
+        let of = |m: &Matters| match kind {
+            Kind::Scheduled => tasks(m)
+                .into_iter()
+                .filter_map(|k| {
+                    let every = k.next.as_ref()?.every.as_deref().map(often).unwrap_or_default();
+                    let about = joined(vec![&k.bot, &every, &k.due().unwrap_or_default()]);
+                    Some(Set { id: k.id, name: k.name, about, wrong: false })
+                })
+                .collect(),
+            Kind::Workers => m.workers.iter().flatten().map(defined).collect::<Vec<_>>(),
+            Kind::Bots => m.bots.iter().map(defined).collect(),
+        };
+        all.with(|a| a.read.get(&computer).map(of).unwrap_or_default())
+    })
+}
+
+/// [`set`], a row each: pressed, to be changed.
+pub fn set_card(those: Memo<Vec<Set>>) -> impl IntoElement {
+    card(each(move || those.get(), |s| s.id.clone(), set_row))
 }
 
 /// Whether bot `name` goes on with its conversation once started again.
@@ -939,16 +1006,8 @@ pub fn goes_on(live: &Live, name: &str) -> bool {
     all().with_untracked(|a| a.read.get(&live.computer.id()).is_some_and(|m| m.bots.iter().any(|b| b.name == name && b.goes_on)))
 }
 
-/// A worker or a bot, what it is for and runs on; pressed, to be changed.
-fn defined_row(w: ReadSignal<Defined>, n: ReadSignal<usize>) -> impl IntoElement {
-    let name = w.with_untracked(|w| w.name.clone());
-    let press = name.clone();
-    let about = move || {
-        w.with(|w| match &w.wrong {
-            Some(wrong) => wrong.clone(),
-            None => [&w.description, &w.harness, w.model.as_deref().and_then(|m| m.rsplit('/').next()).unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
-        })
-    };
+fn set_row(s: ReadSignal<Set>, n: ReadSignal<usize>) -> impl IntoElement {
+    let id = s.with_untracked(|s| s.id.clone());
     view()
         .flex_row()
         .items_center()
@@ -958,14 +1017,14 @@ fn defined_row(w: ReadSignal<Defined>, n: ReadSignal<usize>) -> impl IntoElement
         .min_h(px(60.0))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
-        .test_id(&format!("defined:{name}"))
-        .on_press(move || nav::push(Route::Change { id: press.clone(), title: press.clone() }))
+        .test_id(&format!("defined:{id}"))
+        .on_press(move || nav::push(s.with_untracked(|s| Route::Change { id: s.id.clone(), title: s.name.clone() })))
         .child(
             view()
                 .flex_1()
                 .gap(px(2.0))
-                .child(text(name).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND))
-                .child(text(about).text_size(theme::FOOTNOTE).text_color(move || theme::now(if w.with(|w| w.wrong.is_some()) { theme::BLOCKED } else { theme::MUTED })).number_of_lines(1)),
+                .child(text(move || s.with(|s| s.name.clone())).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND).number_of_lines(1))
+                .child(text(move || s.with(|s| s.about.clone())).text_size(theme::FOOTNOTE).text_color(move || theme::now(if s.with(|s| s.wrong) { theme::BLOCKED } else { theme::MUTED })).number_of_lines(1)),
         )
         .child(ui::glyph("chevron-right", 14.0, theme::DIM))
         .child(when(move || n.get() > 0, || view().absolute().top(px(0.0)).left(px(16.0)).right(px(0.0)).h(px(1.0)).bg(theme::BORDER)))

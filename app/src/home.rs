@@ -1,12 +1,12 @@
-//! The home page, under every other: whom to talk to (the bots, those at
-//! work on jobs, the other agents), and the spaces, each a tab. The app
+//! The home page, under every other: whom to talk to (the bots, then the
+//! agents by project, [`crate::talks`]), and the spaces, each a tab. The app
 //! opens on a conversation, not on it.
 
 use crate::i18n::t;
 use crate::live::Live;
 use crate::nav::{self, Route};
 use crate::pick::{self, Item};
-use crate::{agents, bots, jobs, matters, theme, ui, workspace, worktrees};
+use crate::{bots, matters, talks, theme, ui, workspace, worktrees};
 use herdc_engine::tools::Place;
 use herdc_engine::SpaceView;
 use nsh_core::prelude::*;
@@ -60,16 +60,10 @@ pub fn home_page(live: Live) -> impl IntoElement {
     });
     // Agents that need you, else that are done, in the color of what they
     // are.
-    let waiting = computed(move || world.with(|v| agents::waiting(v, |_| false)));
+    let waiting = computed(move || world.with(|v| talks::waiting(v, |_| false)));
     let rows = bots::rows(&live);
     let any_bots = computed(move || rows.with(|r| !r.is_empty()));
-    let at_work = jobs::at_work(&live);
-    // Those with a row of their own already.
-    let listed = computed(move || {
-        let mut shown = at_work.with(|j| jobs::terminals(j));
-        shown.extend(world.with(|v| v.terminals.iter().filter(|t| bots::bot_of(t).is_some()).filter_map(|t| t["address"].as_str().map(str::to_owned)).collect::<Vec<_>>()));
-        shown
-    });
+    let nobody = computed(move || !any_bots.get() && world.with(|v| !v.terminals.iter().any(talks::lists)));
     // What the person looks at (read, and not told about): on the
     // workspace, the shown tab's panes; on the lists and the pages over
     // the workspace, no terminal.
@@ -92,15 +86,14 @@ pub fn home_page(live: Live) -> impl IntoElement {
     let list = {
         let live = live.clone();
         move || {
-            let (its_bots, workers, others) = (live.clone(), live.clone(), live.clone());
-            // Scrolled, a row swiped open closes.
-            scroll().flex_1().on_scroll(agents::on_scrolled()).child(
+            let (its_bots, others) = (live.clone(), live.clone());
+            scroll().flex_1().child(
                 view()
                     .pb(px(16.0))
                     .test_id("home")
                     .child(when(move || any_bots.get(), move || bots::bots_card(its_bots.clone(), rows)))
-                    .child(jobs::workers(workers, at_work))
-                    .child(agents::agents_section(others, false, move |at| listed.with(|s| s.contains(at)))),
+                    .child(talks::list(others))
+                    .child(when(move || nobody.get(), || text(t!("Nobody to talk to yet: bots, and the agents running in Herdr, show up here")).px(px(24.0)).py(px(16.0)).text_size(theme::FOOTNOTE).line_height(px(18.0)).text_color(theme::MUTED))),
             )
         }
     };
@@ -160,7 +153,7 @@ fn home_tab(label: &'static str, icon: &'static str, tab: Signal<Home>, mine: Ho
         .child(when(move || count() > 0, move || ui::badge(count, move || theme::now(color())).left(px(50.0)).top(px(1.0))))
 }
 
-/// The tab's name, and what is reached from both. (The agents' sort, the
+/// The tab's name, and what is reached from both. (The
 /// computer's connection, machines, commands, leaving: in Settings.)
 fn top_bar(live: &Live, tab: Signal<Home>, reorder: Signal<bool>) -> impl IntoElement {
     let (new_space, tasks) = (live.clone(), live.clone());
@@ -193,19 +186,6 @@ fn top_bar(live: &Live, tab: Signal<Home>, reorder: Signal<bool>) -> impl IntoEl
                 .child(ui::icon_button("settings", t!("Settings"), || nav::push(Route::Settings)))
                 .child(matters::over_button(&tasks))
         }))
-}
-
-/// A section's heading, with what it offers on the right.
-pub fn section(title: &'static str, right: impl IntoElement) -> View {
-    view()
-        .flex_row()
-        .items_center()
-        .pl(px(16.0))
-        .pr(px(4.0))
-        .pt(px(10.0))
-        .h(px(44.0))
-        .child(text(title).flex_1().text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::DIM))
-        .child(right)
 }
 
 pub(crate) fn new_space_button(live: Live) -> impl IntoElement {

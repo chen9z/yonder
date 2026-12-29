@@ -24,8 +24,9 @@ pub struct Web {
     /// Where the daemon serves the web page (`100.x.y.z:4200`, on the
     /// tailnet: `web::listen`); empty: nowhere.
     pub listen: String,
-    /// The bot at the top of its list, whoever spoke last; empty: none.
-    pub lead: String,
+    /// The bot at the top of every list of bots, and talked to first, on
+    /// every device (ADR 0074); empty: none; None: never chosen here.
+    pub lead: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -111,6 +112,24 @@ impl Config {
     }
 }
 
+/// `text` (a config) with `bot` as `[web] lead`; the rest as written.
+pub fn with_lead(text: &str, bot: &str) -> String {
+    let is = |line: &str, key: &str| line.trim_start().strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='));
+    let said = format!("lead = {}", serde_json::Value::from(bot));
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    match lines.iter().position(|l| l.split('#').next().unwrap_or_default().trim() == "[web]") {
+        Some(web) => {
+            let end = lines[web + 1..].iter().position(|l| l.trim_start().starts_with('[')).map_or(lines.len(), |n| web + 1 + n);
+            match (web + 1..end).find(|i| is(&lines[*i], "lead")) {
+                Some(at) => lines[at] = said,
+                None => lines.insert(web + 1, said),
+            }
+        }
+        None => lines.extend(["[web]".into(), said]),
+    }
+    lines.join("\n") + "\n"
+}
+
 /// `path` with a leading `~/` put in `home`.
 pub fn expand_home(path: &str, home: &Path) -> PathBuf {
     match path.strip_prefix("~/") {
@@ -141,8 +160,21 @@ mod tests {
         assert_eq!(c.daemon.tick_secs, 30);
         assert!(!c.notify.local);
         assert_eq!(c.service.label, "dev.yonder.daemon");
-        assert_eq!((c.web.listen.as_str(), c.web.lead.as_str()), ("127.0.0.1:4200", "nova"));
+        assert_eq!((c.web.listen.as_str(), c.web.lead.as_deref()), ("127.0.0.1:4200", Some("nova")));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_lead_is_changed_and_the_rest_stays() {
+        let lead = |text: &str| toml::from_str::<Config>(text).unwrap().web.lead;
+        let now = with_lead(EXAMPLE, "ops");
+        assert_eq!(lead(&now).as_deref(), Some("ops"));
+        assert_eq!(now.lines().filter(|l| !EXAMPLE.contains(*l)).collect::<Vec<_>>(), ["lead = \"ops\""]);
+        assert_eq!(lead(&with_lead(&now, "")).as_deref(), Some(""), "none, and chosen so");
+        for text in ["", "[web]\nlisten = \"x\"\n[hc]\nbin = \"lead\"\n", "[hc]\nlead = 1\n", "[web] # the page\n"] {
+            assert_eq!(lead(text), None);
+            assert_eq!(lead(&with_lead(text, "nova")).as_deref(), Some("nova"), "{text}");
+        }
     }
 
     #[test]

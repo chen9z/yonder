@@ -17,22 +17,6 @@ fn hc_terminals(session: &Session) -> Vec<serde_json::Value> {
     v.as_array().or(v["terminals"].as_array()).cloned().unwrap_or_default()
 }
 
-/// Where the app puts each view, inside its parent: the latest.
-type Frames = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<nsh_core::NodeId, nsh_core::Bounds<nsh_core::Points>>>>;
-
-fn frames(app: &mut Headless) -> Frames {
-    let frames = Frames::default();
-    let kept = frames.clone();
-    app.observe(move |_, batch| {
-        for item in &batch.items {
-            if let nsh_core::MountItem::Frame { id, frame } = item {
-                kept.lock().unwrap().insert(*id, *frame);
-            }
-        }
-    });
-    frames
-}
-
 /// Waits for the tab strip to show tab `n` (the bar under it says only
 /// where the space is, then).
 fn shows_tab(app: &mut Headless, n: usize) {
@@ -319,7 +303,7 @@ fn adds_a_computer_then_works_there() {
     app.press("label:Spaces and agents").unwrap();
     app.wait_for_within("text:home", SLOW).unwrap();
     app.press("id:tab-agents").unwrap();
-    app.wait_for_within("text:No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.", SLOW).unwrap();
+    app.wait_for_within("text:Nobody to talk to yet: bots, and the agents running in Herdr, show up here", SLOW).unwrap();
     // Or any terminal, found by its space's name: a tap shows it.
     app.press("label:Jump to a terminal").unwrap();
     app.type_text("id:search", "hom").unwrap();
@@ -403,14 +387,9 @@ fn adds_a_computer_then_works_there() {
     std::fs::create_dir_all(session.path(".ssh")).unwrap();
     std::fs::write(session.path(".ssh/config"), "Host vps\n  HostName 10.0.0.7\n  User can\n").unwrap();
     app.press("label:Spaces and agents").unwrap();
-    // What home's menu had is in Settings: the sort of the agents too.
+    // What home's menu had is in Settings.
     app.press("label:Settings").unwrap();
-    app.wait_for_within("text:Priority", SLOW).unwrap();
-    app.press("text:Sort agents").unwrap();
-    pick(&mut app, "grouped");
-    app.wait_for_within("text:Grouped by space", SLOW).unwrap();
-    app.press("text:Sort agents").unwrap();
-    pick(&mut app, "priority");
+    app.wait_for_within("text:Appearance", SLOW).unwrap();
     // Light or dark, chosen over the phone's, and kept.
     app.press("text:Appearance").unwrap();
     pick(&mut app, "dark");
@@ -844,7 +823,7 @@ fn home_makes_no_space_before_the_computer_has_said_its_layout() {
 }
 
 #[test]
-fn an_agent_s_row_pulled_left_shows_its_buttons_and_stopping_is_asked() {
+fn an_agent_s_row_held_offers_to_stop_it_and_that_is_asked() {
     // Drawn from what the computer showed last; nobody answers on its port.
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let computer = serde_json::json!({ "name": "desk", "host": "127.0.0.1", "port": port, "user": "me", "fingerprint": "SHA256:x" });
@@ -860,7 +839,8 @@ fn an_agent_s_row_pulled_left_shows_its_buttons_and_stopping_is_asked() {
             "tabs": [{ "id": "tab", "index": 1, "name": "1", "named": false, "active": true, "status": "working",
                 "settled": false, "settled_at": null, "changed_at": null, "working_since": null, "focused": "p1", "zoomed": null,
                 "root": root, "panes": [] }] }],
-        "agents": [agent], "terminals": [], "focused": null,
+        "agents": [agent], "focused": null,
+        "terminals": [{ "address": "t1", "state": "live", "status": "working", "title": "Fix the build", "program": { "key": "codex", "name": "Codex" }, "labels": { "herdr.space": "s1" } }],
     }});
     let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
     config.storage = Some(MemoryStorage::new(vec![
@@ -874,28 +854,12 @@ fn an_agent_s_row_pulled_left_shows_its_buttons_and_stopping_is_asked() {
     app.press("label:Spaces and agents").unwrap();
     app.wait_for_within("text:Fix the build", SLOW).unwrap();
 
-    // A little to the left: back, closed.
-    app.drag("text:Fix the build", point(px(-30.0), px(0.0)), Default::default()).unwrap();
-    app.wait(Duration::from_millis(500)).unwrap();
-    assert_eq!(app.screen().count("id:swipe-stop"), Ok(0));
-    // Far enough: open on its buttons, and it stays so; nothing asked yet.
-    app.drag("text:Fix the build", point(px(-160.0), px(0.0)), Default::default()).unwrap();
-    app.wait(Duration::from_millis(500)).unwrap();
-    app.wait_for("id:swipe-stop").unwrap();
-    app.wait_for("id:swipe-pin").unwrap();
     assert!(app.screen().dialogs().is_empty());
-    // Its Stop asks first (and the row is left as it was, closed).
     answer(&mut app, "Cancel", "Stop this agent?");
-    app.press("id:swipe-stop").unwrap();
+    app.long_press("id:talk:t1").unwrap();
+    pick(&mut app, "kill");
     app.wait_until("asked to stop it", SLOW, |s| s.dialogs().len() == 1).unwrap();
-    app.wait_until("closed again", SLOW, |s| s.count("id:swipe-stop") == Ok(0)).unwrap();
-    app.wait_for("text:Fix the build").unwrap();
-    // Opened again, a tap on the row closes it (and shows nothing).
-    app.drag("text:Fix the build", point(px(-160.0), px(0.0)), Default::default()).unwrap();
-    app.wait_for("id:swipe-stop").unwrap();
-    app.press("text:Fix the build").unwrap();
-    app.wait_until("closed by a tap", SLOW, |s| s.count("id:swipe-stop") == Ok(0)).unwrap();
-    app.wait_for("text:Fix the build").unwrap();
+    app.wait_for("id:talk:t1").unwrap();
 }
 
 /// A Pi as far as a phone can tell: it says it is Pi and how it is, and
@@ -1097,7 +1061,7 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
 
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
 
@@ -1197,7 +1161,7 @@ fn a_pi_agent_works_is_stopped_and_goes_back() {
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
 
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
@@ -1275,7 +1239,7 @@ fn a_pi_agent_is_given_commands_and_asks_from_afar() {
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
 
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
@@ -1334,7 +1298,7 @@ fn what_a_pi_agent_names_opens() {
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
 
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
@@ -1394,7 +1358,7 @@ touch -t 203001010000 "$o/2026-11-01T00-00-00-000Z_old.jsonl"
     let address = agent_in_a_space(&runtime, &session, &script);
 
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
 
@@ -1433,7 +1397,7 @@ fn a_bot_is_talked_to_from_the_home_page_and_started_from_there() {
     let mut app = connected(&served);
     // A bot running: a row of its own, not one among the agents too.
     app.wait_for_within("id:bot:nova", Duration::from_secs(45)).unwrap();
-    assert_eq!(app.screen().count(&format!("id:agent:{address}")), Ok(0));
+    assert_eq!(app.screen().count(&format!("id:talk:{address}")), Ok(0));
     app.press("id:bot:nova").unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
     app.type_text("id:talk", "hello").unwrap();
@@ -1494,11 +1458,9 @@ fn a_bot_is_talked_to_from_the_home_page_and_started_from_there() {
 #[test]
 fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     let session = Session::new();
-    // A stand-in for `yonder`: `bot exec` labels its terminal, and waits;
-    // `remind ls --json` lists a reminder of trainer's and one of ops'.
+    // A stand-in for `yonder`: `bot exec` labels its terminal, and waits.
     let yonder = session.home().join("yonder");
-    let listed = r#"[{"id":"R-0001","content":"check the gpu and every job still running on it before the night ends","bot":"trainer","every":"daily@09:00","next_fire_at":"2099-01-05T09:00:00Z"},{"id":"R-0002","content":"not mine","bot":"ops","next_fire_at":"2099-01-05T09:00:00Z"}]"#;
-    std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = matters ] && exit 2\n[ \"$1\" = remind ] && {{ echo '{listed}'; exit 0; }}\n'{}' label \"$HC_TERMINAL_ID\" \"yonder.bot=$3\"\nexec sleep 100000\n", herdc_testkit::core_binary().display())).unwrap();
+    std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = matters ] && exit 2\n'{}' label \"$HC_TERMINAL_ID\" \"yonder.bot=$3\"\nexec sleep 100000\n", herdc_testkit::core_binary().display())).unwrap();
     std::fs::set_permissions(&yonder, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let templates = session.root.join("config/herdr-core/templates");
     std::fs::create_dir_all(&templates).unwrap();
@@ -1506,58 +1468,63 @@ fn a_bot_with_a_template_is_listed_before_it_ever_ran() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let mut app = connected(&served);
-    let placed = frames(&mut app);
     app.wait_for_within("id:bot:trainer", Duration::from_secs(45)).unwrap();
     app.press("id:bot:trainer").unwrap();
     app.wait_for_within("text:trainer isn't running", SLOW).unwrap();
     assert_eq!(app.screen().count("id:bot-forget"), Ok(0));
-    // Its reminders, read from Yonder: its own only, cut short (no wider
-    // than the screen, 390 pt), the whole of one a tap away.
-    app.wait_for_within("id:reminder:R-0001", SLOW).unwrap();
-    assert_eq!(app.screen().count("id:reminder:R-0002"), Ok(0));
-    let chip = app.screen().press_target("id:reminder:R-0001").unwrap().unwrap();
-    let wide = placed.lock().unwrap()[&chip].size.width.0;
-    assert!(wide < 390.0, "a reminder {wide} pt wide");
-    app.press("id:reminder:R-0001").unwrap();
-    app.wait_for_within("text:check the gpu and every job still running on it before the night ends", SLOW).unwrap();
-    app.wait_for_within("id:reminder", SLOW).unwrap();
-    app.back().unwrap();
     app.press("id:bot-start").unwrap();
     app.wait_for_within("id:terminal", SLOW).unwrap();
     let theirs: Vec<_> = hc_terminals(&session).into_iter().filter(|t| t["state"] != "finished" && session.json(&["get", t["address"].as_str().unwrap()])["labels"]["yonder.bot"] == "trainer").collect();
     assert_eq!(theirs.len(), 1, "{theirs:?}");
 }
 
-/// Opened on a bot as the app starts, before the computer is reached:
-/// its reminders show once it is, though what the computer shows keeps
-/// changing meanwhile (an agent working on and off) and Yonder is slow.
+/// Whom one talks to first is the computer's: chosen on one device, it is
+/// so on another that never chose, and in what Yonder has there; and an
+/// agent goes by one name on both, in its list and over its conversation.
 #[test]
-fn a_bot_opened_as_the_app_starts_shows_its_reminders_once_reached() {
-    let session = std::sync::Arc::new(Session::new());
-    let yonder = session.home().join("yonder");
-    let listed = r#"[{"id":"R-0001","content":"stretch","bot":"trainer","every":"daily@09:00","next_fire_at":"2099-01-05T09:00:00Z"}]"#;
-    std::fs::write(&yonder, format!("#!/bin/sh\n[ \"$1\" = matters ] && exit 2\n[ \"$1\" = remind ] && {{ sleep 1; echo '{listed}'; exit 0; }}\nexec sleep 100000\n")).unwrap();
-    std::fs::set_permissions(&yonder, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let templates = session.root.join("config/herdr-core/templates");
-    std::fs::create_dir_all(&templates).unwrap();
-    std::fs::write(templates.join("trainer.md"), format!("---\nname: trainer\ndescription: gpu work\ncommand: exec '{}' bot exec trainer\n---\n", yonder.display())).unwrap();
+fn the_bot_talked_to_first_and_the_names_are_the_same_on_every_device() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let yonder = |args: &[&str]| {
+        let ran = session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).current_dir(session.home()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    for bot in ["nova", "ops"] {
+        yonder(&["bot", "new", bot, "--harness", "pi"]);
+        std::fs::write(session.root.join(format!("config/herdr-core/templates/{bot}.md")), format!("---\nname: {bot}\ndescription: x\ncommand: exec '{}' bot exec {bot}\n---\n", bin.display())).unwrap();
+    }
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
-    agent_in_a_space(&runtime, &session, r"while :; do printf '\033]7501;state=working:app=pi\033\\'; sleep 0.2; printf '\033]7501;state=idle:app=pi\033\\'; sleep 0.2; done");
-    let computer = serde_json::json!({
-        "name": "127.0.0.1", "host": "127.0.0.1", "port": served.port, "user": "me",
-        "fingerprint": served.fingerprint, "password": "open sesame",
-    });
-    let id = format!("me@127.0.0.1:{}", served.port);
-    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
-    config.storage = Some(MemoryStorage::new(vec![
-        ("computers".to_owned(), serde_json::json!([computer]).to_string()),
-        ("open".to_owned(), id.clone()),
-        ("prefs".to_owned(), serde_json::json!({ "leads": { id: { "bot": "trainer" } } }).to_string()),
-    ]));
-    let mut app = Headless::start(config).unwrap();
-    app.wait_for_within("text:trainer isn't running", Duration::from_secs(45)).unwrap();
-    app.wait_for_within("id:reminder:R-0001", SLOW).unwrap();
+    let address = agent_in_a_space(&runtime, &session, r"printf '\033]0;Fix the build\007\033]7501;state=idle:app=pi\033\\'; exec sleep 100000");
+    let lead = || serde_json::from_str::<serde_json::Value>(&yonder(&["matters", "--json"])).unwrap()["lead"].clone();
+    assert_eq!(lead(), serde_json::Value::Null);
+    let first = |app: &mut Headless, bot: &'static str, after: &'static str| app.wait_until("in order", SLOW, |s| {
+        let texts = s.texts();
+        let at = |t: &str| texts.iter().position(|x| *x == t);
+        at(bot).zip(at(after)).is_some_and(|(a, b)| a < b)
+    }).unwrap();
+
+    let mut phone = connected(&served);
+    phone.wait_for_within("id:bot:ops", Duration::from_secs(45)).unwrap();
+    phone.wait_for_within(&format!("id:talk:{address} >> text:Fix the build"), SLOW).unwrap();
+    first(&mut phone, "nova", "ops");
+    // Yonder is known to be there once it was read.
+    phone.wait_for_within("id:matters-over", SLOW).unwrap();
+    phone.press("label:Settings").unwrap();
+    phone.wait_for_within("text:Talk to first", SLOW).unwrap();
+    phone.press("text:Talk to first").unwrap();
+    pick(&mut phone, "bot:ops");
+    phone.wait_until("kept there", SLOW, |_| lead() == "ops").unwrap();
+    phone.back().unwrap();
+    first(&mut phone, "ops", "nova");
+
+    let mut mac = on_a_mac(&served);
+    mac.wait_for_within("id:bar >> text:ops", Duration::from_secs(45)).unwrap();
+    first(&mut mac, "ops", "nova");
+    mac.press(&format!("id:talk:{address}")).unwrap();
+    mac.wait_for_within("id:bar >> text:Fix the build", SLOW).unwrap();
 }
 
 /// A bot whose session the app can't read (an agent it doesn't know) is
@@ -1645,15 +1612,13 @@ fn opens_again_where_it_was_left() {
         let prefs = storage.entries().get("prefs").and_then(|p| serde_json::from_str::<serde_json::Value>(p).ok());
         prefs.map(|p| p["places"][&id].clone()).unwrap_or_default()
     };
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
 
     // Never left: with the bot talked to first. To another, then the list.
     let mut app = start();
     app.wait_for_within("id:bot-title", Duration::from_secs(45)).unwrap();
     app.back().unwrap();
-    // Beside bots too, an idle one is there without a press.
     app.wait_for_within(&row, SLOW).unwrap();
-    assert_eq!(app.screen().count("label:Fold or unfold Idle"), Ok(1));
     app.press(&row).unwrap();
     app.wait_for_within("id:conversation", SLOW).unwrap();
     app.wait_until("the place kept", SLOW, |_| place()["pages"] == serde_json::json!([{"talk": address}])).unwrap();
@@ -1685,7 +1650,7 @@ fn what_yonder_typed_in_is_a_card_and_home_has_two_tabs() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
@@ -1734,7 +1699,7 @@ fn what_a_command_opens_is_answered_in_the_conversation() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
@@ -1783,7 +1748,7 @@ fn what_a_turn_changed_is_under_it() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
@@ -1905,7 +1870,7 @@ fn a_long_answer_is_read_from_its_start_and_opened_where_it_was_left() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
@@ -1995,7 +1960,7 @@ fn what_is_read_stays_as_its_turn_ends_and_much_is_said_after_it() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     let send = |text: &str| runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap() });
     let is = |status: &str| hc_terminals(&session).iter().any(|t| t["address"] == address.as_str() && t["status"] == status);
@@ -2070,7 +2035,7 @@ fn a_turn_in_a_long_conversation_brings_only_what_is_new() {
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     let between = runtime.block_on(between(served.port));
     let mut app = connected(&computer::Computer { port: between.port, fingerprint: served.fingerprint.clone() });
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     let send = |text: &str| runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap() });
     // Much was said before, and not to be squeezed small on the way.
@@ -2117,7 +2082,7 @@ fn a_long_conversation_opens_where_it_was_left_on_a_phone() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     let send = |text: &str| runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap() });
     let file = session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl");
@@ -2275,7 +2240,7 @@ fn a_line_back_in_a_moment_is_not_said() {
     agent_in_a_space(&runtime, &session, FAKE_PI);
     let between = runtime.block_on(between(served.port));
     let mut app = connected(&computer::Computer { port: between.port, fingerprint: served.fingerprint.clone() });
-    app.wait_for_within("id:agent:t1", Duration::from_secs(45)).unwrap();
+    app.wait_for_within("id:talk:t1", Duration::from_secs(45)).unwrap();
     let down = |s: &nsh_testing::Screen| s.count("id:link-banner") == Ok(1);
     // The line has stood a while.
     let _ = app.wait_until("nothing", Duration::from_secs(6), |_| false);
@@ -2291,7 +2256,7 @@ fn a_line_back_in_a_moment_is_not_said() {
     assert!(app.wait_until("said", Duration::from_secs(4), down).is_err(), "said, though back in a moment");
     // It works again: what changes there shows.
     let other = agent_in_a_space(&runtime, &session, FAKE_PI);
-    app.wait_for_within(&format!("id:agent:{other}"), SLOW).unwrap();
+    app.wait_for_within(&format!("id:talk:{other}"), SLOW).unwrap();
 
     between.held.store(true, SeqCst);
     between.cut.send_replace(());
@@ -2848,7 +2813,7 @@ fn yonder_target(yonder: &impl Fn(&[&str]) -> String, id: &str) -> String {
 }
 
 /// What was handed over: who has it over the conversation with the bot that
-/// leads it and on the home page; done by its check, told, and sent back
+/// leads it; done by its check, told, and sent back
 /// from its page; called off. What only the person can judge waits for
 /// them. What a bot asks is answered over the field, from any conversation.
 #[test]
@@ -2876,7 +2841,7 @@ fn what_is_handed_over_is_followed_and_judged() {
     yonder(&["job", "new", "Keep the place", "--said", "it jumps when I come back", "--good", "the same line is on top", "--check", &format!("test -e '{}'", fixed.display()), "--lead", "nova", "--give", "builder"]);
     let at = job("J-0001")["target"].as_str().unwrap().trim_start_matches('@').to_owned();
 
-    // Over the conversation with nova, and at home; a bot has one row there,
+    // Over the conversation with nova; a bot has one row at home,
     // not another among the agents (given time to show).
     turn(&mut app);
     app.wait_for_within("id:bot-how >> text:/ · 1 under way$/", SLOW).unwrap();
@@ -2886,8 +2851,10 @@ fn what_is_handed_over_is_followed_and_judged() {
     app.wait_for_within("id:job-page:J-0001", SLOW).unwrap();
     app.back().unwrap();
     app.back().unwrap();
-    app.wait_for_within("id:worker:J-0001", SLOW).unwrap();
-    assert!(app.wait_for_within(&format!("id:agent:{}", out.nova), Duration::from_secs(1)).is_err());
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
+    // Who is at the job is seen from it, not among those to talk to.
+    assert_eq!(app.screen().count(&format!("id:talk:{at}")), Ok(0));
+    assert!(app.wait_for_within(&format!("id:talk:{}", out.nova), Duration::from_secs(1)).is_err());
     assert_eq!(app.screen().count("id:bot:nova"), Ok(1));
     app.press("id:matters-over").unwrap();
     app.wait_for_within("id:fold:going", SLOW).unwrap();
@@ -3311,7 +3278,7 @@ fn the_list_shows_what_each_bot_said_last_newest_first_and_what_is_unread() {
     runtime.block_on(async {
         session.connect().await.call("terminal.send", serde_json::json!({ "terminal": other, "text": "more" })).await.unwrap();
     });
-    app.wait_for_within(&format!("id:agent:{other} >> text:Done with more"), SLOW).unwrap();
+    app.wait_for_within(&format!("id:talk:{other} >> text:Done with more"), SLOW).unwrap();
     // Each has a face of its own; held, another is chosen, and kept.
     let faces = || {
         let prefs: serde_json::Value = serde_json::from_str(&storage.entries()["prefs"]).unwrap();
@@ -3397,7 +3364,7 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_CODEX);
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("text:Nothing said yet", SLOW).unwrap();
@@ -3425,7 +3392,7 @@ fn an_agent_not_read_yet_that_asks_shows_what_it_asks() {
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=blocked:app=codex\033\\Trust this folder?\n> 1. Yes\n  2. No\n'; stty -echo; exec sleep 100000");
     let mut app = connected(&served);
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:question", SLOW).unwrap();
@@ -3483,7 +3450,7 @@ fn a_claude_code_agent_is_talked_to_as_a_conversation() {
         ("open".to_owned(), format!("me@127.0.0.1:{}", served.port)),
     ]));
     let mut app = Headless::start(config).unwrap();
-    let row = format!("id:agent:{address}");
+    let row = format!("id:talk:{address}");
     app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
     app.press(&row).unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
@@ -3623,11 +3590,21 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     app.wait_until("the left column back", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:beside") == Ok(0)).unwrap();
     app.set_viewport(size(px(1240.0), px(820.0))).unwrap();
     app.press_key("mod+,").unwrap();
-    app.wait_for_within("id:beside >> text:Settings", SLOW).unwrap();
+    // The settings are the whole window, a kind at a time.
+    app.wait_for_within("id:set-up >> text:Appearance", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:beside"), Ok(0));
+    assert_eq!(app.screen().count("id:conversation"), Ok(0));
+    app.press("id:set:Terminal").unwrap();
+    app.wait_until("the terminal's", SLOW, |s| s.count("text:Font size") == Ok(1) && s.count("text:Appearance") == Ok(0)).unwrap();
     assert_eq!(app.screen().count("text:Key bar"), Ok(0), "a phone's");
     app.press_key("escape").unwrap();
-    app.wait_until("away", SLOW, |s| s.count("id:beside") == Ok(0)).unwrap();
-    app.wait_for("id:conversation").unwrap();
+    app.wait_until("away", SLOW, |s| s.count("id:set-up") == Ok(0)).unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    // To the one talked to, by its key: away with them too.
+    app.press_key("mod+,").unwrap();
+    app.wait_for_within("id:set-up", SLOW).unwrap();
+    app.press("id:set-back").unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
 
     // Found by name, and gone to.
     app.press_key("mod+k").unwrap();

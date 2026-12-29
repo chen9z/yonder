@@ -5,10 +5,9 @@
 //! those seen running before (where each ran kept on the phone), the one
 //! talked to first at the top; the app opens on it. A bot's page: the
 //! agents working for it, the conversation with it (else its terminal);
-//! not running, the button that starts it; its reminders over both
-//! ([`crate::reminders`], the one thing read from Yonder, ADR 0028). What
-//! runs and the templates are the core's, the rest the phone's own (ADR
-//! 0026).
+//! not running, the button that starts it. What runs and the templates
+//! are the core's; who is talked to first is Yonder's (ADR 0074); the rest
+//! is the phone's own (ADR 0026).
 
 use crate::i18n::t;
 use crate::agents;
@@ -350,8 +349,7 @@ pub fn bot_page(live: Live, bot: String, on_top: Memo<bool>) -> nsh_core::elemen
     let talks = computed(move || turns.get() && talking.get());
     let name = bot.clone();
     let jobs = crate::jobs::of_bot(&live, &bot);
-    let reminders = crate::reminders::strip(live.clone(), bot.clone());
-    ui::page(bot.clone()).map(|p| if nav::first() { crate::home::with_menu(p) } else { p }).header_title(switcher(live.clone(), bot.clone(), jobs)).header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(when(move || turns.get(), crate::chat::turn_button))).child(view().flex_1().pb(ui::bottom_inset).child(reminders).child(dynamic(move || match page.get() {
+    ui::page(bot.clone()).map(|p| if nav::first() { crate::home::with_menu(p) } else { p }).header_title(switcher(live.clone(), bot.clone(), jobs)).header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(when(move || turns.get(), crate::chat::turn_button))).child(view().flex_1().pb(ui::bottom_inset).child(dynamic(move || match page.get() {
         Some(address) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks, on_top)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))
@@ -555,7 +553,8 @@ fn space_for(spaces: &[SpaceView], last: Option<&str>, bot: &str) -> Option<Stri
 }
 
 /// Settings' choice of the bot this computer talks to first: those
-/// running or seen running, the one chosen, or none.
+/// running or seen running, the one chosen, or none; kept by Yonder on
+/// the computer, for every device.
 pub fn pick(live: &Live) {
     let prefs = use_context::<Prefs>().expect("prefs");
     let live = live.clone();
@@ -567,11 +566,17 @@ pub fn pick(live: &Live) {
         let bots: Vec<String> = live.view.with_untracked(|v| listed(v, &seen, now.as_deref())).into_iter().map(|r| r.name).collect();
         let mut items = vec![Item::new("none", t!("None"), Icon::None).checked(now.is_none())];
         items.extend(bots.iter().map(|b| Item::new(format!("bot:{b}"), b.clone(), Icon::Bot(untracked(|| prefs.face(&id, b)), Some("idle"))).checked(now.as_ref() == Some(b))));
-        match pick::one(t!("Talk to first"), items).await.as_deref() {
-            Some("none") => prefs.choose_lead(&id, None),
-            Some(picked) => prefs.choose_lead(&id, picked.strip_prefix("bot:").map(str::to_owned)),
-            None => {}
+        let Some(picked) = pick::one(t!("Talk to first"), items).await else { return };
+        let bot = picked.strip_prefix("bot:").map(str::to_owned);
+        // Without Yonder there, it is this device's alone.
+        if live.view.with_untracked(|v| crate::reminders::yonder_any(&v.templates).is_none()) {
+            return prefs.choose_lead(&id, bot);
         }
+        live.clone().outlive(async move {
+            if let Err(why) = crate::matters::choose_lead(&live, bot.as_deref().unwrap_or_default()).await {
+                live.say(herdc_engine::Note::info(t!("Not saved: {}", why), ""));
+            }
+        });
     });
 }
 

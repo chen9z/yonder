@@ -259,7 +259,7 @@ fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
     let l = Ledger::new("the_owner_follows_what_bots_do_and_answers_what_they_ask");
     let now = when::now();
     let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
-    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": [], "workers": [], "bots": []}));
+    assert_eq!(matters(), serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": [], "workers": [], "bots": [], "lead": null}));
     l.ok(&["remind", "set", "news", "--in", "1m"]);
     assert_eq!(matters()["reminders"][0]["id"], "R-0001");
     let early = l.run(&["remind", "done", "R-0001", "x"]);

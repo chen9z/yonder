@@ -115,13 +115,12 @@ fn out_of_sight() -> bool {
     now == Lifecycle::Background || crate::desk::on() && now != Lifecycle::Active
 }
 
-/// What the agent at `address` is called: a bot by its name, one in no
-/// space as the desktop's left column has it.
+/// What the agent at `address` is called: a bot by its name, else
+/// as its row says.
 fn named(v: &herdc_engine::View, address: &str) -> Option<String> {
     let t = v.terminal(address);
     let bot = t.and_then(crate::bots::bot_of).map(str::to_owned);
-    let placed = || v.agents.iter().find(|a| a.address == address).map(|a| a.title.clone()).filter(|t| !t.is_empty());
-    bot.or_else(placed).or_else(|| t.map(|t| crate::desk::called(v, t, "")))
+    bot.or_else(|| t.map(|t| crate::talks::named(v, t)))
 }
 
 /// The phone's notification that the agent at `address` is `alert`, if the

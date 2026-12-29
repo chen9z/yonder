@@ -276,7 +276,7 @@ impl Store {
         let links = self.links().unwrap_or_default();
         let linked = |bot: &str| links.iter().any(|l| l.bot == bot && l.state == "linked");
         let defined = |kind| crate::edit::defined(&self.dir, kind, linked);
-        Ok(serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": defined(bot::Kind::Worker), "bots": defined(bot::Kind::Bot)}))
+        Ok(serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": defined(bot::Kind::Worker), "bots": defined(bot::Kind::Bot), "lead": crate::edit::lead(&self.dir).unwrap_or_default()}))
     }
 
     /// The asks open, oldest first, then those closed since `since`, last

@@ -115,6 +115,10 @@ enum Cmd {
         id: String,
         to: Option<String>,
     },
+    /// Internal: the bot talked to first on every device, as the owner
+    /// chooses it there; '' for none.
+    #[command(hide = true)]
+    Lead { bot: String },
     /// Internal: when a repeat rule or a local time next goes off.
     #[command(hide = true)]
     Next { when: String },
@@ -583,6 +587,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             let user_home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(std::path::PathBuf::from);
             println!("{}", edit::write(&mut store, &id, &to, user_home.as_deref(), now)?);
         }
+        Cmd::Lead { bot } => edit::choose_lead(&yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?, &bot)?,
         Cmd::Next { when } => println!("{}", edit::next_said(&when, now)?),
         Cmd::Remind(RemindCmd::Done(args)) => matters_cmd::done(&mut store, args, now)?,
         Cmd::Ask(cmd) => matters_cmd::ask(&mut store, cmd, now)?,
@@ -818,10 +823,9 @@ impl From<BotError> for Fail {
 fn serve(listen: &str) -> Result<(), Fail> {
     let home = yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?;
     let hc = hc_for(&home)?;
-    let lead = config_of(&home)?.web.lead;
     let server = yonder_core::web::listen(listen).map_err(|msg| Fail { code: "listen", msg, hint: "give this computer's own address (127.0.0.1) or its tailnet one (tailscale ip -4), with a port" })?;
     eprintln!("the web page is at http://{listen}");
-    yonder_core::web::serve(server, yonder_core::web::Web { hc: hc.bin, home, lead, stop: &NEVER });
+    yonder_core::web::serve(server, yonder_core::web::Web { hc: hc.bin, home, stop: &NEVER });
     Ok(())
 }
 

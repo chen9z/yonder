@@ -33,9 +33,8 @@ pub struct Prefs {
     pub folded: Signal<Vec<String>>,
     /// Each space's color ([`crate::ui::MARKS`]), by computer and space.
     pub colors: Signal<std::collections::BTreeMap<String, usize>>,
-    /// Agents by priority, else grouped by space.
-    pub grouped: Signal<bool>,
-    /// The bot each computer talks to first ([`crate::bots`]).
+    /// The bot each computer talks to first ([`crate::bots`]), as its Yonder
+    /// said last ([`crate::matters::follow_lead`]).
     leads: Signal<std::collections::BTreeMap<String, Lead>>,
     /// Each bot seen running, by computer, NUL, bot: how it was started.
     bots: Signal<std::collections::BTreeMap<String, Lead>>,
@@ -65,7 +64,6 @@ struct Kept {
     bar: bool,
     folded: Vec<String>,
     colors: std::collections::BTreeMap<String, usize>,
-    grouped: bool,
     leads: std::collections::BTreeMap<String, Lead>,
     bots: std::collections::BTreeMap<String, Lead>,
     faces: std::collections::BTreeMap<String, Face>,
@@ -91,7 +89,7 @@ pub struct Lead {
 
 impl Default for Kept {
     fn default() -> Self {
-        Kept { font: 12.0, text: 1.0, fit: true, language: Language::System, look: Default::default(), notify: Default::default(), keys: crate::keybar::at_first(), bar: !try_os().is_some_and(|os| os.is_desktop()), folded: Vec::new(), colors: Default::default(), grouped: false, leads: Default::default(), bots: Default::default(), faces: Default::default(), aliases: Default::default(), places: Default::default() }
+        Kept { font: 12.0, text: 1.0, fit: true, language: Language::System, look: Default::default(), notify: Default::default(), keys: crate::keybar::at_first(), bar: !try_os().is_some_and(|os| os.is_desktop()), folded: Vec::new(), colors: Default::default(), leads: Default::default(), bots: Default::default(), faces: Default::default(), aliases: Default::default(), places: Default::default() }
     }
 }
 
@@ -223,9 +221,9 @@ impl Prefs {
         let kept = Storage::get_item(PREFS).map(|t| loaded(&t)).unwrap_or_default();
         let language = i18n::chosen();
         language.set(kept.language);
-        let prefs = Prefs { font: signal(kept.font), text: signal(crate::zoom::nearest(kept.text)), fit: signal(kept.fit), language, look: signal(kept.look), notify: signal(kept.notify), keys: signal(kept.keys), bar: signal(kept.bar), folded: signal(kept.folded), colors: signal(kept.colors), grouped: signal(kept.grouped), leads: signal(kept.leads), bots: signal(kept.bots), faces: signal(kept.faces), aliases: signal(kept.aliases), places: signal(kept.places) };
+        let prefs = Prefs { font: signal(kept.font), text: signal(crate::zoom::nearest(kept.text)), fit: signal(kept.fit), language, look: signal(kept.look), notify: signal(kept.notify), keys: signal(kept.keys), bar: signal(kept.bar), folded: signal(kept.folded), colors: signal(kept.colors), leads: signal(kept.leads), bots: signal(kept.bots), faces: signal(kept.faces), aliases: signal(kept.aliases), places: signal(kept.places) };
         effect(move || {
-            let kept = Kept { font: prefs.font.get(), text: prefs.text.get(), fit: prefs.fit.get(), language: prefs.language.get(), look: prefs.look.get(), notify: prefs.notify.get(), keys: prefs.keys.get(), bar: prefs.bar.get(), folded: prefs.folded.get(), colors: prefs.colors.get(), grouped: prefs.grouped.get(), leads: prefs.leads.get(), bots: prefs.bots.get(), faces: prefs.faces.get(), aliases: prefs.aliases.get(), places: prefs.places.get() };
+            let kept = Kept { font: prefs.font.get(), text: prefs.text.get(), fit: prefs.fit.get(), language: prefs.language.get(), look: prefs.look.get(), notify: prefs.notify.get(), keys: prefs.keys.get(), bar: prefs.bar.get(), folded: prefs.folded.get(), colors: prefs.colors.get(), leads: prefs.leads.get(), bots: prefs.bots.get(), faces: prefs.faces.get(), aliases: prefs.aliases.get(), places: prefs.places.get() };
             let _ = Storage::set_item(PREFS, serde_json::to_string(&kept).unwrap_or_default());
         });
         effect(move || prefs.look.get().apply());

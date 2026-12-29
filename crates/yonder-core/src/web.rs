@@ -54,8 +54,6 @@ pub struct Web {
     pub hc: PathBuf,
     /// Yonder's home: its bots.
     pub home: PathBuf,
-    /// The bot at the top of the list (`config::Web`).
-    pub lead: String,
     pub stop: &'static AtomicBool,
 }
 
@@ -210,9 +208,10 @@ fn hc(web: &Web) -> HcBots {
     HcBots { bin: web.hc.clone(), stop: web.stop }
 }
 
-/// The live terminals an agent runs in, bots first, `web.lead` before them.
+/// The live terminals an agent runs in, bots first, the one talked to first (`config::Web`) before them.
 fn agents(web: &Web) -> Result<Value, String> {
     let hc = hc(web);
+    let lead = crate::edit::lead(&web.home).unwrap_or_default();
     let mut bots: HashMap<String, String> = HashMap::new();
     for b in bot::list_in(&web.home, Kind::Bot).map_err(|e| e.to_string())? {
         for holder in hc.holders(&Kind::Bot.label(&b.name), None).unwrap_or_default() {
@@ -228,7 +227,7 @@ fn agents(web: &Web) -> Result<Value, String> {
             let harness = t["agent"].as_str().and_then(Harness::of)?;
             let address = t["address"].as_str()?.to_owned();
             let bot = bots.get(&address);
-            Some(json!({"address": address, "harness": harness.name(), "status": t["status"], "where": t["where"], "turn": t["turn"], "bot": bot, "lead": bot.is_some_and(|b| *b == web.lead), "name": t["name"], "template": t["template"], "parent": t["parent"], "cwd": t["cwd"]}))
+            Some(json!({"address": address, "harness": harness.name(), "status": t["status"], "where": t["where"], "turn": t["turn"], "bot": bot, "lead": bot.is_some() && bot == lead.as_ref(), "name": t["name"], "template": t["template"], "parent": t["parent"], "cwd": t["cwd"]}))
         })
         .collect();
     agents.sort_by_key(|a| (a["lead"] != true, a["bot"].is_null(), a["bot"].as_str().unwrap_or_default().to_owned(), a["where"].as_str().unwrap_or_default().to_owned()));

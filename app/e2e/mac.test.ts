@@ -112,13 +112,18 @@ describe("mac", () => {
 
   test("settings, files, changes", async () => {
     await app.keyboard.press("mod+,");
-    await app.waitFor("id:beside >> text:设置");
+    await app.waitFor("id:set-up >> text:首页对话");
     await app.screenshot(`${OUT}/settings.png`);
+    await app.press("id:set:Scheduled");
+    await app.wait(500);
+    await app.screenshot(`${OUT}/scheduled.png`);
+    await app.press("id:set:Bots");
     await app.press("id:defined:nova");
     await app.waitFor("id:soul", { timeout: 15000 });
     await app.screenshot(`${OUT}/bot.png`);
     await app.keyboard.press("escape");
     await app.keyboard.press("escape");
+    await app.waitFor("id:conversation");
     await app.keyboard.press("mod+shift+e");
     await app.waitFor("id:beside >> text:README.md", { timeout: 15000 });
     await app.press("id:beside >> text:README.md");

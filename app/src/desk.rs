@@ -9,16 +9,16 @@ use crate::live::{off, Live};
 use crate::nav::{self, Route};
 use crate::pick::{Icon, Item, Section};
 use crate::prefs::Prefs;
-use crate::{agents, bots, chat, face, jobs, lasts, matters, palette, theme, ui};
+use crate::talks::{self, fold_key, lines, projects, Line, Project};
+use crate::{bots, chat, face, jobs, lasts, matters, palette, settings, theme, ui};
 use herdc_engine::tools::Place;
-use herdc_engine::View as World;
 use nsh_base::nav_stack;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
 use nsh_core::element::desktop::{self, current_window, set_application_menu, MenuItem};
 use nsh_core::keymap::When;
 use nsh_core::platform::Lifecycle;
 use nsh_core::prelude::*;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -115,122 +115,6 @@ pub fn framed<E: IntoElement + 'static>(contents: fn() -> E) -> impl IntoElement
 
 // ---- whom one talks to ------------------------------------------------------
 
-/// One conversation in the left column.
-#[derive(Clone, Debug, PartialEq)]
-struct Talk {
-    route: Route,
-    name: String,
-    status: &'static str,
-    program: Value,
-}
-
-/// A project (Herdr's space, else the folder) and who works in it.
-#[derive(Clone, Debug, PartialEq)]
-struct Project {
-    name: String,
-    talks: Vec<Talk>,
-}
-
-fn labelled(t: &Value, label: &str) -> bool {
-    t["labels"][label].as_str().is_some_and(|l| !l.is_empty())
-}
-
-/// What an agent is called: what its conversation is about, as it says
-/// itself; else its terminal's title, its tab's name, what runs.
-pub(crate) fn called(v: &World, t: &Value, project: &str) -> String {
-    let program = t["program"]["name"].as_str().unwrap_or_default();
-    let said = t["report"]["title"].as_str().map(str::trim).unwrap_or_default();
-    if !said.is_empty() {
-        return said.to_owned();
-    }
-    let title = ui::title(t["title"].as_str().unwrap_or_default());
-    // Pi's own says where it is, a shell's who and where.
-    if !title.starts_with("π - ") && !title.contains('@') && !title.starts_with(['~', '/']) {
-        let title = ui::without(&title, &[project.to_owned()]);
-        if title.chars().count() > 2 && !title.eq_ignore_ascii_case(program) {
-            return title;
-        }
-    }
-    let address = t["address"].as_str().unwrap_or_default();
-    let tab = v.spaces.iter().flat_map(|s| &s.tabs).find(|tab| tab.named && tab.panes.iter().any(|p| p.terminal.as_deref() == Some(address)));
-    let own = t["name"].as_str().filter(|n| !n.is_empty()).map(str::to_owned);
-    tab.map(|t| t.name.clone()).or(own).unwrap_or_else(|| if program.is_empty() { address.to_owned() } else { program.to_owned() })
-}
-
-/// Whether terminal `t` has a row among the projects: no bot (it has one of
-/// its own), nor what Yonder or another agent started (it is seen from its
-/// job, or its agent).
-pub fn lists(t: &Value) -> bool {
-    let started = t["parent"].as_str().is_some_and(|p| !p.is_empty()) || labelled(t, "yonder.job") || labelled(t, "yonder.worker");
-    t["state"] != "finished" && bots::bot_of(t).is_none() && !started && chat::readable_record(t)
-}
-
-/// The agents to talk to ([`lists`]), by project, in Herdr's order.
-fn projects(v: &World) -> Vec<Project> {
-    let mut out: Vec<(usize, Project)> = Vec::new();
-    for t in &v.terminals {
-        let Some(address) = t["address"].as_str() else { continue };
-        if !lists(t) {
-            continue;
-        }
-        let space = crate::search::space_of(v, t, 0);
-        let folder = t["folder"].as_str().unwrap_or_default().trim_end_matches('/');
-        let name = space.map(|s| s.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| folder.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("~").to_owned());
-        let at = space.and_then(|s| v.spaces.iter().position(|o| o.id == s.id)).unwrap_or(usize::MAX);
-        let status = match agents::status_at(v, address) {
-            "done" if bots::seen(t) => "idle",
-            s => s,
-        };
-        let talk = Talk { route: Route::Talk(address.to_owned()), name: called(v, t, &name), status, program: t["program"].clone() };
-        match out.iter_mut().find(|(_, p)| p.name == name) {
-            Some((first, p)) => {
-                *first = (*first).min(at);
-                p.talks.push(talk);
-            }
-            None => out.push((at, Project { name, talks: vec![talk] })),
-        }
-    }
-    out.sort_by_key(|(at, _)| *at);
-    out.into_iter().map(|(_, p)| p).collect()
-}
-
-/// A line of the left column under the bots: a project's name, or one of
-/// its agents.
-#[derive(Clone, Debug, PartialEq)]
-enum Line {
-    Project(String, bool, Option<&'static str>),
-    Talk(Talk),
-}
-
-impl Line {
-    fn key(&self) -> String {
-        match self {
-            Line::Project(name, ..) => format!("p {name}"),
-            Line::Talk(t) => t.route.key(),
-        }
-    }
-}
-
-/// The most pressing of `talks`, for a project folded.
-fn pressing(talks: &[Talk]) -> Option<&'static str> {
-    ["blocked", "done", "working"].into_iter().find(|s| talks.iter().any(|t| t.status == *s))
-}
-
-fn lines(all: &[Project], folded: impl Fn(&str) -> bool) -> Vec<Line> {
-    all.iter()
-        .flat_map(|p| {
-            let shut = folded(&p.name);
-            let talks = if shut { Vec::new() } else { p.talks.clone() };
-            std::iter::once(Line::Project(p.name.clone(), !shut, shut.then(|| pressing(&p.talks)).flatten())).chain(talks.into_iter().map(Line::Talk))
-        })
-        .collect()
-}
-
-/// How a project's fold is kept among [`Prefs::folded`].
-fn fold_key(project: &str) -> String {
-    format!("project:{project}")
-}
-
 /// What the window goes by, made once.
 #[derive(Clone)]
 struct Desk {
@@ -311,9 +195,13 @@ pub fn connected(live: Live) -> impl IntoElement {
     effect(move || set_badge(waits.get() as u32));
     // Nobody yet: the one talked to first, or the first there is.
     {
-        let (desk, first) = (desk.clone(), bots::chosen(&live));
+        let (desk, first, read) = (desk.clone(), bots::chosen(&live), matters::any(&live));
+        // Which that is, Yonder there says: given a moment to.
+        let late = signal(false);
+        set_timeout(Duration::from_secs(5), move || late.set(true));
+        let told = computed(move || late.get() || read.get() || first.with(Option::is_some) || world.with(|v| v.templates_told && crate::reminders::yonder_any(&v.templates).is_none()));
         effect(move || {
-            if desk.now.get().is_none() {
+            if told.get() && desk.now.get().is_none() {
                 let found = first.get().or_else(|| desk.bots.with(|b| b.first().map(|b| b.name.clone()))).map(Route::Bot);
                 let found = found.or_else(|| desk.projects.with(|p| p.first().and_then(|p| p.talks.first()).map(|t| t.route.clone())));
                 if let Some(route) = found {
@@ -326,23 +214,25 @@ pub fn connected(live: Live) -> impl IntoElement {
     let gone = computed(away);
     let finding = global::<Finding>();
     let wide = signal(BESIDE);
-    let beside = computed(move || routes.with(|r| r.0.iter().any(|r| !r.talk())));
+    let setting = computed(move || routes.with(nav::setting));
+    let beside = computed(move || !setting.get() && routes.with(|r| r.0.iter().any(|r| !r.talk())));
     view()
         .flex_1()
         .flex_row()
         .bg(theme::BACKGROUND)
-        .child(when(move || !gone.get(), {
+        .child(when(move || !gone.get() && !setting.get(), {
             let desk = desk.clone();
             move || left(desk.clone())
         }))
         .child({
             let desk = desk.clone();
-            view().flex_1().min_w(px(TALK_LEAST)).child(dynamic(move || match desk.now.get() {
+            view().flex_1().min_w(px(TALK_LEAST)).child(dynamic(move || match desk.now.get().filter(|_| !setting.get()) {
+                _ if setting.get() => set_up(desk.live.clone()).into_element(),
                 Some(Route::Bot(bot)) => with_bot(desk.clone(), bot).into_element(),
                 Some(Route::Talk(address)) => with_agent(desk.clone(), address).into_element(),
                 Some(Route::Peek(address)) => view().flex_1().child(bar(&desk, {
                     let (world, address) = (world, address.clone());
-                    move || world.with(|v| v.terminal(&address).map(|t| called(v, t, "")).unwrap_or_default())
+                    move || world.with(|v| v.terminal(&address).map(|t| talks::named(v, t)).unwrap_or_default())
                 }, String::new, None, false)).child(crate::terminal::terminal(desk.live.engine.clone(), address, crate::terminal::Swipes::Nothing)).into_element(),
                 _ => view().flex_1().child(bar(&desk, String::new, String::new, None, false)).into_element(),
             }))
@@ -370,11 +260,18 @@ fn looking(desk: &Desk) {
             Some(Route::Talk(address) | Route::Peek(address)) => vec![address],
             _ => Vec::new(),
         };
+        // Under the settings, nobody.
+        let looking = if nav::routes().with(nav::setting) { Vec::new() } else { looking };
         if was.with(|w| w.as_ref() != Some(&looking)) {
             was.replace(Some(looking.clone()));
             engine.set_looking(Some(looking));
         }
     });
+}
+
+/// `act`, of the conversation: nothing while the settings are over it.
+fn talks_only(act: fn()) -> Rc<dyn Fn()> {
+    Rc::new(move || if !nav::routes().with_untracked(nav::setting) { act() })
 }
 
 /// The menus, and the keys they show; ⌘1 to ⌘9 and Escape.
@@ -394,10 +291,10 @@ fn menus(desk: &Desk) {
             item(t!("Tasks"), "mod+t", Rc::new(|| toggle(Route::Matters))),
             item(t!("Files"), "mod+shift+e", act(|d| if let Some(p) = d.place() { toggle(Route::Files(p)) })),
             item(t!("Changes"), "mod+shift+g", act(|d| if let Some(p) = d.place() { toggle(Route::Changes(p)) })),
-            item(t!("Conversation or terminal"), "mod+j", Rc::new(|| chat::talking().update(|t| t.0 = !t.0))),
-            item(t!("Find in the conversation"), "mod+f", Rc::new(|| global::<Find>().update(|f| f.0 += 1))),
+            item(t!("Conversation or terminal"), "mod+j", talks_only(|| chat::talking().update(|t| t.0 = !t.0))),
+            item(t!("Find in the conversation"), "mod+f", talks_only(|| global::<Find>().update(|f| f.0 += 1))),
             MenuItem::separator(),
-            item(t!("Left column"), "mod+b", Rc::new(turn_left)),
+            item(t!("Left column"), "mod+b", talks_only(turn_left)),
             item(t!("Settings…"), "mod+,", Rc::new(|| toggle(Route::Settings))),
         ],
     )]);
@@ -496,7 +393,7 @@ fn with_agent(desk: Desk, address: String) -> impl IntoElement {
     let world = desk.live.view;
     let named = {
         let address = address.clone();
-        computed(move || world.with(|v| v.terminal(&address).map(|t| (called(v, t, ""), t["program"]["name"].as_str().unwrap_or_default().to_owned(), t["folder"].as_str().unwrap_or_default().to_owned())).unwrap_or_default()))
+        computed(move || world.with(|v| v.terminal(&address).map(|t| (talks::named(v, t), t["program"]["name"].as_str().unwrap_or_default().to_owned(), t["folder"].as_str().unwrap_or_default().to_owned())).unwrap_or_default()))
     };
     let how = move || named.with(|(name, program, folder)| [program.as_str(), folder.trim_end_matches('/').rsplit('/').next().unwrap_or_default()].into_iter().filter(|s| !s.is_empty() && s != name).collect::<Vec<_>>().join(" · "));
     let program = named.with_untracked(|n| n.1.clone());
@@ -504,6 +401,7 @@ fn with_agent(desk: Desk, address: String) -> impl IntoElement {
     view()
         .flex_1()
         .child(bar(&desk, move || named.with(|n| n.0.clone()), how, None, true))
+        .child(bots::team(desk.live.clone(), address.clone()))
         .child(chat::talk_or_terminal(desk.live.clone(), address, program, talking, always()))
 }
 
@@ -514,10 +412,6 @@ fn always() -> Memo<bool> {
 
 /// Beside the conversation, the pages opened from it, the last on top.
 fn right(live: Live, wide: Signal<f32>) -> impl IntoElement {
-    let routes = nav::routes();
-    // Each with where it is among all.
-    let pages = computed(move || routes.with(|r| r.0.iter().enumerate().filter(|(_, r)| !r.talk()).map(|(i, r)| (i, r.clone())).collect::<Vec<_>>()));
-    on_key_with("escape", KeyOptions { when: When::Always, ..Default::default() }, |_| nav::back());
     let from = stored(BESIDE);
     let gone = computed(away);
     let most = move || (window().width.0 - TALK_LEAST - if gone.get() { 0.0 } else { LEFT }).max(BESIDE_LEAST);
@@ -538,17 +432,62 @@ fn right(live: Live, wide: Signal<f32>) -> impl IntoElement {
                 })
                 .on_responder_move(move |e: &ResponderEvent| wide.set((from.get() - e.gesture.delta.x.0).clamp(BESIDE_LEAST, untracked(most)))),
         )
+        .child(opened(live))
+}
+
+/// The pages opened, the last on top; Escape goes back one.
+fn opened(live: Live) -> impl IntoElement {
+    let routes = nav::routes();
+    // Each with where it is among all.
+    let pages = computed(move || routes.with(|r| r.0.iter().enumerate().filter(|(_, r)| !r.talk()).map(|(i, r)| (i, r.clone())).collect::<Vec<_>>()));
+    on_key_with("escape", KeyOptions { when: When::Always, ..Default::default() }, |_| nav::back());
+    nav_stack().flex_1().child(each(
+        move || pages.get(),
+        |(_, r)| r.key(),
+        move |page, depth| {
+            let route = page.with_untracked(|p| p.1.clone());
+            let on_top = computed(move || pages.with(Vec::len) == depth.get() + 1);
+            crate::page(live.clone(), route, on_top).on_dismiss(move || nav::truncate(page.with_untracked(|p| p.0)))
+        },
+    ))
+}
+
+/// The settings, the whole window: what there is to set on the left, one
+/// of them in the middle. Escape, or the way back, is the conversation.
+fn set_up(live: Live) -> impl IntoElement {
+    use settings::Group;
+    let at = settings::group();
+    let any = matters::any(&live);
+    let one = move |g: Group| {
+        entry(g.icon(), g.name(), move || at.get() == g, String::new, move || {
+            at.set(g);
+            nav::to(Route::Settings);
+        })
+        .test_id(&format!("set:{g:?}"))
+    };
+    view()
+        .flex_1()
+        .flex_row()
+        .test_id("set-up")
         .child(
-            nav_stack().flex_1().child(each(
-                move || pages.get(),
-                |(_, r)| r.key(),
-                move |page, depth| {
-                    let route = page.with_untracked(|p| p.1.clone());
-                    let on_top = computed(move || pages.with(Vec::len) == depth.get() + 1);
-                    crate::page(live.clone(), route, on_top).on_dismiss(move || nav::truncate(page.with_untracked(|p| p.0)))
-                },
-            )),
+            view()
+                .w(px(LEFT))
+                .bg(theme::CHROME)
+                .border_r(px(1.0))
+                .border_color(theme::BORDER)
+                .child(view().h(px(BAR)).window_drag(true))
+                .child(
+                    view()
+                        .px(px(8.0))
+                        .child(entry("chevron-left", t!("Back"), || false, || "esc".into(), || nav::truncate(0)).test_id("set-back"))
+                        .child(view().h(px(12.0)))
+                        .child(one(Group::General))
+                        .child(one(Group::Terminal))
+                        .child(when(move || any.get(), move || view().child(one(Group::Scheduled)).child(one(Group::Workers)).child(one(Group::Bots))))
+                        .child(one(Group::Computer)),
+                ),
         )
+        .child(opened(live))
 }
 
 /// The header of a page beside: the way back if one is under it, what it
@@ -567,7 +506,7 @@ pub fn head(title: impl IntoReactive<SharedString>, corner: impl IntoElement) ->
         .child(when(under, || press("chevron-left", t!("Back"), || false, nav::back)))
         .child(text(title).flex_1().pl(px(8.0)).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
         .child(corner)
-        .child(press("x", t!("Close"), || false, || nav::truncate(0)).test_id("beside-close"))
+        .child(when(|| !nav::routes().with(nav::setting), || press("x", t!("Close"), || false, || nav::truncate(0)).test_id("beside-close")))
 }
 
 // ---- the left column --------------------------------------------------------
@@ -765,7 +704,7 @@ fn find_all(desk: Desk) -> impl IntoElement {
                 .filter_map(|t| {
                     let address = t["address"].as_str()?;
                     let space = crate::search::space_of(v, t, 0).map(|s| s.name.clone()).unwrap_or_default();
-                    Some(Item { more: space.clone(), ..Item::new(format!("peek:{address}"), called(v, t, &space), Icon::Glyph("terminal")) })
+                    Some(Item { more: space.clone(), ..Item::new(format!("peek:{address}"), talks::named(v, t), Icon::Glyph("terminal")) })
                 })
                 .collect::<Vec<_>>()
         });
@@ -780,7 +719,7 @@ fn find_all(desk: Desk) -> impl IntoElement {
         ];
         let doing = doing.into_iter().map(|(id, label, icon, keys)| Item { more: keys.into(), ..Item::glyph(id, label, icon) }).collect();
         let tasks = jobs.with(|j| j.iter().map(|j| Item::glyph(format!("job:{}", j.id), j.title.clone(), "check")).collect());
-        let set = changeable.with(|c| c.iter().map(|(id, title, what)| Item { more: (*what).into(), ..Item::glyph(format!("change:{id}"), title.clone(), "pencil") }).collect());
+        let set = changeable.with(|c| c.iter().map(|(id, title, what)| Item { more: settings::Group::of(*what).name().into(), ..Item::glyph(format!("change:{id}"), title.clone(), "pencil") }).collect());
         [(t!("Conversations"), talks.into_iter().chain(agents).collect()), (t!("Do"), doing), (t!("Tasks"), tasks), (t!("Change"), set), (t!("Terminals"), others)]
             .into_iter()
             .map(|(title, items)| Section { title: Some(title.to_owned()), items })
@@ -797,8 +736,10 @@ fn find_all(desk: Desk) -> impl IntoElement {
             ("peek", at) => nav::to(Route::Peek(at.to_owned())),
             ("job", id) => nav::beside(Route::Job(id.to_owned())),
             ("change", id) => {
-                let title = changeable.with_untracked(|c| c.iter().find(|c| c.0 == id).map(|c| c.1.clone())).unwrap_or_default();
-                nav::beside(Route::Change { id: id.to_owned(), title });
+                let Some((id, title, what)) = changeable.with_untracked(|c| c.iter().find(|c| c.0 == id).cloned()) else { return };
+                settings::group().set(settings::Group::of(what));
+                nav::beside(Route::Settings);
+                nav::push(Route::Change { id, title });
             }
             ("do", "new") => owner.run(|| begin_talk(&desk)),
             ("do", "next") => if let Some(r) = desk.next_waiting() { nav::to(r) },
@@ -848,43 +789,6 @@ fn begin_talk(desk: &Desk) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn world() -> World {
-        let space = |id: &str, name: &str| json!({"id": id, "index": 1, "name": name, "named": true, "folder": "", "machine": null, "branch": null, "active": false, "status": null, "tabs": []});
-        let codex = json!({"key": "codex", "name": "Codex"});
-        serde_json::from_value(json!({
-            "link": {"state": "connecting"}, "home": "", "machines": [], "agents": [], "focused": null,
-            "spaces": [space("s1", "nova"), space("s2", "ops")],
-            "terminals": [
-                {"address": "t1", "state": "live", "status": "done", "turn": 3, "program": codex, "labels": {"herdr.space": "s2", "herdr.seen": "3"}, "report": {"title": "Fix the build"}},
-                {"address": "t2", "state": "live", "status": "done", "turn": 4, "program": codex, "labels": {"herdr.space": "s1", "herdr.seen": "3"}, "title": "Codex"},
-                {"address": "t3", "state": "live", "status": "idle", "program": codex, "folder": "/tmp/example/ops", "title": "ops"},
-                {"address": "t4", "state": "live", "status": "blocked", "program": codex, "folder": "/tmp/example/lab/", "title": "Tidy up | lab"},
-                {"address": "t5", "state": "live", "program": codex, "labels": {"yonder.bot": "nova"}},
-                {"address": "t6", "state": "live", "program": codex, "labels": {"yonder.job": "J-1"}},
-                {"address": "t7", "state": "live", "program": codex, "parent": "t1"},
-                {"address": "t8", "state": "finished", "program": codex},
-                {"address": "t9", "state": "live", "program": {"key": "zsh", "name": "zsh"}},
-            ]
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn agents_are_by_project_and_those_started_for_others_are_not_there() {
-        let all = projects(&world());
-        let said: Vec<_> = all.iter().map(|p| (p.name.as_str(), p.talks.iter().map(|t| (t.name.as_str(), t.status)).collect::<Vec<_>>())).collect();
-        // One in no space is under its folder's name: with that space, if there is one.
-        assert_eq!(said, [("nova", vec![("Codex", "done")]), ("ops", vec![("Fix the build", "idle"), ("Codex", "idle")]), ("lab", vec![("Tidy up", "blocked")])]);
-    }
-
-    #[test]
-    fn a_project_folded_says_what_presses_most_in_it() {
-        let all = projects(&world());
-        let shown = lines(&all, |p| p == "lab");
-        assert_eq!(shown.last(), Some(&Line::Project("lab".into(), false, Some("blocked"))));
-        assert_eq!(shown[0], Line::Project("nova".into(), true, None));
-    }
 
     #[test]
     fn the_next_one_waiting_is_the_next_blocked_then_the_next_with_news() {
