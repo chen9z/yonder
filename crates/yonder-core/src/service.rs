@@ -51,7 +51,7 @@ pub fn plist(label: &str, program: &Path, args: &[&str], env: &[(String, String)
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
 	<key>ProcessType</key>
-	<string>Background</string>
+	<string>Interactive</string>
 	<key>StandardOutPath</key>
 	{log}
 	<key>StandardErrorPath</key>
@@ -80,6 +80,9 @@ mod tests {
         assert!(p.contains("<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/tmp/example/bin/yonder</string>\n\t\t<string>daemon</string>\n\t</array>"), "{p}");
         assert!(p.contains("<string>/tmp/example/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>"));
         assert!(p.contains("<key>KeepAlive</key>\n\t<true/>") && p.contains("<key>RunAtLoad</key>\n\t<true/>"));
+        // Otherwise macOS makes each hc it runs late (measured 2026-12-29: the
+        // web page's list 0.97 s as Background, 0.76 as Standard, 0.2 so).
+        assert!(p.contains("<key>ProcessType</key>\n\t<string>Interactive</string>"));
         assert!(!p.contains("zsh") && !p.contains(".zshrc") && !p.contains("-lic"), "no login shell");
         let odd = plist("a&b", Path::new("/x/<y>"), &[], &[], Path::new("/l"));
         assert!(odd.contains("<string>a&amp;b</string>") && odd.contains("<string>/x/&lt;y&gt;</string>"));
