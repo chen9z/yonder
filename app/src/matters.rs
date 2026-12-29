@@ -34,11 +34,7 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct Ask {
     id: String,
-    /// Who asks: a bot's name, or a conversation's `@<terminal>`.
     bot: String,
-    /// What the lists call it ([`called`]).
-    #[serde(skip)]
-    by: String,
     question: String,
     why: Option<String>,
     #[serde(default)]
@@ -207,8 +203,7 @@ pub fn took(live: &Live, now: serde_json::Value) -> bool {
     let (all, computer) = (all(), live.computer.id());
     let was = all.with_untracked(|a| a.read.get(&computer).cloned());
     // The first ever read has nothing new in it: all of it is.
-    let named = live.view.with_untracked(|v| called(now.clone(), |who| crate::talks::whom(v, who)));
-    let news = was.map(|was| told(&was, &named)).unwrap_or_default();
+    let news = was.map(|was| told(&was, &now)).unwrap_or_default();
     all.update(|a| {
         a.raw.insert(computer.clone(), text);
         a.read.insert(computer, now);
@@ -223,31 +218,6 @@ pub fn took(live: &Live, now: serde_json::Value) -> bool {
     true
 }
 
-/// `m`, those who lead and ask in it as `name` calls them.
-fn called(mut m: Matters, name: impl Fn(&str) -> String) -> Matters {
-    m.asks.iter_mut().for_each(|a| a.by = name(&a.bot));
-    m.jobs.iter_mut().for_each(|j| j.led = j.lead.as_deref().map(&name));
-    m
-}
-
-/// What the computer's Yonder keeps (followed), those in it as the lists
-/// call them now.
-fn here(live: &Live) -> Memo<Matters> {
-    let (all, computer, world) = (all(), live.computer.id(), live.view);
-    let kept = computed(move || all.with(|a| a.read.get(&computer).cloned().unwrap_or_default()));
-    // Only these by where they are: a bot's name is its own.
-    let names = computed(move || {
-        let who = kept.with(|m| m.asks.iter().map(|a| &a.bot).chain(m.jobs.iter().filter_map(|j| j.lead.as_ref())).filter(|w| w.starts_with('@')).cloned().collect::<BTreeSet<_>>());
-        if who.is_empty() { BTreeMap::new() } else { world.with(|v| who.into_iter().map(|w| (w.clone(), crate::talks::whom(v, &w))).collect()) }
-    });
-    computed(move || names.with(|n| called(kept.get(), |who| n.get(who).cloned().unwrap_or_else(|| who.to_owned()))))
-}
-
-/// Answered, and the conversation that asked is closed: nobody was told.
-fn undelivered(a: &Ask) -> bool {
-    a.sent.as_deref() == Some("undelivered")
-}
-
 /// What `now` has to tell that `was` had not: asks, and what came of
 /// reminders. What had nothing new isn't told.
 fn news<'a>(was: &Matters, now: &'a Matters) -> (Vec<&'a Ask>, Vec<&'a Run>) {
@@ -259,8 +229,7 @@ fn news<'a>(was: &Matters, now: &'a Matters) -> (Vec<&'a Ask>, Vec<&'a Run>) {
 /// All `now` has to tell that `was` had not: its id, a title, what it says.
 fn told(was: &Matters, now: &Matters) -> Vec<(String, String, String)> {
     let (asks, runs) = news(was, now);
-    let asks = asks.into_iter().map(|a| (a.id.clone(), t!("{} needs you", a.by), a.question.clone()));
-    let lost = now.asks.iter().filter(|a| undelivered(a) && was.asks.iter().any(|w| w.id == a.id && !undelivered(w))).map(|a| (a.id.clone(), t!("Your answer reached nobody").to_owned(), a.question.clone()));
+    let asks = asks.into_iter().map(|a| (a.id.clone(), t!("{} needs you", a.bot), a.question.clone()));
     let runs = runs.into_iter().map(|r| {
         let first: String = named(&r.content).chars().take(30).collect();
         (format!("run-{}", r.id), format!("{} · {first}", r.bot), said(r))
@@ -269,7 +238,7 @@ fn told(was: &Matters, now: &Matters) -> Vec<(String, String, String)> {
         let (title, said) = j.news(was.jobs.iter().find(|w| w.id == j.id))?;
         Some((format!("{JOB}{}", j.id), title, said))
     });
-    asks.chain(lost).chain(runs).chain(jobs).collect()
+    asks.chain(runs).chain(jobs).collect()
 }
 
 /// Whether the computer's Yonder keeps any of this (followed).
@@ -306,8 +275,8 @@ pub async fn choose_lead(live: &Live, bot: &str) -> Result<(), String> {
 
 /// The jobs handed over (followed), last moved first.
 pub fn jobs(live: &Live) -> Memo<Vec<Job>> {
-    let here = here(live);
-    computed(move || here.with(|m| m.jobs.clone()))
+    let (all, computer) = (all(), live.computer.id());
+    computed(move || all.with(|a| a.read.get(&computer).map(|m| m.jobs.clone()).unwrap_or_default()))
 }
 
 /// Something that waits for the person's word.
@@ -320,9 +289,10 @@ enum Waits {
 }
 
 fn waits(live: &Live) -> Memo<Vec<Waits>> {
-    let (here, rows) = (here(live), crate::bots::rows(live));
+    let (all, computer) = (all(), live.computer.id());
+    let rows = crate::bots::rows(live);
     computed(move || {
-        let known = here.with(|m| (m.asks.clone(), m.jobs.clone()));
+        let known = all.with(|a| a.read.get(&computer).map(|m| (m.asks.clone(), m.jobs.clone())).unwrap_or_default());
         let choices = blocked(&rows.get()).into_iter().map(Waits::Choice);
         let asks = known.0.into_iter().filter(|a| a.state == "open").map(Waits::Ask);
         choices.chain(asks).chain(known.1.into_iter().filter(|j| j.part(0) == Part::Stuck).map(Waits::Job)).collect()
@@ -467,7 +437,6 @@ fn tells(state: &str) -> bool {
 fn ended(a: &Ask) -> String {
     let words = a.answer.clone().unwrap_or_default();
     match a.state.as_str() {
-        _ if undelivered(a) => [t!("Reached nobody: the conversation is closed").to_owned(), words].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
         "answered" => t!("You: {}", words),
         "dismissed" => t!("You put it away").into(),
         "withdrawn" => t!("Taken back: {}", words),
@@ -726,11 +695,8 @@ fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: imp
         .border_color(ui::faint(theme::WORKING))
         .test_id("waits-strip")
         .child(calls(t!("Needs your word"), {
-            let who = a.bot.clone();
-            move || {
-                let who = world.with(|v| crate::talks::whom(v, &who));
-                if count() > 1 { format!("{who} · {}", t!("{} in all", count())) } else { who }
-            }
+            let bot = a.bot.clone();
+            move || if count() > 1 { format!("{bot} · {}", t!("{} in all", count())) } else { bot.clone() }
         }))
         .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
         .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED)))
@@ -776,7 +742,8 @@ pub fn calls(what: &'static str, more: impl Fn() -> String + 'static) -> View {
 }
 
 fn page(live: Live) -> impl IntoElement {
-    let known = here(&live);
+    let (all, computer) = (all(), live.computer.id());
+    let known = computed(move || all.with(|a| a.read.get(&computer).cloned().unwrap_or_default()));
     let shown = global::<Shown>();
     let waits = waits(&live);
     let open = global::<Option<Open>>();
@@ -832,15 +799,7 @@ fn jobs_part(live: Live, known: Memo<Matters>, waits: Memo<Vec<Waits>>, several:
         })
     };
     let (look, fresh, going, over) = (of(Part::Look), of(Part::Fresh), of(Part::Going), of(Part::Over));
-    // An answer that reached nobody is in sight for a day, as what is just over is.
-    let closed = move |lost: bool| {
-        computed(move || {
-            let now = crate::chat::now_ms();
-            let is = |a: &Ask| undelivered(a) && a.closed_at.as_deref().and_then(ms_of).is_some_and(|at| now < at + jobs::FRESH);
-            known.with(|m| m.asks.iter().filter(|a| a.state != "open" && is(a) == lost).cloned().collect::<Vec<_>>())
-        })
-    };
-    let (lost, handled) = (closed(true), closed(false));
+    let handled = computed(move || known.with(|m| m.asks.iter().filter(|a| a.state != "open").cloned().collect::<Vec<_>>()));
     let unfolded = signal(BTreeSet::<&'static str>::new());
     view()
         .pt(px(12.0))
@@ -863,7 +822,6 @@ fn jobs_part(live: Live, known: Memo<Matters>, waits: Memo<Vec<Waits>>, several:
         ))
         .child(each(move || look.get(), |j| j.id.clone(), |j, _| jobs::look_card(j)))
         .child(when(move || fresh.with(|j| !j.is_empty()), move || card(each(move || fresh.get(), |j| j.id.clone(), |j, n| jobs::job_row(j, move || n.get() > 0)))))
-        .child(when(move || lost.with(|a| !a.is_empty()), move || card(each(move || lost.get(), |a| a.id.clone(), move |a, n| handled_row(a, move || n.get() > 0, several, open)))))
         .child(fold("going", "clock", t!("Under way"), move || going.with(Vec::len), unfolded, move || each(move || going.get(), |j| j.id.clone(), |j, _| jobs::job_row(j, || true)).into_element()))
         .child(fold("over", "check", t!("Over"), move || over.with(Vec::len) + handled.with(Vec::len), unfolded, move || {
             view()
@@ -1030,18 +988,8 @@ fn mark(state: impl Fn() -> String + 'static) -> impl IntoElement {
     })
 }
 
-/// Opens `bot`'s conversation (or that at `@<terminal>`): at its `newest`
-/// words, else where it was left.
+/// Opens `bot`'s conversation: at its `newest` words, else where it was left.
 fn see(live: &Live, bot: &str, newest: bool) {
-    if let Some(at) = bot.strip_prefix('@') {
-        if !crate::agents::readable(live, at) {
-            return crate::agents::open(live, at);
-        }
-        if newest {
-            global::<crate::spot::Newest>().set(crate::spot::Newest(Some(at.to_owned())));
-        }
-        return nav::to(Route::Talk(at.to_owned()));
-    }
     if let Some(found) = live.view.with_untracked(|v| crate::bots::find(v, bot)).filter(|f| f.talks) {
         crate::chat::talking().set(crate::chat::Talking(true));
         if newest {
@@ -1051,33 +999,27 @@ fn see(live: &Live, bot: &str, newest: bool) {
     nav::to(Route::Bot(bot.to_owned()));
 }
 
-/// The press that does ([`see`]), `first` run before it; none to a
-/// conversation that is closed.
-fn see_button(live: &Live, bot: &str, newest: bool, first: impl Fn() + Copy + 'static) -> View {
-    let (live, whose, world) = (live.clone(), bot.to_owned(), live.view);
-    let at = bot.strip_prefix('@').map(str::to_owned);
-    let there = computed(move || at.as_ref().is_none_or(|at| world.with(|v| v.terminal(at).is_some_and(|t| t["state"] != "finished"))));
-    view().child(when(move || there.get(), move || {
-        let (live, whose, named) = (live.clone(), whose.clone(), whose.clone());
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(2.0))
-            .flex_shrink(0.0)
-            .h(px(32.0))
-            .pl(px(8.0))
-            .hit_slop(ui::reach(32.0))
-            .role(AccessibilityRole::Button)
-            .label(move || format!("{}: {}", t!("Open chat"), world.with(|v| crate::talks::whom(v, &named))))
-            .test_id(&format!("see:{whose}"))
-            .active(|s| s.opacity(0.6))
-            .on_press(move || {
-                first();
-                see(&live, &whose, newest);
-            })
-            .child(text(t!("Open chat")).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT))
-            .child(ui::glyph("chevron-right", 12.0, theme::ACCENT))
-    }))
+/// The press that does ([`see`]), `first` run before it.
+fn see_button(live: &Live, bot: &str, newest: bool, first: impl Fn() + 'static) -> View {
+    let (live, whose) = (live.clone(), bot.to_owned());
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(2.0))
+        .flex_shrink(0.0)
+        .h(px(32.0))
+        .pl(px(8.0))
+        .hit_slop(ui::reach(32.0))
+        .role(AccessibilityRole::Button)
+        .label(format!("{}: {bot}", t!("Open chat")))
+        .test_id(&format!("see:{bot}"))
+        .active(|s| s.opacity(0.6))
+        .on_press(move || {
+            first();
+            see(&live, &whose, newest);
+        })
+        .child(text(t!("Open chat")).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT))
+        .child(ui::glyph("chevron-right", 12.0, theme::ACCENT))
 }
 
 /// A bot stopped at a choice: its page has it.
@@ -1121,8 +1063,8 @@ fn ask_card(live: Live, a: Ask, first: impl Fn() + Copy + 'static) -> impl IntoE
             .gap(px(10.0))
             .test_id(&format!("ask:{}", a.id))
             .child(calls(t!("Needs your word"), {
-                let (who, asked) = (a.bot.clone(), at(&a.asked_at));
-                move || format!("{} · {asked}", world.with(|v| crate::talks::whom(v, &who)))
+                let said = format!("{} · {}", a.bot, at(&a.asked_at));
+                move || said.clone()
             }))
             .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true))
             .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true)))
@@ -1266,9 +1208,9 @@ fn handled_row(a: ReadSignal<Ask>, below: impl Fn() -> bool + 'static, several: 
     let id = a.with_untracked(|a| a.id.clone());
     row(
         format!("handled:{id}"),
-        move || a.with(|a| if undelivered(a) { "lost".to_owned() } else { a.state.clone() }),
+        move || a.with(|a| a.state.clone()),
         move || a.with(|a| a.question.lines().next().unwrap_or_default().to_owned()),
-        move || a.with(|a| whose(several, &a.by, a.came.as_ref().map_or_else(|| ended(a), |c| t!("Then: {}", c)))),
+        move || a.with(|a| whose(several, &a.bot, a.came.as_ref().map_or_else(|| ended(a), |c| t!("Then: {}", c)))),
         move || a.with(|a| a.closed_at.as_deref().map(at).unwrap_or_default()),
         below,
         move || open.set(Some(Open::Ask(id.clone()))),
@@ -1332,7 +1274,8 @@ fn went_off(r: Run, last: bool, close: impl Fn() + 'static) -> View {
 /// The whole of an ask, of what is waited for, or of a reminder: each
 /// time it went off. Over whatever page it is asked for from.
 pub fn sheet(live: Live) -> impl IntoElement {
-    let (known, open) = (here(&live), global::<Option<Open>>());
+    let (all, computer, open) = (all(), live.computer.id(), global::<Option<Open>>());
+    let known = computed(move || all.with(|a| a.read.get(&computer).cloned().unwrap_or_default()));
     let close = move || open.set(None);
     let own = live.clone();
     // Whose, with the way to its conversation.
@@ -1352,13 +1295,11 @@ pub fn sheet(live: Live) -> impl IntoElement {
                         let reached = match (a.told, a.sent.as_deref()) {
                             (true, _) => Some(t!("You told it in the conversation")),
                             (_, Some("sent")) => Some(t!("Told to it")),
-                            // Said above, with the answer.
-                            (_, Some("undelivered")) => None,
                             (_, Some("lost")) => Some(t!("May not have arrived")),
                             (_, Some(_)) => Some(t!("Waits till it is free")),
                             _ => None,
                         };
-                        all.child(of(&a.bot, format!("{} · {}", a.by, at(&a.asked_at))))
+                        all.child(of(&a.bot, format!("{} · {}", a.bot, at(&a.asked_at))))
                             .child(title(a.question.clone()))
                             .children(a.why.clone().map(small))
                             .child(body(ended(&a), theme::FOREGROUND))

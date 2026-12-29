@@ -946,7 +946,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let asked = (live.clone(), address.clone(), name.clone());
     let jobs = {
         let address = address.clone();
-        crate::jobs::led_by(&live, move || Some(world.with(|v| v.terminal(&address).and_then(crate::bots::bot_of).map_or_else(|| format!("@{address}"), str::to_owned))))
+        crate::jobs::led_by(&live, move || world.with(|v| v.terminal(&address).and_then(crate::bots::bot_of).map(str::to_owned)))
     };
     let handed = computed(move || {
         let when: Vec<(String, u64)> = jobs.with(|j| j.iter().filter_map(|j| Some((j.id.clone(), crate::reminders::ms_of(&j.opened_at)?))).collect());

@@ -7,12 +7,12 @@ use clap::{Args, Subcommand};
 use yonder_core::Store;
 use yonder_core::matters::{Ask, Came, Close, NewAsk, Run};
 
-use crate::{Fail, local, not_a_worker, talks};
+use crate::{Fail, local, not_a_worker, owner};
 
 #[derive(Subcommand)]
 pub enum AskCmd {
     /// Ask the owner for something: their phone tells them, and their
-    /// answer comes back as a message.
+    /// answer comes to the bot as a message.
     Set {
         question: String,
         /// What they need to know to answer.
@@ -25,9 +25,9 @@ pub enum AskCmd {
         /// A file with more on it.
         #[arg(long)]
         file: Option<PathBuf>,
-        /// Who asks: a bot, or the conversation at a terminal (t5). Whoever
-        /// sets it, unless said otherwise.
-        #[arg(long, value_name = "WHO")]
+        /// The bot that asks. In a bot's terminal ($YONDER_BOT), that bot
+        /// unless said otherwise.
+        #[arg(long, value_name = "BOT")]
         to: Option<String>,
     },
     /// The owner answered it in chat, in these words.
@@ -89,10 +89,9 @@ pub fn ask(store: &mut Store, cmd: AskCmd, now: i64) -> Result<(), Fail> {
     let ask = match cmd {
         AskCmd::Set { question, why, options, file, to } => {
             not_a_worker()?;
-            let bot = talks(to)?.ok_or(Fail { code: "no_bot", msg: "say who asks".into(), hint: "add --to <bot>, or an agent's terminal (t5)" })?;
-            let new = NewAsk { bot, question, why, options, file: there(file.as_deref())? };
+            let new = NewAsk { bot: owner(to)?, question, why, options, file: there(file.as_deref())? };
             let ask = store.add_ask(&new, now)?;
-            println!("{} asked; the answer comes to {} as a message", ask.id, ask.bot.trim_start_matches('@'));
+            println!("{} asked; the answer comes to {} as a message", ask.id, ask.bot);
             return Ok(());
         }
         AskCmd::Told { id, answer } => store.close_ask(&id, Close::Told(&answer), now)?,
@@ -137,9 +136,6 @@ fn print_ask(a: &Ask) {
         if let Some(said) = said {
             println!("    {what}: {said}");
         }
-    }
-    if a.sent.as_deref() == Some("undelivered") {
-        println!("    never told: the conversation that asked is closed");
     }
 }
 

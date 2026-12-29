@@ -25,11 +25,7 @@ pub struct Job {
     pub good: String,
     pub command: Option<String>,
     pub command_was: Option<String>,
-    /// A bot's name, or a conversation's `@<terminal>`.
     pub lead: Option<String>,
-    /// What the lists call it ([`matters::called`]).
-    #[serde(skip)]
-    pub led: Option<String>,
     pub doer: Option<String>,
     /// A bot's name, or `@<its terminal>`.
     pub target: Option<String>,
@@ -76,11 +72,9 @@ pub enum Part {
     Over,
 }
 
-/// What is just over is in sight for so long.
-pub const FRESH: u64 = 24 * 3600 * 1000;
-
 impl Job {
     pub fn part(&self, now: u64) -> Part {
+        const FRESH: u64 = 24 * 3600 * 1000;
         match self.state.as_str() {
             "open" if self.needs_owner => Part::Stuck,
             "open" | "checking" | "looking" => Part::Going,
@@ -105,7 +99,7 @@ impl Job {
         }
     }
 
-    /// Whether `bot` (or `@<terminal>`) has to do with it, as its conversation says: a part
+    /// Whether `bot` has to do with it, as its conversation says: a part
     /// only with whoever does it.
     fn is_of(&self, bot: &str) -> bool {
         self.target.as_deref() == Some(bot) || self.whole.is_none() && self.lead.as_deref() == Some(bot)
@@ -117,7 +111,7 @@ impl Job {
 
     /// How it is, in a few words.
     pub fn how(&self) -> String {
-        let lead = self.led.as_deref().or(self.lead.as_deref()).unwrap_or_default();
+        let lead = self.lead.as_deref().unwrap_or_default();
         match (self.state.as_str(), self.ended_by.as_deref()) {
             ("open", _) => match &self.trouble {
                 Some(why) => trouble(why),

@@ -387,9 +387,6 @@ fn zh(en: &str) -> Option<&'static str> {
         "Nobody answered in 30 days" => "30 天没人回答，过期了",
         "Then: {}" => "后来：{}",
         "Told to it" => "已经告诉它",
-        "Your answer reached nobody" => "你的回答没送到",
-        "Reached nobody: the conversation is closed" => "没送到，那个会话已经关了",
-        "A conversation that is closed" => "已关闭的会话",
         "Waits till it is free" => "等它空下来就告诉它",
         "You told it in the conversation" => "你在对话里告诉它的",
         // The bots.

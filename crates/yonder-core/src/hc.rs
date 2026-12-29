@@ -517,16 +517,6 @@ impl HcBots {
         Ok(Doer { name: text("name").map(String::from).or(runs).unwrap_or_else(|| address.into()), target: format!("@{address}"), ours: false, told: false })
     }
 
-    /// The agent at the live terminal `at`, as Yonder finds it later: a bot
-    /// at its own is that bot. None: a shell, to which nothing is said.
-    pub fn agent_at(&self, at: &str) -> Result<Option<String>, String> {
-        let target = self.doer_at(at)?.target;
-        let Some(address) = terminal_of(&target) else { return Ok(Some(target)) };
-        let out = self.call(&["ls", "--json"], None, LS_TIMEOUT).map_err(|e| e.to_string())?;
-        let up = all_running(&out).map_err(|e| format!("hc ls: {e}"))?.iter().any(|r| r.address == address);
-        Ok(up.then_some(target))
-    }
-
     /// Starts `bot` again from its template, for what was changed of it:
     /// its terminal is ended first, if it has one, and the new one put in
     /// the space that one was in. Not while it or an agent it started is at

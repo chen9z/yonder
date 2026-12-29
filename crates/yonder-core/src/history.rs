@@ -17,7 +17,7 @@ use crate::when::Rule;
 pub const AT: Rule = Rule::Daily { hour: 23, min: 50 };
 
 /// What is committed, as git pathspecs from the home: `USER.md`, how each
-/// project stands (ADR 0077), the files saying how to do reminders, and in each bot's folder `bot.toml`,
+/// project stands (ADR 0078), the files saying how to do reminders, and in each bot's folder `bot.toml`,
 /// `SOUL.md` and everything in `memory/` and `scripts/`; in each
 /// worker's, the same with `worker.toml`.
 const KEPT: [&str; 11] = [
