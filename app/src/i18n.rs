@@ -185,6 +185,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "Wrong user name or password." => "用户名或密码不对。",
         "The computer didn't answer the login." => "电脑没有回应登录。",
         "The computer didn't answer in time" => "电脑太久没有回应",
+        "The computer is still starting. Trying again…" => "电脑还在启动，正在重试…",
         "Type a branch name." => "输入一个分支名。",
         "Notes" => "提醒",
         "An agent" => "一个 agent",

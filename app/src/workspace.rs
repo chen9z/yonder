@@ -390,7 +390,7 @@ pub fn link_banner(live: Live) -> impl IntoElement {
         world.with(|v| match &v.link {
             Link::Connected { .. } => None,
             Link::Connecting => Some(t!("Connecting to {}…", host)),
-            Link::Lost { error } => Some(crate::link::Lost::of(error).said(&host)),
+            Link::Lost { error } => Some(crate::i18n::tr_string(&crate::link::Lost::of(error).said(&host))),
         })
     });
     let empty = computed(move || world.with(|v| v.spaces.is_empty()));

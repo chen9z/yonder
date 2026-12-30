@@ -127,7 +127,7 @@ fn computer(live: &Live) -> View {
         world.with(|v| match &v.link {
             Link::Connected { version, .. } => format!("herdr-core {version}"),
             Link::Connecting => t!("Connecting…").into(),
-            Link::Lost { error } => link::Lost::of(error).said(&place),
+            Link::Lost { error } => crate::i18n::tr_string(&link::Lost::of(error).said(&place)),
         })
     });
     // The line's state, as a dot by the computer's name.

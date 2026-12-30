@@ -22,6 +22,16 @@ pub const HC_MISSING: &str = "hc isn't on this Mac";
 
 /// What the pipe's shell line prints when the computer has no herdr-core.
 pub const NOT_HERE: &str = "herdr-core is not installed here";
+/// What it prints on a Mac just started that nobody is logged in to yet.
+pub const STARTING: &str = "The computer is still starting. Trying again…";
+/// Before the pipe starts a Mac's core (docs/adr/0080): one started in the
+/// SSH session has a locked keychain, and so has every agent in it. With
+/// someone at the desktop, hc starts it there unless SSH_CONNECTION is set;
+/// with nobody yet, the line ends, in the first two minutes after a boot.
+const AT_THE_DESKTOP: &str = "if [ \"$(uname)\" = Darwin ]; then \
+if launchctl print gui/$(id -u) >/dev/null 2>&1; then unset SSH_CONNECTION; \
+else b=$(sysctl -n kern.boottime); b=${b#*sec = }; b=${b%%,*}; \
+if [ \"$b\" -gt $(($(date +%s) - 120)) ] 2>/dev/null; then echo \"$starting\" >&2; exit 75; fi; fi; fi; ";
 /// Where install.ps1 puts herdr-core on Windows, from the SSH home folder.
 const WINDOWS_HC: &str = r".\AppData\Local\Programs\herdr-core\herdr-core.exe";
 
@@ -43,6 +53,8 @@ pub enum Error {
     Key(String),
     #[error("{NOT_HERE}: install Herdr on the computer first")]
     NotInstalled,
+    #[error("{STARTING}")]
+    Starting,
     #[error("cannot start {0}: {1}")]
     Start(String, std::io::Error),
     #[error("herdr-core did not answer: {error}{}", if stderr.is_empty() { String::new() } else { format!("\n{stderr}") })]
@@ -251,7 +263,7 @@ impl Pipe {
             Pipe::Core { remote: Remote::Unix, session } => {
                 let session = session.as_deref().map(|s| format!("HC_SESSION={s} ")).unwrap_or_default();
                 format!(
-                    "sh -c 'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; {session}exec \"$p\" connect'"
+                    "sh -c 'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; [ -x \"$p\" ] || {{ echo \"{NOT_HERE}\" >&2; exit 127; }}; starting=\"{STARTING}\"; {AT_THE_DESKTOP}{session}exec \"$p\" connect'"
                 )
             }
         }
@@ -328,6 +340,9 @@ impl Session {
                 if text.contains(NOT_HERE) {
                     return Err(Error::NotInstalled);
                 }
+                if text.contains(STARTING) {
+                    return Err(Error::Starting);
+                }
                 Err(Error::Core { error, stderr: text })
             }
         }
@@ -360,14 +375,53 @@ mod tests {
 
     #[test]
     fn the_unix_line_is_herdr_cores_own() {
-        assert_eq!(
-            Pipe::default().line(),
-            "sh -c 'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; [ -x \"$p\" ] || { echo \"herdr-core is not installed here\" >&2; exit 127; }; exec \"$p\" connect'"
-        );
+        let line = Pipe::default().line();
+        assert!(line.starts_with("sh -c 'p=$(command -v herdr-core) || p=$HOME/.local/bin/herdr-core; [ -x \"$p\" ] || { echo \"herdr-core is not installed here\" >&2; exit 127; }; "), "{line}");
+        assert!(line.ends_with("; exec \"$p\" connect'"), "{line}");
+        // For any login shell: nothing ends the quotes, nothing for csh's history.
+        assert!(line.matches('\'').count() == 2 && !line.contains('!'), "{line}");
         let line = Pipe::Core { remote: Remote::Unix, session: Some("scratch".into()) }.line();
         assert!(line.contains("HC_SESSION=scratch exec"));
         let line = Pipe::Core { remote: Remote::Windows, session: Some("s".into()) }.line();
         assert!(line.starts_with("cmd /d /c") && line.contains("connect --session s"));
+    }
+
+    /// The line, run on a computer whose own commands say `system`, whether
+    /// someone is at the desktop, and when it started.
+    #[cfg(unix)]
+    #[test]
+    fn a_macs_core_is_started_at_the_desktop_or_not_yet() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("herdc-ssh-desktop-{}", std::process::id()));
+        let run = |system: &str, desktop: bool, booted: &str| {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, does) in [
+                ("uname", format!("echo {system}")),
+                ("launchctl", format!("[ \"$1 $2\" = \"print gui/$(id -u)\" ] && {desktop}")),
+                ("sysctl", format!("echo \"{booted}\"")),
+                ("herdr-core", "echo \"$1 over ${SSH_CONNECTION-the desktop}\"".to_owned()),
+            ] {
+                let at = dir.join(name);
+                std::fs::write(&at, format!("#!/bin/sh\n{does}\n")).unwrap();
+                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let out = std::process::Command::new("sh").arg("-c").arg(Pipe::default().line()).env("PATH", format!("{}:/usr/bin:/bin", dir.display())).env("SSH_CONNECTION", "ssh").output().unwrap();
+            let said = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
+            (said(&out.stdout), said(&out.stderr), out.status.code())
+        };
+        let ago = |secs: u64| {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            format!("{{ sec = {}, usec = 909759 }} Wed Dec 30 08:19:30 2026", now - secs)
+        };
+        let (at_the_desktop, over_ssh) = (("connect over the desktop".to_owned(), String::new(), Some(0)), ("connect over ssh".to_owned(), String::new(), Some(0)));
+        assert_eq!(run("Darwin", true, &ago(5)), at_the_desktop);
+        assert_eq!(run("Darwin", true, &ago(9000)), at_the_desktop);
+        assert_eq!(run("Darwin", false, &ago(18)), (String::new(), STARTING.to_owned(), Some(75)), "started 18 s ago, nobody logged in");
+        assert_eq!(run("Darwin", false, &ago(200)), over_ssh, "nobody came");
+        assert_eq!(run("Darwin", false, "no such thing"), over_ssh, "when it started isn't known");
+        assert_eq!(run("Linux", false, &ago(5)), over_ssh);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
