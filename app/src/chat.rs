@@ -23,7 +23,9 @@ use herdc_engine::tools::transcript::edits;
 use herdc_engine::tools::transcript::feed::Shown;
 use herdc_engine::tools::transcript::post;
 use herdc_engine::tools::transcript::{self, Call, Change, Harness, Line, NotSent, Question, Said};
+use herdc_engine::tools::writing::{writing, Writing};
 use herdc_engine::{Note, Viewer};
+use herdc_term::Snapshot;
 use crate::follow::Heard;
 use nsh_base::{input, text_view, TextViewCodeAction, TextViewLinkPressEvent};
 use nsh_core::element::TextSelectionEvent;
@@ -458,7 +460,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let waits_for_you = crate::matters::strip(live.clone(), address.clone());
     let lines = signal(Vec::<Line>::new());
     // Pi's status line, as last read; the folded turns opened.
-    let shows = signal(Screen::default());
+    let shows = signal(None::<transcript::Footer>);
     // What its context holds, as its session says.
     let context = signal(None::<transcript::Context>);
     let behind = signal(false);
@@ -864,10 +866,6 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         if matches!(status, "working" | "blocked") {
             panel.set(None);
         }
-        // The next turn begins without what this one's screen showed.
-        if status != "working" && shows.with_untracked(|s| !s.above.is_empty()) {
-            shows.update(|s| s.above.clear());
-        }
     });
     let stop: crate::terminal::Act = {
         let (live, address) = (live.clone(), address.clone());
@@ -889,17 +887,23 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     };
     // A step of it goes on: its last line, which says so itself.
     let steps_on = computed(move || matches!(status.get(), "working" | "blocked") && lines.with(|l| l.last().is_some_and(|l| matches!(l.said, Said::Tools(_)) && done.get().as_ref() != Some(&l.id))));
-    // What it writes, not in the session yet: none of what shows already.
-    // After a step its screen has what that printed, and nothing tells it
-    // from words.
-    let going_on = computed(move || {
-        if lines.with(|l| matches!(l.last().map(|l| &l.said), Some(Said::Tools(_)))) {
-            return Vec::new();
-        }
-        let mut said = lines.with(|l| said_last(l));
-        sent.with(|s| said.extend(s.iter().map(|m| m.text.clone())));
-        shows.with(|p| panel::whole(&transcript::going(&p.above, &said, GOING), p.across))
-    });
+    // What it writes, not in the session yet: off its screen, watched while
+    // it works ([`state`]). What was written stays till the session has it,
+    // its screen gone on to a step meanwhile.
+    let seen = signal(None::<Arc<Snapshot>>);
+    let writes = signal(Writing::default());
+    {
+        let read = stored(None::<Line>);
+        effect(move || {
+            let (last, mut said) = lines.with(|l| (l.last().cloned(), said_last(l)));
+            sent.with(|s| said.extend(s.iter().map(|m| m.text.clone())));
+            let now = seen.with(|s| s.as_ref().map(|s| writing(harness.get(), s, &said)).unwrap_or_default());
+            let more = read.replace(last.clone()) != last;
+            if (more || !now.is_empty()) && writes.with_untracked(|w| *w != now) {
+                writes.set(now);
+            }
+        });
+    }
 
     // From one of the person's messages to the next (on the desktop by the
     // keys), and to words looked for.
@@ -1190,6 +1194,11 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                             },
                                         )
                                     })
+                                    // Over what waits to be read by it.
+                                    .child(when(move || writes.with(|w| !w.is_empty()), {
+                                        let link = link.clone();
+                                        move || written(writes, link.clone())
+                                    }))
                                     .child({
                                         let (find_sent, row) = (find_sent.clone(), row.clone());
                                         each(
@@ -1203,7 +1212,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                         )
                                     })
                                     .child(each(move || waits.get(), |m| m.n, move |m, _| for_later(m, world, status)))
-                                    .child(state(asked.0.clone(), asked.1.clone(), status, steps_on, began, going_on, computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || !on_top.get())))
+                                    .child(state(asked.0.clone(), asked.1.clone(), status, steps_on, began, (seen, writes), computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || !on_top.get())))
                                     .child({
                                         let (live, address) = (asked.0.clone(), asked.1.clone());
                                         dynamic(move || match panel.get().filter(|_| faced.get() && on_top.get()) {
@@ -1363,23 +1372,12 @@ struct Reading {
     sent: Signal<Vec<Sent>>,
     earlier: Signal<u32>,
     loading: Signal<bool>,
-    shows: Signal<Screen>,
+    shows: Signal<Option<transcript::Footer>>,
     context: Signal<Option<transcript::Context>>,
     behind: Signal<bool>,
     faced: Memo<bool>,
     /// What is open on its screen, or was said back there.
     panel: Signal<Option<Panel>>,
-}
-
-/// What the agent's screen shows, as last read: Pi's status line and, while
-/// it works, what is above its field ([`transcript::going`] of it is the
-/// turn going on).
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Screen {
-    footer: Option<transcript::Footer>,
-    above: Vec<String>,
-    /// How wide it is.
-    across: usize,
 }
 
 /// The words of the last turn, as its terminal has them, and of the reply
@@ -1409,22 +1407,14 @@ fn said_last(lines: &[Line]) -> Vec<String> {
     said
 }
 
-/// How many lines of the turn going on are shown.
-const GOING: usize = 8;
-
-impl Screen {
-    /// As `screen` shows it; a model not shown (its terminal too narrow,
-    /// fitted to a phone) as it was `before`.
-    fn of(harness: Harness, screen: &str, working: bool, before: &Screen) -> Screen {
-        let footer = transcript::footer(screen).filter(|_| harness == Harness::Pi).map(|mut f| {
-            if let Some(was) = before.footer.as_ref().filter(|_| f.model.is_empty()) {
-                (f.model, f.thinking) = (was.model.clone(), was.thinking.clone());
-            }
-            f
-        });
-        let (above, across) = if working { (panel::above(harness, screen), panel::across(screen)) } else { Default::default() };
-        Screen { footer, above, across }
+/// Pi's status line, as `screen` shows it; a model not shown (its terminal
+/// too narrow, fitted to a phone) as it was `before`.
+fn foot_of(harness: Harness, screen: &str, before: Option<&transcript::Footer>) -> Option<transcript::Footer> {
+    let mut now = transcript::footer(screen).filter(|_| harness == Harness::Pi)?;
+    if let Some(was) = before.filter(|_| now.model.is_empty()) {
+        (now.model, now.thinking) = (was.model.clone(), was.thinking.clone());
     }
+    Some(now)
 }
 
 /// Whose conversation: the computer, its connection (another one, after
@@ -1707,7 +1697,7 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
         lines.set(held.shown.rows.clone());
         cut.set(held.shown.cut);
         context.set(held.shown.context.clone());
-        shows.set(Screen { footer: held.footer.clone(), ..Screen::default() });
+        shows.set(held.footer.clone());
         found.set(Found::Read);
     }
     // Reached, the computer not saying yet how Yonder runs there: since when.
@@ -1927,7 +1917,7 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
             }
             None => {}
         }
-        // What its screen shows: at work, what it writes; at rest, whether
+        // What its screen shows: Pi's status line; at rest, whether
         // something is open there.
         // What it showed in another status says nothing of this one, nor
         // what it showed in one turn of the next.
@@ -1941,9 +1931,9 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, r: Reading, spo
             if rests(&word) && rests(status) && panel.with_untracked(Option::is_none) && panel::open(harness, text, &[]).is_some() {
                 panel.set(Some(Panel { command: String::new(), before: Rc::default() }));
             }
-            let now = shows.with_untracked(|before| Screen::of(harness, text, word == "working" && status == "working", before));
+            let now = shows.with_untracked(|before| foot_of(harness, text, before.as_ref()));
             if shows.with_untracked(|p| *p != now) {
-                held.footer = now.footer.clone();
+                held.footer = now.clone();
                 shows.set(now);
             }
             screen_seen.clone_from(&word);
@@ -2364,9 +2354,9 @@ fn told(from: String, link: Press, words: impl Fn() -> String + Clone + 'static)
 /// with how hard it thinks; else as its session does), pressed to choose
 /// another where it can be (`changes`), and the tokens its context holds,
 /// as its last answer said.
-fn status_line(pi: Signal<Screen>, context: Signal<Option<transcript::Context>>, changes: Memo<bool>, change: Rc<dyn Fn()>) -> impl IntoElement {
+fn status_line(pi: Signal<Option<transcript::Footer>>, context: Signal<Option<transcript::Context>>, changes: Memo<bool>, change: Rc<dyn Fn()>) -> impl IntoElement {
     let model = move || {
-        let on_screen = pi.with(|p| p.footer.as_ref().map(|f| [Some(f.model.clone()), f.thinking.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
+        let on_screen = pi.with(|p| p.as_ref().map(|f| [Some(f.model.clone()), f.thinking.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
         on_screen.filter(|m| !m.is_empty()).or_else(|| context.with(|c| c.as_ref().and_then(|c| c.model.clone()))).unwrap_or_default()
     };
     let tokens = move || context.with(|c| c.as_ref().and_then(|c| c.tokens));
@@ -2880,15 +2870,22 @@ pub fn whole(calls: &[String]) -> Option<Vec<String>> {
     })
 }
 
-/// What its screen shows of the turn going on, under `Working`: its
-/// last lines, as there (a line wider than the phone in two at most).
-fn shown_going(going: Memo<Vec<String>>) -> impl IntoElement {
-    dynamic(move || {
-        going.get().into_iter().fold(view().test_id("going").gap(px(1.0)), |v, line| {
-            v.child(text(if line.is_empty() { " ".to_owned() } else { line }).text_size(theme::ROW).line_height(px(22.0)).text_color(theme::MUTED).number_of_lines(GOING as u32))
-        })
-        .into_element()
-    })
+/// Its screen is read for what it writes this often at most.
+const WRITES: Duration = Duration::from_millis(100);
+
+/// What it wrote last, its turn over and nothing of it come in its session,
+/// goes after this.
+const LEFT: Duration = Duration::from_secs(3);
+
+/// What it is writing, as it will read once written; its thinking until
+/// then, quietly.
+fn written(writes: Signal<Writing>, link: Press) -> impl IntoElement {
+    let l = computed(move || Line { id: "going".into(), said: Said::Reply(writes.with(|w| w.words.clone())), at: 0 });
+    let thinks = move || text(move || writes.with(|w| w.thinks.clone())).text_size(theme::FOOTNOTE).line_height(px(20.0)).text_color(theme::MUTED);
+    view()
+        .test_id("going")
+        .child(when(move || writes.with(|w| !w.words.is_empty()), move || reply(l, computed(|| false), link.clone())))
+        .child(when(move || writes.with(|w| w.words.is_empty()), thinks))
 }
 
 /// How the agent is now, under what it said: working (on what), or
@@ -2898,83 +2895,99 @@ fn shown_going(going: Memo<Vec<String>>) -> impl IntoElement {
 /// A page over it (`covered`), nothing: no clock ticking, no terminal attached for
 /// a question nobody sees.
 #[allow(clippy::too_many_arguments)]
-fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo<bool>, began: Memo<u64>, going: Memo<Vec<String>>, asks: Memo<Vec<Question>>, name: String, answering: Stored<Option<Rc<Viewer>>>, covered: Memo<bool>) -> impl IntoElement {
-    dynamic(move || match if covered.get() { "" } else { status.get() } {
-        "working" => {
-            answering.replace(None);
-            // How long this turn has gone, by the second.
-            let now = signal(now_ms());
-            set_interval(Duration::from_secs(1), move || {
-                if crate::desk::in_sight() {
-                    now.set(now_ms());
-                }
-            });
-            let working = move || match began.get() {
-                at if at > 0 && now.get() > at => t!("Working · {}", clock(now.get() - at)),
-                _ => t!("Working…").to_owned(),
-            };
-            // Its steps, going on, say so themselves.
-            let row = move || {
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(ui::glyph("spinner", 13.0, theme::WORKING).animate_spin())
-                    .child(text(working).text_size(theme::FOOTNOTE).text_color(theme::MUTED))
-            };
-            view().gap(px(8.0)).child(when(move || !steps_on.get(), row)).child(when(move || going.with(|g| !g.is_empty()), move || shown_going(going))).into_element()
-        }
-        "blocked" => {
-            let (asked, viewer, screen) = crate::terminal::question(live.engine.clone(), &address);
-            let at = computed(move || asks.with(|a| screen.with(|s| crate::asked::now(s, a))));
-            answering.replace(Some(viewer.clone()));
-            let row = move || crate::terminal::key_row(viewer.clone());
-            view()
-                .gap(px(10.0))
-                .p(px(12.0))
-                .rounded(px(14.0))
-                .bg(ui::faint(theme::BLOCKED))
-                .test_id("asked")
-                .child(
+fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo<bool>, began: Memo<u64>, (seen, writes): (Signal<Option<Arc<Snapshot>>>, Signal<Writing>), asks: Memo<Vec<Question>>, name: String, answering: Stored<Option<Rc<Viewer>>>, covered: Memo<bool>) -> impl IntoElement {
+    dynamic(move || {
+        // A screen seen before says nothing of what it writes from now on.
+        seen.set(None);
+        match if covered.get() { "" } else { status.get() } {
+            "working" => {
+                answering.replace(None);
+                // How long this turn has gone, by the second.
+                let now = signal(now_ms());
+                set_interval(Duration::from_secs(1), move || {
+                    if crate::desk::in_sight() {
+                        now.set(now_ms());
+                    }
+                });
+                let working = move || match began.get() {
+                    at if at > 0 && now.get() > at => t!("Working · {}", clock(now.get() - at)),
+                    _ => t!("Working…").to_owned(),
+                };
+                // Its steps, going on, say so themselves.
+                let row = move || {
                     view()
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
-                        .child(ui::dot(|| Some("blocked")))
-                        .child(text(t!("{} is asking", name.clone())).flex_1().text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::BLOCKED).number_of_lines(1))
-                        .child(
-                            view()
-                                .px(px(8.0))
-                                .h(px(30.0))
-                                .hit_slop(ui::reach(30.0))
-                                .justify_center()
-                                .rounded(px(8.0))
-                                .active(|s| s.bg(theme::HOVER))
-                                .role(AccessibilityRole::Button)
-                                .on_press(|| {
-                                    ui::smoothly();
-                                    talking().set(Talking(false));
-                                })
-                                .child(text(t!("Open the terminal")).text_size(theme::FOOTNOTE).text_color(theme::ACCENT)),
-                        ),
-                )
-                .child({
-                    let (live, address) = (live.clone(), address.clone());
-                    dynamic(move || match at.get().and_then(|at| asks.with(|a| a.get(at).map(|q| (at, a.len(), q.clone())))) {
-                        Some((at, of, q)) => options(live.clone(), address.clone(), asks, (at, of), q).into_element(),
-                        None => view()
-                            .gap(px(10.0))
-                            .child(asked())
-                            .child(row())
-                            .child(text(t!("The keys go to its terminal; what you write below answers there too.")).text_size(theme::CAPTION).text_color(theme::MUTED))
-                            .into_element(),
+                        .child(ui::glyph("spinner", 13.0, theme::WORKING).animate_spin())
+                        .child(text(working).text_size(theme::FOOTNOTE).text_color(theme::MUTED))
+                };
+                let viewer = crate::terminal::glance(&live.engine, &address);
+                spawn(async move {
+                    let mut changes = viewer.changes();
+                    while changes.changed().await.is_ok() {
+                        changes.borrow_and_update();
+                        if viewer.info().attached {
+                            seen.set(Some(Arc::new(viewer.last_lines())));
+                        }
+                        off(tokio::time::sleep(WRITES)).await;
+                    }
+                });
+                when(move || !steps_on.get(), row).into_element()
+            }
+            "blocked" => {
+                let (asked, viewer, screen) = crate::terminal::question(live.engine.clone(), &address);
+                let at = computed(move || asks.with(|a| screen.with(|s| crate::asked::now(s, a))));
+                answering.replace(Some(viewer.clone()));
+                let row = move || crate::terminal::key_row(viewer.clone());
+                view()
+                    .gap(px(10.0))
+                    .p(px(12.0))
+                    .rounded(px(14.0))
+                    .bg(ui::faint(theme::BLOCKED))
+                    .test_id("asked")
+                    .child(
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(ui::dot(|| Some("blocked")))
+                            .child(text(t!("{} is asking", name.clone())).flex_1().text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::BLOCKED).number_of_lines(1))
+                            .child(
+                                view()
+                                    .px(px(8.0))
+                                    .h(px(30.0))
+                                    .hit_slop(ui::reach(30.0))
+                                    .justify_center()
+                                    .rounded(px(8.0))
+                                    .active(|s| s.bg(theme::HOVER))
+                                    .role(AccessibilityRole::Button)
+                                    .on_press(|| {
+                                        ui::smoothly();
+                                        talking().set(Talking(false));
+                                    })
+                                    .child(text(t!("Open the terminal")).text_size(theme::FOOTNOTE).text_color(theme::ACCENT)),
+                            ),
+                    )
+                    .child({
+                        let (live, address) = (live.clone(), address.clone());
+                        dynamic(move || match at.get().and_then(|at| asks.with(|a| a.get(at).map(|q| (at, a.len(), q.clone())))) {
+                            Some((at, of, q)) => options(live.clone(), address.clone(), asks, (at, of), q).into_element(),
+                            None => view()
+                                .gap(px(10.0))
+                                .child(asked())
+                                .child(row())
+                                .child(text(t!("The keys go to its terminal; what you write below answers there too.")).text_size(theme::CAPTION).text_color(theme::MUTED))
+                                .into_element(),
+                        })
                     })
-                })
-                .into_element()
-        }
-        _ => {
-            answering.replace(None);
-            view().into_element()
+                    .into_element()
+            }
+            _ => {
+                answering.replace(None);
+                set_timeout(LEFT, move || writes.set(Writing::default()));
+                view().into_element()
+            }
         }
     })
 }
@@ -3192,11 +3205,11 @@ mod tests {
     fn a_model_cut_off_pi_s_narrow_screen_is_kept_as_it_was() {
         let wide = "~/x\n↑76 14.1%/400k (auto)       remote/claude-opus-5-5 • high\n";
         let narrow = "~/x\n↑76 15.0%/400k (auto)  remot\n";
-        let before = Screen::of(Harness::Pi, wide, false, &Screen::default());
-        let now = Screen::of(Harness::Pi, narrow, false, &before).footer.unwrap();
+        let before = foot_of(Harness::Pi, wide, None);
+        let now = foot_of(Harness::Pi, narrow, before.as_ref()).unwrap();
         assert_eq!((now.used, now.model.as_str(), now.thinking.as_deref()), (Some(15.0), "claude-opus-5-5", Some("high")));
         // Never seen whole: not known.
-        assert_eq!(Screen::of(Harness::Pi, narrow, false, &Screen::default()).footer.unwrap().model, "");
+        assert_eq!(foot_of(Harness::Pi, narrow, None).unwrap().model, "");
     }
 
     #[test]

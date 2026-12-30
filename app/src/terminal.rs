@@ -1037,6 +1037,12 @@ pub fn key_row(viewer: Rc<Viewer>) -> View {
     })
 }
 
+/// The terminal at `address`, watched for its last lines, not drawn.
+pub fn glance(engine: &Engine, address: &str) -> Viewer {
+    let _entered = link::runtime().enter();
+    engine.glance(address, untracked(theme::palette))
+}
+
 /// What `part` takes of the terminal at `address`, drawn and followed as
 /// [`question`] says.
 pub fn watched(engine: Engine, address: &str, part: impl Fn(&Snapshot) -> Snapshot + 'static) -> (Rc<dyn Fn() -> View>, Rc<Viewer>, Signal<String>) {

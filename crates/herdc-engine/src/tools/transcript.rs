@@ -65,12 +65,11 @@ pub fn above(screen: &str) -> Vec<String> {
 }
 
 /// The turn going on as the lines [`above`] Pi's field show it, before its
-/// session file does (Pi writes a message there once it is whole): the last
-/// of them, at most `most` (the words it is writing, its thinking, a
-/// command's output), under all that was `said` already.
-pub fn going(above: &[String], said: &[String], most: usize) -> Vec<String> {
+/// session file does (Pi writes a message there once it is whole): those
+/// under all that was `said` already.
+pub fn going(above: &[String], said: &[String]) -> Vec<String> {
     let from = said.iter().filter_map(|s| ends_at(above, s)).max().map_or(0, |i| i + 1);
-    above[from.max(above.len().saturating_sub(most))..].iter().skip_while(|l| l.is_empty()).cloned().collect()
+    above[from..].iter().skip_while(|l| l.is_empty()).cloned().collect()
 }
 
 /// The lowest of `lines` that `said` ends at: its last line, there in as
@@ -342,18 +341,17 @@ mod tests {
     fn pi_s_turn_going_on_is_the_last_lines_above_its_field() {
         // As a working Pi's screen is (its field's top the Working rule).
         let screen = "\n you\n\n Let me look at the logs first.\n\n $ tail -3 /tmp/example/log\n\n one\n two\n\n Elapsed 1.2s\n\n\n── ⠼ Working ──────────\n\n──────────────────────\n~/workspace/nova (main)\n↑2.6k ↓1.1M 12.0%/400k (auto)\n";
-        assert_eq!(going(&above(screen), &[], 8), [" Let me look at the logs first.", "", " $ tail -3 /tmp/example/log", "", " one", " two", "", " Elapsed 1.2s"]);
-        assert_eq!(going(&above(screen), &[], 3), [" two", "", " Elapsed 1.2s"]);
+        assert_eq!(going(&above(screen), &["you".into()]), [" Let me look at the logs first.", "", " $ tail -3 /tmp/example/log", "", " one", " two", "", " Elapsed 1.2s"]);
         // A draft in the field: still above it.
         let draft = " Thinking it over\n──────\n half a message\n──────\n~/x\n";
-        assert_eq!(going(&above(draft), &[], 8), [" Thinking it over"]);
+        assert_eq!(going(&above(draft), &[]), [" Thinking it over"]);
         // No field: nothing.
         assert!(above("$ ls\nREADME.md\n").is_empty());
     }
 
     #[test]
     fn what_was_said_already_is_not_going_on() {
-        let on = |screen: &str, said: &[&str]| going(&screen.lines().map(str::to_owned).collect::<Vec<_>>(), &said.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(), 8);
+        let on = |screen: &str, said: &[&str]| going(&screen.lines().map(str::to_owned).collect::<Vec<_>>(), &said.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
         // Just sent: the answer before it (wrapped, its marks not drawn)
         // and the message are all there is.
         let before = "Two things:\n\n- **One** is `done`.\n- The other waits for the\n  first, see [notes](http://x/n)";

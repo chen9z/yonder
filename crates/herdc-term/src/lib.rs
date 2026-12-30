@@ -282,19 +282,51 @@ impl Screen {
 
     pub fn snapshot(&self) -> Snapshot {
         let content = self.term.renderable_content();
-        let (cols, rows) = (self.cols(), self.rows());
         let offset = content.display_offset as i32;
-        let mut lines = vec![Row::default(); rows as usize];
+        let (background, foreground) = (self.color_at(NamedColor::Background as usize), self.color_at(NamedColor::Foreground as usize));
+        let shown = content.mode.contains(TermMode::SHOW_CURSOR) && content.display_offset == 0;
+        let cursor = (shown && content.cursor.shape != CursorShape::Hidden)
+            .then(|| {
+                let row = content.cursor.point.line.0 + offset;
+                let kind = match content.cursor.shape {
+                    CursorShape::Underline => CursorKind::Underline,
+                    CursorShape::Beam => CursorKind::Beam,
+                    CursorShape::HollowBlock => CursorKind::Hollow,
+                    _ => CursorKind::Block,
+                };
+                u16::try_from(row).ok().map(|row| Cursor { row, col: content.cursor.point.column.0 as u16, kind })
+            })
+            .flatten();
+        Snapshot {
+            cols: self.cols(),
+            rows: self.rows(),
+            lines: self.drawn(-offset, usize::from(self.rows())),
+            cursor,
+            scrolled: content.display_offset,
+            history: self.term.grid().history_size(),
+            background,
+            foreground,
+        }
+    }
+
+    /// The screen as it is now, whatever is scrolled to, after up to
+    /// `history` lines that went over its top.
+    pub fn snapshot_with(&self, history: usize) -> Snapshot {
+        let over = self.term.grid().history_size().min(history);
+        Snapshot { lines: self.drawn(-(over as i32), over + usize::from(self.rows())), cursor: None, scrolled: 0, ..self.snapshot() }
+    }
+
+    /// `n` lines from `top` (0: the screen's first, less in history).
+    fn drawn(&self, top: i32, n: usize) -> Vec<Row> {
+        let grid = self.term.grid();
+        let mut lines = vec![Row::default(); n];
         let background = self.color_at(NamedColor::Background as usize);
-        let foreground = self.color_at(NamedColor::Foreground as usize);
-        for indexed in content.display_iter {
-            let cell = indexed.cell;
+        for (row, col) in (0..n).flat_map(|row| (0..grid.columns()).map(move |col| (row, col))) {
+            let cell = &grid[Line(top + row as i32)][Column(col)];
             if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
                 continue;
             }
-            let row = indexed.point.line.0 + offset;
-            let Some(line) = usize::try_from(row).ok().and_then(|r| lines.get_mut(r)) else { continue };
-            let col = indexed.point.column.0 as u16;
+            let (line, col) = (&mut lines[row], col as u16);
             let wide = cell.flags.contains(Flags::WIDE_CHAR);
             let (mut fg, mut bg) = (self.resolve(cell.fg), self.resolve(cell.bg));
             if cell.flags.contains(Flags::INVERSE) {
@@ -342,29 +374,7 @@ impl Screen {
             }
             line.runs.retain(|r| r.width > 0 && (r.style.bg.is_some() || r.style.underline || r.style.strike || !r.text.trim().is_empty()));
         }
-        let shown = content.mode.contains(TermMode::SHOW_CURSOR) && content.display_offset == 0;
-        let cursor = (shown && content.cursor.shape != CursorShape::Hidden)
-            .then(|| {
-                let row = content.cursor.point.line.0 + offset;
-                let kind = match content.cursor.shape {
-                    CursorShape::Underline => CursorKind::Underline,
-                    CursorShape::Beam => CursorKind::Beam,
-                    CursorShape::HollowBlock => CursorKind::Hollow,
-                    _ => CursorKind::Block,
-                };
-                u16::try_from(row).ok().map(|row| Cursor { row, col: content.cursor.point.column.0 as u16, kind })
-            })
-            .flatten();
-        Snapshot {
-            cols,
-            rows,
-            lines,
-            cursor,
-            scrolled: content.display_offset,
-            history: self.term.grid().history_size(),
-            background,
-            foreground,
-        }
+        lines
     }
 
     /// The visible text (for copying and tests).

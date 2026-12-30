@@ -1,6 +1,6 @@
-//! What an agent's screen shows that its session file doesn't: the words
-//! it is writing ([`above`]), and what a command of its own opened, a
-//! list or a page of its own ([`open`]), or said back ([`came`]). Read by
+//! What an agent's screen shows that its session file doesn't: what a
+//! command of its own opened, a list or a page of its own ([`open`]), or
+//! said back ([`came`]); what it is writing is [`super::writing`]. Read by
 //! the shape of the screens of Pi 1.8, codex 0.177 and agy 1.6 (seen
 //! 2026-12-27, ADR 0069).
 
@@ -9,17 +9,17 @@ use super::There;
 use std::ops::Range;
 
 /// A rule across the screen.
-fn rule(line: &str) -> bool {
+pub(super) fn rule(line: &str) -> bool {
     line.trim_end().chars().count() > 3 && line.trim_end().chars().all(|c| c == '─')
 }
 
-fn blank(line: &str) -> bool {
+pub(super) fn blank(line: &str) -> bool {
     line.trim().is_empty()
 }
 
 /// agy's field: its rules, a line starting `>` under the first. (A list of
 /// what works beside it, or what a command opened, is under it.)
-fn agy_field(lines: &[&str]) -> Option<(usize, usize)> {
+pub(super) fn agy_field(lines: &[&str]) -> Option<(usize, usize)> {
     let mut bottom = lines.iter().rposition(|l| rule(l))?;
     loop {
         let top = lines[..bottom].iter().rposition(|l| rule(l))?;
@@ -63,27 +63,34 @@ pub fn above(harness: Harness, screen: &str) -> Vec<String> {
     out
 }
 
-fn wide(c: char) -> bool {
+pub(super) fn wide(c: char) -> bool {
     c >= '\u{1100}' && !('\u{2000}'..'\u{2e80}').contains(&c)
 }
 
-fn width(line: &str) -> usize {
+pub(super) fn width(line: &str) -> usize {
     line.chars().map(|c| if wide(c) { 2 } else { 1 }).sum()
 }
 
-/// The cells across `screen`, as far as something is on them.
-pub fn across(screen: &str) -> usize {
-    screen.lines().map(|l| width(l.trim_end())).max().unwrap_or(0)
+/// The cells a list's mark (`• `, `12. `) takes at the start of `words`, 0
+/// if there is none.
+pub(super) fn mark(words: &str) -> usize {
+    let digits = words.chars().take_while(char::is_ascii_digit).count();
+    let after = if digits > 0 { words[digits..].strip_prefix('.') } else { words.strip_prefix(['•', '●', '-', '*']) };
+    let Some(after) = after.filter(|l| l.starts_with(' ')) else { return 0 };
+    digits + 1 + (after.len() - after.trim_start().len())
 }
 
 /// `lines` of a screen `across` cells wide, those it broke for want of
 /// room whole again: a narrower or wider one breaks them where it needs to.
-pub fn whole(lines: &[String], across: usize) -> Vec<String> {
+/// agy breaks at spaces only, and what goes on after a mark is under it. A
+/// table as wide as the screen is as it was drawn.
+pub fn whole(harness: Harness, lines: &[String], across: usize) -> Vec<String> {
     /// Nothing that narrow is broken to tell by.
     const TELLS: usize = 40;
     /// Cells left empty at the right edge.
     const MARGIN: usize = 2;
     let begins = |l: &str| l.len() - l.trim_start().len();
+    let drawn = |l: &str| l.trim_start().starts_with(|c| ('\u{2500}'..='\u{257f}').contains(&c));
     let mut out: Vec<String> = Vec::new();
     let (mut indent, mut row) = (0, "");
     for line in lines {
@@ -91,8 +98,12 @@ pub fn whole(lines: &[String], across: usize) -> Vec<String> {
         let first = words.chars().next();
         // As much as had to fit: a word, or one character of those written
         // without spaces.
-        let next = first.map_or(0, |c| if wide(c) { 2 } else { words.chars().take_while(|c| !c.is_whitespace() && !wide(*c)).count() });
-        let goes_on = across >= TELLS && !row.trim().is_empty() && !words.is_empty() && begins(line) == indent && width(row) + 1 + next > across.saturating_sub(MARGIN);
+        let next = first.map_or(0, |c| match harness {
+            Harness::Agy => words.split_whitespace().next().map_or(0, width),
+            _ if wide(c) => 2,
+            _ => words.chars().take_while(|c| !c.is_whitespace() && !wide(*c)).count(),
+        });
+        let goes_on = across >= TELLS && !row.trim().is_empty() && !words.is_empty() && mark(words) == 0 && !drawn(row) && !drawn(line) && begins(line) == indent && width(row) + 1 + next > across.saturating_sub(MARGIN);
         if goes_on && let Some(last) = out.last_mut() {
             let ends = last.chars().next_back();
             let full = |c: Option<char>| c.is_some_and(|c| wide(c) && !c.is_alphanumeric());
@@ -102,8 +113,10 @@ pub fn whole(lines: &[String], across: usize) -> Vec<String> {
             last.push_str(words);
         } else {
             // What goes on after a mark is under its words.
-            let marked = line.trim_start().strip_prefix(['•', '●', '-', '*']).filter(|l| l.starts_with(' '));
-            indent = marked.map_or(begins(line), |l| begins(line) + 1 + begins(l));
+            indent = match mark(line.trim_start()) {
+                n if n == 0 || harness == Harness::Agy => begins(line),
+                n => begins(line) + n,
+            };
             out.push(line.clone());
         }
         row = line;
@@ -219,18 +232,20 @@ mod tests {
         assert_eq!(above(Harness::Agy, "$ ls\n"), Vec::<String>::new());
         let codex = "› explain it\n\n• Hook failed\n  └ not allowed\n\n• I’ll read it first.\n    ▸ Ran cat a.md\n\n• It says two\n  things\n\n\n\nWorking (9s • esc to interrupt)\n  └ Tip: /export\n\n› Ask Codex to do anything\n\n  model · ~/x\n  ? for shortcuts\n";
         assert_eq!(above(Harness::Codex, codex), ["• I’ll read it first.", "", "• It says two", "  things"]);
-        assert_eq!(transcript::going(&above(Harness::Codex, codex), &["I’ll read it first.".into()], 8), ["• It says two", "  things"]);
+        assert_eq!(transcript::going(&above(Harness::Codex, codex), &["I’ll read it first.".into()]), ["• It says two", "  things"]);
     }
 
     #[test]
     fn lines_broken_for_want_of_room_are_whole_again() {
         let of = |l: &[&str]| l.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
         let said = of(&["• Rivers carry water from the hills down to", "  the sea, and with it sand", "  and stones.", "", "  let a = 1;", "    b"]);
-        assert_eq!(whole(&said, 46), ["• Rivers carry water from the hills down to the sea, and with it sand", "  and stones.", "", "  let a = 1;", "    b"]);
-        assert_eq!(whole(&said, 80), said);
-        assert_eq!(whole(&of(&["  河流把山上的水带到海里，也带去泥沙，", "  沿途的 agent", "  都看见"]), 42), ["  河流把山上的水带到海里，也带去泥沙，沿途的 agent", "  都看见"]);
-        assert_eq!(whole(&said, 0), said);
-        assert_eq!(across("ab\n河流  \n"), 4);
+        assert_eq!(whole(Harness::Pi, &said, 46), ["• Rivers carry water from the hills down to the sea, and with it sand", "  and stones.", "", "  let a = 1;", "    b"]);
+        assert_eq!(whole(Harness::Pi, &said, 80), said);
+        assert_eq!(whole(Harness::Pi, &of(&["  河流把山上的水带到海里，也带去泥沙，", "  沿途的 agent", "  都看见"]), 42), ["  河流把山上的水带到海里，也带去泥沙，沿途的 agent", "  都看见"]);
+        assert_eq!(whole(Harness::Pi, &said, 0), said);
+        assert_eq!(whole(Harness::Agy, &of(&["1. Rivers carry water down to", "一路带到海里去的泥沙和石头 stay", "2. Stones"]), 46), ["1. Rivers carry water down to 一路带到海里去的泥沙和石头 stay", "2. Stones"]);
+        // A numbered one's under its words too.
+        assert_eq!(whole(Harness::Pi, &of(&["1. Rivers carry water from the hills down to", "   the sea", "2. Stones"]), 46), ["1. Rivers carry water from the hills down to the sea", "2. Stones"]);
     }
 
     #[test]

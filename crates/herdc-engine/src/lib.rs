@@ -267,7 +267,16 @@ impl Engine {
 
     /// A viewer for a terminal, on this engine's line.
     pub fn viewer(&self, address: &str, mode: Mode, palette: herdc_term::Palette) -> Viewer {
-        Viewer::open(Seat { tasks: self.session.tasks(), clients: self.clients(), view: self.view.clone(), here: self.here.clone(), shown: self.shown.subscribe() }, address, mode, palette, Value::Null)
+        Viewer::open(self.seat(), address, mode, viewer::HISTORY, palette, Value::Null)
+    }
+
+    /// Watches a terminal for its last lines ([`Viewer::last_lines`]).
+    pub fn glance(&self, address: &str, palette: herdc_term::Palette) -> Viewer {
+        Viewer::open(self.seat(), address, Mode::Watch, viewer::LAST as u32, palette, Value::Null)
+    }
+
+    fn seat(&self) -> Seat {
+        Seat { tasks: self.session.tasks(), clients: self.clients(), view: self.view.clone(), here: self.here.clone(), shown: self.shown.subscribe() }
     }
 
     fn job(&self, job: impl FnOnce(&mut State) + Send + 'static) {

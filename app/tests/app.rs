@@ -887,7 +887,8 @@ id=${f##*_}; tell "${id%.jsonl}"
 trap '' INT
 n=0; p=""
 rule=────────────────
-say() { printf '\033]7501;state=%s:app=pi\033\\' "$1"; }
+# At work its screen is drawn again: nothing over its field yet.
+say() { printf '\033]7501;state=%s:app=pi\033\\' "$1"; [ "$1" != working ] || printf '\033[2J\033[H\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; }
 add() { n=$((n+1)); printf '{"type":"message","id":"e%s","parentId":"%s","timestamp":"%s","message":%s}\n' "$n" "$p" "${ts:-2026-11-05T17:59:34.063Z}" "$1" >> "$f"; p="e$n"; }
 you() { printf 'e%s|%s|%s\n' "$((n+1))" "$p" "$1" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
 key() { dd bs=1 count=1 2>/dev/null; }
@@ -938,6 +939,8 @@ pick() {
   add "{\"role\":\"toolResult\",\"toolCallId\":\"q$q\",\"content\":[{\"type\":\"text\",\"text\":\"$chosen\"}]}"; reply "You chose $chosen"; say idle
 }
 reply() { add "{\"role\":\"assistant\",\"stopReason\":\"${2:-stop}\",\"usage\":{\"totalTokens\":$((50000+n))},\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
+# What a step printed, on a ground of its own, as Pi draws it.
+step() { for l in "$@"; do printf '\033[48;2;37;65;49m%s\033[K\033[0m\n' "$l"; done; }
 say idle
 printf ' Said before\n'
 field
@@ -978,14 +981,19 @@ while IFS= read -r m; do
        add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"thinking","thinking":"**Weighing it**\n\nThe left one is heavier."},{"type":"toolCall","id":"l1","name":"read","arguments":{"path":"/x/shot.png"}}]}'
        pic=$(base64 < "$HOME/icon.png" | tr -d '\n'); add '{"role":"toolResult","toolCallId":"l1","content":[{"type":"text","text":"Read image file"},{"type":"image","mimeType":"image/png","data":"'"$pic"'"}]}'
        i=0; while [ $i -lt 5 ]; do i=$((i+1)); add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"l2'$i'","name":"bash","arguments":{"command":"step '$i'"}}]}'; [ $i = 5 ] || add '{"role":"toolResult","toolCallId":"l2'$i'","content":[{"type":"text","text":"ok"}]}'; done
-       printf '\033[2J\033[H Elapsed 21.0s\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"
+       printf '\033[2J\033[H'; step ' Elapsed 21.0s'; printf '\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"
        while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; add '{"role":"toolResult","toolCallId":"l25","content":[{"type":"text","text":"ok"}]}'; reply "It is the left one"; say idle;;
     digs) you digs; say working; reply "Looking for where it starts." toolUse; k=0
        for c in 'cd /home/me/work/yonder; grep -rn started crates | head -20' '. ./env.sh && cargo test -q -p yonder-core shifts'; do k=$((k+1)); add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"g'$k'","name":"bash","arguments":{"command":"'"$c"'"}}]}'; add '{"role":"toolResult","toolCallId":"g'$k'","content":[{"type":"text","text":"ok"}]}'; done
        add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"g3","name":"grep","arguments":{"pattern":"keep_up"}},{"type":"toolCall","id":"g4","name":"read","arguments":{"path":"/home/me/work/yonder/crates/yonder-core/src/daemon.rs"}}]}'
        add '{"role":"toolResult","toolCallId":"g3","content":[{"type":"text","text":"ok"}]}'; add '{"role":"toolResult","toolCallId":"g4","content":[{"type":"text","text":"ok"}]}'
-       printf '\033[2J\033[H Looking for where it starts.\n\n $ grep -rn started crates                              |\n\n left over by a tool\n                                                        |\n Took 0.0s\n\n read ~/work/yonder/crates/yonder-core/src/daemon.rs     █\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"
-       i=0; while [ ! -e "$f.done" ] && [ $i -lt 150 ]; do i=$((i+1)); sleep 0.1; done; rm -f "$f.done"; reply "It starts in \`daemon.rs\`."; say idle;;
+       over() { printf '\033[2J\033[H Looking for where it starts.\n\n'; step ' $ grep -rn started crates' '' ' left over by a tool' ' Took 0.0s'; printf '\n %s\n\n' "$1"; }
+       under() { printf '── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; }
+       till() { i=0; while [ ! -e "$f.$1" ] && [ $i -lt $2 ]; do i=$((i+1)); sleep 0.1; done; rm -f "$f.$1"; }
+       over 'Reading how'; under; till more 80
+       over 'Reading how it keeps up.'; under; sleep 0.5
+       over 'Reading how it keeps up.'; step ' $ sed -n 1,9p daemon.rs' ' and more left over'; under; till wrote 30
+       reply "Reading how it keeps up." toolUse; till done 80; reply "It starts in \`daemon.rs\`."; say idle;;
     numbers) you numbers; reply 'Shall `R-0001` go on? Of Q-0001, **J-0001** and W-0009.';;
     told) t='<hc from=\"t9 ivy\">all done</hc>'; printf 'e%s|%s|%s\n' "$((n+1))" "$p" "ivy" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$t\"}]}"; reply "Thanks ivy";;
     long) you long; say working; t='It begins `tail_f`'; i=0; while [ $i -lt 60 ]; do i=$((i+1)); t="$t\\n\\nLine $i of it"; done; reply "$t"; say idle;;
@@ -1420,7 +1428,7 @@ fn its_steps_show_as_it_works_and_fold_to_a_line() {
 /// Its steps done and its next words not begun, its screen still has what
 /// they printed: none of that shows as its words.
 #[test]
-fn what_a_tool_left_on_the_screen_is_not_its_words() {
+fn what_it_writes_shows_as_it_does_and_what_a_tool_left_does_not() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
@@ -1434,10 +1442,28 @@ fn what_a_tool_left_on_the_screen_is_not_its_words() {
     app.type_text("id:talk", "digs").unwrap();
     app.press("label:Send").unwrap();
     app.wait_for_within("text:daemon.rs", SLOW).unwrap();
-    let left = app.wait_until("left over", Duration::from_secs(4), |s| s.count("id:going") != Ok(0) || s.texts().concat().contains("left over by a tool"));
-    assert!(left.is_err(), "{:?}", app.screen().texts());
     // A command by what it does, a file by its name.
     assert_eq!((app.screen().count("text:grep -rn started crates | head -20"), app.screen().count("text:~/work/yonder/crates/yonder-core/src")), (Ok(1), Ok(1)));
+    // What it says after a step, as it says it.
+    let next = |to: &str| std::fs::write(session.path(format!(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.{to}")), "").unwrap();
+    app.wait_for_within("text:Reading how", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:going"), Ok(1));
+    // What is sent meanwhile waits under it.
+    app.type_text("id:talk", "later on").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:later on", SLOW).unwrap();
+    let top = |s: &nsh_testing::Screen, what: &str| s.layout(what).unwrap().unwrap().bounds.origin.y.0;
+    assert!(top(app.screen(), "id:going") < top(app.screen(), "text:later on"));
+    next("more");
+    app.wait_for_within("text:Reading how it keeps up.", SLOW).unwrap();
+    // Its screen gone on to a step, those words not in its session yet:
+    // there all the while, once.
+    let gone = app.wait_until("gone, or twice", Duration::from_secs(2), |s| s.count("text:Reading how it keeps up.") != Ok(1));
+    assert!(gone.is_err(), "{:?}", app.screen().texts());
+    next("wrote");
+    app.wait_until("in its session", SLOW, |s| s.count("id:going") == Ok(0)).unwrap();
+    assert_eq!(app.screen().count("text:Reading how it keeps up."), Ok(1));
+    assert!(!app.screen().texts().concat().contains("left over"), "{:?}", app.screen().texts());
     std::fs::write(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.done"), "").unwrap();
     app.wait_for_within("text:/It starts in/", SLOW).unwrap();
 }
@@ -2276,7 +2302,8 @@ fn what_is_read_stays_as_its_turn_ends_and_much_is_said_after_it() {
     app.wait_for_within("text:Step 40 of it", SLOW).unwrap();
     app.wait(Duration::from_millis(800)).unwrap();
     let step = "text:Step 20 of it";
-    app.scroll(step, px(-800.0)).unwrap();
+    // (No further, as below.)
+    app.scroll(step, px(-600.0)).unwrap();
     app.wait_for_within("id:jump", SLOW).unwrap();
     let was = at(app.screen(), step).unwrap();
     app.back().unwrap();

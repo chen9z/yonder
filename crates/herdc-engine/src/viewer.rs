@@ -17,6 +17,9 @@ use tokio::sync::{oneshot, watch};
 
 /// Scrollback lines the first paint brings: as many as a screen keeps.
 pub const HISTORY: u32 = herdc_term::SCROLLBACK as u32;
+/// So many of the lines over its screen are [`Viewer::last_lines`]: a long
+/// answer.
+pub(crate) const LAST: usize = 200;
 /// Output a viewer takes, in bytes a second: a flood past it is shown as
 /// its screen, attached again once behind, not byte by byte (a phone's
 /// data and battery; nobody reads that fast).
@@ -66,6 +69,8 @@ pub(crate) struct Seat {
 
 struct Shared {
     address: String,
+    /// Scrollback lines its first paint brings.
+    history: u32,
     mode: watch::Sender<Mode>,
     /// The grid the screen has room for, once it says.
     fit: Mutex<Option<(u16, u16)>>,
@@ -126,13 +131,14 @@ pub struct Viewer {
 
 impl Viewer {
     /// Starts showing `address`; must run inside the engine's tokio runtime.
-    pub(crate) fn open(seat: Seat, address: impl Into<String>, mode: Mode, palette: Palette, display: Value) -> Viewer {
+    pub(crate) fn open(seat: Seat, address: impl Into<String>, mode: Mode, history: u32, palette: Palette, display: Value) -> Viewer {
         let (cols, rows) = match mode {
             Mode::Watch => (80, 24),
             Mode::Type { cols, rows } => (cols, rows),
         };
         let shared = Arc::new(Shared {
             address: address.into(),
+            history,
             mode: watch::Sender::new(mode),
             fit: Mutex::new(None),
             eager: Mutex::new(false),
@@ -160,6 +166,11 @@ impl Viewer {
 
     pub fn snapshot(&self) -> Snapshot {
         self.shared.screen.lock().unwrap().snapshot()
+    }
+
+    /// Its screen, and the lines that went over its top last.
+    pub fn last_lines(&self) -> Snapshot {
+        self.with_screen(|s| s.snapshot_with(LAST))
     }
 
     pub fn with_screen<R>(&self, f: impl FnOnce(&mut Screen) -> R) -> R {
@@ -325,7 +336,7 @@ async fn pump(shared: Arc<Shared>, mut clients: watch::Receiver<Option<Client>>,
             }
             Mode::Type { cols, rows } => Attach::new(&shared.address, cols, rows),
         };
-        request.history = HISTORY;
+        request.history = shared.history;
         request.pace = Some(PACE);
         request.resumed = resumed;
         request.display = display.clone();

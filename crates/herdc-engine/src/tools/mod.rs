@@ -12,6 +12,7 @@ pub mod files;
 pub mod panel;
 pub mod transcript;
 pub mod worktree;
+pub mod writing;
 
 use crate::exec::{exec, Ran};
 use crate::view::{SpaceView, View};
