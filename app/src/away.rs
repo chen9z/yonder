@@ -170,7 +170,7 @@ pub fn start(prefs: Prefs) {
     global::<Wanted>().set(Wanted(Some(prefs.notify)));
     spawn(async {
         loop {
-            let pressed = next_notification_press().await;
+            let pressed = next_notification_press().await.id;
             let Some((computer, address)) = pressed.split_once('\0') else { continue };
             let since = Instant::now();
             // The press may have started the app: once it knows what runs.

@@ -3407,6 +3407,8 @@ fn what_is_handed_over_is_followed_and_judged() {
     assert_eq!(app.screen().count("id:quick:Q-0002:1"), Ok(0));
     app.back().unwrap();
     app.wait_for_within("id:asks:nova", SLOW).unwrap();
+    // The notes are over its row till they go.
+    app.wait_until("the notes gone", SLOW, |s| s.count("text:/ more$/") == Ok(0)).unwrap();
     app.press("id:bot:nova").unwrap();
     app.wait_for_within("id:waits-strip", SLOW).unwrap();
     app.press("id:waits-strip").unwrap();
