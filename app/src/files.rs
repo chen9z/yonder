@@ -10,7 +10,7 @@ use herdc_engine::tools::files::{self, Listing, Preview, PER_FOLDER, TOTAL};
 use herdc_engine::tools::transcript::named::{leads, linked, tidied, Found, Named};
 use herdc_engine::tools::Place;
 use herdc_engine::Note;
-use nsh_base::{editor, text_view, EditorScrollBeyond, TextViewLinkPressEvent};
+use nsh_base::{editor, EditorScrollBeyond, TextViewLinkPressEvent};
 use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
 use std::cell::Cell;
@@ -136,7 +136,7 @@ pub fn files_page(live: Live, place: Place) -> NavPage {
                             if r.dir {
                                 toggle(&live, &place, tree, r.path);
                             } else {
-                                nav::push(Route::File { place: place.clone(), path: r.path, line: None });
+                                nav::push(Route::File { place: place.clone(), path: r.path, line: None, heading: None });
                             }
                         })
                         // A folder's chevron (a file's room for one), then what it is.
@@ -269,13 +269,21 @@ fn close(tree: Tree, path: &str) {
 /// `place`'s; ending in `/`, the folder's.
 pub fn route(place: Place, path: String, line: Option<u32>) -> Route {
     let Some((folder, name)) = path.strip_prefix('/').and(path.rsplit_once('/')) else {
-        return Route::File { place, path, line };
+        return Route::File { place, path, line, heading: None };
     };
     let place = Place { folder: if folder.is_empty() { "/" } else { folder }.to_owned(), ..place };
     if name.is_empty() {
         Route::Files(place)
     } else {
-        Route::File { place, path: name.to_owned(), line }
+        Route::File { place, path: name.to_owned(), line, heading: None }
+    }
+}
+
+/// `route`, a file's, at its `heading`.
+pub fn headed(route: Route, heading: Option<&str>) -> Route {
+    match route {
+        Route::File { place, path, line: None, .. } => Route::File { place, path, line: None, heading: heading.filter(|h| !h.is_empty()).map(str::to_owned) },
+        route => route,
     }
 }
 
@@ -284,7 +292,7 @@ pub fn route(place: Place, path: String, line: Option<u32>) -> Route {
 /// another link outside the app.
 pub fn press_link(on: Option<String>, base: Option<String>) -> impl Fn(&TextViewLinkPressEvent) + Clone + 'static {
     move |e| match linked(&e.url, base.as_deref()) {
-        Some((path, line)) => nav::push(route(Place { on: on.clone(), folder: "/".into() }, path, line)),
+        Some((path, line)) => nav::push(headed(route(Place { on: on.clone(), folder: "/".into() }, path, line), e.url.split_once('#').map(|(_, h)| crate::note::decoded(h)).as_deref())),
         None if !e.url.starts_with('#') => drop(open_url(e.url.to_string())),
         None => {}
     }
@@ -330,17 +338,47 @@ pub fn press_named(live: Live, on: Option<String>, whence: impl Fn(&str) -> (Str
     })
 }
 
-/// One file's text, or the picture it is; Markdown is shown as it reads (its source a press away).
-/// At `line`, its source opens there, the line marked.
-pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> NavPage {
+/// What else can be done with a file shown: its source or how it reads
+/// (`reading`, of Markdown), its text (all of it, or `cut`) and its path
+/// copied.
+fn more(live: &Live, full: String, words: Option<SharedString>, cut: bool, reading: Option<Signal<bool>>) {
+    let live = live.clone();
+    spawn(async move {
+        use crate::pick::{self, Item};
+        let turn = reading.map(|r| if r.get_untracked() { Item::glyph("turn", t!("Show the source"), "type") } else { Item::glyph("turn", t!("Show as it reads"), "file") });
+        let copy = words.is_some().then(|| Item::glyph("copy", if cut { t!("Copy what is shown") } else { t!("Copy all of it") }, "copy"));
+        let items = turn.into_iter().chain(copy).chain([Item::glyph("path", t!("Copy its path"), "clipboard")]).collect();
+        let copied = match pick::one(t!("This file"), items).await.as_deref() {
+            Some("turn") => return reading.into_iter().for_each(|r| r.update(|r| *r = !*r)),
+            Some("copy") => words.unwrap_or_default().to_string(),
+            Some("path") => full,
+            _ => return,
+        };
+        drop(set_clipboard_text(copied));
+        live.say(Note::info(t!("Copied"), t!("It's on the clipboard.")));
+    });
+}
+
+/// A small press at the right of a file's header.
+fn corner(icon: &'static str, label: &'static str, id: &str, act: impl Fn() + 'static) -> View {
+    let (across, size) = if crate::desk::on() { (30.0, 16.0) } else { (40.0, 20.0) };
+    view().w(px(across)).h(px(across)).rounded(px(8.0)).items_center().justify_center().hover(|s| s.bg(theme::HOVER)).active(|s| s.bg(theme::HOVER)).role(AccessibilityRole::Button).label(label).test_id(id).on_press(act).child(ui::glyph(icon, size, theme::FOREGROUND))
+}
+
+/// One file's text, or the picture it is; Markdown is shown as it reads
+/// ([`crate::note`]), its source a press away.
+/// At `line`, its source opens there, the line marked; at `heading`, as it
+/// reads.
+pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>, heading: Option<String>) -> NavPage {
     let full = format!("{}/{path}", place.folder);
     if crate::jobs::picture_of(&path).is_some() {
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
         return crate::jobs::picture_file(live, place.on, name, full);
     }
     let shown = signal(None::<Preview>);
-    let (on, base) = (place.on.clone(), full.rsplit_once('/').map(|(folder, _)| folder.to_owned()));
+    let (on, at, talks) = (place.on.clone(), full.clone(), live.clone());
     {
+        let live = live.clone();
         spawn(async move {
             let preview = match live.there(place.on.clone()) {
                 Ok(there) => off(async move { files::preview(&there, &full).await }).await,
@@ -361,16 +399,38 @@ pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> N
     let markdown = [".md", ".markdown"].iter().any(|e| name.to_ascii_lowercase().ends_with(e));
     let reading = signal(markdown && line.is_none());
     let ed = component_ref::<nsh_base::Editor>();
-    ui::page_with(name, when(move || markdown && code().is_some(), move || {
+    let go = signal(None::<usize>);
+    // Gone to once: the source shown and left, it is read from its start.
+    let heading = Cell::new(heading);
+    let heads = computed(move || if markdown && reading.get() { shown.with(|p| if let Some(Preview::Text { text, .. }) = p { crate::note::contents(text) } else { Vec::new() }) } else { Vec::new() });
+    let to_head = move || {
+        spawn(async move {
+            use crate::pick::{self, Icon, Item};
+            let items = heads.with_untracked(|h| h.iter().enumerate().map(|(i, (_, deep, words))| Item::new(format!("{i}"), format!("{}{words}", "\u{2003}".repeat(*deep)), Icon::None)).collect());
+            if let Some(i) = pick::one(t!("Contents"), items).await.and_then(|i| i.parse::<usize>().ok()) {
+                go.set(heads.with_untracked(|h| h.get(i).map(|h| h.0)));
+            }
+        });
+    };
+    let presses = {
+        let (live, full) = (live.clone(), at.clone());
+        view()
+            .flex_row()
+            .items_center()
+            .child(when(move || heads.with(|h| !h.is_empty()), move || corner("list", t!("Contents"), "contents", to_head)))
+            .child(corner("ellipsis", t!("More"), "file-more", move || more(&live, full.clone(), code(), shown.with_untracked(|p| matches!(p, Some(Preview::Text { cut: true, .. }))), markdown.then_some(reading))))
+    };
+    let page = ui::page_with(name.clone(), presses);
+    let page = if crate::desk::on() { page } else {
+        // The end of its folder says which of several it is.
+        let folder = at.rsplit_once('/').map_or("", |(folder, _)| folder).split('/').rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
+        page.header_title(
             view()
-                .px(px(12.0))
-                .h(px(40.0))
-                .justify_center()
-                .role(AccessibilityRole::Button)
-                .label(move || if reading.get() { t!("Show the source") } else { t!("Show as it reads") })
-                .on_press(move || reading.update(|r| *r = !*r))
-                .child(text(move || if reading.get() { t!("Source") } else { t!("Preview") }).text_size(theme::ROW).text_color(theme::FOREGROUND))
-        }))
+                .child(ui::at_most(210.0, text(name).text_size(theme::BODY).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
+                .child(ui::at_most(210.0, text(folder).text_size(theme::SMALL).line_height(px(14.0)).text_color(theme::MUTED).number_of_lines(1))),
+        )
+    };
+    page
         .child(view().flex_1().bg(theme::BACKGROUND).pb(move || px(safe_area().bottom.0)).child(dynamic(move || {
             if code().is_none() {
                 return view().p(px(32.0)).items_center().child(
@@ -380,17 +440,7 @@ pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>) -> N
                 ).into_element();
             }
             if reading.get() {
-                return scroll().flex_1().child(
-                    text_view()
-                        .markdown(code)
-                        .selectable(true)
-                        .on_link_press(press_link(on.clone(), base.clone()))
-                        .gap_3()
-                        .p(px(16.0))
-                        .text_size(theme::ROW)
-                        .line_height(px(22.0))
-                        .text_color(theme::FOREGROUND),
-                ).into_element();
+                return code().map(|words| crate::note::reads(talks.clone(), on.clone(), at.clone(), &words, go, heading.take()).into_element()).unwrap_or_else(|| view().into_element());
             }
             if let Some(line) = line {
                 set_timeout(Duration::from_millis(80), move || {
@@ -448,9 +498,11 @@ mod tests {
     #[test]
     fn a_path_from_the_root_opens_in_its_own_folder() {
         let place = Place { on: Some("gpu-box".into()), folder: "/work".into() };
-        assert_eq!(route(place.clone(), "/tmp/example/a.md".into(), Some(3)), Route::File { place: Place { on: Some("gpu-box".into()), folder: "/tmp/example".into() }, path: "a.md".into(), line: Some(3) });
-        assert_eq!(route(place.clone(), "/a.md".into(), None), Route::File { place: Place { on: Some("gpu-box".into()), folder: "/".into() }, path: "a.md".into(), line: None });
+        assert_eq!(route(place.clone(), "/tmp/example/a.md".into(), Some(3)), Route::File { place: Place { on: Some("gpu-box".into()), folder: "/tmp/example".into() }, path: "a.md".into(), line: Some(3), heading: None });
+        assert_eq!(route(place.clone(), "/a.md".into(), None), Route::File { place: Place { on: Some("gpu-box".into()), folder: "/".into() }, path: "a.md".into(), line: None, heading: None });
+        assert!(matches!(headed(route(place.clone(), "/a.md".into(), None), Some("B")), Route::File { heading: Some(h), .. } if h == "B"));
+        assert!(matches!(headed(route(place.clone(), "/a.md".into(), Some(3)), Some("L3")), Route::File { line: Some(3), heading: None, .. }));
         assert_eq!(route(place.clone(), "/tmp/example/".into(), None), Route::Files(Place { on: Some("gpu-box".into()), folder: "/tmp/example".into() }));
-        assert_eq!(route(place.clone(), "src/a.rs".into(), None), Route::File { place, path: "src/a.rs".into(), line: None });
+        assert_eq!(route(place.clone(), "src/a.rs".into(), None), Route::File { place, path: "src/a.rs".into(), line: None, heading: None });
     }
 }

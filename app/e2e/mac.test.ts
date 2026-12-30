@@ -81,8 +81,8 @@ describe("mac", () => {
 
   test("changed files, one line, beside; Escape", async () => {
     await send("edits");
-    await until("both say two", () => app.count("text:改了 2 个文件") === 2);
-    await app.press("text:改了 2 个文件 >> nth=1");
+    await until("what it did, and changed", () => app.shows("text:改了 2 个文件") && app.shows("id:edited"));
+    await app.press("id:edited");
     await app.waitFor("id:beside >> text:/three/");
     await app.screenshot(`${OUT}/edited.png`);
     await app.keyboard.press("escape");
@@ -159,10 +159,30 @@ describe("mac", () => {
   test("a picture pasted", async () => {
     await go("talk:t1", "one");
     await app.paste("id:talk", { files: [`${OUT}/icon.png`] });
-    await until("its path", () => field().endsWith("/image.png"));
+    await app.type("id:talk", "look");
+    await app.waitFor("id:attached", { timeout: 20000 });
+    await app.wait(500);
+    expect(field()).toBe("look");
     await app.screenshot(`${OUT}/pasted.png`);
+    await app.press("id:detach");
+    await app.waitFor("id:attached", { state: "gone" });
     await app.clear("id:talk");
   }, 60000);
+
+  test("a step opened in place, a note read beside", async () => {
+    await app.press("text:跑了 1 条命令 >> nth=0");
+    await app.waitFor("id:step-result", { timeout: 20000 });
+    await app.wait(500);
+    await app.screenshot(`${OUT}/step.png`);
+    await send("note");
+    await until("the note", () => all().includes("the note"));
+    await app.press("text:the note");
+    await app.waitFor("id:front", { timeout: 20000 });
+    await app.wait(1500);
+    await app.screenshot(`${OUT}/note.png`);
+    await app.press("id:beside-close");
+    await app.waitFor("id:beside", { state: "gone" });
+  }, 90000);
 
   test("switching is quick", async () => {
     const took: number[] = [];

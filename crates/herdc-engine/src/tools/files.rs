@@ -124,6 +124,26 @@ pub async fn find(there: &There, cwd: &str, path: &str, used: &[String]) -> Resu
     if ran.ok() { Ok(named::found(&ran.out())) } else { Err(String::from_utf8_lossy(&ran.stderr).trim().to_owned()) }
 }
 
+/// `sh -c NOTE sh <folder> <name>`: the note a file in the folder names
+/// (`[[name]]`), or a file it does: from its folder, or one over it up to
+/// the vault's or the repository's; else the one there by that name.
+const NOTE: &str = r#"d=${1%/} p=${2#/}
+while :; do
+  for f in "$d/$p" "$d/$p.md"; do if [ -f "$f" ]; then printf '%s\n' "$f"; exit 0; fi; done
+  if [ -e "$d/.obsidian" ] || [ -e "$d/.git" ]; then break; fi
+  [ -n "$d" ] || exit 0
+  d=${d%/*}
+done
+n=$(printf '%s' "${p##*/}" | sed 's/[][*?\\]/\\&/g')
+find "$d" \( -name .git -o -name node_modules \) -prune -o -type f \( -name "$n" -o -name "$n.md" \) -print 2>/dev/null | head -n 1
+"#;
+
+/// Where the note `name`d in a file of `folder` is; None: nowhere.
+pub async fn note(there: &There, folder: &str, name: &str) -> Result<Option<String>, String> {
+    let ran = there.run(&["sh", "-c", NOTE, "sh", folder, name], None, TIMEOUT).await?;
+    Ok(ran.out().lines().next().filter(|l| l.starts_with('/')).map(str::to_owned))
+}
+
 pub async fn preview(there: &There, path: &str) -> Preview {
     match there.read_text(path).await {
         Ok(None) => Preview::Gone,
@@ -137,5 +157,29 @@ pub async fn preview(there: &There, path: &str) -> Preview {
             }
         }
         Err(_) => Preview::Unreadable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_note_is_found_from_its_folder_up_then_by_its_name() {
+        let root = std::env::temp_dir().join(format!("yonder-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for f in ["vault/wiki/a/one.md", "vault/wiki/b/two words.md", "vault/else/deep/three.md", "vault/pic.png", "vault/else/a [1].md", "outside.md"] {
+            let f = root.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        }
+        std::fs::create_dir_all(root.join("vault/.obsidian")).unwrap();
+        let find = |name: &str| {
+            let out = std::process::Command::new("sh").args(["-c", NOTE, "sh", &root.join("vault/wiki/a").to_string_lossy(), name]).output().unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().trim_start_matches(&*root.to_string_lossy()).to_owned()
+        };
+        assert_eq!(["one", "b/two words", "/b/two words.md", "three", "pic.png", "outside", "$(echo one)", "a [1]", "thre?", "*"].map(find), ["/vault/wiki/a/one.md", "/vault/wiki/b/two words.md", "/vault/wiki/b/two words.md", "/vault/else/deep/three.md", "/vault/pic.png", "", "", "/vault/else/a [1].md", "", ""]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

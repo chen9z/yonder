@@ -69,6 +69,9 @@ pub struct Spot {
     /// Held only for a change of the rows (not till it is back where it was
     /// left): at the end after it, the end is followed.
     passing: bool,
+    /// Something opens or folds where it was pressed, not laid out yet: held
+    /// at the end too.
+    pressed: bool,
     /// Where it was last asked to scroll, and, once there, how tall it was.
     asked: Option<(f32, Option<f32>)>,
     /// Where it was before it was asked to scroll, until it is there: the
@@ -85,7 +88,7 @@ pub struct Spot {
 
 impl Default for Spot {
     fn default() -> Self {
-        Spot { tops: HashMap::new(), pieces: HashMap::new(), rows: Vec::new(), offset: 0.0, height: 0.0, window: 0.0, follows: true, sent: None, held: None, passing: false, asked: None, before: Vec::new(), last: None, open: Vec::new(), on: Vec::new(), session: None }
+        Spot { tops: HashMap::new(), pieces: HashMap::new(), rows: Vec::new(), offset: 0.0, height: 0.0, window: 0.0, follows: true, sent: None, held: None, passing: false, pressed: false, asked: None, before: Vec::new(), last: None, open: Vec::new(), on: Vec::new(), session: None }
     }
 }
 
@@ -123,6 +126,8 @@ impl Spot {
                 return self.on.iter().chain(row).cloned().collect();
             }
             None if self.follows => return Vec::new(),
+            // Held for what was pressed, and still at the end after it.
+            Some(_) if self.passing && !self.pressed && !self.away() => return Vec::new(),
             _ => {}
         }
         let (from, to) = (self.offset, self.offset + self.window);
@@ -134,7 +139,7 @@ impl Spot {
     /// is the nearest left over it.
     pub fn rows(&mut self, rows: Vec<String>, find: impl Fn(&str) -> Option<String>) {
         let now: HashSet<&String> = rows.iter().collect();
-        if self.held.is_some() && self.passing && !self.away() {
+        if self.held.is_some() && self.passing && !self.pressed && !self.away() {
             (self.held, self.follows) = (None, true);
         }
         // Back where it was left, or never away from it.
@@ -194,6 +199,7 @@ impl Spot {
 
     /// As tall as `height` now; whether it grew.
     pub fn grew(&mut self, height: f32) -> bool {
+        self.pressed = false;
         height > std::mem::replace(&mut self.height, height) + 1.0
     }
 
@@ -262,6 +268,11 @@ impl Spot {
         self.away() && self.last.as_ref().is_some_and(|last| self.rows.last().is_some_and(|now| now != last))
     }
 
+    /// The last row when it was left.
+    pub fn left_at(&self) -> Option<String> {
+        self.last.clone()
+    }
+
     /// A finger scrolls it: no longer held.
     pub fn taken(&mut self) {
         self.held = None;
@@ -316,6 +327,13 @@ impl Spot {
     pub fn hold(&mut self) {
         self.held = self.here();
         self.asked = None;
+    }
+
+    /// Something is about to open or fold where it was pressed: what is at
+    /// the top stays there, at the end too.
+    pub fn hold_pressed(&mut self) {
+        self.hold();
+        (self.passing, self.pressed) = (true, true);
     }
 
     /// The words are about to change size: what is at the top stays there;
@@ -407,6 +425,20 @@ mod tests {
             p.scrolled(offset, 100.0, height);
         }
         go
+    }
+
+    #[test]
+    fn what_opens_at_the_end_stays_where_it_was_pressed_and_folded_follows_again() {
+        let mut s = Spot::default();
+        assert_eq!(lay(&mut s, &[("a", 60.0), ("fold", 20.0), ("z", 60.0)]), Some(Go::End));
+        s.hold_pressed();
+        assert_eq!(lay(&mut s, &[("a", 60.0), ("fold", 20.0), ("1", 200.0), ("z", 60.0)]), Some(Go::To(40.0)));
+        assert!(s.away() && !s.on_screen().is_empty());
+        s.hold_pressed();
+        lay(&mut s, &[("a", 60.0), ("fold", 20.0), ("z", 60.0)]);
+        assert!(!s.away());
+        assert!(s.on_screen().is_empty(), "at the end, a turn done folds");
+        assert_eq!(lay(&mut s, &[("a", 60.0), ("fold", 20.0), ("z", 60.0), ("new", 50.0)]), Some(Go::End));
     }
 
     #[test]

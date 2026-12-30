@@ -115,8 +115,17 @@ pub fn talk_page(live: Live, address: String, on_top: Memo<bool>) -> nsh_core::e
     let talking = computed(|| crate::chat::talking().get().0);
     // Its field says what runs: its name is over it, and may be long.
     let program = live.view.with_untracked(|v| v.terminal(&address).and_then(|t| t["program"]["name"].as_str().map(str::to_owned))).unwrap_or_default();
+    let how = {
+        let (world, of, at) = (live.view, address.clone(), address.clone());
+        move || [world.with(|v| v.terminal(&of).map(|t| crate::bots::word(status_of(t)).to_owned())), crate::chat::tokens_held(&at)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    };
+    let title = view()
+        .px(px(6.0))
+        .child(ui::at_most(190.0, text(name.clone()).text_size(theme::BODY).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
+        .child(text(how).test_id("how").text_size(theme::SMALL).line_height(px(14.0)).text_color(theme::MUTED).number_of_lines(1));
     ui::page(name)
         .map(|p| if nav::first() { crate::home::with_menu(p) } else { p })
+        .header_title(title)
         .header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(crate::chat::turn_button()))
         // Above the keyboard, as the workspace's terminal is.
         .child(view().flex_1().pb(ui::bottom_inset).child(crate::bots::team(live.clone(), address.clone())).child(

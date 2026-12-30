@@ -31,6 +31,8 @@ awk '/^const FAKE_PI: &str = r#"/ { on = 1; sub(/^const FAKE_PI: &str = r#"/, ""
 sed 's/_fake\.jsonl/_nova.jsonl/' $R/one.sh > $R/nova.sh
 (cd $R/home/work && git init -q . && echo x > src/main.rs && echo x > README.md)
 cp icon.png $OUT/icon.png
+mkdir -p $R/home/vault/.obsidian $R/home/vault/wiki
+printf -- '---\nstatus: draft\ndate: 2026-09-15\ntags: [a, b]\n---\n\n# 选哪一个\n\n先看 [[other|另一篇]]。\n\n## 对比\n\n| | 甲 | 乙 | 丙 |\n|---|---|---|---|\n| 做法 | 每次都从头读一遍，慢，但不会漏 | 只读变了的那些，快，要记住上次读到哪 | 两个都要，先读变了的，每天再从头读一遍 |\n\n## 结论\n\n选丙。\n\n## 接下来\n\n先试一周。\n' > $R/home/vault/wiki/linked.md
 
 agent() { n=$1 at=$2; shift 2; $R/bin/hc run --json --bg --no-parent --no-notify --keep --name "$n" --cwd "$at" "$@" >/dev/null; }
 yonder() { env -i HOME=$R/home PATH=$R/bin:/usr/bin:/bin:/usr/sbin:/sbin YONDER_HOME=$R/yonder YONDER_HC=$R/bin/hc XDG_CONFIG_HOME=$R/config XDG_RUNTIME_DIR=$R/run XDG_STATE_HOME=$R/state HC_SESSION=test "$@" >/dev/null; }

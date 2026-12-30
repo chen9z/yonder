@@ -1,6 +1,6 @@
-//! On the desktop, over the field: what may be meant by what is typed
-//! (`/` a command, `@` a file of the agent's folder). The arrows choose,
-//! Return or Tab puts it in, Escape puts the list away.
+//! Over the field: what may be meant by what is typed (`/` a command, `@` a
+//! file of the agent's folder). Pressed, it goes in; with keys, the arrows
+//! choose, Return or Tab puts it in, Escape puts the list away.
 
 use crate::i18n::t;
 use crate::live::{off, Live};
@@ -12,6 +12,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const SHOWN: usize = 8;
+
+/// With the phone's keyboard up, the room over it is small: more letters
+/// find the others.
+const SHORT: usize = 5;
 
 /// Something it may be: what goes in, and what it is.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,7 +36,9 @@ pub fn list(those: Memo<Vec<Meant>>, reading: Memo<bool>, take: impl Fn(&Meant) 
     // Put away for what is written now.
     let away = signal(None::<String>);
     let open = computed(move || away.with(|a| a.as_ref() != Some(&crate::terminal::draft())));
-    let shown = computed(move || if open.get() { those.with(|t| t.iter().take(SHOWN).cloned().collect()) } else { Vec::new() });
+    let desk = crate::desk::on();
+    let most = computed(move || if !desk && keyboard_height().0 > 0.0 { SHORT } else { SHOWN });
+    let shown = computed(move || if open.get() { those.with(|t| t.iter().take(most.get()).cloned().collect()) } else { Vec::new() });
     let waits = computed(move || open.get() && reading.get());
     let at = signal(0usize);
     effect(move || {
@@ -80,10 +86,11 @@ pub fn list(those: Memo<Vec<Meant>>, reading: Memo<bool>, take: impl Fn(&Meant) 
                     .flex_row()
                     .items_center()
                     .gap(px(10.0))
-                    .h(px(32.0))
+                    .h(px(if desk { 32.0 } else { 42.0 }))
                     .px(px(10.0))
                     .rounded(px(7.0))
-                    .bg(move || if n.get() == at.get() { theme::now(theme::SELECTED) } else { Hsla::transparent_black() })
+                    .active(|s| s.bg(theme::HOVER))
+                    .bg(move || if desk && n.get() == at.get() { theme::now(theme::SELECTED) } else { Hsla::transparent_black() })
                     .hover(|s| s.bg(theme::HOVER))
                     .role(AccessibilityRole::Button)
                     .label(move || m.with(|m| m.label.clone()))

@@ -11,77 +11,41 @@ use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
 use std::sync::Arc;
 
-/// Files named under a turn; the others are counted.
-const NAMED: usize = 3;
-
 /// Lines of one file shown at most.
 const LINES: usize = 600;
 
-fn counts(added: usize, removed: usize) -> View {
+pub fn counts(added: usize, removed: usize) -> View {
     let of = |sign: &str, n: usize, ink: AdaptiveColor| (n > 0).then(|| text(format!("{sign}{n}")).flex_shrink(0.0).text_size(theme::CAPTION).font_family(theme::MONO).text_color(ink));
     view().flex_row().flex_shrink(0.0).gap(px(6.0)).children(of("+", added, theme::ADDED)).children(of("−", removed, theme::REMOVED))
 }
 
-/// The name of the file at `path`, and the folder it is in.
-fn named(path: &str) -> (String, String) {
-    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
-    (name.to_owned(), folder.rsplit('/').next().unwrap_or("").to_owned())
-}
-
-/// Under a turn: its files; `calls` are the calls that changed them.
-pub fn card(files: &[Edit], calls: Vec<String>) -> View {
+/// The files a turn changed, on its foot; `calls` are the calls that
+/// changed them.
+pub fn button(files: &[Edit], calls: Vec<String>) -> View {
     let (added, removed) = files.iter().fold((0, 0), |(a, r), f| (a + f.added, r + f.removed));
-    let head = match files.len() {
-        1 => named(&files[0].path).0,
-        n => t!("Changed {} files", n),
+    let head = match files {
+        [one] => one.path.rsplit('/').next().unwrap_or(&one.path).to_owned(),
+        many => t!("{} files", many.len()),
     };
-    let mut card = view()
-        .self_start()
-        .max_w(percentage(1.0))
-        .gap(px(6.0))
-        .px(px(12.0))
-        .py(px(10.0))
-        .rounded(px(12.0))
-        .border_1()
-        .border_color(theme::BORDER)
-        .active(|s| s.bg(theme::HOVER))
+    view()
+        .flex_row()
+        .flex_shrink(1.0)
+        .items_center()
+        .gap(px(7.0))
+        .h(px(28.0))
+        .hit_slop(ui::reach(28.0))
+        .active(|s| s.opacity(0.6))
         .role(AccessibilityRole::Button)
-        .label(head.clone())
+        .label(t!("Changed {}", head.clone()))
         .test_id("edited")
         .on_press(move || {
             if let Some(argv) = crate::chat::whole(&calls) {
                 nav::push(nav::Route::Edited(Arc::new(argv)));
             }
         })
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .child(ui::glyph("file-diff", 14.0, theme::MUTED))
-                .child(text(head).flex_shrink(1.0).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND).number_of_lines(1))
-                .child(counts(added, removed))
-                .child(ui::glyph("chevron-right", 13.0, theme::DIM)),
-        );
-    // On the desktop, one line: the rest is beside, a press away.
-    if files.len() > 1 && !crate::desk::on() {
-        for f in files.iter().take(NAMED) {
-            let (name, folder) = named(&f.path);
-            card = card.child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(text(name).flex_shrink(0.0).max_w(percentage(0.6)).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::MUTED).number_of_lines(1))
-                    .child(text(folder).flex_shrink(1.0).text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1))
-                    .child(counts(f.added, f.removed)),
-            );
-        }
-        if files.len() > NAMED {
-            card = card.child(text(t!("and {} more", files.len() - NAMED)).text_size(theme::CAPTION).text_color(theme::DIM));
-        }
-    }
-    card
+        .child(counts(added, removed))
+        .child(text(head).flex_shrink(1.0).text_size(theme::CAPTION).text_color(theme::MUTED).number_of_lines(1))
+        .child(ui::glyph("chevron-right", 12.0, theme::DIM))
 }
 
 /// The lines a turn changed, file by file; `argv` asks for its edits whole
@@ -114,12 +78,12 @@ pub fn page(live: Live, argv: Arc<Vec<String>>) -> NavPage {
     ))
 }
 
-fn file(f: &Changed) -> View {
-    let (added, removed) = f.counts();
+/// The lines of `f` that changed, and those around them, `most` at most.
+pub fn lines(f: &Changed, most: usize) -> View {
     let mut lines = view().selectable(true).py(px(6.0)).rounded(px(10.0)).overflow_hidden().bg(theme::RAISED);
     // Lines of a kind that follow each other are one piece: a long change
     // isn't hundreds of views.
-    let shown = &f.rows[..f.rows.len().min(LINES)];
+    let shown = &f.rows[..f.rows.len().min(most)];
     for run in shown.chunk_by(|a, b| std::mem::discriminant(a) == std::mem::discriminant(b)) {
         let (sign, ink, ground) = match &run[0] {
             Row::In(_) => ("+ ", theme::ADDED, Some(theme::ADDED_ROW)),
@@ -136,6 +100,11 @@ fn file(f: &Changed) -> View {
         lines = lines.child(piece.child(text(words.join("\n")).font_family(theme::MONO).text_size(theme::FOOTNOTE).line_height(px(18.0)).text_color(ink)));
     }
     let more = f.rows.len() - shown.len();
+    view().gap(px(8.0)).child(lines).children((more > 0).then(|| text(t!("and {} more lines", more)).text_size(theme::CAPTION).text_color(theme::DIM)))
+}
+
+fn file(f: &Changed) -> View {
+    let (added, removed) = f.counts();
     view()
         .gap(px(8.0))
         .child(
@@ -146,6 +115,5 @@ fn file(f: &Changed) -> View {
                 .child(text(f.path.clone()).selectable(true).flex_shrink(1.0).text_size(theme::FOOTNOTE).font_family(theme::MONO).text_color(theme::FOREGROUND))
                 .child(counts(added, removed)),
         )
-        .child(lines)
-        .children((more > 0).then(|| text(t!("and {} more lines", more)).text_size(theme::CAPTION).text_color(theme::DIM)))
+        .child(lines(f, LINES))
 }

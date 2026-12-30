@@ -12,6 +12,7 @@ mod bots;
 mod change;
 mod changes;
 mod chat;
+mod compose;
 mod connect;
 mod desk;
 mod face;
@@ -29,6 +30,7 @@ mod matters;
 mod menu;
 mod nav;
 mod new_menu;
+mod note;
 mod notes;
 mod phrases;
 mod pick;
@@ -43,6 +45,7 @@ mod reminders;
 mod search;
 mod settings;
 mod spot;
+mod steps;
 mod suggest;
 mod talks;
 mod terminal;
@@ -215,7 +218,7 @@ pub(crate) fn page(live: Live, route: Route, on_top: Memo<bool>) -> NavPage {
         Route::Settings => settings::settings_page(live),
         Route::KeyBar => keybar::keybar_page(),
         Route::Files(place) => files::files_page(live, place),
-        Route::File { place, path, line } => files::file_page(live, place, path, line),
+        Route::File { place, path, line, heading } => files::file_page(live, place, path, line, heading),
         Route::Changes(place) => changes::changes_page(live, place),
         Route::Diff { place, changes, file } => changes::diff_page(live, place, changes, file),
         Route::Worktrees(place) => worktrees::worktrees_page(live, place),
@@ -226,10 +229,10 @@ pub(crate) fn page(live: Live, route: Route, on_top: Memo<bool>) -> NavPage {
         Route::Job(id) => jobs::job_page(live, id),
         Route::Change { id, title } => change::page(live, id, title),
         Route::Picture(picture) => jobs::picture_page(&picture),
+        Route::Table(table) => note::table_page(live, &table),
         Route::Search => search::search_page(live),
         Route::AddMachine => machines::add_machine_page(live),
         Route::Text(text) => terminal::text_page(live, text),
         Route::Edited(argv) => edited::page(live, argv),
-        Route::Step(call, whole) => chat::step_page(live, call, whole),
     }
 }

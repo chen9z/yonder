@@ -15,9 +15,9 @@ pub enum Route {
     EditConnection,
     /// A folder's tree.
     Files(Place),
-    /// A file of it, by its path under the folder; at a line (from 1)
-    /// when one was said with it.
-    File { place: Place, path: String, line: Option<u32> },
+    /// A file of it, by its path under the folder; at a line (from 1), or
+    /// a heading, when one was said with it.
+    File { place: Place, path: String, line: Option<u32>, heading: Option<String> },
     /// The changes of the repo a folder is in.
     Changes(Place),
     /// One changed file's diff.
@@ -42,13 +42,12 @@ pub enum Route {
     /// A picture, as large as wanted: its data and its width over its
     /// height.
     Picture(Arc<(String, f32)>),
+    /// A file's table by itself.
+    Table(Arc<crate::note::Alone>),
     /// Another machine for the computer to reach.
     AddMachine,
     /// A terminal's text, to select from.
     Text(Arc<String>),
-    /// One step an agent took (a tool it used), whole: as the
-    /// conversation has it, and how to ask for it whole (`yonder feed`).
-    Step(Arc<herdc_engine::tools::transcript::Call>, Option<Arc<Vec<String>>>),
     /// What a turn changed in files: how to ask for its edits whole.
     Edited(Arc<Vec<String>>),
     /// The key bar's keys, to choose.
@@ -63,7 +62,7 @@ impl Route {
             Route::Diff { changes, file, .. } => format!("Diff {} {file}", changes.root),
             Route::Text(text) => format!("Text {:p}", Arc::as_ptr(text)),
             Route::Picture(picture) => format!("Picture {:p}", Arc::as_ptr(picture)),
-            Route::Step(call, _) => format!("Step {:p}", Arc::as_ptr(call)),
+            Route::Table(table) => format!("Table {:p}", Arc::as_ptr(table)),
             Route::Edited(argv) => format!("Edited {:p}", Arc::as_ptr(argv)),
             other => format!("{other:?}"),
         }

@@ -84,7 +84,7 @@ pub fn label(words: &str) -> String {
 /// can be saved; one can be put away.
 pub async fn choose() {
     let all = all();
-    let written = crate::terminal::written();
+    let written = crate::terminal::words_now();
     let mut doing = Vec::new();
     if !written.trim().is_empty() && !all.iter().any(|p| p == written.trim()) {
         doing.push(Item::glyph("save", t!("Save what's written"), "plus"));

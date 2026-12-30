@@ -378,6 +378,10 @@ fn switcher(live: Live, bot: String, jobs: Memo<Option<String>>) -> impl IntoEle
         let (computer, bot) = (computer.clone(), bot.clone());
         face::face(move || prefs.face(&computer, &bot), move || how.get(), 26.0)
     };
+    let held = {
+        let bot = bot.clone();
+        computed(move || all.with(|rows| rows.iter().find(|r| r.name == bot).and_then(|r| r.found.as_ref()).map(|f| f.address.clone())).and_then(|a| crate::chat::tokens_held(&a)))
+    };
     // Pulled aside, it follows some of the way; far enough, the next bot
     // running (to the left), or the one before.
     let pulled = signal(0.0f32);
@@ -415,7 +419,7 @@ fn switcher(live: Live, bot: String, jobs: Memo<Option<String>>) -> impl IntoEle
         .child(
             view()
                 .child(ui::at_most(150.0, text(name).text_size(theme::BODY).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
-                .child(view().test_id("bot-how").child(text(move || [Some(word(how.get()).to_owned()), jobs.get()].into_iter().flatten().collect::<Vec<_>>().join(" · ")).text_size(theme::SMALL).line_height(px(14.0)).text_color(theme::MUTED).number_of_lines(1))),
+                .child(view().test_id("bot-how").child(text(move || [Some(word(how.get()).to_owned()), jobs.get(), held.get()].into_iter().flatten().collect::<Vec<_>>().join(" · ")).text_size(theme::SMALL).line_height(px(14.0)).text_color(theme::MUTED).number_of_lines(1))),
         )
         .child(ui::glyph("chevron-down", 14.0, theme::DIM))
         .child(when(move || calls.get().is_some(), move || ui::dot(move || calls.get())));

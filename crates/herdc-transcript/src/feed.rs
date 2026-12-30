@@ -13,8 +13,8 @@
 //! the row of its call), in the turns after too: whole, a long session is
 //! some 200 KB, too much each turn for a phone on a slow line. `earlier` starts [`TAIL`] lines further back.
 //! A row's tool calls come without what they were given and gave back
-//! (an empty `input`, a result `""` once there is one): those are most of
-//! a session, and shown only for one call, asked for by its id (`call`).
+//! (an empty `input`, a result `""` once there is one, a picture `""`):
+//! those are most of a session, and shown only for one call, asked for by its id (`call`).
 //! What the context holds comes with `log` whenever the file was read
 //! (an empty one: nothing says); not read, the screen keeps what it had.
 
@@ -226,7 +226,7 @@ fn rows(src: &mut impl Source, asked: &Asked, key: String, before: Option<Cursor
     // A line still being written waits for the next call.
     text.truncate(text.rfind('\n').map_or(0, |i| i + 1));
     let whole = start - 1 + text.lines().count();
-    let mut t = Transcript::new(asked.harness);
+    let mut t = Transcript { pictures: !asked.calls.is_empty(), ..Transcript::new(asked.harness) };
     t.take(&Read { text, first: start, lines: total });
     let rows = t.lines();
     if !asked.calls.is_empty() {

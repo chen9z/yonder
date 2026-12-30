@@ -30,11 +30,11 @@ impl Did {
 }
 
 /// How many of each, in [`Did`]'s order; a file read or edited again is
-/// still one, an edit that failed none.
+/// still one, an edit that failed none; what was thought isn't counted.
 pub fn did<'a>(calls: impl IntoIterator<Item = &'a Call>) -> Vec<(Did, usize)> {
     let mut seen = std::collections::HashSet::new();
     let mut out = std::collections::BTreeMap::new();
-    for c in calls {
+    for c in calls.into_iter().filter(|c| c.name != crate::THINKING) {
         let did = match Did::of(&c.name) {
             Did::Edited if c.error => Did::Other,
             did => did,
@@ -65,6 +65,7 @@ mod tests {
         let calls = [call("bash", "ls"), call("read", "a.rs"), call("edit", "a.rs"), call("bash", "ls"), call("edit", "a.rs"), call("write", "b.rs"), call("read", "a.rs"), call("schedule", "x")];
         assert_eq!(did(&calls), [(Did::Edited, 2), (Did::Ran, 2), (Did::Read, 1), (Did::Other, 1)]);
         assert_eq!(did(&[]), []);
+        assert_eq!(did(&[call(crate::THINKING, "hm"), call("bash", "ls")]), [(Did::Ran, 1)]);
         let failed = Call { error: true, ..call("edit", "c.rs") };
         assert_eq!(did(&[call("edit", "a.rs"), failed.clone()]), [(Did::Edited, 1), (Did::Other, 1)]);
         assert_eq!(did(&[failed]), [(Did::Other, 1)]);

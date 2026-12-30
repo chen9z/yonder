@@ -135,7 +135,7 @@ svg { display: block; }
 .chip:hover { color: var(--muted); background: var(--hover); }
 .chip .chev { transition: transform .15s; } .chip.open .chev { transform: rotate(90deg); }
 .chip .bad { color: var(--blocked); }
-.steps { margin: 4px 0 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--canvas); padding: 4px; }
+.steps { margin: 4px 0 10px 5px; padding-left: 8px; border-left: 2px solid var(--border); }
 .call { display: flex; gap: 10px; width: 100%; text-align: left; font-size: 13px; padding: 5px 8px; border-radius: 6px; color: var(--muted); }
 .call:hover { background: var(--hover); color: var(--fg); }
 .call .n { font-family: var(--mono); font-size: 12px; color: var(--fg); flex-shrink: 0; min-width: 7em; }
@@ -582,7 +582,7 @@ const DID = {
   edited: [["edited 1 file", "edited # files"], "改了 # 个文件"], ran: [["ran 1 command", "ran # commands"], "跑了 # 条命令"], read: [["read 1 file", "read # files"], "看了 # 个文件"],
   searched: [["searched once", "searched # times"], "搜了 # 次"], web: [["looked online once", "looked online # times"], "上网查了 # 次"], agents: [["used 1 agent", "used # agents"], "用了 # 个 agent"],
 };
-const didSaid = (did) => (did || []).filter(([d]) => DID[d]).slice(0, 3).map(([d, n]) => T(DID[d][0][n === 1 ? 0 : 1], DID[d][1]).replace("#", n)).join(T(", ", "、"));
+const didSaid = (did) => did && !did.length ? T("thought", "想了想") : (did || []).filter(([d]) => DID[d]).slice(0, 3).map(([d, n]) => T(DID[d][0][n === 1 ? 0 : 1], DID[d][1]).replace("#", n)).join(T(", ", "、"));
 
 // What turns changed in files: under the last row of each turn done, its
 // files and by how much (a file said from the root and from the agent's
@@ -640,7 +640,7 @@ function drawRows(keepAt) {
       case "tools": {
         const open = opened.has(r.id), n = v.length, failed = v.filter((c) => c.error).length;
         out.push(`<button class="chip${open ? " open" : ""}" data-open="${esc(r.id)}"><span class="chev">${I.chevron}</span>${esc(didSaid(r.did) || `${n} ${T(n === 1 ? "step" : "steps", "步")}`)}${failed ? ` · <span class="bad">${failed} ${T("failed", "失败")}</span>` : ""}${v.some((c) => c.result === null) ? " · …" : ""}</button>`);
-        if (open) out.push(`<div class="steps">` + v.map((c) => `<button class="call${c.error ? " failed" : ""}" data-call="${esc(c.id)}"><span class="n">${esc(c.name)}</span><span class="s">${esc(c.said)}</span></button>`).join("") + `</div>`);
+        if (open) out.push(`<div class="steps">` + v.map((c) => `<button class="call${c.error ? " failed" : ""}" data-call="${esc(c.id)}"><span class="n">${esc(callName(c))}</span><span class="s">${esc(c.said)}</span></button>`).join("") + `</div>`);
         break;
       }
       case "compacted": out.push(`<div class="mark">${T("Earlier context summed up", "前面的内容已压缩")}</div>`); break;
@@ -929,6 +929,8 @@ const unopened = (e) => {
 };
 
 // A step, whole: what it was given and gave back (not in the rows).
+// What the model thought is told among its tools, as one of them.
+const callName = (c) => c.name === "thinking" ? T("Thinking", "思考") : c.name;
 async function step(id) {
   $("sheet-box").innerHTML = `<div class="empty" style="margin:40px 0">…</div>`;
   $("sheet").style.display = "flex";
@@ -937,7 +939,9 @@ async function step(id) {
     const c = outs.find((o) => o.type === "call"), err = outs.find((o) => o.type === "error");
     if (!c) throw new Error(err ? err.message : "not found");
     const given = c.diff ? c.input.split("\n").map((l) => `<span class="ln${l.startsWith("- ") ? " del" : l.startsWith("+ ") ? " add" : ""}">${esc(l) || " "}</span>`).join("") : esc(c.input);
-    $("sheet-box").innerHTML = `<h3>${esc(c.name)} · ${T("GIVEN", "输入")}</h3><pre>${given}</pre><h3>${c.error ? T("FAILED", "失败") : T("GAVE BACK", "结果")}</h3><pre class="${c.error ? "failed" : ""}">${esc(c.result ?? T("(no result yet)", "（还没有结果）"))}</pre>`;
+    if (c.name === "thinking") { $("sheet-box").innerHTML = `<h3>${esc(callName(c))}</h3><div class="reply">${md(c.input)}</div>`; return; }
+    const pictures = (c.pictures || []).filter((p) => /^data:image\/(png|jpeg|gif|webp);base64,[\w+/=]*$/.test(p)).map((p) => `<img src="${p}" style="max-width:100%;border-radius:8px;margin-top:10px">`).join("");
+    $("sheet-box").innerHTML = `<h3>${esc(c.name)} · ${T("GIVEN", "输入")}</h3><pre>${given}</pre><h3>${c.error ? T("FAILED", "失败") : T("GAVE BACK", "结果")}</h3><pre class="${c.error ? "failed" : ""}">${esc(c.result ?? T("(no result yet)", "（还没有结果）"))}</pre>${pictures}`;
   } catch (e) {
     $("sheet-box").textContent = String(e.message || e);
   }

@@ -278,7 +278,8 @@ fn adds_a_computer_then_works_there() {
     app.wait_until("the linked file", SLOW, |s| s.texts().concat().contains("hello from the phone")).unwrap();
     app.back().unwrap();
     app.wait_until("the heading again", SLOW, |s| s.texts().iter().any(|t| t.trim() == "Read me")).unwrap();
-    app.press("label:Show the source").unwrap();
+    app.press("id:file-more").unwrap();
+    pick(&mut app, "turn");
     app.wait_until("the source", SLOW, |s| s.texts().concat().contains("# Read me")).unwrap();
     app.back().unwrap();
     app.back().unwrap();
@@ -968,10 +969,17 @@ while IFS= read -r m; do
     posts) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=message id=7 at=2026-11-05T17:59:34Z via=wechat from=owner]\nbuy milk\n[yonder kind=remind id=R-0004 trigger=time due=2026-11-05T17:59:34Z]\nread the news\n\nHow to do it, as /tmp/r.md says now:\n\n## Look at the front page"}]}'; reply "Milk and news";;
     came) add '{"role":"user","content":[{"type":"text","text":"[yonder kind=wait id=W-0001 end=came at=2026-11-05T17:59:34Z]\nIt has come: the release is out\nYou were to: tell the owner"}]}'; say idle;;
     link) printf '# Linked here\n' > "$HOME/linked notes.md"; reply "See [the notes](file://$HOME/linked%20notes.md#L1).";;
+    note) reply "See [the note](file://$HOME/vault/wiki/linked.md).";;
     names) mkdir -p "$HOME/named"; printf 'one\ntwo\n' > "$HOME/named/plan-of-it.txt"
        add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"n1","name":"write","arguments":{"path":"'"$HOME"'/named/plan-of-it.txt","content":"x"}},{"type":"toolCall","id":"n2","name":"bash","arguments":{"command":"ls"}}]}'
        add '{"role":"toolResult","toolCallId":"n1","content":[{"type":"text","text":"ok"}]}'; add '{"role":"toolResult","toolCallId":"n2","content":[{"type":"text","text":"ok"}]}'
        reply 'Wrote `plan-of-it.txt:2`, not `gone-from-here.md`; drew `~/named/drawn.png`; run `ls -l`.';;
+    looks) you looks; say working
+       add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"thinking","thinking":"**Weighing it**\n\nThe left one is heavier."},{"type":"toolCall","id":"l1","name":"read","arguments":{"path":"/x/shot.png"}}]}'
+       pic=$(base64 < "$HOME/icon.png" | tr -d '\n'); add '{"role":"toolResult","toolCallId":"l1","content":[{"type":"text","text":"Read image file"},{"type":"image","mimeType":"image/png","data":"'"$pic"'"}]}'
+       i=0; while [ $i -lt 5 ]; do i=$((i+1)); add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"l2'$i'","name":"bash","arguments":{"command":"step '$i'"}}]}'; [ $i = 5 ] || add '{"role":"toolResult","toolCallId":"l2'$i'","content":[{"type":"text","text":"ok"}]}'; done
+       printf '\033[2J\033[H Elapsed 21.0s\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"
+       while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; add '{"role":"toolResult","toolCallId":"l25","content":[{"type":"text","text":"ok"}]}'; reply "It is the left one"; say idle;;
     numbers) you numbers; reply 'Shall `R-0001` go on? Of Q-0001, **J-0001** and W-0009.';;
     told) t='<hc from=\"t9 ivy\">all done</hc>'; printf 'e%s|%s|%s\n' "$((n+1))" "$p" "ivy" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$t\"}]}"; reply "Thanks ivy";;
     long) you long; say working; t='It begins `tail_f`'; i=0; while [ $i -lt 60 ]; do i=$((i+1)); t="$t\\n\\nLine $i of it"; done; reply "$t"; say idle;;
@@ -1086,7 +1094,7 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     // and the tokens its context holds, as its last answer did (written as
     // its 3rd entry); not how full it is.
     app.wait_for_within("text:model-x · high", SLOW).unwrap();
-    app.wait_for_within("text:50,003 tokens", SLOW).unwrap();
+    app.wait_until("its tokens by its name", SLOW, |s| s.texts().iter().any(|t| t.ends_with(" · 50,003 tokens"))).unwrap();
     assert_eq!(app.screen().count("text:Context 13%"), Ok(0));
     // Its terminal, a press away, and back.
     // The conversation stays under it, not shown, and is not made again.
@@ -1098,14 +1106,15 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     assert_eq!(app.screen().id("text:Done with hello"), Ok(said));
     app.wait_until("the conversation again", SLOW, |s| s.count("id:terminal") == Ok(0)).unwrap();
     // The turn done: its last words, the way there folded; opened, its
-    // step, whole, on a page of its own.
+    // step, whole, there under it.
     assert_eq!(app.screen().count("label:bash echo hi"), Ok(0), "folded");
     app.press("label:ran 1 command").unwrap();
-    app.press("label:bash echo hi").unwrap();
     app.wait_for_within("id:step-input", SLOW).unwrap();
-    app.wait_for_within("text:echo hi", SLOW).unwrap();
-    app.wait_for_within("text:hi", SLOW).unwrap();
-    app.back().unwrap();
+    app.wait_until("what it gave back", SLOW, |s| s.count("id:step-result") == Ok(1) && s.count("text:hi") == Ok(1)).unwrap();
+    app.press("label:bash echo hi").unwrap();
+    app.wait_until("the step put away", SLOW, |s| s.count("id:step-input") == Ok(0) && s.count("label:bash echo hi") == Ok(1)).unwrap();
+    app.press("label:ran 1 command").unwrap();
+    app.wait_until("all of it folded", SLOW, |s| s.count("label:bash echo hi") == Ok(0)).unwrap();
 
     // Asking in its terminal: the question shows here, and what is
     // written answers it there.
@@ -1201,13 +1210,22 @@ fn a_pi_agent_works_is_stopped_and_goes_back() {
     app.press("id:stop").unwrap();
     app.wait_for_within("text:Stopped", SLOW).unwrap();
 
-    // A picture goes beside it, its path in what is written.
-    app.on_pick(|_| vec![nsh_core::picker::PickedFile::new("shot.png", "image/png", nsh_core::ImageData::new(b"\x89PNG".to_vec()))]);
+    // A picture goes beside it and shows over the field, none of its path
+    // among the words; taken out, or sent with them.
+    let shot = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png")).unwrap();
+    let picked = shot.clone();
+    app.on_pick(move |_| vec![nsh_core::picker::PickedFile::new("shot.png", "image/png", nsh_core::ImageData::new(picked.clone()))]);
+    let words = |s: &nsh_testing::Screen| s.input_text("id:talk").ok().flatten().unwrap_or_default().to_owned();
+    app.type_text("id:talk", "look").unwrap();
     app.press("id:add").unwrap();
     pick(&mut app, "picture");
-    app.wait_until("its path written", SLOW, |s| s.input_text("id:talk").ok().flatten().is_some_and(|t| t.ends_with("shot.png"))).unwrap();
-    let path = app.screen().input_text("id:talk").unwrap().unwrap().to_owned();
-    assert_eq!(std::fs::read(&path).unwrap(), b"\x89PNG");
+    app.wait_for_within("id:attached", SLOW).unwrap();
+    assert_eq!(words(app.screen()), "look");
+    app.press("id:detach").unwrap();
+    app.wait_until("taken out", SLOW, |s| s.count("id:attached") == Ok(0) && words(s) == "look").unwrap();
+    app.press("id:add").unwrap();
+    pick(&mut app, "picture");
+    app.wait_for_within("id:attached", SLOW).unwrap();
 
     // A message of yours, edited: its words in the field, and let go,
     // what was written before back.
@@ -1215,8 +1233,12 @@ fn a_pi_agent_works_is_stopped_and_goes_back() {
     pick(&mut app, "edit");
     app.wait_for_within("id:editing", SLOW).unwrap();
     assert_eq!(app.screen().input_text("id:talk").unwrap(), Some("hello"));
+    // (`/model` would be what it is changed to.)
+    let _ = app.press("id:model");
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert_eq!(app.screen().count("id:editing"), Ok(1));
     app.press("id:unedit").unwrap();
-    app.wait_until("what was written, back", SLOW, |s| s.input_text("id:talk").ok().flatten() == Some(path.as_str()) && s.count("id:editing") == Ok(0)).unwrap();
+    app.wait_until("what was written, back", SLOW, |s| words(s) == "look" && s.count("id:attached") == Ok(1) && s.count("id:editing") == Ok(0)).unwrap();
     // Sent edited: Pi back to before it, by its keys, then the words, and
     // the conversation goes on from there (what came after it, left).
     app.long_press("text:hello").unwrap();
@@ -1271,7 +1293,10 @@ fn a_pi_agent_is_given_commands_and_asks_from_afar() {
     });
     app.wait_for_within("text:Thanks ivy", SLOW).unwrap();
     app.wait_for("id:told").unwrap();
-    app.wait_for("text:From ivy").unwrap();
+    app.wait_for("text:ivy").unwrap();
+    assert_eq!(app.screen().count("id:told-all"), Ok(0));
+    app.press("label:From ivy: all done").unwrap();
+    app.wait_for_within("id:told-all", SLOW).unwrap();
     assert_eq!(app.screen().count("text:<hc from=\"t9 ivy\">all done</hc>"), Ok(0), "not the person's bubble");
 
     // Asking while the person is elsewhere: a note at the top says so,
@@ -1336,6 +1361,168 @@ fn what_a_pi_agent_names_opens() {
     app.wait_for_within("id:picture", SLOW).unwrap();
     app.back().unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
+}
+
+/// While it works, its last steps show by themselves, the one going on
+/// turning, not what a tool prints on its screen; done, all of it is a line,
+/// opened on what it thought and the pictures it looked at.
+#[test]
+fn its_steps_show_as_it_works_and_fold_to_a_line() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png"), session.path("icon.png")).unwrap();
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "looks").unwrap();
+    app.press("label:Send").unwrap();
+
+    app.wait_for_within("label:bash step 5", SLOW).unwrap();
+    let shown = |s: &nsh_testing::Screen| (1..=5).map(|n| s.count(&format!("label:bash step {n}")).unwrap_or(9)).collect::<Vec<_>>();
+    assert_eq!(shown(app.screen()), [0, 1, 1, 1, 1], "the last four");
+    app.wait(Duration::from_millis(1500)).unwrap();
+    assert!(!app.screen().texts().concat().contains("Elapsed"), "{:?}", app.screen().texts());
+    assert_eq!(app.screen().count("text:/Working ·|Working…/"), Ok(0), "its steps say so");
+    // Pressed, those before them too.
+    app.press("label:ran 5 commands, read 1 file").unwrap();
+    app.wait_until("all its steps", SLOW, |s| shown(s) == [1; 5] && s.count("label:Thinking Weighing it") == Ok(1)).unwrap();
+    app.press("label:bash step 1").unwrap();
+    app.wait_for_within("id:step-result", SLOW).unwrap();
+
+    std::fs::write(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.done"), "").unwrap();
+    app.wait_for_within("text:It is the left one", SLOW).unwrap();
+    app.wait_until("folded", SLOW, |s| shown(s) == [0; 5] && s.count("label:ran 5 commands, read 1 file") == Ok(1)).unwrap();
+    app.press("label:ran 5 commands, read 1 file").unwrap();
+    app.wait_for_within("label:Thinking Weighing it", SLOW).unwrap();
+    // The one opened as it worked still is.
+    assert_eq!(app.screen().count("id:step-result"), Ok(1));
+    app.press("label:Thinking Weighing it").unwrap();
+    app.wait_until("what it thought", SLOW, |s| s.texts().concat().contains("The left one is heavier.")).unwrap();
+    app.press("label:read /x/shot.png").unwrap();
+    app.wait_for_within("id:thumb", SLOW).unwrap();
+    app.press("id:thumb").unwrap();
+    app.wait_for_within("id:picture", SLOW).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+}
+
+/// From one's own message to the one before and after, and how many came
+/// while one read further up.
+#[test]
+fn one_goes_from_one_s_message_to_the_next_and_sees_how_many_came() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    let send = |text: &str| runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": text })).await.unwrap() });
+    for n in 1..=3 {
+        send("long");
+        app.wait_until("answered", SLOW, |_| {
+            let file = std::fs::read_to_string(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl")).unwrap_or_default();
+            file.matches("Line 60 of it").count() == n
+        })
+        .unwrap();
+        app.wait(Duration::from_millis(800)).unwrap();
+    }
+    let top = |s: &nsh_testing::Screen, what: &str| s.layout(what).ok().flatten().map(|l| l.bounds.origin.y.0);
+    let page = top(app.screen(), "id:conversation").unwrap();
+    app.wait_for_within("id:jump", SLOW).unwrap_or_else(|_| app.scroll("id:conversation", px(-300.0)).unwrap());
+    app.press("id:yours-before").unwrap();
+    // Its own message, a little under the top.
+    let at_mine = |s: &nsh_testing::Screen| (0..s.count("text:long").unwrap_or(0)).any(|n| top(s, &format!("text:long >> nth={n}")).is_some_and(|y| (0.0..60.0).contains(&(y - page))));
+    app.wait_until("the one before at the top", SLOW, at_mine).unwrap();
+    app.press("id:yours-before").unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    assert!(at_mine(app.screen()), "{:?}", app.screen().texts());
+    assert_eq!(app.screen().count("id:fresh"), Ok(0), "nothing new");
+    send("hello");
+    app.wait_until("two came", SLOW, |s| s.count("id:fresh >> text:2") == Ok(1) || s.count("text:2") == Ok(1) && s.count("label:New messages") == Ok(1)).unwrap();
+    app.press("id:jump").unwrap();
+    app.wait_until("at the end", SLOW, |s| s.count("id:jump") == Ok(0) && s.count("text:Done with hello") == Ok(1)).unwrap();
+}
+
+/// A note, read: what is said of it folded to a line, its headings gone to,
+/// another note and a picture it names found, a wide table by itself, words
+/// of it quoted in the conversation it was opened from; a file to say more
+/// about chosen by `@`.
+#[test]
+fn a_note_is_read_gone_through_and_quoted() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    for f in ["vault/.obsidian", "vault/wiki", "vault/pics"] {
+        std::fs::create_dir_all(session.path(f)).unwrap();
+    }
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png"), session.path("vault/pics/drawn.png")).unwrap();
+    let filler = "Some words of no note at all.\n\n".repeat(40);
+    std::fs::write(session.path("vault/wiki/other.md"), format!("# The other one\n\n{filler}## Far down\n\nIts far words.\n\n{filler}")).unwrap();
+    let wide = "a cell with a good many words in it, more than there is room for";
+    std::fs::write(session.path("vault/wiki/linked.md"), format!("---\ntype: Note\nstatus: draft\ntags: [a, b]\ndate: 2026-09-15\n---\n\n# Read me\n\nSee [[other|That one]] here, or [[other#Far down|its end]].\n\n![[drawn.png]]\n\n![too](drawn.png)\n\n| one | two | three |\n|---|---|---|\n| [[other\\|Of the table]] | {wide} | {wide} |\n\n## First\n\n{filler}## Second\n\n{filler}### Under it\n\n{filler}## Third\n\nThe last words.\n")).unwrap();
+
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": "note" })).await.unwrap() });
+    app.wait_for_within("text:the note", SLOW).unwrap();
+    app.press("text:the note").unwrap();
+
+    app.wait_for_within("label:draft · 2026-09-15 · 2 tags", SLOW).unwrap();
+    assert!(!app.screen().texts().concat().contains("type: Note"));
+    app.press("id:front").unwrap();
+    app.wait_until("all that is said of it", SLOW, |s| s.texts().concat().contains("type: Note")).unwrap();
+    app.press("id:front").unwrap();
+    app.wait_until("both pictures, not beside it either", SLOW, |s| s.count("id:note-picture") == Ok(2)).unwrap();
+    let on_screen = |s: &nsh_testing::Screen, what: &str| s.layout(what).ok().flatten().is_some_and(|l| (0.0..800.0).contains(&l.bounds.origin.y.0));
+    app.press("text:its end").unwrap();
+    app.wait_until("the other, at its heading", SLOW, |s| on_screen(s, "text:Its far words.")).unwrap();
+    app.back().unwrap();
+    app.press("text:That one").unwrap();
+    app.wait_until("the other note", SLOW, |s| s.texts().iter().any(|t| t.trim() == "The other one")).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:table-whole", SLOW).unwrap();
+    app.press("id:table-whole").unwrap();
+    app.wait_for_within("id:table-alone", SLOW).unwrap();
+    // Its links go where they do in the file.
+    app.press("id:table-alone >> text:Of the table").unwrap();
+    app.wait_until("the note a cell names", SLOW, |s| s.texts().iter().any(|t| t.trim() == "The other one")).unwrap();
+    app.back().unwrap();
+    app.wait_for_within("id:table-alone", SLOW).unwrap();
+    app.back().unwrap();
+
+    app.wait_for_within("id:contents", SLOW).unwrap();
+    app.press("id:contents").unwrap();
+    app.wait_for_within("text:Third", SLOW).unwrap();
+    pick(&mut app, "3");
+    app.wait_until("its last part", SLOW, |s| on_screen(s, "text:The last words.")).unwrap();
+
+    app.set_environment("a mouse", |e| e.os = nsh_core::platform::Os::MacOs).unwrap();
+    app.drag("text:The last words.", point(px(-60.0), px(0.0)), Default::default()).unwrap();
+    app.wait_for_within("id:quote-file", SLOW).unwrap();
+    app.press("id:quote-file").unwrap();
+    app.set_environment("a finger again", |e| e.os = nsh_core::platform::Os::Ios).unwrap();
+    app.wait_until("quoted in the conversation", SLOW, |s| s.count("id:quoted") == Ok(1) && s.count("id:note") == Ok(0) && s.texts().iter().any(|t| t.starts_with("linked.md: "))).unwrap();
+
+    // `@`, as on the desktop; sent, it is all one message.
+    let written = |s: &nsh_testing::Screen| s.input_text("id:talk").ok().flatten().unwrap_or_default().to_owned();
+    app.type_text("id:talk", "as in @other").unwrap();
+    app.wait_for_within("id:file:vault/wiki/other.md", SLOW).unwrap();
+    app.press("id:file:vault/wiki/other.md").unwrap();
+    app.wait_until("its path in the field", SLOW, |s| written(s) == "as in vault/wiki/other.md " && s.count("id:quoted") == Ok(1)).unwrap();
 }
 
 /// A number of Yonder's in a conversation, as code or not, opens what it
@@ -1817,13 +2004,13 @@ fn what_a_turn_changed_is_under_it() {
     app.type_text("id:talk", "edits").unwrap();
     app.press("label:Send").unwrap();
     app.wait_for_within("id:edited", SLOW).unwrap();
-    for said in ["Changed 2 files", "a.rs", "b.md", "+3", "+2", "+1", "−1"] {
+    for said in ["2 files", "+3", "−1"] {
         assert!(app.screen().count(&format!("text:{said}")).is_ok_and(|n| n > 0), "{said}: {:?}", app.screen().texts());
     }
-    assert_eq!(app.screen().count("text:c.rs"), Ok(0), "it failed");
     app.press("id:edited").unwrap();
     app.wait_until("its lines", SLOW, |s| s.texts().contains(&"/x/src/a.rs")).unwrap();
     let all = app.screen().texts().concat();
+    assert!(!all.contains("/x/c.rs"), "it failed");
     assert!(all.contains("- two") && all.contains("+ three\n+ four") && all.contains("  one") && all.contains("+ hello there"), "{all}");
     app.back().unwrap();
     app.wait_for_within("id:edited", SLOW).unwrap();
@@ -1861,20 +2048,24 @@ fn a_reply_is_quoted_and_phrases_go_into_what_is_written() {
     // Quoted: before what is written, once.
     app.type_text("id:talk", "why").unwrap();
     app.press("id:quote-reply").unwrap();
-    let quoted = |s: &str| s.starts_with("Re [") && s.ends_with("] \"Done with hello\"\nwhy") && s.matches("Re [").count() == 1;
-    app.wait_until("the reply quoted", SLOW, |s| quoted(&written(s))).unwrap();
+    // It shows over the field, the words as they were.
+    let over = |s: &nsh_testing::Screen| s.count("id:quoted").unwrap_or(9);
+    app.wait_until("the reply quoted", SLOW, |s| over(s) == 1 && written(s) == "why").unwrap();
     app.press("id:quote-reply").unwrap();
-    app.wait_until("quoted once", SLOW, |s| quoted(&written(s))).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    app.wait_until("quoted once", SLOW, |s| over(s) == 1 && written(s) == "why").unwrap();
+    // What is kept, and sent, is the line the agent reads.
+    // (Nothing drawn as it is kept: waited for by the clock.)
+    app.wait(Duration::from_millis(1500)).unwrap();
+    assert!(storage.entries().get("drafts").is_some_and(|d| d.contains("Re [") && d.contains("Done with hello")), "{:?}", storage.entries().get("drafts"));
+    app.press("id:unquote").unwrap();
+    app.wait_until("quoted no more", SLOW, |s| over(s) == 0 && written(s) == "why").unwrap();
 
     // Some of it selected: that, instead.
     app.clear("id:talk").unwrap();
     // (With a mouse: the tests' finger selects nothing.)
     app.set_environment("a mouse", |e| e.os = nsh_core::platform::Os::MacOs).unwrap();
-    let part = |s: &nsh_testing::Screen| {
-        let head = written(s);
-        let part = head.trim_end().strip_suffix('"').and_then(|h| h.split_once("] \"")).map(|(_, part)| part.to_owned());
-        part.is_some_and(|p| !p.is_empty() && p != "Done with hello" && "Done with hello".contains(&p))
-    };
+    let part = |s: &nsh_testing::Screen| over(s) == 1 && s.texts().iter().any(|t| t.len() > 3 && *t != "Done with hello" && "Done with hello".contains(*t));
     // By the press over the field, there while something is selected; by
     // the reply's own too.
     assert_eq!(app.screen().count("id:quote-part"), Ok(0));
@@ -1885,7 +2076,18 @@ fn a_reply_is_quoted_and_phrases_go_into_what_is_written() {
         app.press(press).unwrap();
         app.wait_until("what was selected quoted", SLOW, part).unwrap();
         app.wait_until("nothing left to quote", SLOW, |s| s.count("id:quote-part") == Ok(0)).unwrap();
+        app.press("id:unquote").unwrap();
     }
+    // Another turn's press quotes that turn.
+    app.clear("id:talk").unwrap();
+    app.type_text("id:talk", "more").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("another turn", SLOW, |s| s.count("text:Done with more") == Ok(1) && s.count("id:quote-reply") == Ok(2)).unwrap();
+    app.drag("text:Done with hello", point(px(-100.0), px(0.0)), Default::default()).unwrap();
+    app.wait_for_within("id:quote-part", SLOW).unwrap();
+    app.press("id:quote-reply >> nth=1").unwrap();
+    app.wait_until("its own words quoted", SLOW, |s| over(s) == 1 && s.count("id:quoted >> text:Done with more") == Ok(1)).unwrap();
+    app.press("id:unquote").unwrap();
     app.set_environment("a finger again", |e| e.os = nsh_core::platform::Os::Ios).unwrap();
 
     // Saved from the field; chosen into an empty one, not sent.
@@ -2056,6 +2258,15 @@ fn what_is_read_stays_as_its_turn_ends_and_much_is_said_after_it() {
     app.press("label:/40 messages/").unwrap();
     app.wait_until("put away", SLOW, |s| s.count(step) == Ok(0)).unwrap();
     assert!(app.wait_until("back", Duration::from_secs(3), |s| s.count(step) != Ok(0)).is_err());
+    // Opened at the end, what was pressed stays under the finger.
+    let line = "label:/40 messages/";
+    let was = at(app.screen(), line).unwrap();
+    app.press(line).unwrap();
+    app.wait_until("opened", SLOW, |s| s.count("text:Step 1 of it") == Ok(1)).unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    assert!(at(app.screen(), line).is_some_and(|y| (y - was).abs() < 2.0), "was at {was}, now {:?}", at(app.screen(), line));
+    app.press(line).unwrap();
+    app.wait_until("put away again", SLOW, |s| s.count(step) == Ok(0)).unwrap();
 
     // The same, looked at as it ends.
     app.wait_until("at the end", SLOW, |s| s.count("id:jump") == Ok(0)).unwrap();
@@ -2063,7 +2274,8 @@ fn what_is_read_stays_as_its_turn_ends_and_much_is_said_after_it() {
     app.wait_until("its steps", SLOW, |s| s.count("text:Step 40 of it") == Ok(1)).unwrap();
     app.wait(Duration::from_millis(800)).unwrap();
     assert_eq!(app.screen().count("id:jump"), Ok(0), "still at the end");
-    app.scroll(step, px(-800.0)).unwrap();
+    // (No further: over its steps, the fold's own line comes in on screen.)
+    app.scroll(step, px(-500.0)).unwrap();
     app.wait_for_within("id:jump", SLOW).unwrap();
     let was = at(app.screen(), step).unwrap();
     finish(&mut app);
@@ -3569,7 +3781,7 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
     // Over the field: its model and the tokens its context holds.
-    app.wait_for_within("text:131,419 tokens", SLOW).unwrap();
+    app.wait_until("its model and tokens", SLOW, |s| s.count("text:model-z") == Ok(1) && s.count("text:131,419") == Ok(1)).unwrap();
     // Long since, it is told from near its end; what was before, asked for.
     let filler = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"model-z\"}}\n".repeat(1700);
     let made = std::process::Command::new("find").arg(session.path(".codex/sessions")).args(["-name", "*.jsonl"]).output().unwrap();
@@ -3755,6 +3967,20 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     app.submit("id:talk").unwrap();
     app.wait_until("answered", SLOW, |s| s.texts().concat().contains("Wrote ")).unwrap();
 
+    // Return while a picture is on its way sends nothing: both go together.
+    let mut shot = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png")).unwrap();
+    shot.resize(6 << 20, 0);
+    app.on_pick(move |_| vec![nsh_core::picker::PickedFile::new("shot.png", "image/png", nsh_core::ImageData::new(shot.clone()))]);
+    app.type_text("id:talk", "see this").unwrap();
+    app.press("id:add").unwrap();
+    pick(&mut app, "picture");
+    app.submit("id:talk").unwrap();
+    app.wait_for_within("id:attached", SLOW).unwrap();
+    assert_eq!(written(app.screen()), "see this");
+    app.press("id:detach").unwrap();
+    app.wait_until("taken out", SLOW, |s| s.count("id:attached") == Ok(0)).unwrap();
+    app.clear("id:talk").unwrap();
+
     // Return as the files are still being read, then on the one found.
     app.type_text("id:talk", "look at @plan-of").unwrap();
     app.submit("id:talk").unwrap();
@@ -3783,9 +4009,10 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     // The files a turn changed, on one line; pressed, beside.
     app.type_text("id:talk", "edits").unwrap();
     app.submit("id:talk").unwrap();
-    app.wait_for_within("text:Changed 2 files", SLOW).unwrap();
+    app.wait_for_within("label:Changed 2 files", SLOW).unwrap();
     assert_eq!(app.screen().count("text:b.md"), Ok(0), "one line");
-    assert!(app.screen().texts().concat().contains("edited 2 files"), "the one that failed isn't counted");
+    // (Read as it is written, the third has not failed yet.)
+    app.wait_until("the one that failed isn't counted", SLOW, |s| s.texts().concat().contains("edited 2 files")).unwrap();
     app.press("label:Changed 2 files").unwrap();
     app.wait_for_within("id:beside >> text:What it changed", SLOW).unwrap();
     app.wait_for("id:conversation").unwrap();
@@ -3820,6 +4047,42 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     app.wait_for("text:Nothing is called that").unwrap();
     app.press_key("escape").unwrap();
     app.wait_until("closed", SLOW, |s| s.count("id:palette") == Ok(0)).unwrap();
+
+    // Another note pressed, and at once another talked to: not beside them.
+    std::fs::create_dir_all(session.path("vault/.obsidian")).unwrap();
+    std::fs::create_dir_all(session.path("vault/wiki")).unwrap();
+    std::fs::write(session.path("vault/wiki/linked.md"), "# Read me\n\n[the long one](long.txt), [[other|the other]]\n").unwrap();
+    std::fs::write(session.path("vault/wiki/other.md"), "# The other one\n").unwrap();
+    std::fs::write(session.path("vault/wiki/long.txt"), "some words of it\n".repeat(30_000)).unwrap();
+    app.press(&one).unwrap();
+    app.type_text("id:talk", "note").unwrap();
+    app.submit("id:talk").unwrap();
+    app.wait_for_within("text:the note", SLOW).unwrap();
+    app.press("text:the note").unwrap();
+    app.wait_for_within("text:the other", SLOW).unwrap();
+    app.press("text:the other").unwrap();
+    app.press(&two).unwrap();
+    app.wait(Duration::from_secs(2)).unwrap();
+    assert_eq!(app.screen().count("id:beside"), Ok(0), "{:?}", app.screen().texts());
+    // Stayed with, it is there.
+    app.press(&one).unwrap();
+    app.wait_for_within("text:the note", SLOW).unwrap();
+    app.press("text:the note").unwrap();
+    app.wait_for_within("text:the other", SLOW).unwrap();
+    app.press("text:the other").unwrap();
+    app.wait_until("the other note", SLOW, |s| s.texts().iter().any(|t| t.trim() == "The other one")).unwrap();
+    app.press_key("escape").unwrap();
+
+    // A file too long to show whole says that only what shows is copied.
+    app.wait_for_within("text:the long one", SLOW).unwrap();
+    app.press("id:file-more").unwrap();
+    app.wait_for_within("text:Copy all of it", SLOW).unwrap();
+    pick(&mut app, "path");
+    app.press("text:the long one").unwrap();
+    app.wait_until("the long one", SLOW, |s| s.texts().concat().contains("some words of it")).unwrap();
+    app.press("id:file-more").unwrap();
+    app.wait_for_within("text:Copy what is shown", SLOW).unwrap();
+    pick(&mut app, "path");
 
     // Closed, the window is only hidden.
     app.press_window_close("main").unwrap();

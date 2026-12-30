@@ -129,6 +129,10 @@ pub struct Call {
     pub diff: bool,
     pub result: Option<String>,
     pub error: bool,
+    /// The pictures it gave back, each as a `data:` URI (empty where the
+    /// conversation is told: asked for with the call).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<String>,
     /// What it asks the person, until answered.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Question>,
@@ -188,12 +192,11 @@ pub struct Line {
 #[derive(Clone, Debug)]
 enum Kind {
     You { text: String, images: usize },
-    /// Its words and tool calls in order (thinking left out); how it
-    /// leaves its turn.
+    /// What it thought, its words and tool calls in order; how it leaves
+    /// its turn.
     Answer { parts: Vec<Part>, end: End },
-    /// What tools gave back: the call each answers, the text, whether it
-    /// failed (Claude Code gives back several in one entry).
-    Results(Vec<(String, String, bool)>),
+    /// What tools gave back (Claude Code gives back several in one entry).
+    Results(Vec<Back>),
     Shell { command: String, output: String, failed: bool },
     Compacted,
     Change(Change),
@@ -215,8 +218,32 @@ enum End {
 
 #[derive(Clone, Debug)]
 enum Part {
+    Thought(String),
     Words(String),
     Call(Call),
+}
+
+/// What a tool gave back: the call it answers, its text, its pictures
+/// (`data:` URIs), whether it failed.
+#[derive(Clone, Debug, Default)]
+struct Back {
+    call: String,
+    text: String,
+    pictures: Vec<String>,
+    error: bool,
+}
+
+/// The name of a [`Call`] that is no tool's: what the model thought, whole
+/// in its `input`.
+pub const THINKING: &str = "thinking";
+
+/// What was thought, if it says anything (some models give only its seal).
+fn thought(text: &Value) -> Option<Part> {
+    text.as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| Part::Thought(t.to_owned()))
+}
+
+fn data_uri(mime: &Value, data: &Value) -> Option<String> {
+    Some(format!("data:{};base64,{}", mime.as_str()?, data.as_str()?))
 }
 
 #[derive(Clone, Debug)]
@@ -296,6 +323,9 @@ pub struct Transcript {
     pub read: usize,
     /// The first line read (0: none yet).
     pub start: usize,
+    /// Keeps the pictures tools gave back, not only how many: most of a
+    /// session's bytes, wanted only with a call asked for whole.
+    pub pictures: bool,
 }
 
 impl Transcript {
@@ -324,7 +354,12 @@ impl Transcript {
 
     fn add(&mut self, line: &str, n: usize) {
         let Ok(v) = serde_json::from_str::<Value>(line) else { return };
-        let Some((id, parent, kind)) = entry(self.harness, &v, n) else { return };
+        let Some((id, parent, mut kind)) = entry(self.harness, &v, n) else { return };
+        if let Kind::Results(all) = &mut kind
+            && !self.pictures
+        {
+            all.iter_mut().flat_map(|b| &mut b.pictures).for_each(|p| *p = String::new());
+        }
         // agy's steps in their order: one written again later replaces it.
         let n = if self.harness == Harness::Agy { v["step_index"].as_u64().map_or(n, |s| s as usize) } else { n };
         let at = when(&v).unwrap_or(0);
@@ -395,7 +430,7 @@ pub fn turn(h: Harness, line: &str) -> Option<Turn> {
         Kind::Answer { parts, end: End::Done } => {
             let words: Vec<&str> = parts.iter().filter_map(|p| match p {
                 Part::Words(w) => Some(w.as_str()),
-                Part::Call(_) => None,
+                Part::Thought(_) | Part::Call(_) => None,
             }).collect();
             Some(Turn::Done(words.join("\n")))
         }
@@ -462,17 +497,17 @@ impl Transcript {
         let mut branch = self.branch();
         // agy's failed tries, tried again and answered after: not failures.
         if self.harness == Harness::Agy {
-            let answered = branch.iter().rposition(|(_, e)| matches!(&e.kind, Kind::Answer { parts, .. } if !parts.is_empty()));
+            let answered = branch.iter().rposition(|(_, e)| matches!(&e.kind, Kind::Answer { parts, .. } if parts.iter().any(|p| !matches!(p, Part::Thought(_)))));
             let mut at = 0;
             branch.retain(|(_, e)| {
                 at += 1;
                 !(matches!(e.kind, Kind::Answer { end: End::Failed(_), .. }) && answered.is_some_and(|a| at - 1 < a))
             });
         }
-        let results: HashMap<&str, (&str, bool)> = branch
+        let results: HashMap<&str, &Back> = branch
             .iter()
             .filter_map(|(_, e)| match &e.kind {
-                Kind::Results(all) => Some(all.iter().map(|(call, text, error)| (call.as_str(), (text.as_str(), *error)))),
+                Kind::Results(all) => Some(all.iter().map(|b| (b.call.as_str(), b))),
                 _ => None,
             })
             .flatten()
@@ -494,15 +529,27 @@ impl Transcript {
                     out.push(Line { id, said, at });
                 }
                 Kind::Answer { parts, end } => {
-                    for (i, part) in parts.iter().enumerate() {
+                    // Numbered without what was thought: a row's id is where
+                    // it was left.
+                    let (mut i, mut thoughts) = (0, 0);
+                    for part in parts {
                         match part {
+                            Part::Thought(words) => {
+                                let first = words.lines().map(|l| l.trim().trim_matches('*')).find(|l| !l.is_empty()).unwrap_or_default();
+                                let call = Call { id: format!("{id}:t{thoughts}"), name: THINKING.into(), said: cut(first, 80), input: cut(words, INPUT), result: Some(String::new()), ..Call::default() };
+                                thoughts += 1;
+                                tool(&mut out, call, at);
+                                continue;
+                            }
                             Part::Words(words) => out.push(Line { id: format!("{id}:{i}"), said: Said::Reply(words.clone()), at }),
                             Part::Call(call) => {
                                 let result = results.get(call.id.as_str());
                                 let asks = if result.is_none() { call.asks.clone() } else { Vec::new() };
-                                tool(&mut out, Call { result: result.map(|r| r.0.to_owned()), error: result.is_some_and(|r| r.1), asks, ..call.clone() }, at);
+                                let pictures = result.map(|r| r.pictures.clone()).unwrap_or_default();
+                                tool(&mut out, Call { result: result.map(|r| r.text.clone()), error: result.is_some_and(|r| r.error), pictures, asks, ..call.clone() }, at);
                             }
                         }
+                        i += 1;
                     }
                     match end {
                         End::Failed(why) => out.push(Line { id: format!("{id}:failed"), said: Said::Failed(why.clone()), at }),
@@ -538,6 +585,7 @@ fn message(m: &Value) -> Kind {
             let parts = parts()
                 .iter()
                 .filter_map(|p| match p["type"].as_str() {
+                    Some("thinking") => thought(&p["thinking"]),
                     Some("text") => p["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| Part::Words(t.to_owned())),
                     Some("toolCall") => Some(Part::Call(call(p["id"].as_str().unwrap_or_default(), p["name"].as_str().unwrap_or_default(), &p["arguments"]))),
                     _ => None,
@@ -554,7 +602,8 @@ fn message(m: &Value) -> Kind {
         }
         Some("toolResult") => {
             let text = parts().iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n");
-            Kind::Results(vec![(m["toolCallId"].as_str().unwrap_or_default().to_owned(), cut(&text, RESULT), m["isError"] == true)])
+            let pictures = parts().iter().filter(|p| p["type"] == "image").filter_map(|p| data_uri(&p["mimeType"], &p["data"])).collect();
+            Kind::Results(vec![Back { call: m["toolCallId"].as_str().unwrap_or_default().to_owned(), text: cut(&text, RESULT), pictures, error: m["isError"] == true }])
         }
         Some("bashExecution") => Kind::Shell {
             command: m["command"].as_str().unwrap_or_default().to_owned(),
@@ -705,7 +754,7 @@ pub mod claude {
 
     fn user(content: &Value) -> Kind {
         let parts = content.as_array().map(Vec::as_slice).unwrap_or_default();
-        let results: Vec<(String, String, bool)> = parts
+        let results: Vec<Back> = parts
             .iter()
             .filter(|p| p["type"] == "tool_result")
             .map(|p| {
@@ -714,7 +763,8 @@ pub mod claude {
                     Value::Array(a) => a.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n"),
                     _ => String::new(),
                 };
-                (p["tool_use_id"].as_str().unwrap_or_default().to_owned(), cut(&text, RESULT), p["is_error"] == true)
+                let pictures = p["content"].as_array().into_iter().flatten().filter(|x| x["type"] == "image").filter_map(|x| data_uri(&x["source"]["media_type"], &x["source"]["data"])).collect();
+                Back { call: p["tool_use_id"].as_str().unwrap_or_default().to_owned(), text: cut(&text, RESULT), pictures, error: p["is_error"] == true }
             })
             .collect();
         if !results.is_empty() {
@@ -751,6 +801,7 @@ pub mod claude {
         let parts = parts
             .iter()
             .filter_map(|p| match p["type"].as_str() {
+                Some("thinking") => thought(&p["thinking"]),
                 Some("text") => p["text"].as_str().map(str::trim).filter(|t| !t.is_empty()).map(|t| Part::Words(t.to_owned())),
                 Some("tool_use") => Some(Part::Call(call(p["id"].as_str().unwrap_or_default(), p["name"].as_str().unwrap_or_default(), &p["input"]))),
                 _ => None,
@@ -782,6 +833,10 @@ pub mod codex {
             ("event_msg", Some("turn_aborted")) => Kind::Answer { parts: Vec::new(), end: End::Stopped },
             ("event_msg", Some("error")) => Kind::Answer { parts: Vec::new(), end: End::Failed(p["message"].as_str().unwrap_or_default().to_owned()) },
             ("response_item", Some("message")) => message(p),
+            ("response_item", Some("reasoning")) => {
+                let words = p["summary"].as_array().into_iter().flatten().filter_map(|s| s["text"].as_str()).collect::<Vec<_>>().join("\n\n");
+                Kind::Answer { parts: vec![thought(&Value::String(words))?], end: End::Going }
+            }
             ("response_item", Some("function_call")) => {
                 let args = p["arguments"].as_str().and_then(|a| serde_json::from_str::<Value>(a).ok()).unwrap_or(Value::Null);
                 let args = shell_args(&args);
@@ -794,7 +849,8 @@ pub mod codex {
             }
             ("response_item", Some("function_call_output" | "custom_tool_call_output")) => {
                 let (text, error) = output(&p["output"]);
-                Kind::Results(vec![(p["call_id"].as_str().unwrap_or_default().to_owned(), cut(&text, RESULT), error)])
+                let pictures = p["output"].as_array().into_iter().flatten().filter_map(|x| x["image_url"].as_str()).filter(|u| u.starts_with("data:")).map(str::to_owned).collect();
+                Kind::Results(vec![Back { call: p["call_id"].as_str().unwrap_or_default().to_owned(), text: cut(&text, RESULT), pictures, error }])
             }
             _ => return None,
         };
@@ -909,8 +965,8 @@ pub mod codex {
 /// (`step_index`), each written once it is whole. A reply's tool calls
 /// have no ids: what call `k` of the reply at step `p` gave back is the
 /// step right after it, `p + 1 + k` (as agy writes them). The person's
-/// words are its `<USER_REQUEST>`; agy's own messages to the model, and
-/// its thinking, aren't shown.
+/// words are its `<USER_REQUEST>`; agy's own messages to the model aren't
+/// shown.
 pub mod agy {
     use super::*;
 
@@ -940,13 +996,13 @@ pub mod agy {
                     Some("DONE") if calls.is_empty() => End::Done,
                     _ => End::Going,
                 };
-                Kind::Answer { parts: words.into_iter().chain(calls).collect(), end }
+                Kind::Answer { parts: thought(&v["thinking"]).into_iter().chain(words).chain(calls).collect(), end }
             }
             "GENERIC" => {
                 let (output, code) = result(text());
                 let error = v["error"].as_str().filter(|e| !e.is_empty());
                 let output = if output.is_empty() { error.unwrap_or_default().to_owned() } else { output };
-                Kind::Results(vec![(format!("a{step}"), cut(&output, RESULT), v["status"] == "ERROR" || code.is_some_and(|c| c != 0))])
+                Kind::Results(vec![Back { call: format!("a{step}"), text: cut(&output, RESULT), pictures: Vec::new(), error: v["status"] == "ERROR" || code.is_some_and(|c| c != 0) }])
             }
             "ERROR_MESSAGE" => Kind::Answer { parts: Vec::new(), end: End::Failed(v["error"].as_str().or(v["content"].as_str()).unwrap_or_default().to_owned()) },
             "CHECKPOINT" => Kind::Compacted,
@@ -1019,6 +1075,10 @@ mod tests {
         edits::Edit { path: path.into(), added: 1, removed: 1 }
     }
 
+    fn thought(id: &str, words: &str) -> Call {
+        Call { id: id.into(), name: THINKING.into(), said: words.into(), input: words.into(), result: Some(String::new()), ..Call::default() }
+    }
+
     fn read(lines: &[Value], first: usize) -> Read {
         Read { text: lines.iter().map(|l| format!("{l}\n")).collect(), first, lines: first + lines.len() - 1 }
     }
@@ -1031,7 +1091,7 @@ mod tests {
             json!({"type": "message", "id": "2", "parentId": "1", "message": {"role": "assistant", "stopReason": "toolUse", "content": [
                 {"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "Looking."},
                 {"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "df -h\nexit"}}]}}),
-            json!({"type": "message", "id": "3", "parentId": "2", "message": {"role": "toolResult", "toolCallId": "c1", "content": [{"type": "text", "text": "90% used"}]}}),
+            json!({"type": "message", "id": "3", "parentId": "2", "message": {"role": "toolResult", "toolCallId": "c1", "content": [{"type": "text", "text": "90% used"}, {"type": "image", "mimeType": "image/png", "data": "iVBO"}]}}),
             json!({"type": "custom", "id": "4", "parentId": "3"}),
             json!({"type": "message", "id": "5", "parentId": "4", "message": {"role": "assistant", "content": [
                 {"type": "toolCall", "id": "c2", "name": "read", "arguments": {"path": "/etc/fstab"}}]}}),
@@ -1045,13 +1105,20 @@ mod tests {
         let said: Vec<Said> = t.lines().into_iter().map(|l| l.said).collect();
         assert_eq!(said, vec![
             Said::You { text: "check the disk".into(), images: 1 },
+            Said::Tools(vec![thought("2:t0", "hm")]),
             Said::Reply("Looking.".into()),
             Said::Tools(vec![
-                Call { id: "c1".into(), name: "bash".into(), said: "df -h".into(), input: "df -h\nexit".into(), result: Some("90% used".into()), ..Call::default() },
+                Call { id: "c1".into(), name: "bash".into(), said: "df -h".into(), input: "df -h\nexit".into(), result: Some("90% used".into()), pictures: vec![String::new()], ..Call::default() },
                 Call { id: "c2".into(), name: "read".into(), said: "/etc/fstab".into(), input: "/etc/fstab".into(), result: Some("denied".into()), error: true, ..Call::default() },
             ]),
             Said::Reply("**90%** used.".into()),
         ]);
+        // Its words' ids don't count what was thought.
+        assert!(t.lines().iter().any(|l| l.id == "2:0" && l.said == Said::Reply("Looking.".into())));
+        // The pictures themselves, when wanted.
+        let mut t = Transcript { pictures: true, ..Transcript::default() };
+        t.take(&read(&lines, 1));
+        assert!(t.lines().iter().any(|l| matches!(&l.said, Said::Tools(c) if c[0].pictures == ["data:image/png;base64,iVBO"])));
     }
 
     #[test]
@@ -1120,6 +1187,7 @@ mod tests {
         t.take(&read(&lines, 1));
         assert_eq!(said(&t), vec![
             Said::You { text: "check the disk".into(), images: 0 },
+            Said::Tools(vec![thought("4:t0", "hm")]),
             Said::Reply("Looking.".into()),
             Said::Tools(vec![
                 Call { id: "tu1".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("90% used".into()), ..Call::default() },
@@ -1159,6 +1227,8 @@ mod tests {
             step(9, "PLANNER_RESPONSE", json!({"content": "Done.", "tool_calls": []})),
             step(10, "CHECKPOINT", json!({"content": "# Resuming"})),
             step(11, "ERROR_MESSAGE", json!({"error": "API error (attempt 3)"})),
+            // Only thought after it: nothing answered.
+            step(12, "PLANNER_RESPONSE", json!({"content": "", "thinking": "again", "tool_calls": []})),
             // Written again after a resume: it replaces the first.
             step(5, "PLANNER_RESPONSE", json!({"content": "**91%** used.", "tool_calls": []})),
         ];
@@ -1166,6 +1236,7 @@ mod tests {
         t.take(&read(&lines, 1));
         assert_eq!(said(&t), vec![
             Said::You { text: "check the disk".into(), images: 0 },
+            Said::Tools(vec![thought("a2:t0", "hm")]),
             Said::Reply("Looking.".into()),
             Said::Tools(vec![
                 Call { id: "a3".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("Command exited with code 1.\n\nCommand output:\n90% used".into()), error: true, ..Call::default() },
@@ -1177,6 +1248,7 @@ mod tests {
             Said::Reply("Done.".into()),
             Said::Compacted,
             Said::Failed("API error (attempt 3)".into()),
+            Said::Tools(vec![thought("a12:t0", "again")]),
         ]);
         assert_eq!(t.lines()[0].at, epoch_ms("2026-12-04T14:02:02Z").unwrap());
         assert_eq!((Harness::of("antigravity"), Harness::of("agy")), (Some(Harness::Agy), Some(Harness::Agy)));
@@ -1223,6 +1295,7 @@ mod tests {
             item(json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "check the disk"}, {"type": "input_image", "image_url": "data:"}]})),
             item(json!({"type": "reasoning", "summary": [], "encrypted_content": "x"})),
             text("assistant", "output_text", "Looking."),
+            item(json!({"type": "reasoning", "summary": [{"type": "summary_text", "text": "**Checking the disk**\n\nIt may be full."}], "encrypted_content": "x"})),
             item(json!({"type": "custom_tool_call", "call_id": "k1", "name": "exec", "input": "text(await tools.exec_command({cmd:\"df -h\",max_output_tokens:4000}));\n"})),
             item(json!({"type": "custom_tool_call_output", "call_id": "k1", "output": [
                 {"type": "input_text", "text": "Script completed\nWall time 0.1 seconds\nOutput:\n"},
@@ -1246,6 +1319,7 @@ mod tests {
             Said::You { text: "check the disk".into(), images: 1 },
             Said::Reply("Looking.".into()),
             Said::Tools(vec![
+                Call { said: "Checking the disk".into(), ..thought("c10:t0", "**Checking the disk**\n\nIt may be full.") },
                 Call { id: "k1".into(), name: "bash".into(), said: "df -h".into(), input: "df -h".into(), result: Some("90% used".into()), error: true, ..Call::default() },
                 Call { id: "k2".into(), name: "bash".into(), said: "ls /tmp/example".into(), input: "ls /tmp/example".into(), result: Some("a\nb".into()), ..Call::default() },
                 Call { id: "k3".into(), name: "patch".into(), said: "notes.md".into(), input: patch.into(), edits: vec![one("notes.md")], ..Call::default() },

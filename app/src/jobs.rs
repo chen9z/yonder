@@ -316,20 +316,20 @@ pub fn picture_of(file: &str) -> Option<&'static str> {
 
 /// The picture at `file` on computer `on`, and how many times as wide as
 /// high; None till it is here, `Some(None)` where it can't be shown.
-fn loaded(live: Live, on: Option<String>, file: String) -> Signal<Option<Option<(String, f32)>>> {
+pub fn loaded(live: Live, on: Option<String>, file: String) -> Signal<Option<Option<(String, f32)>>> {
     let shown = signal(None);
-    let mime = picture_of(&file).unwrap_or_default();
-    spawn(async move {
-        let Ok(there) = live.there(on) else { return shown.set(Some(None)) };
-        let most = PICTURE_MOST.to_string();
-        let ran = off(async move { there.run(&["head", "-c", &most, &file], None, Duration::from_secs(30)).await }).await;
-        let picture = ran.and_then(Result::ok).filter(|ran| ran.ok() && ran.stdout.len() < PICTURE_MOST).and_then(|ran| {
-            let (w, h) = nsh_core::platform::clipboard::image_size(&ran.stdout).filter(|(w, h)| *w > 0 && *h > 0)?;
-            Some((nsh_core::platform::clipboard::data_uri(mime, &ran.stdout), w as f32 / h as f32))
-        });
-        shown.set(Some(picture));
-    });
+    spawn(async move { shown.set(Some(fetched(live, on, file).await)) });
     shown
+}
+
+/// [`loaded`], once it is here.
+pub async fn fetched(live: Live, on: Option<String>, file: String) -> Option<(String, f32)> {
+    let mime = picture_of(&file)?;
+    let there = live.there(on).ok()?;
+    let most = PICTURE_MOST.to_string();
+    let ran = off(async move { there.run(&["head", "-c", &most, &file], None, Duration::from_secs(30)).await }).await?.ok()?;
+    let (w, h) = nsh_core::platform::clipboard::image_size(&ran.stdout).filter(|(w, h)| ran.ok() && ran.stdout.len() < PICTURE_MOST && *w > 0 && *h > 0)?;
+    Some((nsh_core::platform::clipboard::data_uri(mime, &ran.stdout), w as f32 / h as f32))
 }
 
 /// The picture at `file` on the computer, as wide as there is room;

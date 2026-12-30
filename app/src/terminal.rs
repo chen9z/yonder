@@ -7,6 +7,7 @@
 //! from the latest output. Keys a phone keyboard lacks are on a bar above it.
 //! What a program copies (OSC 52) goes to the phone's clipboard.
 
+use crate::compose::Parts;
 use crate::i18n::t;
 use crate::prefs::Prefs;
 use crate::nav::{self, Route};
@@ -600,7 +601,7 @@ pub fn keep_draft_now() {
 /// What could not be sent, back in the field (before what was written
 /// since).
 pub fn unsent(words: &str) {
-    global::<Unsent>().update(|d| d.0 = if d.0.trim().is_empty() { words.to_owned() } else { format!("{words}\n{}", d.0) });
+    global::<Unsent>().update(|d| d.0 = Parts::of(words).and(Parts::of(&d.0)).whole());
 }
 
 /// What is written in the field (read as it changes).
@@ -613,6 +614,28 @@ pub fn written() -> String {
     global::<Unsent>().with_untracked(|d| d.0.clone())
 }
 
+/// The words of it, in the field ([`crate::compose`]).
+pub fn words() -> String {
+    global::<Unsent>().with(|d| Parts::of(&d.0).words)
+}
+
+pub fn words_now() -> String {
+    untracked(words)
+}
+
+/// Changes a part of what is written.
+pub fn part(change: impl FnOnce(&mut Parts)) {
+    let mut parts = Parts::of(&written());
+    change(&mut parts);
+    global::<Unsent>().set(Unsent(parts.whole()));
+}
+
+/// The words replaced, what goes with them kept: the caret after them.
+pub fn rewrite_words(words: &str) {
+    part(|p| p.words = words.to_owned());
+    global::<ToEnd>().update(|n| n.0 += 1);
+}
+
 /// What is written, replaced (a message to edit, a command chosen): the
 /// caret after it.
 pub fn rewrite(words: &str) {
@@ -623,7 +646,7 @@ pub fn rewrite(words: &str) {
 /// Words added at the end of what is written (a picture's path), the
 /// caret after them.
 pub fn add_to_draft(words: &str) {
-    global::<Unsent>().update(|d| d.0 = if d.0.trim().is_empty() { words.to_owned() } else { format!("{}\n{words}", d.0.trim_end()) });
+    global::<Unsent>().update(|d| d.0 = Parts::of(&d.0).and(Parts::of(words)).whole());
     global::<ToEnd>().update(|n| n.0 += 1);
 }
 
@@ -631,9 +654,7 @@ pub fn add_to_draft(words: &str) {
 /// written; the caret at the end, to write after it.
 pub fn quote(head: &str) {
     // Pressed again: once.
-    if !global::<Unsent>().with_untracked(|d| d.0.lines().any(|l| l == head)) {
-        global::<Unsent>().update(|d| d.0 = format!("{head}\n{}", d.0.trim_start_matches('\n')));
-    }
+    part(|p| if !p.quotes.iter().any(|q| q == head) { p.quotes.push(head.to_owned()) });
     global::<ToEnd>().update(|n| n.0 += 1);
 }
 
@@ -651,13 +672,16 @@ pub struct Offers {
     /// While the first says it works and nothing is written, its button
     /// stops it instead.
     pub stop: Option<(Memo<bool>, Act)>,
-    /// Pictures to send, and whether they are going.
+    /// Pictures to send, and whether they are going; the machine they
+    /// land on.
     pub attach: Option<(Signal<bool>, Act)>,
+    pub on: Option<String>,
     /// The person's phrases, chosen from into what is written.
     pub phrases: bool,
     /// On the desktop: what takes files pasted or dropped (their names and
-    /// bytes), and what the card says beside its buttons.
+    /// bytes).
     pub files: Option<TakesFiles>,
+    /// What the card says beside its buttons.
     pub foot: Option<Rc<dyn Fn() -> AnyElement>>,
     /// Asked by Return before it sends: whether it was for something else.
     pub first: Option<crate::suggest::First>,
@@ -667,8 +691,10 @@ pub struct Offers {
 pub type TakesFiles = Rc<dyn Fn(Vec<(String, Vec<u8>)>)>;
 
 /// What can go into the field besides what is typed: pictures (turning
-/// while they go), the person's phrases.
-fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool) -> View {
+/// while they go), the person's phrases. What it asks is its `owner`'s: the
+/// sheet takes the keyboard away, and the field, a line again, makes this
+/// button anew.
+fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool, owner: Owner) -> View {
     let going = attach.as_ref().map(|a| a.0);
     let busy = move || going.is_some_and(|b| b.get());
     let across = if crate::desk::on() { 30.0 } else { 40.0 };
@@ -689,7 +715,7 @@ fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool) -> View {
         .on_press(move || {
             use crate::pick::{self, Item};
             let attach = attach.clone();
-            spawn(async move {
+            owner.run(|| spawn(async move {
                 let mut items = Vec::new();
                 if attach.is_some() {
                     items.push(Item::glyph("picture", t!("Send a picture"), "image"));
@@ -702,7 +728,7 @@ fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool) -> View {
                     (Some("phrases"), _) => crate::phrases::choose().await,
                     _ => {}
                 }
-            });
+            }));
         })
         .child(dynamic(move || if busy() { ui::glyph("spinner", 18.0, theme::MUTED).animate_spin().into_element() } else { ui::glyph("plus", across * 0.55, theme::MUTED).into_element() }))
 }
@@ -712,15 +738,16 @@ fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool) -> View {
 /// stays for the next.
 pub fn talk_bar(placeholder: impl Fn() -> String + 'static, send: impl Fn(String) + 'static, offers: Offers) -> impl IntoElement {
     let draft = global::<Unsent>();
+    let going = offers.attach.as_ref().map(|a| a.0);
     let send: Rc<dyn Fn()> = Rc::new(move || {
         let words = draft.with_untracked(|d| d.0.trim_end().to_owned());
-        if words.trim().is_empty() {
+        // (Return too: not before the pictures that go with it are there.)
+        if Parts::of(&words).none() || going.is_some_and(|b| b.get_untracked()) {
             return;
         }
         draft.set(Unsent(String::new()));
         send(words);
     });
-    let none = move || draft.with(|d| d.0.trim().is_empty());
     let field = element_ref();
     let to_end = global::<ToEnd>();
     let moved = stored(to_end.get_untracked().0);
@@ -729,97 +756,140 @@ pub fn talk_bar(placeholder: impl Fn() -> String + 'static, send: impl Fn(String
         if moved.replace(asked) != asked {
             // Once the field has the words.
             set_timeout(std::time::Duration::from_millis(30), move || {
-                let end = draft.with_untracked(|d| d.0.encode_utf16().count()) as u32;
+                let end = words_now().encode_utf16().count() as u32;
                 field.set_selection(end, end);
             });
         }
     });
-    // Its words' height, as last measured.
-    let tall = signal(0.0f32);
-    let most = move || (window().height.0 * 0.25).clamp(64.0, 160.0);
     if crate::desk::on() {
         return card(placeholder, send, offers, field).into_element();
     }
-    let stop = offers.stop.clone();
-    let stopping = computed(move || stop.as_ref().is_some_and(|(working, _)| working.get()) && none());
-    view()
-        .flex_row()
-        .items_end()
-        .gap(px(8.0))
-        .px(px(12.0))
-        .pt(px(8.0))
-        .pb(px(8.0))
-        .border_t(px(1.0))
-        .border_color(theme::BORDER)
-        .bg(theme::CHROME)
-        .child(if offers.attach.is_some() || offers.phrases { add(offers.attach.clone(), offers.phrases).into_element() } else { view().into_element() })
-        .child(
-            input()
-                .element_ref(&field)
-                .test_id("talk")
-                .multiline(true)
-                // As tall as its words, up to a quarter of the window; past
-                // it, they scroll inside.
-                .on_content_size_change(move |s: &Size<Points>| tall.set(s.height.0))
-                .h(move || px(field_height(tall.get(), most())))
-                .value(move || draft.with(|d| d.0.clone()))
-                .on_change(move |t: &str| draft.set(Unsent(t.to_owned())))
-                .placeholder(placeholder)
-                .placeholder_color(move || theme::now(theme::DIM))
-                .flex_1()
-                .px(px(14.0))
-                .py(px(9.0))
-                .rounded(px(20.0))
-                .border_1()
-                .border_color(theme::INPUT)
-                .bg(theme::BACKGROUND)
-                .text_size(theme::BODY)
-                .line_height(px(22.0))
-                .text_color(theme::FOREGROUND),
-        )
-        // Send; while the agent works and nothing is written, stop it.
-        .child(dynamic(move || {
-            let round = || view()
-                .w(px(40.0))
-                .h(px(40.0))
-                .rounded(px(20.0))
+    // Its words' height, as last measured.
+    let tall = signal(0.0f32);
+    let most = move || (window().height.0 * 0.25).clamp(64.0, 160.0);
+    let busy = move || going.is_some_and(|b| b.get());
+    // At rest a line; written in, the words have it all across, what goes
+    // with them over it and the presses under it.
+    let focused = signal(false);
+    let open = computed(move || focused.get() || busy() || draft.with(|d| !d.0.trim().is_empty()));
+    let adds = {
+        let (attach, phrases, owner) = (offers.attach.clone(), offers.phrases, Owner::current());
+        move || if attach.is_some() || phrases { add(attach.clone(), phrases, owner).into_element() } else { view().into_element() }
+    };
+    let goes = {
+        let stop = offers.stop.clone();
+        move || go(send.clone(), stop.clone(), busy, 36.0)
+    };
+    let (beside, under) = ((adds.clone(), goes.clone()), (adds, goes));
+    let foot = offers.foot.clone();
+    view().px(px(12.0)).pt(px(8.0)).pb(px(8.0)).bg(theme::CHROME).border_t(px(1.0)).border_color(theme::BORDER).child(
+        view()
+            .rounded(px(22.0))
+            .border_1()
+            .border_color(theme::INPUT)
+            .bg(theme::BACKGROUND)
+            .test_id("card")
+            .child(crate::compose::over(offers.on.clone(), busy))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .style_when(move || !open.get(), |s| s.px(px(4.0)))
+                    .child(when(move || !open.get(), beside.0))
+                    .child(
+                        input()
+                            .element_ref(&field)
+                            .test_id("talk")
+                            .multiline(true)
+                            // As tall as its words, up to a quarter of the
+                            // window; past it, they scroll inside.
+                            .on_content_size_change(move |s: &Size<Points>| tall.set(s.height.0))
+                            .h(move || px(field_height(tall.get(), most())))
+                            .value(words)
+                            .on_change(move |t: &str| part(|p| p.words = t.to_owned()))
+                            .on_focus(move || {
+                                ui::smoothly();
+                                focused.set(true);
+                            })
+                            .on_blur(move || {
+                                ui::smoothly();
+                                focused.set(false);
+                            })
+                            .placeholder(placeholder)
+                            .placeholder_color(move || theme::now(theme::DIM))
+                            .flex_1()
+                            .px(px(4.0))
+                            .style_when(move || open.get(), |s| s.px(px(16.0)))
+                            .py(px(9.0))
+                            .text_size(theme::BODY)
+                            .line_height(px(22.0))
+                            .text_color(theme::FOREGROUND),
+                    )
+                    .child(when(move || !open.get(), beside.1)),
+            )
+            .child(when(move || open.get(), move || {
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(6.0))
+                    .pb(px(5.0))
+                    .child(under.0())
+                    .child(view().flex_1().children(foot.clone().map(|f| f())))
+                    .child(under.1())
+            })),
+    )
+    .into_element()
+}
+
+/// Sends what is written; while the agent works and nothing is, stops it.
+/// Not while its pictures are still going (`busy`).
+fn go(send: Rc<dyn Fn()>, stop: Option<(Memo<bool>, Act)>, busy: impl Fn() -> bool + Copy + 'static, across: f32) -> AnyElement {
+    let draft = global::<Unsent>();
+    let none = move || draft.with(|d| Parts::of(&d.0).none());
+    let works = stop.as_ref().map(|s| s.0);
+    let stopping = computed(move || works.is_some_and(|w| w.get()) && none() && !busy());
+    dynamic(move || {
+        let round = || {
+            view()
+                .w(px(across))
+                .h(px(across))
+                .rounded(px(across / 2.0))
                 .items_center()
                 .justify_center()
                 .bg(theme::SOLID)
                 .active(|s| s.opacity(0.7).scale(ui::PRESSED))
                 .transition()
                 .duration(ui::QUICK)
-                .role(AccessibilityRole::Button);
-            match offers.stop.clone().filter(|_| stopping.get()) {
-                Some((_, stop)) => round()
-                    .label(t!("Stop"))
-                    .test_id("stop")
-                    .on_press(move || stop())
-                    .child(view().w(px(13.0)).h(px(13.0)).rounded(px(3.0)).bg(theme::SOLID_FOREGROUND))
-                    .into_element(),
-                None => {
-                    let send = send.clone();
-                    round()
-                        .label(t!("Send"))
-                        .disabled(none)
-                        .disabled_style(|s| s.opacity(0.35))
-                        .on_press(move || send())
-                        .child(ui::glyph("arrow-up", 20.0, theme::SOLID_FOREGROUND))
-                        .into_element()
-                }
+                .role(AccessibilityRole::Button)
+        };
+        match stop.clone().filter(|_| stopping.get()) {
+            Some((_, stop)) => round()
+                .label(t!("Stop"))
+                .test_id("stop")
+                .on_press(move || stop())
+                .child(view().w(px(across * 0.32)).h(px(across * 0.32)).rounded(px(across * 0.08)).bg(theme::SOLID_FOREGROUND))
+                .into_element(),
+            None => {
+                let send = send.clone();
+                round()
+                    .label(t!("Send"))
+                    .disabled(move || none() || busy())
+                    .disabled_style(|s| s.opacity(0.35))
+                    .on_press(move || send())
+                    .child(ui::glyph("arrow-up", across * 0.52, theme::SOLID_FOREGROUND))
+                    .into_element()
             }
-        }))
-        .into_element()
+        }
+    })
 }
 
 /// The desktop's field: a card, the words over a line of what goes with
 /// them. Return sends (with Shift, a new line); pictures are pasted.
 fn card(placeholder: impl Fn() -> String + 'static, send: Rc<dyn Fn()>, offers: Offers, field: ElementRef) -> impl IntoElement {
-    let draft = global::<Unsent>();
-    let none = move || draft.with(|d| d.0.trim().is_empty());
     let tall = signal(0.0f32);
-    let stop = offers.stop.clone();
-    let stopping = computed(move || stop.as_ref().is_some_and(|(working, _)| working.get()) && none());
+    let going = offers.attach.as_ref().map(|a| a.0);
+    let busy = move || going.is_some_and(|b| b.get());
     let (enter, first, files, dropped) = (send.clone(), offers.first.clone(), offers.files.clone(), offers.files.clone());
     let inside = view()
         .rounded(px(16.0))
@@ -832,6 +902,7 @@ fn card(placeholder: impl Fn() -> String + 'static, send: Rc<dyn Fn()>, offers: 
             let paths: Vec<std::path::PathBuf> = e.uris.iter().filter_map(|u| local(u)).collect();
             take(paths, dropped.as_ref());
         })
+        .child(crate::compose::over(offers.on.clone(), busy))
         .child(
             input()
                 .element_ref(&field)
@@ -852,8 +923,8 @@ fn card(placeholder: impl Fn() -> String + 'static, send: Rc<dyn Fn()>, offers: 
                 })
                 .on_content_size_change(move |s: &Size<Points>| tall.set(s.height.0))
                 .h(move || px((tall.get() + 26.0).clamp(48.0, (window().height.0 * 0.35).max(96.0))))
-                .value(move || draft.with(|d| d.0.clone()))
-                .on_change(move |t: &str| draft.set(Unsent(t.to_owned())))
+                .value(words)
+                .on_change(move |t: &str| part(|p| p.words = t.to_owned()))
                 .placeholder(placeholder)
                 .placeholder_color(move || theme::now(theme::DIM))
                 .px(px(16.0))
@@ -870,18 +941,9 @@ fn card(placeholder: impl Fn() -> String + 'static, send: Rc<dyn Fn()>, offers: 
                 .gap(px(8.0))
                 .px(px(8.0))
                 .pb(px(8.0))
-                .child(add(offers.attach.clone(), offers.phrases))
+                .child(add(offers.attach.clone(), offers.phrases, Owner::current()))
                 .child(view().flex_1().children(offers.foot.clone().map(|f| f())))
-                .child(dynamic(move || {
-                    let round = || view().w(px(30.0)).h(px(30.0)).rounded(px(15.0)).items_center().justify_center().bg(theme::SOLID).active(|s| s.opacity(0.7)).role(AccessibilityRole::Button);
-                    match offers.stop.clone().filter(|_| stopping.get()) {
-                        Some((_, stop)) => round().label(t!("Stop")).test_id("stop").on_press(move || stop()).child(view().w(px(10.0)).h(px(10.0)).rounded(px(2.0)).bg(theme::SOLID_FOREGROUND)).into_element(),
-                        None => {
-                            let send = send.clone();
-                            round().label(t!("Send")).disabled(none).disabled_style(|s| s.opacity(0.3)).on_press(move || send()).child(ui::glyph("arrow-up", 16.0, theme::SOLID_FOREGROUND)).into_element()
-                        }
-                    }
-                })),
+                .child(go(send, offers.stop.clone(), busy, 30.0)),
         );
     crate::desk::column(view().px(px(24.0)).pt(px(6.0)).pb(px(16.0)).child(inside))
 }
