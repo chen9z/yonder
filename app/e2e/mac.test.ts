@@ -184,6 +184,15 @@ describe("mac", () => {
     await app.waitFor("id:beside", { state: "gone" });
   }, 90000);
 
+  test("at work, its steps", async () => {
+    await send("digs");
+    await until("its last step", () => all().includes("daemon.rs"));
+    await app.wait(3000);
+    await app.screenshot(`${OUT}/at-work.png`);
+    expect(all()).not.toContain("left over by a tool");
+    await until("what it found", () => all().includes("It starts in"));
+  }, 90000);
+
   test("switching is quick", async () => {
     const took: number[] = [];
     for (let i = 0; i < 6; i++) for (const [key, name] of [["bot:nova", "nova"], ["talk:t1", "one"]]) {

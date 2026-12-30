@@ -176,6 +176,41 @@ fn name_of(c: &Call) -> String {
     if c.name == THINKING { t!("Thinking").to_owned() } else { c.name.clone() }
 }
 
+/// What a step's line says after its glyph: what matters of it, and, quieter,
+/// where. A file by its name, its folder after; a command from what it does,
+/// not from the folder it goes to first; a tool with no glyph of its own by
+/// its name.
+fn words_of(c: &Call) -> (String, String) {
+    match icon(&c.name) {
+        "file" | "pencil" => match c.said.rsplit_once('/') {
+            Some((folder, name)) if !name.is_empty() => (name.to_owned(), at_home(folder)),
+            _ => (c.said.clone(), String::new()),
+        },
+        "terminal" => (does(&c.said).to_owned(), String::new()),
+        "command" => (c.name.clone(), c.said.clone()),
+        _ => (c.said.clone(), String::new()),
+    }
+}
+
+/// `path` from `~`, in anyone's home.
+fn at_home(path: &str) -> String {
+    let rest = ["/Users/", "/home/"].iter().find_map(|h| path.strip_prefix(h));
+    rest.map_or_else(|| path.to_owned(), |r| r.split_once('/').map_or_else(|| "~".to_owned(), |(_, r)| format!("~/{r}")))
+}
+
+/// `command` without the `cd …;` and `. ./env.sh &&` it begins with.
+fn does(command: &str) -> &str {
+    let mut left = command.trim();
+    while ["cd ", ". ", "source "].iter().any(|b| left.starts_with(b))
+        && let Some(at) = left.find([';', '&', '|', '"', '\'', '$', '('])
+        && let Some(rest) = left[at..].strip_prefix("&&").or_else(|| left[at..].strip_prefix(';'))
+        && !rest.trim().is_empty()
+    {
+        left = rest.trim_start();
+    }
+    left
+}
+
 fn one(c: ReadSignal<Call>, alone: bool) -> impl IntoElement {
     let stays = use_context::<chat::Stays>();
     let pressed = use_context::<Pressed>().expect("a conversation");
@@ -187,16 +222,19 @@ fn one(c: ReadSignal<Call>, alone: bool) -> impl IntoElement {
     let kept = pressed.whole.clone();
     let (runs, failed) = (move || c.with(|c| c.result.is_none()), move || c.with(|c| c.error));
     let changed = computed(move || c.with(|c| if c.error { (0, 0) } else { c.edits.iter().fold((0, 0), |(a, r), e| (a + e.added, r + e.removed)) }));
-    let thinks = c.with_untracked(|c| c.name == THINKING);
-    let (name, glyph) = c.with_untracked(|c| (name_of(c), icon(&c.name)));
-    let words = text(move || c.with(|c| c.said.clone())).flex_1().text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1);
+    let glyph = c.with_untracked(|c| icon(&c.name));
+    let words = computed(move || c.with(words_of));
+    let main = text(move || words.with(|w| w.0.clone())).flex_shrink(1.0).text_size(theme::CAPTION).text_color(theme::MUTED).number_of_lines(1);
+    let main = if glyph == "terminal" { main.font_family(theme::MONO) } else { main };
+    // Where it is gives way first.
+    let place = text(move || words.with(|w| w.1.clone())).flex_1().text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1);
     view()
         .child(
             view()
                 .flex_row()
                 .items_center()
                 .gap(px(8.0))
-                .h(px(32.0))
+                .h(px(28.0))
                 .active(|s| s.opacity(0.6))
                 .role(AccessibilityRole::Button)
                 .label(move || c.with(|c| format!("{} {}", name_of(c), c.said)))
@@ -212,8 +250,8 @@ fn one(c: ReadSignal<Call>, alone: bool) -> impl IntoElement {
                     });
                 })
                 .child(ui::glyph(glyph, 13.0, theme::DIM))
-                .child(text(name).flex_shrink(0.0).text_size(theme::CAPTION).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED))
-                .child(if thinks { words } else { words.font_family(theme::MONO) })
+                .child(main)
+                .child(place)
                 .child(when(move || c.with(|c| !c.pictures.is_empty()), || ui::glyph("image", 12.0, theme::DIM)))
                 .child(dynamic(move || {
                     let (added, removed) = changed.get();
@@ -368,4 +406,26 @@ pub fn square(picture: Arc<(String, f32)>, across: f32) -> View {
         .active(|s| s.opacity(0.7))
         .on_press(move || nav::push(Route::Picture(picture.clone())))
         .child(image(uri).w(px(across)).h(px(across)).rounded(px(10.0)).object_fit(ResizeMode::Cover))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_step_says_what_matters_of_it() {
+        let said = |name: &str, said: &str| words_of(&Call { name: name.into(), said: said.into(), ..Call::default() });
+        let both = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(said("read", "/home/me/work/src/a.rs"), both("a.rs", "~/work/src"));
+        assert_eq!(said("edit", "/Users/me/b.md"), both("b.md", "~"));
+        assert_eq!(said("write", "/etc/hosts"), both("hosts", "/etc"));
+        assert_eq!(said("read", "c.rs"), both("c.rs", ""));
+        assert_eq!(said("bash", "cd /home/me/work; . ./env.sh && cargo test | tail"), both("cargo test | tail", ""));
+        // Nothing else to say, or not sure where it ends.
+        for whole in ["cd /home/me/work", "cd /home/me/work;", "cd \"/a; b\"; ls", "cd $(git root); ls", "cd /x || exit", "ls; cd /x; ls"] {
+            assert_eq!(said("bash", whole).0, whole);
+        }
+        assert_eq!(said("grep", "keep_up"), both("keep_up", ""));
+        assert_eq!(said("update_goal", "complete"), both("update_goal", "complete"));
+    }
 }

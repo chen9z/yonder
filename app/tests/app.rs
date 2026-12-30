@@ -980,6 +980,12 @@ while IFS= read -r m; do
        i=0; while [ $i -lt 5 ]; do i=$((i+1)); add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"l2'$i'","name":"bash","arguments":{"command":"step '$i'"}}]}'; [ $i = 5 ] || add '{"role":"toolResult","toolCallId":"l2'$i'","content":[{"type":"text","text":"ok"}]}'; done
        printf '\033[2J\033[H Elapsed 21.0s\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"
        while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; add '{"role":"toolResult","toolCallId":"l25","content":[{"type":"text","text":"ok"}]}'; reply "It is the left one"; say idle;;
+    digs) you digs; say working; reply "Looking for where it starts." toolUse; k=0
+       for c in 'cd /home/me/work/yonder; grep -rn started crates | head -20' '. ./env.sh && cargo test -q -p yonder-core shifts'; do k=$((k+1)); add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"g'$k'","name":"bash","arguments":{"command":"'"$c"'"}}]}'; add '{"role":"toolResult","toolCallId":"g'$k'","content":[{"type":"text","text":"ok"}]}'; done
+       add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"g3","name":"grep","arguments":{"pattern":"keep_up"}},{"type":"toolCall","id":"g4","name":"read","arguments":{"path":"/home/me/work/yonder/crates/yonder-core/src/daemon.rs"}}]}'
+       add '{"role":"toolResult","toolCallId":"g3","content":[{"type":"text","text":"ok"}]}'; add '{"role":"toolResult","toolCallId":"g4","content":[{"type":"text","text":"ok"}]}'
+       printf '\033[2J\033[H Looking for where it starts.\n\n $ grep -rn started crates                              |\n\n left over by a tool\n                                                        |\n Took 0.0s\n\n read ~/work/yonder/crates/yonder-core/src/daemon.rs     █\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"
+       i=0; while [ ! -e "$f.done" ] && [ $i -lt 150 ]; do i=$((i+1)); sleep 0.1; done; rm -f "$f.done"; reply "It starts in \`daemon.rs\`."; say idle;;
     numbers) you numbers; reply 'Shall `R-0001` go on? Of Q-0001, **J-0001** and W-0009.';;
     told) t='<hc from=\"t9 ivy\">all done</hc>'; printf 'e%s|%s|%s\n' "$((n+1))" "$p" "ivy" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$t\"}]}"; reply "Thanks ivy";;
     long) you long; say working; t='It begins `tail_f`'; i=0; while [ $i -lt 60 ]; do i=$((i+1)); t="$t\\n\\nLine $i of it"; done; reply "$t"; say idle;;
@@ -1409,6 +1415,31 @@ fn its_steps_show_as_it_works_and_fold_to_a_line() {
     app.wait_for_within("id:picture", SLOW).unwrap();
     app.back().unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
+}
+
+/// Its steps done and its next words not begun, its screen still has what
+/// they printed: none of that shows as its words.
+#[test]
+fn what_a_tool_left_on_the_screen_is_not_its_words() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "digs").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:daemon.rs", SLOW).unwrap();
+    let left = app.wait_until("left over", Duration::from_secs(4), |s| s.count("id:going") != Ok(0) || s.texts().concat().contains("left over by a tool"));
+    assert!(left.is_err(), "{:?}", app.screen().texts());
+    // A command by what it does, a file by its name.
+    assert_eq!((app.screen().count("text:grep -rn started crates | head -20"), app.screen().count("text:~/work/yonder/crates/yonder-core/src")), (Ok(1), Ok(1)));
+    std::fs::write(session.path(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.done"), "").unwrap();
+    app.wait_for_within("text:/It starts in/", SLOW).unwrap();
 }
 
 /// From one's own message to the one before and after, and how many came

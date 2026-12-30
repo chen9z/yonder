@@ -889,11 +889,11 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     };
     // A step of it goes on: its last line, which says so itself.
     let steps_on = computed(move || matches!(status.get(), "working" | "blocked") && lines.with(|l| l.last().is_some_and(|l| matches!(l.said, Said::Tools(_)) && done.get().as_ref() != Some(&l.id))));
-    let runs = computed(move || lines.with(|l| matches!(l.last().map(|l| &l.said), Some(Said::Tools(calls)) if calls.last().is_some_and(|c| c.result.is_none()))));
     // What it writes, not in the session yet: none of what shows already.
-    // While a tool runs, its screen has only what that prints.
+    // After a step its screen has what that printed, and nothing tells it
+    // from words.
     let going_on = computed(move || {
-        if runs.get() {
+        if lines.with(|l| matches!(l.last().map(|l| &l.said), Some(Said::Tools(_)))) {
             return Vec::new();
         }
         let mut said = lines.with(|l| said_last(l));
@@ -2884,8 +2884,8 @@ pub fn whole(calls: &[String]) -> Option<Vec<String>> {
 /// last lines, as there (a line wider than the phone in two at most).
 fn shown_going(going: Memo<Vec<String>>) -> impl IntoElement {
     dynamic(move || {
-        going.get().into_iter().fold(view().test_id("going").pl(px(10.0)).border_l(px(2.0)).border_color(theme::BORDER).gap(px(1.0)), |v, line| {
-            v.child(text(if line.is_empty() { " ".to_owned() } else { line }).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM).number_of_lines(GOING as u32))
+        going.get().into_iter().fold(view().test_id("going").gap(px(1.0)), |v, line| {
+            v.child(text(if line.is_empty() { " ".to_owned() } else { line }).text_size(theme::ROW).line_height(px(22.0)).text_color(theme::MUTED).number_of_lines(GOING as u32))
         })
         .into_element()
     })
