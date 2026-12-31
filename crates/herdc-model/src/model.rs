@@ -5,6 +5,7 @@
 
 use crate::layout::{Axis, Content, Node};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 /// A named piece of work in a space: its terminals and how they're split.
@@ -294,6 +295,39 @@ impl Model {
         true
     }
 
+    /// Rearranges existing panes in one tab without changing their terminal addresses.
+    /// No edge swaps their places; an edge places the source beside the target.
+    pub fn move_pane(&mut self, source: &str, target: &str, edge: Option<crate::layout::Edge>) -> bool {
+        if source == target {
+            return false;
+        }
+        let Some(tab) = self.tab_of(source) else { return false };
+        if !tab.root.find(source).is_some_and(Node::is_pane) || !tab.root.find(target).is_some_and(Node::is_pane) {
+            return false;
+        }
+        let mut root = tab.root.clone();
+        if let Some(edge) = edge {
+            use crate::layout::Edge;
+            let mut pane = root.remove(source).unwrap();
+            pane.size = None;
+            let axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
+            let machine = self.space_of(source).and_then(|s| s.machine.clone());
+            let container = self.fresh_id_on("s", machine.as_deref());
+            if !root.split(target, axis, pane, container) {
+                return false;
+            }
+            if matches!(edge, Edge::Left | Edge::Top) {
+                root.swap(source, target);
+            }
+        } else if !root.swap(source, target) {
+            return false;
+        }
+        let tab = self.tab_of_mut(source).unwrap();
+        tab.root = root;
+        tab.focus(source);
+        true
+    }
+
     pub fn swap_panes(&mut self, pane: &str, target: &str) -> Result<(), String> {
         let is_pane = |m: &Model, id: &str| m.tab_of(id).and_then(|c| c.root.find(id)).is_some_and(Node::is_pane);
         if !is_pane(self, pane) {
@@ -559,10 +593,49 @@ pub struct FolderInfo {
     pub branch: Option<String>,
 }
 
+/// A space as mods see it. `name` is what to call it; `named`: someone gave it
+/// (else it's Herdr's automatic name, which a mod may show its own way).
+pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home: &str) -> Value {
+    let active = p.active_tab().map(|c| c.id.clone());
+    let tabs: Vec<Value> = p
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            json!({
+                "id": c.id,
+                "index": i + 1,
+                "name": Model::tab_name(p, c),
+                "named": !c.name.is_empty(),
+                "active": Some(&c.id) == active.as_ref(),
+                "status": m.rollup(&addresses(&c.root)),
+                "panes": c.root.panes().len(),
+                "zoomed": c.zoomed.is_some(),
+                "settled": c.settled.is_some(),
+                "settled_at": c.settled,
+                "changed_at": m.changed_at(c),
+                "working_since": m.working_since(c),
+            })
+        })
+        .collect();
+    let all: Vec<String> = p.tabs.iter().flat_map(|c| addresses(&c.root)).collect();
+    json!({
+        "id": p.id,
+        "index": index + 1,
+        "name": m.space_name(p, home),
+        "named": !p.name.is_empty(),
+        "folder": p.folder,
+        "machine": p.machine,
+        "branch": branch,
+        "active": m.active.as_deref() == Some(&p.id),
+        "status": m.rollup(&all),
+        "tabs": tabs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn folders_name_as_in_herdr_on_every_system() {
@@ -672,6 +745,58 @@ mod tests {
     }
 
     #[test]
+    fn pane_moves_preserve_terminals_and_focus_for_swap_and_every_edge() {
+        use crate::layout::Edge;
+        for edge in [None, Some(Edge::Left), Some(Edge::Right), Some(Edge::Top), Some(Edge::Bottom)] {
+            let mut m = model_with_one();
+            m.split("x1", Axis::Row, "x2", "t2");
+            m.split("x2", Axis::Column, "x3", "t3");
+            assert!(m.move_pane("x1", "x3", edge));
+            assert_eq!(m.focused_pane().as_deref(), Some("x1"));
+            for (pane, address) in [("x1", "t1"), ("x2", "t2"), ("x3", "t3")] {
+                assert_eq!(m.address_of(pane).as_deref(), Some(address));
+            }
+            let root = &m.active_tab().unwrap().root;
+            assert_eq!(root.panes().len(), 3);
+            if let Some(edge) = edge {
+                let parent = root.parent_of("x1").unwrap();
+                let expected_axis = if matches!(edge, Edge::Left | Edge::Right) { Axis::Row } else { Axis::Column };
+                assert_eq!(parent.axis(), Some(expected_axis));
+                let ids: Vec<_> = parent.children().iter().map(|n| n.id.as_str()).collect();
+                let source = ids.iter().position(|id| *id == "x1").unwrap();
+                let target = ids.iter().position(|id| *id == "x3").unwrap();
+                assert_eq!(source < target, matches!(edge, Edge::Left | Edge::Top));
+                assert_eq!(source.abs_diff(target), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn cross_axis_pane_moves_split_equally_not_with_the_old_slot_size() {
+        use crate::layout::{Edge, Size};
+        for old_size in [Some(Size::Weight { weight: 0.5 }), Some(Size::Px { px: 200. })] {
+            let mut m = model_with_one();
+            m.split("x1", Axis::Row, "x2", "t2");
+            m.tab_of_mut("x2").unwrap().root.find_mut("x2").unwrap().size = old_size;
+            assert!(m.move_pane("x2", "x1", Some(Edge::Bottom)));
+            let parent = m.active_tab().unwrap().root.parent_of("x2").unwrap();
+            assert_eq!(parent.children()[0].size, None);
+            assert_eq!(parent.children()[1].size, None);
+        }
+    }
+
+    #[test]
+    fn invalid_pane_moves_leave_the_model_alone() {
+        let mut m = model_with_one();
+        m.add_tab("p1", Tab::new("c2", "docs", "x2", "t2"));
+        let before = format!("{:?}", m.spaces);
+        for (source, target) in [("x1", "x1"), ("x1", "missing"), ("missing", "x1"), ("x1", "x2"), ("c1", "x1")] {
+            assert!(!m.move_pane(source, target, None));
+            assert_eq!(format!("{:?}", m.spaces), before);
+        }
+    }
+
+    #[test]
     fn new_tabs_go_after_the_selected_one() {
         let mut m = model_with_one();
         m.add_tab("p1", Tab::new("c2", "b", "x2", "t2"));
@@ -732,6 +857,17 @@ mod tests {
         assert_eq!(m.swap_panes(&container, "x1"), Err(format!("no pane {container:?}")));
         assert_eq!(m.swap_panes("x1", &container), Err(format!("no target pane {container:?}")));
         assert_eq!(pane_order(&m, "c1"), ["x1", "x2", "x3"]);
+    }
+
+    #[test]
+    fn splits_focus_the_new_pane_and_closing_it_moves_focus() {
+        let mut m = model_with_one();
+        assert!(m.split("x1", Axis::Row, "x9", "t9"));
+        assert_eq!(m.focused_pane().as_deref(), Some("x9"));
+        assert_eq!(m.remove_pane("x9"), (false, false));
+        assert_eq!(m.focused_pane().as_deref(), Some("x1"));
+        // The arrangement keeps the tab's id with one pane left.
+        assert_eq!(m.active_tab().unwrap().root.id, "c1");
     }
 
     #[test]

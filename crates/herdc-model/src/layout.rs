@@ -137,6 +137,16 @@ pub enum Padding {
     Axes([f32; 2]),
 }
 
+impl Padding {
+    /// (vertical, horizontal)
+    pub fn axes(self) -> (f32, f32) {
+        match self {
+            Padding::All(v) => (v, v),
+            Padding::Axes([y, x]) => (y, x),
+        }
+    }
+}
+
 /// Layout look cascades down the tree: the nearest node setting a field wins.
 /// Unset root fields fall back to settings.json.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -559,6 +569,11 @@ impl Node {
         Some(removed)
     }
 
+    /// Removes a composition slot without simplifying the authored layout.
+    pub fn remove_slot(&mut self, id: &str) -> Option<Node> {
+        remove_inner(self, id)
+    }
+
     /// Puts `new` beside `target` along `axis` (after it). Reuses the parent
     /// if it already runs along that axis, else wraps the target.
     pub fn split(&mut self, target: &str, axis: Axis, new: Node, container_id: String) -> bool {
@@ -693,9 +708,40 @@ fn collapse(node: &mut Node) {
     }
 }
 
+/// Where a floating block dropped with its center at `(x, y)` (relative to its
+/// node, `w` × `h`) settles: the nearest edge, and the third along it.
+pub fn snap(x: f32, y: f32, w: f32, h: f32) -> (Edge, Align) {
+    let (x, y) = (x.clamp(0.0, w), y.clamp(0.0, h));
+    // Distances as shares of the node, so wide windows don't favor top and bottom.
+    let (fx, fy) = (x / w.max(1.0), y / h.max(1.0));
+    let edge = [(Edge::Left, fx), (Edge::Right, 1.0 - fx), (Edge::Top, fy), (Edge::Bottom, 1.0 - fy)]
+        .into_iter()
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(e, _)| e)
+        .unwrap_or_default();
+    let along = if edge.vertical() { fy } else { fx };
+    let align = if along < 1.0 / 3.0 {
+        Align::Start
+    } else if along > 2.0 / 3.0 {
+        Align::End
+    } else {
+        Align::Center
+    };
+    (edge, align)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn floats_snap_to_the_nearest_edge_and_third() {
+        assert_eq!(snap(10.0, 400.0, 1200.0, 800.0), (Edge::Left, Align::Center));
+        assert_eq!(snap(1190.0, 20.0, 1200.0, 800.0), (Edge::Right, Align::Start));
+        assert_eq!(snap(600.0, 5.0, 1200.0, 800.0), (Edge::Top, Align::Center));
+        assert_eq!(snap(1000.0, 790.0, 1200.0, 800.0), (Edge::Bottom, Align::End));
+        assert_eq!(snap(-50.0, 900.0, 1200.0, 800.0).1, Align::End);
+    }
 
     #[test]
     fn floats_round_trip() {
@@ -721,7 +767,7 @@ mod tests {
                         { "id": "b", "type": "block", "content": { "mod": "y" }, "background": { "image": "bg/sky.jpg" } } ] }"##;
         let n: Node = serde_json::from_str(json).unwrap();
         assert_eq!((n.look.theme.as_ref().map(|t| t.pick(true)), n.look.font_size, n.look.terminal_opacity), (Some("ink"), Some(13.0), Some(0.85)));
-        assert_eq!(n.padding, Some(Padding::Axes([16.0, 12.0])));
+        assert_eq!(n.padding.map(Padding::axes), Some((16.0, 12.0)));
         assert!(matches!(n.background, Some(Background::Gradient { angle, .. }) if angle == 160.0));
         assert_eq!(n.find("a").unwrap().background, Some(Background::Color("surface".into())));
         assert!(matches!(&n.find("b").unwrap().background, Some(Background::Image { fit: Fit::Cover, .. })));
@@ -811,6 +857,18 @@ mod tests {
         let mut root = Node::container("ctx", Axis::Row, vec![term("x"), term("y")]);
         root.remove("y");
         assert_eq!((root.id.as_str(), root.children().len()), ("ctx", 1));
+    }
+
+    #[test]
+    fn removing_a_composition_slot_keeps_authored_containers() {
+        let mut panel = Node::container("panel", Axis::Column, vec![term("panel-body")]);
+        panel.hidden = true;
+        panel.size = Some(Size::Px { px: 368.0 });
+        let mut root = Node::container("work-body", Axis::Row, vec![term("coordinator"), term("main"), panel.clone()]);
+        assert!(root.remove_slot("coordinator").is_some());
+        assert!(root.find("coordinator").is_none());
+        assert_eq!(root.find("panel"), Some(&panel));
+        assert!(root.remove_slot("missing").is_none());
     }
 
     #[test]
