@@ -1060,12 +1060,6 @@ pub fn folder(cwd: &str) -> String {
     format!("--{}--", cwd.trim_start_matches(['/', '\\']).replace(['/', '\\', ':'], "-"))
 }
 
-/// Claude Code's folder for the sessions started in `cwd`: every
-/// character not a letter or digit a dash (`/work/nova` is `-work-nova`).
-pub fn claude_folder(cwd: &str) -> String {
-    cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1396,7 +1390,6 @@ mod tests {
         assert_eq!(Harness::of("claude-code"), Some(Harness::Claude));
         assert_eq!(Harness::of("codex"), Some(Harness::Codex));
         assert_eq!(Harness::of("shell"), None);
-        assert_eq!(claude_folder("/work/my.nova_1"), "-work-my-nova-1");
     }
 
     #[test]

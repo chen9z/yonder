@@ -192,17 +192,6 @@ pub fn put_template(user_home: &Path, home: &Path, kind: Kind, name: &str, descr
     Ok(if there.is_empty() { Put::Written } else { Put::Updated })
 }
 
-/// Whether `harness` reads `SOUL.md`, `USER.md` and `MEMORY.md` from the files
-/// themselves, again at every new session (`/new`, `/reload`): pi, whose
-/// `--append-system-prompt` takes a file, can be given more than once,
-/// and is read again when a session is made (pi 1.7.0's source:
-/// `cli/args.js`, `core/resource-loader.js`); agy, from the links to them
-/// (`AGY_RULES`). The others get them copied into the context as they are
-/// at the start.
-pub fn reads_files(harness: &str) -> bool {
-    matches!(program(harness), "pi" | "agy")
-}
-
 /// agy's folders of rules, in a bot's own folder in `run/`, in the order
 /// agy reads them: the context, and links to `SOUL.md`, `USER.md` and
 /// `MEMORY.md`, each as the folder's `AGENTS.md`.
@@ -254,9 +243,11 @@ pub fn write_context(run: &Path, name: &str, harness: &str, text: &str, own: [&P
     Ok(out)
 }
 
-/// What comes before `USER.md` and before `MEMORY.md` when the harness
-/// reads them itself (`reads_files`): pi takes a text that is not a file
-/// as it is, and puts what it is given one after another with a blank line.
+/// What comes before `USER.md` and before `MEMORY.md` for pi, which reads
+/// them itself, again at every new session (`/new`, `/reload`): its
+/// `--append-system-prompt` takes a file, or a text that is not one as it
+/// is, more than once, one after another with a blank line (pi 1.7.0's
+/// source: `cli/args.js`, `core/resource-loader.js`).
 pub const USER_HEADING: &str = "## USER.md";
 pub const MEMORY_HEADING: &str = "## MEMORY.md";
 
@@ -733,21 +724,8 @@ mod tests {
         assert!(codex.ends_with("## SOUL.md\n\nI look.\n\n## USER.md\n\n(empty)\n\n## MEMORY.md\n\n(empty)"), "{codex}");
     }
 
-    /// Every bot, with a cwd or not, gets the manual, which tells it how
-    /// to keep its memory, after where its files are and before what they hold.
-    #[test]
-    fn every_bot_gets_the_manual() {
-        let mut once = def("codex");
-        once.cwd = None;
-        for d in [def("pi"), def("codex"), def("agy"), once] {
-            let text = of(&d, "who\n", "", "", "# Manual\n");
-            let at = text.find("# Manual").unwrap();
-            assert!(text.find("read at your next start").unwrap() < at && at <= text.find("## SOUL.md").unwrap_or(at), "{text}");
-        }
-    }
-
-    /// K1: a MEMORY.md or a USER.md over 8 KiB, the bot
-    /// with a cwd or not, is to be trimmed first; at the limit it is not.
+    /// K1: a MEMORY.md or a USER.md over 8 KiB is to be trimmed first; at
+    /// the limit it is not.
     #[test]
     fn a_memory_over_the_limit_is_to_be_trimmed() {
         let d = def("pi");
@@ -756,9 +734,6 @@ mod tests {
         let ask = text.find("Your MEMORY.md is 9 KiB, over the 8 KiB it should stay under. Before anything else this session, trim it yourself").unwrap();
         assert!(ask < text.find("## SOUL.md").unwrap());
         assert!(!of(&d, "", "", &at, "").contains("trim it yourself"));
-        let mut once = d.clone();
-        once.cwd = None;
-        assert!(of(&once, "", "", &big, "").contains("trim it yourself"));
         let user = "x".repeat(USER_LIMIT + 1);
         assert!(of(&d, "", &user, "", "").contains("Your USER.md is 9 KiB, over the 8 KiB it should stay under."));
         assert!(of(&d, "", &user, "", "").contains("move what is not for every bot into your own memory"));

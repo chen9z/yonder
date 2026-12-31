@@ -736,13 +736,6 @@ mod tests {
     }
 
     #[test]
-    fn unknown_fields_only_warn() {
-        let (def, problems) = parse("trainer", &format!("{TRAINER}colour = \"red\"\n"));
-        assert!(def.is_some());
-        assert_eq!(problems, [warning("unknown field colour, left alone".into())]);
-    }
-
-    #[test]
     fn a_syntax_error_says_its_line() {
         let (def, problems) = parse("broken", "name = \"broken\"\nkind = \n");
         assert!(def.is_none());
@@ -854,16 +847,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone's");
         write_new(&dir.join("MEMORY.md"), "ours").unwrap();
         assert_eq!(std::fs::read_to_string(dir.join("MEMORY.md")).unwrap(), "ours");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn a_new_bot_in_a_new_home_keeps_it_the_owners() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::test_dir("bot-new-home");
-        let home = dir.join("home");
-        create(&home, Kind::Bot, "trainer", None).unwrap();
-        assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

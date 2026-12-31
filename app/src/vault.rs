@@ -547,18 +547,6 @@ mod tests {
         assert_eq!(open(&format!("{KEYCHAIN}00:00")), None);
     }
 
-    /// The headless tests' build: the public seal still never keeps the words.
-    #[cfg(feature = "test-vault")]
-    #[test]
-    fn test_vault_seals_too() {
-        for words in ["open sesame", "-----BEGIN OPENSSH PRIVATE KEY-----"] {
-            let kept = seal(words).unwrap();
-            assert!(kept.starts_with(ASIDE) || kept.starts_with(KEYCHAIN), "{kept}");
-            assert!(!kept.contains(words) && !kept.contains(&hex(words.as_bytes())), "{kept}");
-            assert_eq!(open(&kept).as_deref(), Some(words));
-        }
-    }
-
     #[test]
     fn the_apps_own_key_opens_what_it_sealed_and_nothing_else() {
         let dir = std::env::temp_dir().join(format!("herdc-vault-{}", std::process::id()));

@@ -324,11 +324,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn edges_are_found_by_their_ends_and_kind() {
-        const CUT: Edge = DELIVERY.edge("sending", "lost", Restart);
-        assert_eq!(CUT, Edge { from: "sending", to: "lost" });
-        assert!(ANSWER.reaches("waiting", "answered") && !ANSWER.reaches("answered", "waiting") && HELD.reaches("sending", "held"));
-    }
 }

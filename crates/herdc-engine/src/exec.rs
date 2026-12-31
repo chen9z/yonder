@@ -115,6 +115,33 @@ pub async fn home(core: &Client) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// A core that never has room is asked for [`TURN`], not for ever (that
+    /// a real one says so in these words: `tests/tools.rs`).
+    #[tokio::test(start_paused = true)]
+    async fn a_core_always_full_is_not_asked_for_ever() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let (near, far) = tokio::io::duplex(64 * 1024);
+        tokio::spawn(async move {
+            let (read, mut write) = tokio::io::split(far);
+            let mut read = BufReader::new(read);
+            read.read_line(&mut String::new()).await.unwrap();
+            write.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"framed\":true}}\n").await.unwrap();
+            while let Ok(Some(f)) = herdc_wire::frame::read(&mut read).await {
+                let Ok(call) = serde_json::from_slice::<serde_json::Value>(&f.payload) else { continue };
+                let no = json!({"id": call["id"], "error": {"message": "16 execs are running", "data": {"kind": "unavailable"}}});
+                write.write_all(&herdc_wire::frame::encode(0, herdc_wire::frame::DATA, no.to_string().as_bytes())).await.unwrap();
+            }
+        });
+        let (read, write) = tokio::io::split(near);
+        let core = Client::handshake(read, write).await.unwrap();
+        let since = Instant::now();
+        let refused = exec(&core, None, &["true".to_owned()], None, Duration::from_secs(60)).await;
+        assert!(refused.as_ref().is_err_and(|e| e.contains("execs are running")), "{refused:?}");
+        assert!((TURN / 2..=TURN).contains(&since.elapsed()), "{:?}", since.elapsed());
+    }
+
     #[test]
     fn headless_is_a_top_level_key() {
         assert_eq!(super::headless_in("notes = false\nheadless = \"120x40\"\n"), Some((120, 40)));

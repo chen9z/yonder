@@ -76,26 +76,6 @@ pub fn name(app: &str) -> String {
     find(table(), app).map(|(key, e)| e.name.clone().unwrap_or_else(|| key.to_owned())).unwrap_or_else(|| app.to_owned())
 }
 
-/// An agent's 7501 `app` as a name Herdr ships (`claude` for `claude-code`),
-/// else `other` (`unknown` when it gave none): never the person's own words.
-pub fn agent_name(app: Option<&str>) -> String {
-    static NAMES: OnceLock<BTreeMap<String, String>> = OnceLock::new();
-    let names = NAMES.get_or_init(|| {
-        let mut names = BTreeMap::new();
-        for (key, e) in &table().programs {
-            for alias in &e.also {
-                names.insert(alias.to_lowercase(), key.clone());
-            }
-            names.insert(key.to_lowercase(), key.clone());
-        }
-        names
-    });
-    match app.map(str::trim).filter(|a| !a.is_empty()) {
-        None => "unknown".into(),
-        Some(a) => names.get(&a.to_lowercase()).cloned().unwrap_or_else(|| "other".into()),
-    }
-}
-
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
     TABLE.get_or_init(|| serde_json::from_str(BUILT_IN).expect("defaults/programs.json"))
@@ -264,8 +244,6 @@ mod tests {
         assert_eq!(line, "& 'pi' 'it''s \u{2019}\u{2019}fine\u{2019}\u{2019}' '' 'a  b'");
         assert_eq!(powershell_words(&line), Some(words));
     }
-
-
 
     #[test]
     fn every_entry_names_an_icon() {

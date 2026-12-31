@@ -11,6 +11,10 @@ use std::time::Duration;
 
 const SLOW: Duration = Duration::from_secs(30);
 
+/// The name of a space in the home folder, among the spaces (its mark says
+/// the same, before it).
+const HOME_SPACE: &str = "text:~ >> nth=1";
+
 fn hc_terminals(session: &Session) -> Vec<serde_json::Value> {
     let out = session.hc(&["--json", "ls"]);
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
@@ -302,19 +306,19 @@ fn adds_a_computer_then_works_there() {
     // Back home, where it was opened from: the spaces. No agents yet; a
     // space opens again.
     app.press("label:Spaces and agents").unwrap();
-    app.wait_for_within("text:home", SLOW).unwrap();
+    app.wait_for_within(HOME_SPACE, SLOW).unwrap();
     app.press("id:tab-agents").unwrap();
     app.wait_for_within("text:Nobody to talk to yet: bots, and the agents running in Herdr, show up here", SLOW).unwrap();
     // Or any terminal, found by its space's name: a tap shows it.
     app.press("label:Jump to a terminal").unwrap();
-    app.type_text("id:search", "hom").unwrap();
+    app.type_text("id:search", "~").unwrap();
     let first = hc_terminals(&session)[0]["address"].as_str().unwrap_or_default().to_owned();
     app.wait_for_within(&format!("id:jump-{first}"), SLOW).unwrap();
     app.type_text("id:search", "e nothing-is-called-this").unwrap();
     app.wait_for_within("text:No terminal is called that", SLOW).unwrap();
     app.back().unwrap();
     app.press("label:Spaces").unwrap();
-    app.press("text:home").unwrap();
+    app.press(HOME_SPACE).unwrap();
     app.wait_for_within("label:More", SLOW).unwrap();
 
     // Wide (a tablet, landscape): split right, then drag the seam left; the
@@ -598,6 +602,27 @@ fn edits_a_saved_connection_only_after_it_works() {
 
 }
 
+/// Trying, Connect says what it does and takes no press; something that
+/// never answers is given up on.
+#[test]
+fn a_computer_that_never_answers_is_given_up_on() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut config = EngineConfig::new(Root::of::<herdc_app::App>());
+    config.storage = Some(MemoryStorage::new(Vec::<(String, String)>::new()));
+    let mut app = Headless::start(config).unwrap();
+    app.wait_for("text:Connect").unwrap();
+    app.type_text("id:computer", "127.0.0.1").unwrap();
+    app.type_text("id:user", "me").unwrap();
+    app.clear("id:port").unwrap();
+    app.type_text("id:port", &silent.local_addr().unwrap().port().to_string()).unwrap();
+    app.type_text("id:password", "nope").unwrap();
+    app.press("text:Connect").unwrap();
+    app.wait_for("text:Reaching the computer…").unwrap();
+    assert!(!app.screen().enabled("text:Reaching the computer…").unwrap());
+    app.wait_for_within("text:127.0.0.1 doesn't answer.", SLOW).unwrap();
+    assert!(app.screen().enabled("text:Connect").unwrap());
+}
+
 #[test]
 fn another_session_is_a_computer_of_its_own() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -614,17 +639,6 @@ fn another_session_is_a_computer_of_its_own() {
     app.clear("id:port").unwrap();
     app.type_text("id:password", "nope").unwrap();
 
-    // Trying, Connect says what it does and takes no press; something
-    // that never answers is given up on.
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    app.type_text("id:port", &silent.local_addr().unwrap().port().to_string()).unwrap();
-    app.press("text:Connect").unwrap();
-    app.wait_for("text:Reaching the computer…").unwrap();
-    assert!(!app.screen().enabled("text:Reaching the computer…").unwrap());
-    app.wait_for_within("text:127.0.0.1 doesn't answer.", SLOW).unwrap();
-    assert!(app.screen().enabled("text:Connect").unwrap());
-    drop(silent);
-    app.clear("id:port").unwrap();
     app.type_text("id:port", &served.port.to_string()).unwrap();
     // Hidden, unless asked.
     app.press("label:Show the password").unwrap();
@@ -664,7 +678,7 @@ fn another_session_is_a_computer_of_its_own() {
     shows_tab(&mut app, 2);
     app.press("label:Spaces and agents").unwrap();
     app.press("label:Spaces").unwrap();
-    app.long_press("text:home").unwrap();
+    app.long_press(HOME_SPACE).unwrap();
     pick(&mut app, "rename");
     app.wait_for_within("text:Rename space", SLOW).unwrap();
     app.type_text("id:prompt", "first space").unwrap();
@@ -675,7 +689,7 @@ fn another_session_is_a_computer_of_its_own() {
     app.press("label:Spaces").unwrap();
     let order = |screen: &nsh_testing::Screen| {
         let texts = screen.texts();
-        (texts.iter().rposition(|t| *t == "first space"), texts.iter().rposition(|t| *t == "home"))
+        (texts.iter().rposition(|t| *t == "first space"), texts.iter().rposition(|t| *t == "~"))
     };
     app.wait_until("both spaces listed", SLOW, |s| matches!(order(s), (Some(a), Some(b)) if a < b)).unwrap();
     // Handles only show while reordering, from a space's menu.
@@ -689,7 +703,7 @@ fn another_session_is_a_computer_of_its_own() {
     app.wait_for("label:New space").unwrap();
 
     // Held, a space renames: home and the computer have the new name.
-    app.long_press("text:home").unwrap();
+    app.long_press(HOME_SPACE).unwrap();
     pick(&mut app, "rename");
     app.wait_for_within("text:Rename space", SLOW).unwrap();
     app.type_text("id:prompt", "named").unwrap();
@@ -919,13 +933,14 @@ tree() {
   done
   stty icanon isig echo icrnl
 }
-# A choice as Pi's question extension asks it: a digit chooses, or goes to
+# A choice as Pi's question extension asks it (its terminal takes keys and
+# echoes none before it says it asks): a digit chooses, or goes to
 # the last line, for words; elsewhere they are passed over; Enter takes
 # the line it is on.
 pick() {
   q=$n
   add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"q'"$n"'","name":"ask_user_question","arguments":{"questions":[{"question":"Which fruit?","header":"Fruit","options":[{"label":"Apple","description":"A red one"},{"label":"Banana","description":"A long one"}],"multiSelect":false}]}}]}'
-  say blocked; stty -icanon -echo -icrnl min 1 time 0; at=1; own=""; chosen=""
+  stty -icanon -echo -icrnl min 1 time 0; say blocked; at=1; own=""; chosen=""
   while [ -z "$chosen" ]; do
     m1=' '; m2=' '; m3=' '; eval "m$at='❯'"
     printf '\033[2J\033[H Which fruit?\n%s 1. Apple\n     A red one\n%s 2. Banana\n     A long one\n%s 3. %s\n' "$m1" "$m2" "$m3" "${own:-Type something.}"
@@ -949,7 +964,7 @@ while IFS= read -r m; do
   case "$m" in
     ask) you ask; reply "Which one?"; say blocked; printf 'Pick one:\n> yes\n  no\n'; IFS= read -r a; reply Answered; say idle;;
     pick) you pick; pick;;
-    allow) you allow; say blocked; printf 'Allow it?\n> 1. Yes\n  2. No\n'; stty -icanon -echo -icrnl min 1 time 0; while [ "$(key)" != "$(printf '\r')" ]; do :; done; stty icanon echo icrnl; reply Allowed; say idle;;
+    allow) you allow; stty -icanon -echo -icrnl min 1 time 0; say blocked; printf 'Allow it?\n> 1. Yes\n  2. No\n'; while [ "$(key)" != "$(printf '\r')" ]; do :; done; stty icanon echo icrnl; reply Allowed; say idle;;
     going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply Planned; say idle;;
     plan) printf '\033[2J\033[H Planned\n\n\n plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; you plan; say working; while [ ! -e "$f.more" ]; do sleep 0.1; done; rm "$f.more"; printf '\033[2J\033[H Planned\n\n\n plan\n\n A second plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "Planned again"; say idle;;
     steps) you steps; say working; i=0; while [ $i -lt 40 ]; do i=$((i+1)); reply "Step $i of it" toolUse; done; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "All steps taken"; say idle;;
@@ -1015,6 +1030,9 @@ fn yonder_on(session: &Session) {
     let templates = session.root.join("config/herdr-core/templates");
     std::fs::create_dir_all(&templates).unwrap();
     std::fs::write(templates.join("scout.md"), format!("---\nname: scout\ndescription: looks\ncommand: exec '{}' worker exec scout\n---\n", bin.display())).unwrap();
+    // Its daemon tells nothing on this Mac's own desktop.
+    std::fs::create_dir_all(session.path(".yonder")).unwrap();
+    std::fs::write(session.path(".yonder/config.toml"), "[notify]\nlocal = false\n").unwrap();
 }
 
 /// An agent in a space of its own on the test core, started from
@@ -1322,10 +1340,10 @@ fn a_pi_agent_is_given_commands_and_asks_from_afar() {
         let core = session.connect().await;
         core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "ask" })).await.unwrap();
     });
-    app.wait_for_within("label:Pi needs you, home / 1", SLOW).unwrap();
-    app.press("label:Pi needs you, home / 1").unwrap();
+    app.wait_for_within("label:Pi needs you, ~ / 1", SLOW).unwrap();
+    app.press("label:Pi needs you, ~ / 1").unwrap();
     app.wait_for_within("id:asked", SLOW).unwrap();
-    app.wait_until("the note gone", SLOW, |s| s.count("label:Pi needs you, home / 1") == Ok(0)).unwrap();
+    app.wait_until("the note gone", SLOW, |s| s.count("label:Pi needs you, ~ / 1") == Ok(0)).unwrap();
 }
 
 /// The files a Pi agent links to and names open.
@@ -1494,7 +1512,8 @@ fn one_goes_from_one_s_message_to_the_next_and_sees_how_many_came() {
     }
     let top = |s: &nsh_testing::Screen, what: &str| s.layout(what).ok().flatten().map(|l| l.bounds.origin.y.0);
     let page = top(app.screen(), "id:conversation").unwrap();
-    app.wait_for_within("id:jump", SLOW).unwrap_or_else(|_| app.scroll("id:conversation", px(-300.0)).unwrap());
+    app.scroll("id:conversation", px(-300.0)).unwrap();
+    app.wait_for_within("id:jump", SLOW).unwrap();
     app.press("id:yours-before").unwrap();
     // Its own message, a little under the top.
     let at_mine = |s: &nsh_testing::Screen| (0..s.count("text:long").unwrap_or(0)).any(|n| top(s, &format!("text:long >> nth={n}")).is_some_and(|y| (0.0..60.0).contains(&(y - page))));
@@ -2222,8 +2241,8 @@ fn a_long_answer_is_read_from_its_start_and_opened_where_it_was_left() {
         let core = session.connect().await;
         core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "ask" })).await.unwrap();
     });
-    app.wait_for_within("label:Pi needs you, home / 1", SLOW).unwrap();
-    app.press("label:Pi needs you, home / 1").unwrap();
+    app.wait_for_within("label:Pi needs you, ~ / 1", SLOW).unwrap();
+    app.press("label:Pi needs you, ~ / 1").unwrap();
     app.wait_for_within("id:asked", SLOW).unwrap();
     app.wait_until("at the question", SLOW, |s| s.count("id:jump") == Ok(0)).unwrap();
     // Left at the end: opened at the end.
@@ -2352,7 +2371,7 @@ fn what_is_read_stays_as_its_turn_ends_and_much_is_said_after_it() {
 }
 
 /// On a slow line a turn costs what it said, not the whole conversation
-/// again; the computer not answering, that is said, and what shows stays.
+/// again.
 #[test]
 fn a_turn_in_a_long_conversation_brings_only_what_is_new() {
     use std::sync::atomic::Ordering::SeqCst;
@@ -2421,10 +2440,26 @@ fn a_turn_in_a_long_conversation_brings_only_what_is_new() {
     assert_eq!(app.screen().count("text:Done with unseen"), Ok(0));
     app.set_environment("back", |e| e.lifecycle = nsh_core::platform::Lifecycle::Active).unwrap();
     app.wait_for_within("text:Done with unseen", SLOW).unwrap();
+}
 
-    between.mute.store(true, SeqCst);
+/// The computer not answering, that is said, and what shows stays.
+#[test]
+fn a_computer_that_stops_answering_is_said_over_what_shows() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let between = runtime.block_on(between(served.port));
+    let mut app = connected(&computer::Computer { port: between.port, fingerprint: served.fingerprint.clone() });
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    runtime.block_on(async { session.connect().await.call("terminal.send", serde_json::json!({ "terminal": address, "text": "hello" })).await.unwrap() });
+    app.press(&row).unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    between.mute.store(true, std::sync::atomic::Ordering::SeqCst);
     app.wait_for_within("text:Getting the newest…", Duration::from_secs(30)).unwrap();
-    app.wait_for("text:Done with unseen").unwrap();
+    app.wait_for("text:Done with hello").unwrap();
 }
 
 /// A phone makes a long conversation's rows only near the screen: one far

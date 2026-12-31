@@ -33,8 +33,9 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Notify};
+use tokio::time::Instant;
 
 pub type Connecting = Pin<Box<dyn Future<Output = Result<Client, String>> + Send>>;
 /// Dials the core: called again after every loss, with backoff.
@@ -200,10 +201,6 @@ impl Engine {
     /// The grid new terminals start with.
     pub fn set_size(&self, cols: u16, rows: u16) {
         self.here.lock().unwrap().size = Some((cols, rows));
-    }
-
-    pub fn set_display(&self, display: Value) {
-        self.job(move |s| s.display = display);
     }
 
     /// Back in front after the system froze the app, or an answer long on
@@ -487,7 +484,7 @@ mod lifecycle_tests {
 
     /// With nothing new nothing is done over; out of sight nothing goes by
     /// the clock at all, and back, it does again.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn out_of_sight_the_engine_rests() {
         let (engine, heard, _) = on_a_core();
         let asks = || heard.lock().unwrap().iter().filter(|m| *m == "machine.list").count();
@@ -512,7 +509,7 @@ mod lifecycle_tests {
 
     /// Checked, a line that is slow but brings something stays; one that
     /// brings nothing is dialed again, and who waited on it is told.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_slow_line_stays_and_a_silent_one_is_dialed_again() {
         use std::sync::atomic::Ordering::SeqCst;
         let (engine, _, dialed) = on_a_core();
@@ -524,7 +521,9 @@ mod lifecycle_tests {
 
         let waits = { let old = old.clone(); tokio::spawn(async move { old.call_timeout("server.status", json!({}), Duration::from_secs(60)).await }) };
         tokio::time::sleep(Duration::from_millis(100)).await;
+        let since = Instant::now();
         engine.check().await;
+        assert!(since.elapsed() < SILENT * 2, "{:?}", since.elapsed());
         let told = tokio::time::timeout(Duration::from_secs(2), waits).await.expect("told at once").unwrap();
         assert!(told.is_err());
         tokio::time::timeout(Duration::from_secs(2), old.closed()).await.expect("what goes by it ends too");

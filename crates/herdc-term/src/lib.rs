@@ -136,8 +136,6 @@ pub struct Screen {
     parser: Processor<StdSyncHandler>,
     events: Listener,
     palette: Palette,
-    /// Cell size in pixels, for programs that ask.
-    cell: (u16, u16),
 }
 
 /// Lines a screen keeps above itself, as many as its first paint brings.
@@ -150,7 +148,7 @@ impl Screen {
         let events = Listener::default();
         let config = Config { scrolling_history: SCROLLBACK, kitty_keyboard: true, osc52: Osc52::OnlyCopy, ..Default::default() };
         let size = Size { cols: cols.max(1) as usize, rows: rows.max(1) as usize };
-        Screen { term: Term::new(config, &size, events.clone()), parser: Processor::new(), events, palette, cell: (9, 18) }
+        Screen { term: Term::new(config, &size, events.clone()), parser: Processor::new(), events, palette }
     }
 
     pub fn cols(&self) -> u16 {
@@ -167,10 +165,6 @@ impl Screen {
 
     pub fn palette(&self) -> &Palette {
         &self.palette
-    }
-
-    pub fn set_cell_size(&mut self, width: u16, height: u16) {
-        self.cell = (width.max(1), height.max(1));
     }
 
     pub fn feed(&mut self, bytes: &[u8]) -> Fed {
@@ -192,8 +186,8 @@ impl Screen {
                     let size = WindowSize {
                         num_lines: self.rows(),
                         num_cols: self.cols(),
-                        cell_width: self.cell.0,
-                        cell_height: self.cell.1,
+                        cell_width: 9,
+                        cell_height: 18,
                     };
                     fed.replies.extend(format(size).into_bytes());
                 }

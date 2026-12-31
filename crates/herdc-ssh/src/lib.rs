@@ -363,12 +363,6 @@ pub fn generate_key(comment: &str) -> Result<(String, String), Error> {
     Ok((private.to_string(), public))
 }
 
-/// The public line of a private key the person pasted.
-pub fn public_line(openssh: &str, passphrase: Option<&str>) -> Result<String, Error> {
-    let key = decode_secret_key(openssh, passphrase).map_err(|e| Error::Key(e.to_string()))?;
-    key.public_key().to_openssh().map_err(|e| Error::Key(e.to_string()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,20 +387,27 @@ mod tests {
     fn a_macs_core_is_started_at_the_desktop_or_not_yet() {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("herdc-ssh-desktop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Written once: macOS looks each new program over as it first runs.
+        for (name, does) in [
+            ("uname", "echo \"$SYSTEM\""),
+            ("launchctl", "[ \"$1 $2\" = \"print gui/$(id -u)\" ] && \"$DESKTOP\""),
+            ("sysctl", "echo \"$BOOTED\""),
+            ("herdr-core", "echo \"$1 over ${SSH_CONNECTION-the desktop}\""),
+        ] {
+            let at = dir.join(name);
+            std::fs::write(&at, format!("#!/bin/sh\n{does}\n")).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let run = |system: &str, desktop: bool, booted: &str| {
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            for (name, does) in [
-                ("uname", format!("echo {system}")),
-                ("launchctl", format!("[ \"$1 $2\" = \"print gui/$(id -u)\" ] && {desktop}")),
-                ("sysctl", format!("echo \"{booted}\"")),
-                ("herdr-core", "echo \"$1 over ${SSH_CONNECTION-the desktop}\"".to_owned()),
-            ] {
-                let at = dir.join(name);
-                std::fs::write(&at, format!("#!/bin/sh\n{does}\n")).unwrap();
-                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
-            }
-            let out = std::process::Command::new("sh").arg("-c").arg(Pipe::default().line()).env("PATH", format!("{}:/usr/bin:/bin", dir.display())).env("SSH_CONNECTION", "ssh").output().unwrap();
+            let out = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(Pipe::default().line())
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+                .envs([("SSH_CONNECTION", "ssh"), ("SYSTEM", system), ("DESKTOP", &desktop.to_string()), ("BOOTED", booted)])
+                .output()
+                .unwrap();
             let said = |b: &[u8]| String::from_utf8_lossy(b).trim().to_owned();
             (said(&out.stdout), said(&out.stderr), out.status.code())
         };
@@ -428,7 +429,6 @@ mod tests {
     fn generated_keys_round_trip() {
         let (private, public) = generate_key("herdc@phone").unwrap();
         assert!(public.starts_with("ssh-ed25519 ") && public.ends_with("herdc@phone"));
-        assert_eq!(public_line(&private, None).unwrap(), public);
-        assert!(public_line("not a key", None).is_err());
+        assert_eq!(decode_secret_key(&private, None).unwrap().public_key().to_openssh().unwrap(), public);
     }
 }

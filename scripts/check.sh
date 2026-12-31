@@ -22,7 +22,7 @@ while [ $i -lt "$times" ]; do
   cargo build -q -p yonder-cli
   app_log=$(mktemp)
   # They mostly wait (for a core, a line, an agent): more at once than cores.
-  (cd app && RUST_TEST_THREADS=24 cargo test -q) >"$app_log" 2>&1 &
+  (cd app && RUST_TEST_THREADS=32 cargo test -q) >"$app_log" 2>&1 &
   app=$!
   crates=0
   cargo test -q || crates=$?

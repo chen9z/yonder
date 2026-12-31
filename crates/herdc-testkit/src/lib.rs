@@ -35,7 +35,9 @@ impl Session {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Session {
         static N: AtomicU32 = AtomicU32::new(0);
-        let root = PathBuf::from(format!("/var/tmp/herdc-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        // As the core reports folders: on macOS /var is a link to /private/var.
+        let tmp = std::fs::canonicalize("/var/tmp").unwrap();
+        let root = tmp.join(format!("herdc-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&root);
         for dir in ["run", "state", "config", "home"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
