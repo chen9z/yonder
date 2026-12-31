@@ -1462,6 +1462,13 @@ fn what_it_writes_shows_as_it_does_and_what_a_tool_left_does_not() {
     app.wait_for_within("text:daemon.rs", SLOW).unwrap();
     // A command by what it does, a file by its name.
     assert_eq!((app.screen().count("text:grep -rn started crates | head -20"), app.screen().count("text:~/work/yonder/crates/yonder-core/src")), (Ok(1), Ok(1)));
+    // Few enough to show by themselves, they are put away by a press all
+    // the same, and back by another.
+    let step = "text:grep -rn started crates | head -20";
+    app.press("label:/ran 2 commands/").unwrap();
+    app.wait_until("put away", SLOW, |s| s.count(step) == Ok(0)).unwrap();
+    app.press("label:/ran 2 commands/").unwrap();
+    app.wait_until("back", SLOW, |s| s.count(step) == Ok(1)).unwrap();
     // What it says after a step, as it says it.
     let next = |to: &str| std::fs::write(session.path(format!(".pi/agent/sessions/--fake--/2026-11-05T17-59-33-091Z_fake.jsonl.{to}")), "").unwrap();
     app.wait_for_within("text:Reading how", SLOW).unwrap();
@@ -3976,6 +3983,10 @@ fn a_claude_code_agent_is_talked_to_as_a_conversation() {
     app.wait_for("text:check the disk").unwrap();
     assert_eq!(app.screen().count("text:Can't show it as a conversation"), Ok(0));
     assert!(!app.screen().texts().iter().any(|t| t.contains("api-request") || *t == "hm"), "{:?}", app.screen().texts());
+    // Only Pi goes back to before a message: not offered here.
+    app.long_press("text:check the disk").unwrap();
+    app.wait_for_within("id:pick-copy", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:pick-edit"), Ok(0));
 }
 
 /// [`connected`], in a Mac's window.
@@ -4038,6 +4049,42 @@ fn on_a_mac_the_system_s_refusal_is_said_in_settings() {
     app.wait_until("macOS's own page", SLOW, |s| s.commands().iter().any(|(_, c)| matches!(c, Command::OpenUrl { url, .. } if url.contains("Notifications-Settings") && url.ends_with("dev.yonder.mac")))).unwrap();
 }
 
+/// What waits for one's word (ADR 0065) shows on a Mac by its bot's name,
+/// and over the field, but not there while the tasks are open beside it.
+#[test]
+fn on_a_mac_what_waits_for_one_s_word_shows_once() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    for args in [&["bot", "new", "nova", "--harness", "pi"][..], &["ask", "set", "Stop gpu-box?", "--option", "Stop it", "--option", "Keep it", "--to", "nova"]] {
+        let ran = session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    }
+    std::fs::write(session.root.join("config/herdr-core/templates/nova.md"), format!("---\nname: nova\ndescription: the main one\ncommand: exec '{}' bot exec nova\n---\n", bin.display())).unwrap();
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = on_a_mac(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:asks:nova", SLOW).unwrap();
+    app.wait_for_within("id:waits-strip >> text:Stop gpu-box?", SLOW).unwrap();
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:beside >> text:Stop gpu-box?", SLOW).unwrap();
+    app.wait_until("once", SLOW, |s| s.count("text:Stop gpu-box?") == Ok(1) && s.count("id:waits-strip") == Ok(0)).unwrap();
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:waits-strip", SLOW).unwrap();
+
+    // What to tell when something goes wrong says what it runs on.
+    app.press_key("mod+,").unwrap();
+    app.wait_for_within("id:set-up", SLOW).unwrap();
+    app.wait_for_within("label:Copy diagnostics", SLOW).unwrap();
+    app.press("label:Copy diagnostics").unwrap();
+    let told = app.screen().clipboard().map(str::to_owned).unwrap_or_default();
+    assert!(told.contains("\nmacOS ") && !told.contains("Android"), "{told}");
+}
+
 /// On a Mac (ADR 0073): whom one talks to stays on the left; each
 /// conversation keeps what is written to it; Return sends, but not while a
 /// file is meant, and a question's answers are chosen by their numbers;
@@ -4098,6 +4145,16 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     app.type_text("id:talk", "pick").unwrap();
     app.submit("id:talk").unwrap();
     app.wait_for_within("id:options", SLOW).unwrap();
+    // Not one typed into what looks for something.
+    for (opens, field) in [("mod+f", "id:find-field"), ("mod+k", "id:palette-field")] {
+        app.press_key(opens).unwrap();
+        app.wait_for_within(field, SLOW).unwrap();
+        app.press_key("2").unwrap();
+        let answered = app.wait_until("answered", Duration::from_secs(2), |s| s.count("id:options") == Ok(0));
+        assert!(answered.is_err(), "by a number typed into {field}");
+        app.press_key("escape").unwrap();
+        app.wait_until("closed", SLOW, |s| s.count(field) == Ok(0)).unwrap();
+    }
     app.press_key("2").unwrap();
     app.wait_for_within("text:You chose Banana", SLOW).unwrap();
 

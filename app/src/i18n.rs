@@ -409,8 +409,6 @@ fn zh(en: &str) -> Option<&'static str> {
         "Show the conversation" => "显示对话",
         "Nothing said yet" => "还没说过话",
         "Its conversation shows here once it's sent a message." => "给它发一条消息，对话就会显示在这里。",
-        "Not here" => "这里改不了",
-        "Only Pi's messages are edited here; send it again instead." => "只有 Pi 的消息能在这里改；请重新发一条。",
         "It is waiting for an answer in its terminal." => "它在终端里等你回答，先去终端处理。",
         "Not sent" => "没发出去",
         "Still open" => "没关掉",

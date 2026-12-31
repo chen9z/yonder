@@ -612,7 +612,18 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
     let (all, world) = (waits(&live), live.view);
     let here = computed(move || world.with(|v| v.terminal(&address).and_then(|t| crate::bots::bot_of(t)).map(str::to_owned)));
     // Its own choice is under its conversation already.
-    let first = computed(move || all.with(|w| w.iter().filter(|w| !matches!(w, Waits::Choice(b) if Some(b) == here.get().as_ref())).cloned().collect::<Vec<_>>()));
+    // Nor what the page beside it shows.
+    let beside = computed(|| crate::desk::on().then(|| nav::routes().with(|r| r.0.last().cloned())).flatten());
+    let first = computed(move || {
+        let (here, beside) = (here.get(), beside.get());
+        let elsewhere = |w: &&Waits| match (w, &beside) {
+            (_, Some(Route::Matters)) => true,
+            (Waits::Job(j), Some(Route::Job(id))) => j.id == *id,
+            (Waits::Choice(b), _) => Some(b) == here.as_ref(),
+            _ => false,
+        };
+        all.with(|w| w.iter().filter(|w| !elsewhere(w)).cloned().collect::<Vec<_>>())
+    });
     let asks = computed(move || first.with(|w| w.iter().filter_map(|w| if let Waits::Ask(a) = w { Some(a.clone()) } else { None }).collect::<Vec<_>>()));
     let (top, typing) = (computed(move || first.with(|w| w.first().cloned())), computed(|| keyboard_height().0 > 0.0));
     let answers = live.clone();

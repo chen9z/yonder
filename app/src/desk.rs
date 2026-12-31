@@ -516,7 +516,7 @@ fn left(desk: Desk) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
     let (live, now) = (desk.live.clone(), desk.now);
     let (any, waits) = (matters::any(&live), matters::waiting(&live));
-    let (bots, lines, computer) = (desk.bots, desk.lines, live.computer.id());
+    let (bots, lines, computer, asking) = (desk.bots, desk.lines, live.computer.id(), matters::asking(&live));
     let starts = desk.clone();
     let on_page = |f: fn(&Route) -> bool| move || nav::routes().with(|r| r.0.iter().any(f));
     view()
@@ -542,7 +542,7 @@ fn left(desk: Desk) -> impl IntoElement {
                 view()
                     .px(px(8.0))
                     .pb(px(12.0))
-                    .child(each(move || bots.get(), |b| b.name.clone(), move |b, _| bot_row(computer.clone(), b, now)))
+                    .child(each(move || bots.get(), |b| b.name.clone(), move |b, _| bot_row(computer.clone(), b, now, asking)))
                     .child(each(move || lines.get(), Line::key, {
                         let live = live.clone();
                         move |l, _| match l.get_untracked() {
@@ -586,7 +586,7 @@ fn mark(status: impl Fn() -> &'static str + 'static) -> impl IntoElement {
     ui::status_mark(move || Some(status()).filter(|s| *s != "idle"), || true)
 }
 
-fn bot_row(computer: String, b: ReadSignal<bots::Row>, now: Memo<Option<Route>>) -> impl IntoElement {
+fn bot_row(computer: String, b: ReadSignal<bots::Row>, now: Memo<Option<Route>>, asking: Memo<std::collections::BTreeSet<String>>) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
     let name = b.with_untracked(|b| b.name.clone());
     let route = Route::Bot(name.clone());
@@ -607,7 +607,13 @@ fn bot_row(computer: String, b: ReadSignal<bots::Row>, now: Memo<Option<Route>>)
         .on_press(move || nav::to(Route::Bot(to.clone())))
         .child(face::face(move || prefs.face(&id, &whose), status, 20.0))
         .child(text(name.clone()).flex_1().text_size(theme::CALLOUT).style_when(move || told.get() == "done", |s| s.font_weight(FontWeight::SEMIBOLD)).text_color(move || theme::now(if status().is_some() { theme::FOREGROUND } else { theme::DIM })).number_of_lines(1))
-        .child(mark(move || told.get()))
+        .child(when({
+            let name = name.clone();
+            move || asking.with(|a| a.contains(&name))
+        }, {
+            let name = name.clone();
+            move || text(t!("Needs your word")).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::WORKING).test_id(&format!("asks:{name}"))
+        }).otherwise(move || mark(move || told.get())))
         .tooltip(hint(move || lasts::last(&computer, &name).map(|l| lasts::preview(&l)).unwrap_or_default()))
 }
 

@@ -510,6 +510,19 @@ fn shown(engine: Engine, address: String, swipes: Swipes, talk: Option<String>) 
 #[derive(Clone, Default, PartialEq)]
 struct Unsent(String);
 
+/// Whether the keyboard is in the field.
+#[derive(Clone, Default, PartialEq)]
+struct Held(bool);
+
+/// Whether what is typed goes to the field (read as it changes).
+pub fn holds_keys() -> bool {
+    global::<Held>().with(|h| h.0)
+}
+
+fn hold_keys(on: bool) {
+    global::<Held>().set(Held(on));
+}
+
 /// Whose the field is: a computer's agent.
 #[derive(Clone, Default, PartialEq)]
 struct DraftOf(String);
@@ -887,6 +900,7 @@ fn go(send: Rc<dyn Fn()>, stop: Option<(Memo<bool>, Act)>, busy: impl Fn() -> bo
 /// The desktop's field: a card, the words over a line of what goes with
 /// them. Return sends (with Shift, a new line); pictures are pasted.
 fn card(placeholder: impl Fn() -> String + 'static, send: Rc<dyn Fn()>, offers: Offers, field: ElementRef) -> impl IntoElement {
+    cleanup(|| hold_keys(false));
     let tall = signal(0.0f32);
     let going = offers.attach.as_ref().map(|a| a.0);
     let busy = move || going.is_some_and(|b| b.get());
@@ -909,6 +923,8 @@ fn card(placeholder: impl Fn() -> String + 'static, send: Rc<dyn Fn()>, offers: 
                 .test_id("talk")
                 .multiline(true)
                 .auto_focus(true)
+                .on_focus(|| hold_keys(true))
+                .on_blur(|| hold_keys(false))
                 // Else macOS makes a command's quotes curly.
                 .auto_correct(false)
                 .submit_behavior(SubmitBehavior::Submit)

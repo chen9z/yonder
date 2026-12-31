@@ -970,11 +970,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     // Held, a message of yours offers to be edited: back in the field.
     let edit: Edit = {
         let live = live.clone();
-        Rc::new(move |id: String, text: String| {
-            if !pi.get_untracked() {
-                live.say(Note::info(t!("Not here"), t!("Only Pi's messages are edited here; send it again instead.")));
-                return;
-            }
+        let act = Rc::new(move |id: String, text: String| {
             if going_back() {
                 live.say(Note::info(t!("A moment"), t!("It is still going back to before your message.")));
                 return;
@@ -987,7 +983,8 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
             ui::smoothly();
             editing.set(Some(Editing { id, text: text.clone(), before }));
             crate::terminal::rewrite(&text);
-        })
+        });
+        Edit { can: pi, act }
     };
     // Written `/` and some of a name: the commands it may be.
     let offered = computed(move || {
@@ -1359,7 +1356,12 @@ fn sent_row(n: u64) -> String {
 }
 
 /// Edits a message of yours: its line, its words.
-type Edit = Rc<dyn Fn(String, String)>;
+#[derive(Clone)]
+struct Edit {
+    /// Only Pi goes back to before a message.
+    can: Memo<bool>,
+    act: Rc<dyn Fn(String, String)>,
+}
 
 /// What reading an agent's conversation keeps up to date.
 #[derive(Clone, Copy)]
@@ -2417,9 +2419,9 @@ fn said(l: Memo<Line>, way: Memo<bool>, sole: Memo<bool>, run: Memo<(u64, bool)>
                 if let Some(shown) = crate::posts::shown(&text, l.with_untracked(|l| l.at), &link) {
                     return shown.into_element();
                 }
-                let edit = edit.clone();
-                let edit = move |text| edit(l.with_untracked(|l| l.id.clone()), text);
-                you(move || l.with(|l| match &l.said { Said::You { text, .. } => text.clone(), _ => String::new() }), move || l.with(|l| match &l.said { Said::You { images, .. } => *images, _ => 0 }), edit).into_element()
+                let Edit { can, act } = edit.clone();
+                let edit = move |text| act(l.with_untracked(|l| l.id.clone()), text);
+                you(move || l.with(|l| match &l.said { Said::You { text, .. } => text.clone(), _ => String::new() }), move || l.with(|l| match &l.said { Said::You { images, .. } => *images, _ => 0 }), can, edit).into_element()
             }
             Said::Reply(_) => reply(l, way, link.clone()).into_element(),
             Said::Tools(_) => {
@@ -2698,7 +2700,7 @@ fn plain(line: &str) -> String {
 
 /// The person's words, on the right in a bubble; held, edited (Pi goes
 /// back to before them), copied, or put in the field again.
-fn you(words: impl Fn() -> String + Copy + 'static, images: impl Fn() -> usize + 'static, edit: impl Fn(String) + Clone + 'static) -> View {
+fn you(words: impl Fn() -> String + Copy + 'static, images: impl Fn() -> usize + 'static, can: Memo<bool>, edit: impl Fn(String) + Clone + 'static) -> View {
     let held = words;
     view().flex_row().justify_end().pl(px(48.0)).child(
         bubble(words, images)
@@ -2713,7 +2715,7 @@ fn you(words: impl Fn() -> String + Copy + 'static, images: impl Fn() -> usize +
                     if !words.trim().is_empty() && !crate::phrases::all().iter().any(|p| p == words.trim()) {
                         items.push(Item::glyph("phrase", t!("Save as a phrase"), "message-square-text"));
                     }
-                    if !words.trim().is_empty() {
+                    if can.get_untracked() && !words.trim().is_empty() {
                         items.insert(0, Item::glyph("edit", t!("Edit"), "pencil"));
                     }
                     match pick::one(t!("Your message"), items).await.as_deref() {
@@ -3016,13 +3018,18 @@ fn options(live: Live, address: String, asks: Memo<Vec<Question>>, (at, of): (us
         });
     });
     let head = if of > 1 { format!("{}/{of} · {}", at + 1, q.question) } else { q.question.clone() };
-    // Nothing written, a number answers.
+    // Nothing written, a number answers; typed into another field (what is
+    // looked for, ⌘K's), it is that field's.
     let keys = crate::desk::on().then(|| {
         let (choose, all) = (choose.clone(), q.options.len().min(9));
-        when(|| crate::terminal::draft().is_empty(), move || {
-            for n in 1..=all {
-                let choose = choose.clone();
-                on_key_with(&n.to_string(), KeyOptions { when: nsh_core::keymap::When::Always, ..Default::default() }, move |_| choose(n));
+        dynamic(move || {
+            use nsh_core::keymap::When;
+            if crate::terminal::draft().is_empty() {
+                let when = if crate::terminal::holds_keys() { When::Always } else { When::NotEditing };
+                for n in 1..=all {
+                    let choose = choose.clone();
+                    on_key_with(&n.to_string(), KeyOptions { when, ..Default::default() }, move |_| choose(n));
+                }
             }
             view()
         })

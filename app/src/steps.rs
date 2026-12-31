@@ -109,7 +109,9 @@ pub fn beside(gap: f32) -> View {
 /// on, since when its turn has gone (0: not known) while it is `at_work`.
 pub fn run(calls: Memo<Vec<Call>>, ms: impl Fn() -> u64 + Copy + 'static, going: Memo<bool>, began: Memo<u64>, at_work: Memo<bool>) -> impl IntoElement {
     let stays = use_context::<chat::Stays>();
-    let open = signal(false);
+    // As pressed; not yet, those of a run going on show by themselves.
+    let pressed = signal(None::<bool>);
+    let open = computed(move || pressed.get().unwrap_or_else(|| going.get() && calls.with(|c| c.len() <= LATEST)));
     let turning = move || going.get() && at_work.get();
     let now = signal(chat::now_ms());
     let long = move || match (turning(), began.get(), now.get(), ms()) {
@@ -118,9 +120,9 @@ pub fn run(calls: Memo<Vec<Call>>, ms: impl Fn() -> u64 + Copy + 'static, going:
         _ => String::new(),
     };
     let shown = computed(move || {
-        calls.with(|c| match (open.get(), going.get()) {
+        calls.with(|c| match (open.get(), pressed.get()) {
             (true, _) => c.clone(),
-            (_, true) => c[c.len().saturating_sub(LATEST)..].to_vec(),
+            (_, None) if going.get() => c[c.len().saturating_sub(LATEST)..].to_vec(),
             _ => Vec::new(),
         })
     });
@@ -143,7 +145,7 @@ pub fn run(calls: Memo<Vec<Call>>, ms: impl Fn() -> u64 + Copy + 'static, going:
             move || open.get(),
             move || {
                 chat::in_place(&stays);
-                open.update(|o| *o = !*o);
+                pressed.set(Some(!open.get_untracked()));
             },
         ))
         .child(when(move || shown.with(|s| !s.is_empty()), move || {

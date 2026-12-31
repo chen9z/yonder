@@ -16,7 +16,7 @@ use crate::{link, theme, ui};
 use crate::ui::Act;
 use herdc_engine::Link;
 use nsh_core::notifications::NotificationPermission;
-use nsh_core::platform::Lifecycle;
+use nsh_core::platform::{Lifecycle, Os};
 use nsh_core::prelude::*;
 
 /// Where macOS lets the Mac app tell things, or not.
@@ -384,7 +384,7 @@ fn diagnostics(live: &Live, prefs: Prefs) -> String {
     let c = &live.computer;
     let mut out = vec![
         format!("Yonder {}", version()),
-        format!("{} {major}.{minor} · {:.0}×{:.0} pt · {}", "Android", size.width.0, size.height.0, locale().as_str()),
+        format!("{} {major}.{minor} · {:.0}×{:.0} pt · {}", system(), size.width.0, size.height.0, locale().as_str()),
         format!("font {} pt · fit {} · language {:?}", prefs.font.get_untracked(), prefs.fit.get_untracked(), prefs.language.get_untracked()),
         format!("key: {}", link::key_kept()),
         format!("computer: {}@{}:{}{}", c.user, c.host, c.port, c.session.as_ref().map(|s| format!(" · session {s}")).unwrap_or_default()),
@@ -399,6 +399,15 @@ fn diagnostics(live: &Live, prefs: Prefs) -> String {
         out.push(format!("{} spaces · {tabs} tabs · {} terminals · {} agents", v.spaces.len(), v.terminals.len(), v.agents.len()));
     });
     out.join("\n")
+}
+
+/// What it runs on, as that calls itself.
+fn system() -> &'static str {
+    match os() {
+        Os::Android => "Android",
+        Os::MacOs => "macOS",
+        _ => platform_name(),
+    }
 }
 
 /// One half of the font size's − / +.
