@@ -22,6 +22,17 @@ impl Rgb {
         let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
         Rgb(m(self.0, toward.0), m(self.1, toward.1), m(self.2, toward.2))
     }
+
+    /// WCAG's contrast ratio: 1 (the same) to 21 (black on white).
+    pub fn contrast(self, with: Rgb) -> f32 {
+        let part = |c: u8| {
+            let c = c as f32 / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let light = |c: Rgb| 0.2126 * part(c.0) + 0.7152 * part(c.1) + 0.0722 * part(c.2) + 0.05;
+        let (a, b) = (light(self), light(with));
+        a.max(b) / a.min(b)
+    }
 }
 
 /// A terminal theme, in the format of Herdr's `themes/*.json`.

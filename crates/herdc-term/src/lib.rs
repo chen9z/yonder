@@ -56,6 +56,9 @@ pub struct Fed {
     pub copied: Option<String>,
 }
 
+/// Words with less contrast than this to what is behind them can't be read.
+const READ: f32 = 2.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Style {
     pub fg: Rgb,
@@ -328,6 +331,12 @@ impl Screen {
             }
             if cell.flags.contains(Flags::DIM) {
                 fg = fg.mix(bg, 0.33);
+            }
+            // A program that takes the screen for a dark one may write what
+            // can't be read on a light one. (Lines and blocks are drawing.)
+            if !matches!(cell.c, '\u{2500}'..='\u{259f}' | '\u{e000}'..='\u{f8ff}') && fg.contrast(bg) < READ {
+                let (one, other) = (self.palette.foreground, self.palette.background);
+                fg = if one.contrast(bg) >= other.contrast(bg) { one } else { other };
             }
             let hidden = cell.flags.contains(Flags::HIDDEN);
             let style = Style {
@@ -640,6 +649,19 @@ mod tests {
         assert_eq!(runs[0].style.bg, Some(Rgb(255, 0, 0)));
         assert_eq!(runs[1].style.fg, Palette::default().background);
         assert_eq!(runs[1].style.bg, Some(Palette::default().foreground));
+    }
+
+    #[test]
+    fn words_colored_for_a_dark_screen_are_read_on_a_light_one() {
+        let (dark, light) = (Rgb(0x1f, 0x23, 0x28), Rgb(255, 255, 255));
+        let mut s = Screen::new(40, 4, Palette { foreground: dark, background: light, ..Palette::default() });
+        s.feed(b"\x1b[48;2;64;68;75mon gray\x1b[0m \x1b[38;2;250;250;250mwhite\x1b[0m \x1b[38;2;200;0;0mred\x1b[0m");
+        s.feed("\r\n\x1b[38;2;250;250;250m▄".as_bytes());
+        let lines = s.snapshot().lines;
+        let fg = |row: usize, text: &str| lines[row].runs.iter().find(|r| r.text.trim() == text).unwrap().style.fg;
+        assert_eq!((fg(0, "on gray"), fg(0, "white")), (light, dark));
+        // What is read as it is stays, and so does what is drawn with blocks.
+        assert_eq!((fg(0, "red"), fg(1, "▄")), (Rgb(200, 0, 0), Rgb(250, 250, 250)));
     }
 
     #[test]
