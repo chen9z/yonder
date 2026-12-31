@@ -51,6 +51,9 @@ helps the next of you do the job.
 
 ## What a worker does not do
 
+- Ask with a tool that waits for a person at your terminal: nobody is
+  there. What can be undone, decide yourself and say so in your report;
+  the rest, ask whoever started you.
 - Start other workers or bots, or hand out jobs: Yonder refuses it.
   If the job needs more hands, say so in your report.
 - Talk to the owner in chat: `yonder send` is for bots. Your report goes

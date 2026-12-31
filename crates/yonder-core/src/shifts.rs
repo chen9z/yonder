@@ -11,7 +11,7 @@
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use yonder_model::{Reminder, envelope};
 
-use crate::firing::{how_of, told};
+use crate::firing::{LINE, how_of, told};
 use crate::flight::{DELIVERY, Edge, Kind, SHIFT};
 use crate::hc::NotGiven;
 use crate::jobs::{Ready, STOPPED, STUCK, Stands};
@@ -54,9 +54,9 @@ pub enum Broke {
 fn to_say(id: &str) -> String {
     format!(
         "say what came of it, by one of these:\n\
-         - nothing new: yonder remind done {id} '<what you looked at, one line>' --nothing-new\n\
-         - something new: yonder remind done {id} '<what, one line that stands on its own>' --file <your report>\n\
-         - it could not be done, or you can't tell: yonder remind done {id} '<why>' --failed"
+         - nothing new: yonder remind done {id} '<what you looked at>' --nothing-new\n\
+         - something new: yonder remind done {id} '<what>' --file <your report>\n\
+         - it could not be done, or you can't tell: yonder remind done {id} '<why>' --failed\n{LINE}"
     )
 }
 
@@ -350,7 +350,7 @@ mod tests {
         let said = told(&mut s).remove(0).body;
         let card = &posts(&said)[0];
         assert_eq!((card.what, card.title.as_str()), (What::Stopped, "the releases"));
-        assert!(said.contains("yonder remind done R-0001 '<what you looked at, one line>' --nothing-new"), "{said}");
+        assert!(said.contains("yonder remind done R-0001 '<what you looked at>' --nothing-new"), "{said}");
         assert_eq!(s.watch_shift(1, Stands::Stopped, T0 + 1200).unwrap(), None);
         s.end_shift("R-0001", "t5", Came::Nothing, Some("x"), None, T0 + 1201).unwrap();
         assert!(told(&mut s).is_empty());

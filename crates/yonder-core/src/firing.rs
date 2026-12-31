@@ -343,8 +343,11 @@ fn deliver(tx: &Transaction, home: &Path, r: &Reminder, trigger: &str, at: &str)
 /// `cmd` says which), under each firing: read when it matters, by a bot
 /// started before the manual said it too.
 pub(crate) fn told(cmd: &str, id: &str) -> String {
-    format!("Once it is all done, also when there is nothing for the owner: yonder {cmd} done {id} '<what came of it, one line>' (--nothing-new or --failed if so; --file <its report>)")
+    format!("Once it is all done, also when there is nothing for the owner: yonder {cmd} done {id} '<what came of it>' (--nothing-new or --failed if so; --file <its report>). {LINE}")
 }
+
+/// How to word what came of it, wherever an agent is asked to say it.
+pub(crate) const LINE: &str = "The owner's phone shows that line: at most 30 characters, clear to someone who has not seen the work, no internal names.";
 
 /// What `r`'s file in `home` says about how to do it, as it goes into a
 /// delivery, `more` said of the file; or, if it cannot be, why. None if it
@@ -583,7 +586,7 @@ mod tests {
     #[test]
     fn claims_what_fits_in_one_message() {
         let (mut s, dir) = store("claims_what_fits_in_one_message");
-        for content in ["a".repeat(100), "b".repeat(100), "c".repeat(500), "d".repeat(100)] {
+        for content in ["a".repeat(100), "b".repeat(100), "c".repeat(700), "d".repeat(100)] {
             add(&mut s, &content, T0, None);
         }
         for i in 1..=4 {

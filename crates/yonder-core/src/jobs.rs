@@ -21,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehav
 use serde::Serialize;
 use yonder_model::envelope;
 
+use crate::firing::LINE;
 use crate::flight::{DELIVERY, Edge, JOB, Kind};
 use crate::matters::{ANSWERS, AT_ONCE, words};
 use crate::store::{Result, Store, StoreError, next_id};
@@ -343,7 +344,7 @@ impl Job {
 
     fn how(&self) -> String {
         let id = &self.id;
-        format!("Once it is done: yonder job done {id} '<what came of it, one line for the owner>' (--file <what to look at>). Still at it, or stuck: yonder job say {id} '<how it goes>'.")
+        format!("Once it is done: yonder job done {id} '<what came of it>' (--file <what to look at>). {LINE} Still at it, or stuck: yonder job say {id} '<how it goes>'.")
     }
 }
 

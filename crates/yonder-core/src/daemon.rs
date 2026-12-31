@@ -1252,10 +1252,10 @@ mod tests {
     #[test]
     fn a_backlog_goes_in_rounds_each_once() {
         let (mut d, hc, _, dir) = daemon("a_backlog_goes_in_rounds_each_once");
-        d.batch_bytes = 900;
+        d.batch_bytes = 1100;
         for i in 1..=7 {
             // R-0003 is too big for any message.
-            let content = if i == 3 { "y".repeat(1000) } else { format!("{i}{}", "x".repeat(150)) };
+            let content = if i == 3 { "y".repeat(1200) } else { format!("{i}{}", "x".repeat(150)) };
             remind(&mut d, &content, None);
         }
         d.tick(T0 + 60).unwrap();
@@ -1272,7 +1272,7 @@ mod tests {
         // Nobody was there the first round.
         let sent = hc.sent.borrow();
         assert_eq!(sent.len(), 3);
-        assert!(sent.iter().all(|(_, t)| t.len() <= 900), "{sent:?}");
+        assert!(sent.iter().all(|(_, t)| t.len() <= 1100), "{sent:?}");
         let all: String = sent.iter().map(|(_, t)| t.as_str()).collect();
         for i in [1, 2, 4, 5, 6, 7] {
             assert_eq!(all.matches(&format!("id=R-000{i} ")).count(), 1, "R-000{i}");
