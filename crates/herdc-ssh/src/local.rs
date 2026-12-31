@@ -80,7 +80,7 @@ pub async fn connect(hc: &Path) -> Result<Client, Error> {
         .spawn()
         .map_err(|e| Error::Start(hc.display().to_string(), e))?;
     let (stdin, stdout, stderr) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
-    let said = words(stderr);
+    let (said, read) = words(stderr);
     let (gone, line_gone) = oneshot::channel();
     match Client::handshake(stdout, Closing { inner: stdin, _gone: gone }).await {
         Ok(client) => {
@@ -91,6 +91,8 @@ pub async fn connect(hc: &Path) -> Result<Client, Error> {
             // Its exit and last words, before explaining; then it goes.
             let _ = tokio::time::timeout(LEAVE_WITHIN, child.wait()).await;
             let _ = child.kill().await;
+            // (Not for good: what it started may hold its stderr still.)
+            let _ = tokio::time::timeout(LEAVE_WITHIN, read).await;
             let stderr = String::from_utf8_lossy(&said.lock().unwrap()).trim().to_owned();
             Err(Error::Core { error, stderr })
         }
@@ -114,15 +116,16 @@ pub fn run(line: &str) -> Result<crate::Exec, Error> {
     tokio::spawn(async move {
         let _ = code.send(leaves(child, line_gone).await);
     });
-    Ok(crate::Exec { stdout: Box::new(stdout), stdin: Box::new(Closing { inner: stdin, _gone: gone }), stderr: words(stderr), exit })
+    Ok(crate::Exec { stdout: Box::new(stdout), stdin: Box::new(Closing { inner: stdin, _gone: gone }), stderr: words(stderr).0, exit })
 }
 
 /// What it says on stderr: the first 64 KiB kept to explain a failure,
-/// the rest read and dropped (a full pipe would stop it).
-fn words(mut stderr: tokio::process::ChildStderr) -> Arc<Mutex<Vec<u8>>> {
+/// the rest read and dropped (a full pipe would stop it); and when all of
+/// it was read.
+fn words(mut stderr: tokio::process::ChildStderr) -> (Arc<Mutex<Vec<u8>>>, tokio::task::JoinHandle<()>) {
     let said = Arc::new(Mutex::new(Vec::new()));
     let errors = said.clone();
-    tokio::spawn(async move {
+    let read = tokio::spawn(async move {
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = stderr.read(&mut buf).await {
             let mut e = errors.lock().unwrap();
@@ -130,7 +133,7 @@ fn words(mut stderr: tokio::process::ChildStderr) -> Arc<Mutex<Vec<u8>>> {
             e.extend_from_slice(&buf[..n.min(room)]);
         }
     });
-    said
+    (said, read)
 }
 
 /// Waits for `child` to leave, by itself or a moment after its line is

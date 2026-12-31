@@ -121,9 +121,12 @@ pub fn files_page(live: Live, place: Place) -> NavPage {
                         .flex_row()
                         .items_center()
                         .gap(px(6.0))
-                        .pl(move || px(12.0 + row().map_or(0, |r| r.depth) as f32 * 16.0))
-                        .pr(px(16.0))
-                        .h(px(44.0))
+                        .mx(px(8.0))
+                        .pl(move || px(6.0 + row().map_or(0, |r| r.depth) as f32 * 16.0))
+                        .pr(px(10.0))
+                        .h(px(if crate::desk::on() { 34.0 } else { 44.0 }))
+                        .rounded(px(10.0))
+                        .hover(|s| s.bg(theme::HOVER))
                         .active(|s| s.bg(theme::HOVER))
                         .role(AccessibilityRole::Button)
                         .label(move || row().map(|r| r.name).unwrap_or_default())
@@ -162,18 +165,18 @@ pub fn files_page(live: Live, place: Place) -> NavPage {
                                 .text_color(move || theme::now(mark_color(row().and_then(|r| r.mark)))),
                         )
                 })
-                .estimated_item_size(px(44.0))
+                .estimated_item_size(px(if crate::desk::on() { 34.0 } else { 44.0 }))
                 .refreshing(move || refreshing.get())
                 .on_refresh(pulled)
                 .empty(
-                    view().p(px(32.0)).items_center().child(
-                        text(move || match tree.error.get() {
+                    ui::empty(
+                        "folder",
+                        move || match tree.error.get() {
                             Some(e) => e,
                             None if !tree.read.get() => t!("Loading files…").into(),
                             None => t!("No files").into(),
-                        })
-                        .text_size(theme::ROW)
-                        .text_color(theme::MUTED),
+                        },
+                        "",
                     ),
                 )
                 .flex_1(),

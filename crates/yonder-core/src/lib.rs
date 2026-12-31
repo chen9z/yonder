@@ -36,6 +36,7 @@ pub mod links;
 pub mod listen;
 pub mod matters;
 pub mod memory;
+pub mod models;
 pub mod redact;
 pub mod replies;
 pub mod seat;

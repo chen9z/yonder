@@ -101,7 +101,7 @@ pub fn changes_page(live: Live, place: Place) -> NavPage {
     };
     ui::page_with(
             t!("Changes"),
-            text(move || found.with(|c| c.as_ref().map(|c| format!("+{}  −{}", c.added(), c.deleted())).unwrap_or_default()))
+            text(move || found.with(|c| c.as_ref().filter(|c| c.added() + c.deleted() > 0).map(|c| format!("+{}  −{}", c.added(), c.deleted())).unwrap_or_default()))
                 .font_family(theme::MONO)
                 .text_size(theme::FOOTNOTE)
                 .text_color(theme::MUTED),
@@ -122,10 +122,11 @@ pub fn changes_page(live: Live, place: Place) -> NavPage {
                             .flex_row()
                             .items_center()
                             .gap(px(10.0))
-                            .px(px(16.0))
-                            .h(px(48.0))
-                            .border_b_1()
-                            .border_color(theme::BORDER)
+                            .mx(px(8.0))
+                            .px(px(10.0))
+                            .h(px(if crate::desk::on() { 38.0 } else { 48.0 }))
+                            .rounded(px(10.0))
+                            .hover(|s| s.bg(theme::HOVER))
                             .active(|s| s.bg(theme::HOVER))
                             .role(AccessibilityRole::Button)
                             .on_press(move || {
@@ -150,18 +151,18 @@ pub fn changes_page(live: Live, place: Place) -> NavPage {
                             .child(count(move || file().map_or(0, |f| f.add), "+", theme::ADDED))
                             .child(count(move || file().map_or(0, |f| f.del), "−", theme::REMOVED))
                     })
-                    .estimated_item_size(px(48.0))
+                    .estimated_item_size(px(if crate::desk::on() { 38.0 } else { 48.0 }))
                     .refreshing(move || refreshing.get())
                     .on_refresh(pulled)
                     .empty(
-                        view().p(px(32.0)).items_center().child(
-                            text(move || match (error.get(), found.with(Option::is_some)) {
+                        ui::empty(
+                            "file-diff",
+                            move || match (error.get(), found.with(Option::is_some)) {
                                 (Some(e), _) => e,
                                 (None, false) => t!("Loading changes…").into(),
                                 (None, true) => t!("No uncommitted changes").into(),
-                            })
-                            .text_size(theme::ROW)
-                            .text_color(theme::MUTED),
+                            },
+                            "",
                         ),
                     )
                     .keyboard_taps(KeyboardTaps::Handled)

@@ -453,8 +453,7 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
                 .child(text(move || if saving.get() { t!("Saving…") } else { t!("Save") }).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::ACCENT))
         }))
         .child(
-            view()
-                .flex_1()
+            crate::desk::column(view().flex_1())
                 .pb(move || px(ui::bottom_inset().0 + 12.0))
                 .test_id(&format!("change:{id}"))
                 .child(when(move || bot.get() && keyboard_height().0 < KEYBOARD, again))

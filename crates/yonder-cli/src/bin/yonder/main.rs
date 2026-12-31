@@ -122,6 +122,9 @@ enum Cmd {
     /// chooses it there; '' for none.
     #[command(hide = true)]
     Lead { bot: String },
+    /// Internal: the models `harness` may be switched to here, as JSON.
+    #[command(hide = true)]
+    Models { harness: String },
     /// Internal: when a repeat rule or a local time next goes off.
     #[command(hide = true)]
     Next { when: String },
@@ -596,6 +599,12 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             println!("{}", edit::write(&mut store, &id, &to, user_home.as_deref(), now)?);
         }
         Cmd::Lead { bot } => edit::choose_lead(&yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?, &bot)?,
+        Cmd::Models { harness } => {
+            let bad = |msg: String| Fail { code: "models", msg, hint: "give pi, codex or agy" };
+            let h = herdc_transcript::Harness::of(&harness).ok_or_else(|| bad(format!("{harness} is not known here")))?;
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+            println!("{}", serde_json::to_string(&yonder_core::models::models(h, &home).map_err(bad)?).unwrap_or_default());
+        }
         Cmd::Next { when } => println!("{}", edit::next_said(&when, now)?),
         Cmd::Remind(RemindCmd::Done(args)) => matters_cmd::done(&mut store, args, now)?,
         Cmd::Ask(cmd) => matters_cmd::ask(&mut store, cmd, now)?,

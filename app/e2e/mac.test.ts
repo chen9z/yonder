@@ -14,7 +14,7 @@ const go = async (key: string, name: string) => { await app.press(`id:${key}`); 
 
 describe("mac", () => {
   beforeAll(async () => {
-    app = await open("..", { width: 1240, height: 820, locale: "zh-CN" });
+    app = await open("..", { width: 1064, height: 820, locale: "zh-CN" });
     await app.waitFor("id:bot:nova", { timeout: 30000 });
     await app.waitFor("id:talk:t1", { timeout: 30000 });
   }, 60000);
@@ -77,6 +77,32 @@ describe("mac", () => {
     await app.screenshot(`${OUT}/options.png`);
     await app.keyboard.press("2");
     await until("chosen", () => all().includes("You chose Banana"));
+  }, 60000);
+
+  test("several questions on one card", async () => {
+    await send("survey");
+    await app.waitFor("id:question:2", { timeout: 20000 });
+    await app.press("id:option:2");
+    await app.press("id:option:2:1");
+    await app.press("id:option:2:3");
+    await app.wait(400);
+    await app.screenshot(`${OUT}/questions.png`);
+    await app.press("id:questions-send");
+    await until("answered", () => all().includes("Noted it all") && app.shows("id:answered"));
+    await app.wait(400);
+    await app.screenshot(`${OUT}/answered.png`);
+  }, 60000);
+
+  test("another model", async () => {
+    await app.press("id:model");
+    await app.waitFor("id:model:fake/model-y", { timeout: 20000 });
+    await app.press("id:model:fake/model-y");
+    await app.wait(400);
+    await app.screenshot(`${OUT}/models.png`);
+    expect(all()).toContain("model-x · high");
+    await app.press("id:model-use");
+    await app.waitFor("id:models", { state: "gone", timeout: 20000 });
+    await until("on it", () => all().includes("model-y · high"));
   }, 60000);
 
   test("changed files, one line, beside; Escape", async () => {
@@ -230,7 +256,7 @@ describe("mac", () => {
     expect(app.shows("id:beside")).toBe(false);
     await app.keyboard.press("mod+t");
     await app.keyboard.press("mod+t");
-    await app.setViewport(1240, 820);
+    await app.setViewport(1064, 820);
   }, 60000);
 
   test("closed, only hidden", async () => {

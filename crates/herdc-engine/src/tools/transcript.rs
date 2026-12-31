@@ -39,6 +39,8 @@ pub fn footer(screen: &str) -> Option<Footer> {
         Some((m, t)) => (m.trim(), Some(t.trim().to_owned()).filter(|t| !t.is_empty())),
         None => (right, None),
     };
+    // Which provider's it is, said before a name several have.
+    let model = model.strip_prefix('(').and_then(|m| m.split_once(") ")).map_or(model, |(_, m)| m.trim());
     Some(Footer {
         used,
         window,
@@ -330,6 +332,7 @@ mod tests {
         assert_eq!(footer(screen), Some(Footer { used: Some(45.8), window: "400k".into(), model: "claude-opus-5-5".into(), thinking: Some("medium".into()) }));
         let fresh = "~/x\n?/1.0M   gpt-6-sol\n";
         assert_eq!(footer(fresh), Some(Footer { used: None, window: "1.0M".into(), model: "gpt-6-sol".into(), thinking: None }));
+        assert_eq!(footer("0.0%/500k (auto)      (openai) gpt-6-sol • high").unwrap().model, "gpt-6-sol");
         assert_eq!(footer("$ ls\nREADME.md\n"), None);
         // Too narrow for it (a terminal fitted to a phone): cut short after
         // two spaces, the model not known; the context still is.

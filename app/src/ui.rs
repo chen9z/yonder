@@ -225,6 +225,11 @@ pub fn faint(color: AdaptiveColor) -> impl Fn() -> Hsla {
     move || Hsla { a: 0.15, ..theme::now(color) }
 }
 
+/// An edge of `color`, quiet.
+pub fn rim(color: AdaptiveColor) -> impl Fn() -> Hsla {
+    move || Hsla { a: 0.4, ..theme::now(color) }
+}
+
 /// An agent's status as the desktop's lists draw it: working turns, done
 /// is a dot, idle a ring, and blocked says "Needs you", or `!` where a
 /// heading already says it (`compact`).
@@ -447,11 +452,29 @@ pub fn card_heading(title: &'static str) -> View {
         .child(text(title).text_size(theme::CAPTION).font_weight(FontWeight::SEMIBOLD).text_color(theme::DIM))
 }
 
+/// A card, for what goes on it.
+pub fn on_card() -> View {
+    view().mx(theme::INSET).rounded(theme::CARD_RADIUS).overflow_hidden().bg(theme::POPOVER).border_1().border_color(theme::BORDER)
+}
+
+/// Where there is nothing yet: what would be here (`icon`), that there is
+/// none, and `how` it comes, when that needs saying.
+pub fn empty(icon: &'static str, said: impl Fn() -> String + 'static, how: &'static str) -> View {
+    view()
+        .items_center()
+        .px(px(32.0))
+        .py(px(56.0))
+        .gap(px(6.0))
+        .child(view().w(px(52.0)).h(px(52.0)).mb(px(8.0)).rounded(px(26.0)).bg(theme::RAISED).items_center().justify_center().child(glyph(icon, 22.0, theme::MUTED)))
+        .child(text(said).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND).text_center())
+        .children((!how.is_empty()).then(|| text(how).max_w(px(320.0)).text_size(theme::FOOTNOTE).line_height(px(19.0)).text_color(theme::MUTED).text_center()))
+}
+
 /// Rows that go together, on a card, a line between each from where their
 /// words start (after a row's glyph).
 pub fn card(rows: Vec<View>) -> View {
     let last = rows.len().saturating_sub(1);
-    view().mx(theme::INSET).rounded(theme::CARD_RADIUS).overflow_hidden().bg(theme::POPOVER).children(rows.into_iter().enumerate().map(move |(at, row)| {
+    on_card().children(rows.into_iter().enumerate().map(move |(at, row)| {
         view().child(row).children((at < last).then(|| view().h(px(1.0)).ml(px(50.0)).bg(theme::BORDER)))
     }))
 }

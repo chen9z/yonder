@@ -116,7 +116,11 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
 /// The scheduled tasks, the workers or the bots: a press to change one.
 fn listed(live: &Live, kind: Kind) -> View {
     let those = matters::set(live, kind);
-    view().child(when(move || those.with(|s| !s.is_empty()), move || matters::set_card(those)).otherwise(|| view().px(px(32.0)).pt(px(12.0)).child(matters::small(t!("None").into()))))
+    view().child(when(move || those.with(|s| !s.is_empty()), move || matters::set_card(those)).otherwise(move || match kind {
+        Kind::Scheduled => ui::empty("clock", || t!("Nothing is scheduled").into(), t!("Tell a bot what to do and when, and it is listed here.")),
+        Kind::Workers => ui::empty("layout-grid", || t!("No workers yet").into(), t!("One is made on the computer: yonder worker new.")),
+        Kind::Bots => ui::empty("bot", || t!("No bots yet").into(), t!("One is made on the computer: yonder bot new.")),
+    }))
 }
 
 fn computer(live: &Live) -> View {
@@ -322,7 +326,7 @@ fn about(live: &Live) -> View {
 
 /// A setting that leads to a page or a choice: pressed, with a chevron.
 fn leads(row: View, press: impl Fn() + 'static) -> View {
-    row.active(|s| s.bg(theme::HOVER)).role(AccessibilityRole::Button).on_press(press).child(ui::glyph("chevron-right", 16.0, theme::DIM))
+    row.hover(|s| s.bg(theme::HOVER)).active(|s| s.bg(theme::HOVER)).role(AccessibilityRole::Button).on_press(press).child(ui::glyph("chevron-right", 16.0, theme::DIM))
 }
 
 /// A row that does something: its glyph and words in the color of what
@@ -343,12 +347,13 @@ fn action_saying(icon: &'static str, title: &'static str, said: String, act: Act
         .items_center()
         .gap(px(14.0))
         .px(px(16.0))
-        .h(px(52.0))
+        .h(px(if crate::desk::on() { 46.0 } else { 52.0 }))
+        .hover(|s| s.bg(theme::HOVER))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .label(title)
         .on_press(press)
-        .child(ui::glyph(icon, 20.0, if act == Act::Go { theme::MUTED } else { ink }))
+        .child(ui::glyph(icon, if crate::desk::on() { 18.0 } else { 20.0 }, if act == Act::Go { theme::MUTED } else { ink }))
         .child(
             view()
                 .flex_1()
@@ -425,8 +430,21 @@ fn step(icon: &'static str, label: &'static str, press: impl Fn() + 'static) -> 
 }
 
 /// A setting's row: its glyph, what it is, what it is now (when it says
-/// something), and its controls after.
+/// something), and its controls after. The desktop has the room for it all
+/// in a line.
 fn setting(icon: &'static str, title: impl Fn() -> String + 'static, now: impl Fn() -> String + 'static) -> View {
+    if crate::desk::on() {
+        return view()
+            .flex_row()
+            .items_center()
+            .gap(px(14.0))
+            .px(px(16.0))
+            .py(px(6.0))
+            .min_h(px(46.0))
+            .child(ui::glyph(icon, 18.0, theme::MUTED))
+            .child(text(title).flex_shrink(0.0).text_size(theme::ROW).text_color(theme::FOREGROUND))
+            .child(text(now).flex_1().text_right().text_size(theme::CALLOUT).text_color(theme::MUTED).number_of_lines(2));
+    }
     view()
         .flex_row()
         .items_center()

@@ -906,7 +906,8 @@ say() { printf '\033]7501;state=%s:app=pi\033\\' "$1"; [ "$1" != working ] || pr
 add() { n=$((n+1)); printf '{"type":"message","id":"e%s","parentId":"%s","timestamp":"%s","message":%s}\n' "$n" "$p" "${ts:-2026-11-05T17:59:34.063Z}" "$1" >> "$f"; p="e$n"; }
 you() { printf 'e%s|%s|%s\n' "$((n+1))" "$p" "$1" >> "$u"; add "{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
 key() { dd bs=1 count=1 2>/dev/null; }
-field() { printf '%s\n\n%s\n~/fake\n↑1 ↓2 12.5%%/400k (auto)   fake/model-x • high\n' "$rule" "$rule"; }
+on=fake/model-x; hard=high
+field() { printf '%s\n\n%s\n~/fake\n↑1 ↓2 12.5%%/400k (auto)   %s • %s\n' "$rule" "$rule" "$on" "$hard"; }
 show() {
   printf '\033[2J\033[H  Type to search:\n%s\n' "$rule"; i=0
   while IFS='|' read -r id par text; do i=$((i+1)); if [ "$i" = "$sel" ]; then m='›'; else m=' '; fi; printf '%s • user: %s\n' "$m" "$text"; done < "$u"
@@ -935,7 +936,7 @@ tree() {
 }
 # A choice as Pi's question extension asks it (its terminal takes keys and
 # echoes none before it says it asks): a digit chooses, or goes to
-# the last line, for words; elsewhere they are passed over; Enter takes
+# the last line, for words, the arrows anywhere; else they are passed over; Enter takes
 # the line it is on.
 pick() {
   q=$n
@@ -944,14 +945,42 @@ pick() {
   while [ -z "$chosen" ]; do
     m1=' '; m2=' '; m3=' '; eval "m$at='❯'"
     printf '\033[2J\033[H Which fruit?\n%s 1. Apple\n     A red one\n%s 2. Banana\n     A long one\n%s 3. %s\n' "$m1" "$m2" "$m3" "${own:-Type something.}"
-    k=$(key)
+    k=$(key); [ "$k" != "$(printf '\033')" ] || k=$(key)$(key)
     case "$at$k" in
+      ?"[A"|?OA) at=$((at-1));; ?"[B"|?OB) at=$((at+1));;
       "3$(printf '\r')") chosen=$own;; 3*) own="$own$k";;
       "1$(printf '\r')"|[12]1) chosen=Apple;; "2$(printf '\r')"|[12]2) chosen=Banana;; [12]3) at=3;;
     esac
   done
-  stty icanon echo icrnl
-  add "{\"role\":\"toolResult\",\"toolCallId\":\"q$q\",\"content\":[{\"type\":\"text\",\"text\":\"$chosen\"}]}"; reply "You chose $chosen"; say idle
+  stty icanon echo icrnl; printf '\033[2J\033[H'
+  add "{\"role\":\"toolResult\",\"toolCallId\":\"q$q\",\"content\":[{\"type\":\"text\",\"text\":\"User has answered your questions: \\\"Which fruit?\\\"=\\\"$chosen\\\". You can now continue.\"}]}"; reply "You chose $chosen"; say idle
+}
+# Two questions as the same extension asks them (2.16.0, 2027-01-01): the
+# second takes several, each number a tick; `Submit` leads on, and all is
+# sent from a page of its own.
+survey() {
+  q=$n
+  add '{"role":"assistant","stopReason":"toolUse","content":[{"type":"toolCall","id":"q'"$n"'","name":"ask_user_question","arguments":{"questions":[{"question":"Which fruit?","header":"Fruit","multiSelect":false,"options":[{"label":"Apple","description":"A red one"},{"label":"Banana","description":"A long one"}]},{"question":"Which extras?","header":"Extras","multiSelect":true,"options":[{"label":"Nuts","description":"Crunchy"},{"label":"Honey","description":"Sweet"},{"label":"Cream","description":"Rich"}]}]}}]}'
+  stty -icanon -echo -icrnl min 1 time 0; say blocked; tab=1; at=1; own=""; fruit=""; b1=' '; b2=' '; b3=' '
+  while [ $tab -lt 4 ]; do
+    m1=' '; m2=' '; m3=' '; m4=' '; m5=' '; eval "m$at='❯'"
+    case $tab in
+      1) printf '\033[2J\033[H Which fruit?\n%s 1. Apple\n     A red one\n%s 2. Banana\n     A long one\n%s 3. Type something.\n' "$m1" "$m2" "$m3";;
+      2) printf '\033[2J\033[H Which extras?\n%s 1. [%s] Nuts\n  Crunchy\n%s 2. [%s] Honey\n  Sweet\n%s 3. [%s] Cream\n  Rich\n%s 4. [ ] %s\n%s Submit\n' "$m1" "$b1" "$m2" "$b2" "$m3" "$b3" "$m4" "${own:-Type something.}" "$m5";;
+      3) printf '\033[2J\033[H Review your answers\n Ready to submit your answers?\n%s 1. Submit answers\n%s 2. Cancel\n' "$m1" "$m2";;
+    esac
+    k=$(key); [ "$k" != "$(printf '\033')" ] || k=$(key)$(key)
+    case "$tab$at$k" in
+      ??"[A"|??OA) at=$((at-1));; ??"[B"|??OB) at=$((at+1));;
+      1[12]1) fruit=Apple; tab=2; at=1;; 1[12]2) fruit=Banana; tab=2; at=1;;
+      24"$(printf '\r')") ;; 24*) own="$own$k";;
+      2[1235][123]) eval "was=\$b$k"; [ "$was" = ' ' ] && was='✔' || was=' '; eval "b$k='$was'";;
+      25"$(printf '\r')") tab=3; at=1;;
+      31"$(printf '\r')") tab=4;;
+    esac
+  done
+  stty icanon echo icrnl; printf '\033[2J\033[H'; extras=""; [ "$b1" = ' ' ] || extras="Nuts, "; [ "$b2" = ' ' ] || extras="${extras}Honey, "; [ "$b3" = ' ' ] || extras="${extras}Cream, "; [ -n "$own" ] || extras=${extras%, }
+  add "{\"role\":\"toolResult\",\"toolCallId\":\"q$q\",\"content\":[{\"type\":\"text\",\"text\":\"User has answered your questions: \\\"Which fruit?\\\"=\\\"$fruit\\\". \\\"Which extras?\\\"=\\\"$extras$own\\\". You can now continue.\"}]}"; reply "Noted it all"; say idle
 }
 reply() { add "{\"role\":\"assistant\",\"stopReason\":\"${2:-stop}\",\"usage\":{\"totalTokens\":$((50000+n))},\"content\":[{\"type\":\"text\",\"text\":\"$1\"}]}"; }
 # What a step printed, on a ground of its own, as Pi draws it.
@@ -964,6 +993,7 @@ while IFS= read -r m; do
   case "$m" in
     ask) you ask; reply "Which one?"; say blocked; printf 'Pick one:\n> yes\n  no\n'; IFS= read -r a; reply Answered; say idle;;
     pick) you pick; pick;;
+    survey) you survey; survey;;
     allow) you allow; stty -icanon -echo -icrnl min 1 time 0; say blocked; printf 'Allow it?\n> 1. Yes\n  2. No\n'; while [ "$(key)" != "$(printf '\r')" ]; do :; done; stty icanon echo icrnl; reply Allowed; say idle;;
     going) you going; say working; printf '\033[2J\033[H Writing the plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply Planned; say idle;;
     plan) printf '\033[2J\033[H Planned\n\n\n plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; you plan; say working; while [ ! -e "$f.more" ]; do sleep 0.1; done; rm "$f.more"; printf '\033[2J\033[H Planned\n\n\n plan\n\n A second plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "Planned again"; say idle;;
@@ -971,6 +1001,9 @@ while IFS= read -r m; do
     much) you much; say working; i=0; while [ $i -lt 900 ]; do i=$((i+1)); printf '{"type":"custom","id":"x%s-%s","parentId":"%s"}\n' "$n" "$i" "$p"; p="x$n-$i"; done >> "$f"; reply "That was much"; say idle;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
+    "/model fake/"*) on="(fake) ${m#/model fake/}"; printf '\033[2J\033[H Model: %s\n' "${m#/model fake/}";;
+    "/model "*) printf ' Error: no such model\n';;
+    /thinking\ *) hard=${m#/thinking }; printf '\033[2J\033[H Thinking level: %s\n' "$hard";;
     /model) stty -icanon -echo -icrnl min 1 time 0; at=one
       while :; do
         a='  '; b='  '; [ $at = one ] && a='→ ' || b='→ '
@@ -4025,6 +4058,104 @@ fn an_agent_in_no_space_asks_and_is_answered() {
     app.wait_for_within("id:options", SLOW).unwrap();
     app.press("id:option:2").unwrap();
     app.wait_for_within("text:You chose Banana", SLOW).unwrap();
+}
+
+/// Several questions at once (ADR 0082): each is answered on the card, one
+/// of them with several and words of one's own, and all go together; what
+/// was chosen is there again after a look elsewhere, and what was answered
+/// stays in sight.
+#[test]
+fn what_an_agent_asks_at_once_is_answered_at_once() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "survey").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("id:question:2 >> text:Which extras?", SLOW).unwrap();
+    app.wait_for("id:question:1 >> text:Fruit").unwrap();
+    app.press("id:option:2").unwrap();
+    app.press("id:option:2:1").unwrap();
+    app.press("id:option:2:3").unwrap();
+    app.type_text("id:own:2", "salt").unwrap();
+
+    app.back().unwrap();
+    app.wait_for_within(&row, SLOW).unwrap();
+    app.press(&row).unwrap();
+    app.wait_until("what was written, still", SLOW, |s| s.input_text("id:own:2").ok().flatten() == Some("salt")).unwrap();
+    app.press("id:questions-send").unwrap();
+    app.wait_for_within("text:Noted it all", SLOW).unwrap();
+    app.wait_for_within("id:answered >> text:Banana", SLOW).unwrap();
+    app.wait_for("id:answered >> text:Nuts, Cream, salt").unwrap();
+    assert_eq!(app.screen().count("id:options"), Ok(0));
+}
+
+/// The `pi` a login shell of the test computer finds: it lists its models,
+/// slowly the first time as Pi does.
+fn lists_models(session: &Session) {
+    let bin = session.home().join("fake-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(session.home().join(".profile"), format!("PATH='{}':$PATH\n", bin.display())).unwrap();
+    std::fs::write(bin.join("pi"), "#!/bin/sh\n[ \"$1\" = --list-models ] || exit 1\nprintf 'provider  model    context  max-out  thinking  images\\nfake      model-x  400K     32K      yes       yes\\nfake      model-y  1M       32K      yes       no\\nfake      small    8K       2K       no        no\\n'\n").unwrap();
+    std::fs::set_permissions(bin.join("pi"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+}
+
+/// Another model and how hard it thinks, chosen in one go (ADR 0082): the
+/// one it is on is marked, what is typed narrows the list, and once one
+/// switches, its line says the new one.
+#[test]
+fn another_model_is_chosen_with_how_hard_it_thinks() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    lists_models(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("label:/Model model-x/", SLOW).unwrap();
+    app.press("id:model").unwrap();
+    app.wait_for_within("id:model:fake/model-y", SLOW).unwrap();
+    app.type_text("id:model-field", "Y").unwrap();
+    app.wait_until("the others gone", SLOW, |s| s.count("id:model:fake/small") == Ok(0) && s.count("id:model:fake/model-y") == Ok(1)).unwrap();
+    app.press("id:model:fake/model-y").unwrap();
+    app.wait_for_within("id:level:low", SLOW).unwrap();
+    app.press("id:level:low").unwrap();
+    app.press("id:model-use").unwrap();
+    app.wait_until("put away", SLOW, |s| s.count("id:models") == Ok(0)).unwrap();
+    app.wait_until("the sheet gone", SLOW, |s| s.count("id:model-use") == Ok(0)).unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    app.type_text("id:talk", "so").unwrap();
+    app.wait_for_within("label:/Model model-y · low/", SLOW).unwrap();
+
+    // Asked again, it is the one marked; one that doesn't think has nothing
+    // to choose of that.
+    app.clear("id:talk").unwrap();
+    app.press("id:model").unwrap();
+    app.wait_for_within("id:model:now:fake/model-y", SLOW).unwrap();
+    app.press("id:model:fake/small").unwrap();
+    app.wait_until("no levels", SLOW, |s| s.count("id:levels") == Ok(0)).unwrap();
+
+    // Something opened there meanwhile would take the command: it is
+    // closed first.
+    runtime.block_on(async {
+        let core = session.connect().await;
+        core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "/model" })).await.unwrap();
+    });
+    let _ = app.wait_until("open there", Duration::from_secs(2), |_| false);
+    app.press("id:model-use").unwrap();
+    app.wait_until("put away again", SLOW, |s| s.count("id:model-use") == Ok(0)).unwrap();
 }
 
 /// Kept by macOS from telling anything, the app says so where one chooses

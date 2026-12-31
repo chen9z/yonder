@@ -159,7 +159,12 @@ pub async fn yonder(live: &Live, words: &str) -> Result<Result<String, String>, 
 
 /// [`yonder`], given `limit`.
 pub async fn yonder_within(live: &Live, words: &str, limit: Duration) -> Result<Result<String, String>, String> {
-    let there = live.there(None)?;
+    yonder_on(live, None, words, limit).await
+}
+
+/// [`yonder_within`], on another `machine` of the computer's.
+pub async fn yonder_on(live: &Live, machine: Option<String>, words: &str, limit: Duration) -> Result<Result<String, String>, String> {
+    let there = live.there(machine)?;
     let Some(yonder) = live.view.with_untracked(|v| yonder_any(&v.templates)) else { return Ok(Err(String::new())) };
     let line = format!("{yonder} {words}");
     match off(async move { there.run(&["sh", "-c", &line], None, limit).await }).await {
@@ -610,7 +615,10 @@ pub fn over_button(live: &Live) -> impl IntoElement {
 /// typing: the room above the keyboard is small.
 pub fn strip(live: Live, address: String) -> impl IntoElement {
     let (all, world) = (waits(&live), live.view);
-    let here = computed(move || world.with(|v| v.terminal(&address).and_then(|t| crate::bots::bot_of(t)).map(str::to_owned)));
+    let whose = address.clone();
+    let here = computed(move || world.with(|v| v.terminal(&whose).and_then(|t| crate::bots::bot_of(t)).map(str::to_owned)));
+    // It asks something itself: that is large, this a line.
+    let asked = computed(move || world.with(|v| v.terminal(&address).and_then(crate::agents::status_of) == Some("blocked")));
     // Its own choice is under its conversation already.
     // Nor what the page beside it shows.
     let beside = computed(|| crate::desk::on().then(|| nav::routes().with(|r| r.0.last().cloned())).flatten());
@@ -641,6 +649,7 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
             let Some(top) = top.get().filter(|_| !typing.get()) else { return view().into_element() };
             if let Waits::Ask(a) = &top
                 && quick(a)
+                && !asked.get()
             {
                 return quick_card(answers.clone(), a.clone(), move || first.with(Vec::len), move || open.set(true)).into_element();
             }
@@ -725,7 +734,12 @@ fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: imp
 /// An answer to press; the one its bot would pick stands out, and (with
 /// room) says so.
 fn choice(said: String, picked: bool, room: bool) -> View {
-    let ink = if picked { theme::ACCENT_FOREGROUND } else { theme::FOREGROUND };
+    let (ink, under) = match (picked, room) {
+        (true, false) => (theme::ACCENT_FOREGROUND, theme::ACCENT),
+        // As wide as the card, all of it in that color is too much.
+        (true, true) => (theme::ACCENT, theme::POPOVER),
+        _ => (theme::FOREGROUND, theme::RAISED),
+    };
     view()
         .flex_row()
         .items_center()
@@ -733,7 +747,9 @@ fn choice(said: String, picked: bool, room: bool) -> View {
         .px(px(12.0))
         .py(px(9.0))
         .rounded(px(10.0))
-        .bg(if picked { theme::ACCENT } else { theme::RAISED })
+        .bg(under)
+        .map(|v| if picked && room { v.bg(ui::faint(theme::ACCENT)) } else { v })
+        .hover(|s| s.opacity(0.85))
         .active(|s| s.opacity(0.7))
         .role(AccessibilityRole::Button)
         .label(said.clone())
@@ -790,7 +806,10 @@ fn part(name: &'static str, mine: Shown, id: &'static str, count: impl Fn() -> u
         .items_center()
         .justify_center()
         .rounded(px(10.0))
-        .bg(move || if on() { theme::now(theme::SELECTED) } else { Hsla::transparent_black() })
+        // Raised off the track, in the light as in the dark.
+        .bg(move || if !on() { Hsla::transparent_black() } else if dark() { theme::now(theme::SELECTED) } else { theme::now(theme::BACKGROUND) })
+        .border_1()
+        .border_color(move || if on() { theme::now(theme::BORDER) } else { Hsla::transparent_black() })
         .role(AccessibilityRole::Tab)
         .label(name)
         .accessibility_state(move || AccessibilityState { selected: on(), ..Default::default() })
@@ -886,7 +905,7 @@ fn scheduled_part(known: Memo<Matters>, several: Memo<bool>, open: Signal<Option
     let unfolded = signal(BTreeSet::<&'static str>::new());
     let awaited = computed(move || known.with(|m| m.waits.clone()));
     view()
-        .child(when(move || went.with(Vec::is_empty) && awaited.with(Vec::is_empty), || small(t!("Nothing is scheduled").into()).px(px(32.0)).pt(px(22.0))))
+        .child(when(move || went.with(Vec::is_empty) && awaited.with(Vec::is_empty), || ui::empty("clock", || t!("Nothing is scheduled").into(), t!("Tell a bot what to do and when, and it is listed here."))))
         .child(when(move || results.with(|w| !w.is_empty()), move || {
             view().child(ui::card_heading(t!("Latest results"))).child(view().gap(px(10.0)).child(each(move || results.get(), |(t, _)| t.id.clone(), move |t, _| result_card(t, several, open))))
         }))
@@ -963,6 +982,7 @@ fn set_row(s: ReadSignal<Set>, n: ReadSignal<usize>) -> impl IntoElement {
         .px(px(16.0))
         .py(px(10.0))
         .min_h(px(60.0))
+        .hover(|s| s.bg(theme::HOVER))
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .test_id(&format!("defined:{id}"))
@@ -987,7 +1007,7 @@ pub fn small(s: String) -> Text {
 }
 
 pub fn card(rows: impl IntoElement) -> View {
-    view().mx(theme::INSET).rounded(theme::CARD_RADIUS).overflow_hidden().bg(theme::POPOVER).child(rows)
+    ui::on_card().child(rows)
 }
 
 /// How it is, at a glance ([`look`]).

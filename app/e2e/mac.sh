@@ -25,6 +25,15 @@ chmod +x $R/bin/hc
 ln -s $R/bin/hc $R/home/.local/bin/hc
 ln -s $R/yonder $R/home/.yonder
 trap '$R/bin/hc server stop >/dev/null 2>&1 || true' EXIT
+mkdir -p $R/home/fake-bin
+echo 'PATH="$HOME/fake-bin:$PATH"' > $R/home/.profile
+cat > $R/home/fake-bin/pi <<'P'
+#!/bin/sh
+[ "$1" = --list-models ] || exit 1
+printf 'provider  model    context  max-out  thinking  images\n'
+printf 'fake model-x 400K 32K yes yes\nfake model-y 1M 32K yes no\nfake small 8K 2K no no\nlocal qwen/Qwen3.8-27B 220K 65K yes yes\nlocal Muse-Glimmer-1.5-30B 491K 32K yes yes\n'
+P
+chmod +x $R/home/fake-bin/pi
 printf -- "---\nname: scout\ndescription: looks\ncommand: exec '%s' worker exec scout\n---\n" "$Y" > $R/config/herdr-core/templates/scout.md
 # The pretend Pi of tests/app.rs, and a second with a session of its own.
 awk '/^const FAKE_PI: &str = r#"/ { on = 1; sub(/^const FAKE_PI: &str = r#"/, "") } on && /"#;$/ { sub(/"#;$/, ""); print; exit } on' tests/app.rs > $R/one.sh

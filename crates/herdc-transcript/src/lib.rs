@@ -133,9 +133,12 @@ pub struct Call {
     /// conversation is told: asked for with the call).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pictures: Vec<String>,
-    /// What it asks the person, until answered.
+    /// What it asks the person.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub asks: Vec<Question>,
+    /// What each of `asks` was answered (empty: it wasn't), once it was.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<String>,
     /// The files it changed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<edits::Edit>,
@@ -145,6 +148,9 @@ pub struct Call {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Question {
+    /// What it is about, in a word or two, if said.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub header: String,
     pub question: String,
     /// Several may be chosen.
     pub multi: bool,
@@ -160,10 +166,11 @@ pub struct Choice {
 }
 
 /// What a tool asks the person: Pi's `ask_user_question` (the
-/// `rpiv-ask-user-question` extension's) and agy's `ask_question`, its
-/// questions JSON in a string (as seen in their files, 2026-12-22).
+/// `rpiv-ask-user-question` extension's), Claude Code's `AskUserQuestion`,
+/// and agy's `ask_question`, its questions JSON in a string (as seen in
+/// their files, 2026-12-22 and 2027-01-01).
 fn asks(name: &str, args: &Value) -> Vec<Question> {
-    if !matches!(name, "ask_user_question" | "ask_question") {
+    if !matches!(name, "ask_user_question" | "ask_question" | "AskUserQuestion") {
         return Vec::new();
     }
     let said = args["questions"].as_str().and_then(|s| serde_json::from_str(&s.replace(|c: char| c.is_control(), " ")).ok());
@@ -173,11 +180,35 @@ fn asks(name: &str, args: &Value) -> Vec<Question> {
         .into_iter()
         .flatten()
         .map(|q| Question {
+            header: words(&q["header"]),
             question: words(&q["question"]),
             multi: q["multiSelect"] == true || q["is_multi_select"] == true,
             options: q["options"].as_array().into_iter().flatten().map(|o| if o.is_string() { Choice { label: words(o), ..Choice::default() } } else { Choice { label: words(&o["label"]), about: words(&o["description"]) } }).collect(),
         })
         .collect()
+}
+
+/// What each of `asks` was answered, as the tool gave it back (`said`):
+/// Pi's and Claude Code's `"<question>"="<answer>"`, agy's `A1: <answer>`,
+/// a line each. None of it read: no answers.
+fn answers(asks: &[Question], said: &str) -> Vec<String> {
+    let mut left = said;
+    let mut out: Vec<String> = asks.iter().enumerate().map(|(i, q)| {
+        if let Some(a) = said.lines().find_map(|l| l.strip_prefix(&format!("A{}: ", i + 1))) {
+            return a.trim().to_owned();
+        }
+        let begins = format!("\"{}\"=\"", q.question);
+        let Some((_, after)) = left.split_once(&begins) else { return String::new() };
+        // To where the next begins, or the last quote: one may be in it.
+        let next = asks[i + 1..].iter().filter_map(|q| after.find(&format!("\"{}\"=\"", q.question))).min();
+        let whole = &after[..next.unwrap_or(after.len())];
+        left = &after[whole.len()..];
+        whole.rsplit_once('"').map_or(whole, |(a, _)| a).trim().to_owned()
+    }).collect();
+    if out.iter().all(String::is_empty) {
+        out.clear();
+    }
+    out
 }
 
 /// A piece of the conversation, keyed to stay the same row as it grows;
@@ -515,7 +546,8 @@ impl Transcript {
         let mut out: Vec<Line> = Vec::new();
         // One run of tools between words, however many answers it spans.
         let tool = |out: &mut Vec<Line>, call: Call, at: u64| match out.last_mut() {
-            Some(Line { said: Said::Tools(calls), .. }) => calls.push(call),
+            // What is asked is a line of its own.
+            Some(Line { said: Said::Tools(calls), .. }) if calls.iter().chain([&call]).all(|c| c.asks.is_empty()) => calls.push(call),
             _ => out.push(Line { id: call.id.clone(), said: Said::Tools(vec![call]), at }),
         };
         for (id, entry) in branch {
@@ -544,9 +576,9 @@ impl Transcript {
                             Part::Words(words) => out.push(Line { id: format!("{id}:{i}"), said: Said::Reply(words.clone()), at }),
                             Part::Call(call) => {
                                 let result = results.get(call.id.as_str());
-                                let asks = if result.is_none() { call.asks.clone() } else { Vec::new() };
+                                let answers = result.filter(|r| !r.error).map(|r| answers(&call.asks, &r.text)).unwrap_or_default();
                                 let pictures = result.map(|r| r.pictures.clone()).unwrap_or_default();
-                                tool(&mut out, Call { result: result.map(|r| r.text.clone()), error: result.is_some_and(|r| r.error), pictures, asks, ..call.clone() }, at);
+                                tool(&mut out, Call { result: result.map(|r| r.text.clone()), error: result.is_some_and(|r| r.error), pictures, answers, ..call.clone() }, at);
                             }
                         }
                         i += 1;
@@ -1248,12 +1280,11 @@ mod tests {
         assert_eq!((Harness::of("antigravity"), Harness::of("agy")), (Some(Harness::Agy), Some(Harness::Agy)));
     }
 
-    /// As Pi's question extension and agy write them (2026-12-22), till
-    /// answered.
+    /// As Pi's question extension and agy write them (2026-12-22).
     #[test]
-    fn what_a_tool_asks_is_told_until_it_is_answered() {
+    fn what_a_tool_asks_is_told_and_what_it_was_answered() {
         let asked = |t: &Transcript| t.lines().into_iter().find_map(|l| if let Said::Tools(c) = l.said { Some((c[0].said.clone(), c[0].asks.clone())) } else { None }).unwrap();
-        let fruit = |about: &str| Question { question: "Which fruit?".into(), multi: false, options: ["Apple", "Banana"].map(|l| Choice { label: l.into(), about: about.into() }).into() };
+        let fruit = |about: &str| Question { header: "Fruit".into(), question: "Which fruit?".into(), multi: false, options: ["Apple", "Banana"].map(|l| Choice { label: l.into(), about: about.into() }).into() };
 
         let mut pi = Transcript::new(Harness::Pi);
         let entry = |id: &str, parent: &str, message: Value| json!({"type": "message", "id": id, "parentId": parent, "timestamp": "2026-12-22T18:53:29.670Z", "message": message});
@@ -1264,13 +1295,29 @@ mod tests {
         lines.push(entry("e3", "e2", json!({"role": "toolResult", "toolCallId": "c1", "content": [{"type": "text", "text": "Banana"}]})));
         let mut pi = Transcript::new(Harness::Pi);
         pi.take(&read(&lines, 1));
-        assert_eq!(asked(&pi).1, []);
+        assert_eq!(asked(&pi).1, vec![fruit("Good")]);
 
         // Its questions are JSON in a string, a line end in one as it is.
         let mut agy = Transcript::new(Harness::Agy);
         let step = json!({"step_index": 2, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-22T18:53:26Z", "tool_calls": [{"name": "ask_question", "args": {"questions": "[{\"is_multi_select\":true,\"options\":[\"Apple\",\"Banana\"],\"question\":\"Which\nfruit?\"}]"}}]});
         agy.take(&read(&[step], 1));
-        assert_eq!(asked(&agy).1, vec![Question { multi: true, ..fruit("") }]);
+        assert_eq!(asked(&agy).1, vec![Question { header: String::new(), multi: true, ..fruit("") }]);
+    }
+
+    /// As each of them writes it (2027-01-01); a quote in an answer is of it.
+    #[test]
+    fn what_was_answered_is_read_of_what_the_tool_gave_back() {
+        let asks = ["Which fruit?", "Which extras?"].map(|q| Question { question: q.into(), ..Question::default() });
+        let both = vec!["Banana".to_owned(), "Nuts, Cream, salt".to_owned()];
+        for said in [
+            r#"User has answered your questions: "Which fruit?"="Banana". "Which extras?"="Nuts, Cream, salt". You can now continue with the user's answers in mind."#,
+            r#"The user answered: "Which fruit?"="Banana", "Which extras?"="Nuts, Cream, salt". Read the answers carefully."#,
+            "A1: Banana\nA2: Nuts, Cream, salt",
+        ] {
+            assert_eq!(answers(&asks, said), both, "{said}");
+        }
+        assert_eq!(answers(&asks, r#"The user answered: "Which extras?"="the "best" one"."#), ["", "the \"best\" one"]);
+        assert_eq!(answers(&asks, "User declined to answer questions"), Vec::<String>::new());
     }
 
     /// Shaped as codex 0.172 writes them (seen in real sessions; the

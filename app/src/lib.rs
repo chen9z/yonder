@@ -28,6 +28,7 @@ mod live;
 mod machines;
 mod matters;
 mod menu;
+mod models;
 mod nav;
 mod new_menu;
 mod note;
@@ -38,6 +39,7 @@ mod palette;
 mod panel;
 mod pieces;
 mod posts;
+mod question;
 mod prefs;
 mod quiet;
 mod redraw;
@@ -173,6 +175,7 @@ fn contents() -> impl IntoElement {
             }
         }))
         // The sheet of choices, over every page (the computers' too).
+        .child(models::host())
         .child(pick::host())
         .child(face::host())
 }
