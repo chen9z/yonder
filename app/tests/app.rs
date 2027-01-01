@@ -532,6 +532,15 @@ fn what_a_computer_showed_last_is_drawn_while_it_is_not_there() {
 
 #[test]
 fn edits_a_saved_connection_only_after_it_works() {
+    // What goes wrong inside the app is caught there, and seen only here.
+    static WRONG: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        if std::thread::current().name() == Some("nsh-engine") {
+            WRONG.lock().unwrap().push(p.to_string());
+        }
+        before(p);
+    }));
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = Session::new();
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
@@ -600,6 +609,7 @@ fn edits_a_saved_connection_only_after_it_works() {
     app.type_text("id:terminal-input", "touch still-connected\n").unwrap();
     app.wait_until("original terminal still accepts input", SLOW, |_| session.path("still-connected").exists()).unwrap();
 
+    assert_eq!(*WRONG.lock().unwrap(), Vec::<String>::new());
 }
 
 /// Trying, Connect says what it does and takes no press; something that

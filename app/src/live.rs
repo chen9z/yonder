@@ -75,6 +75,20 @@ pub fn known(view: &View) -> bool {
     view.connected() && !view.machines.is_empty() && view.machines.iter().all(|m| m.layout != "loading")
 }
 
+/// What is shown while `fresh` is not [`known`]: what it showed last
+/// (`stale`), its link now. Once connected, each machine's layout is what
+/// it is now: "ready" from last time would offer what fails till it is read.
+fn drawn(stale: &Option<View>, fresh: Arc<View>) -> Arc<View> {
+    let Some(old) = stale else { return fresh };
+    let mut view = View { link: fresh.link.clone(), ..old.clone() };
+    if fresh.connected() {
+        for m in &mut view.machines {
+            m.layout = fresh.machines.iter().find(|now| now.name == m.name).map_or("loading", |now| now.layout);
+        }
+    }
+    Arc::new(view)
+}
+
 /// Opens `computer` at space `at` (a space it showed last), once it is reached.
 pub fn open_at(computer: Computer, at: String) {
     AT.with(|a| a.replace(Some(at)));
@@ -139,10 +153,6 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
     let reopened = if replacing.is_some() {
         crate::nav::routes().with_untracked(|r| r.0.contains(&crate::nav::Route::Workspace))
     } else { at.is_some() };
-    let drawn = move |stale: &Option<View>, fresh: Arc<View>| match stale {
-        Some(old) => Arc::new(View { link: fresh.link.clone(), ..old.clone() }),
-        None => fresh,
-    };
     // The connection's own root, detached: its tasks outlive the page that
     // opened it (often gone by now: what is made under a disposed owner is
     // disposed at once).
@@ -255,41 +265,45 @@ pub fn switch_connection(computer: Computer, first: Option<Session>, replacing: 
             None => routes.extend(lead.clone().filter(|_| !reopened).map(crate::nav::Route::Bot)),
         }
     }
-    crate::nav::routes().set(crate::nav::Routes(routes));
-    // An agent talked to when it was left, gone now: its page goes, and
-    // those over it, once the computer says what runs; none under it, the
-    // bot talked to first.
-    if !talked.is_empty() {
-        let (view, checked) = (live.view, stored(false));
-        owner.run(|| {
-            effect(move || {
-                if checked.get() {
-                    return;
-                }
-                let Some(gone) = view.with(|v| known(v).then(|| talked.iter().filter(|t| !crate::agents::runs(v, t)).cloned().collect::<Vec<_>>())) else { return };
-                checked.replace(true);
-                crate::nav::routes().update(|r| {
-                    if let Some(at) = r.0.iter().position(|p| matches!(p, crate::nav::Route::Talk(a) if gone.contains(a))) {
-                        r.0.truncate(at);
-                        if at == 0 {
-                            r.0.extend(lead.clone().map(crate::nav::Route::Bot));
-                        }
+    // At once: what shows the connection before, over by now, would read it
+    // to follow the pages alone.
+    batch(|| {
+        crate::nav::routes().set(crate::nav::Routes(routes));
+        // An agent talked to when it was left, gone now: its page goes, and
+        // those over it, once the computer says what runs; none under it, the
+        // bot talked to first.
+        if !talked.is_empty() {
+            let (view, checked) = (live.view, stored(false));
+            owner.run(|| {
+                effect(move || {
+                    if checked.get() {
+                        return;
                     }
-                });
-            })
-        });
-    }
-    // Where it is, kept as it changes (gone with the connection).
-    if let Some(prefs) = prefs {
-        let id = id.clone();
-        owner.run(|| {
-            effect(move || {
-                let pages = crate::nav::routes().with(|r| crate::nav::pages(&r.0));
-                prefs.set_place(&id, crate::prefs::Place { pages });
-            })
-        });
-    }
-    current().set(Current(Some(live)));
+                    let Some(gone) = view.with(|v| known(v).then(|| talked.iter().filter(|t| !crate::agents::runs(v, t)).cloned().collect::<Vec<_>>())) else { return };
+                    checked.replace(true);
+                    crate::nav::routes().update(|r| {
+                        if let Some(at) = r.0.iter().position(|p| matches!(p, crate::nav::Route::Talk(a) if gone.contains(a))) {
+                            r.0.truncate(at);
+                            if at == 0 {
+                                r.0.extend(lead.clone().map(crate::nav::Route::Bot));
+                            }
+                        }
+                    });
+                })
+            });
+        }
+        // Where it is, kept as it changes (gone with the connection).
+        if let Some(prefs) = prefs {
+            let id = id.clone();
+            owner.run(|| {
+                effect(move || {
+                    let pages = crate::nav::routes().with(|r| crate::nav::pages(&r.0));
+                    prefs.set_place(&id, crate::prefs::Place { pages });
+                })
+            });
+        }
+        current().set(Current(Some(live)));
+    });
     Ok(())
 }
 
@@ -450,5 +464,26 @@ impl Live {
                 }
             })
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use herdc_engine::Link;
+
+    #[test]
+    fn what_was_seen_last_offers_nothing_its_layout_is_not_read_for() {
+        let view = |layout: &[&'static str], link: Link| {
+            let machines = layout.iter().map(|l| serde_json::from_value(json!({ "name": null, "state": "connected", "layout": l, "error": null, "host": null })).unwrap()).collect();
+            View { machines, link, ..View::default() }
+        };
+        let (stale, on) = (Some(view(&["ready"], Link::Connecting)), || Link::Connected { core: "garden".into(), version: "1".into() });
+        let layout = |fresh: View| drawn(&stale, Arc::new(fresh)).machines[0].layout;
+        assert_eq!(layout(view(&[], on())), "loading");
+        assert_eq!(layout(view(&["loading"], on())), "loading");
+        assert_eq!(layout(view(&["ready"], on())), "ready");
+        // Not reached: as it was.
+        assert_eq!(layout(view(&[], Link::Connecting)), "ready");
     }
 }
