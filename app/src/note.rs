@@ -8,7 +8,7 @@ use crate::live::{live, off, Live};
 use crate::nav::{self, Route};
 use crate::pieces::{Piece, GAP};
 use crate::prefs::Prefs;
-use crate::{chat, desk, files, jobs, terminal, theme, ui, zoom};
+use crate::{chat, desk, files, pictures, terminal, theme, ui, zoom};
 use herdc_engine::tools::files as there;
 use herdc_engine::tools::transcript::named::linked;
 use herdc_engine::Note;
@@ -407,13 +407,13 @@ fn picture(live: Live, on: Option<String>, base: String, image: &Image, here: Pi
             spawn(async move {
                 let named = src.strip_prefix(WIKI);
                 let mut got = match linked(&src, Some(&base)).filter(|_| named.is_none()) {
-                    Some((path, _)) => jobs::fetched(live.clone(), on.clone(), path).await,
+                    Some((path, _)) => pictures::fetched(live.clone(), on.clone(), path).await,
                     None => None,
                 };
                 // Not beside the file: where a note of that name would be.
                 let name = decoded(named.unwrap_or(&src));
                 if got.is_none() && !name.starts_with('/') && !name.starts_with("file:") && let Ok(Some(path)) = found(&live, on.clone(), &base, &name).await {
-                    got = jobs::fetched(live, on, path).await;
+                    got = pictures::fetched(live, on, path).await;
                 }
                 if let Some(p) = &got {
                     here.borrow_mut().insert(src, Arc::new(p.clone()));

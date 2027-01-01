@@ -20,17 +20,6 @@ scripts beside it. Read what the job needs.
 
 ## Your report
 
-A job with a number (J-0001) is reported to Yonder, as its text says at
-the end: `yonder job done J-0001 '<what came of it>'` once all of it is
-done and you have tried it yourself, `yonder job say` while it is not.
-What fails its check, or falls short, comes back to you here. The rest of
-your report (how you know, what is at risk, what is worth keeping) goes in
-the file `--file` names.
-
-One part of a larger job names the others, and who does them. What only
-they know, ask them: `yonder job tell J-0003 'how wide is the picture?'`;
-the answer comes to you here. Do your own part, not theirs.
-
 A reminder (R-0001) is one you were started for by Yonder, with nobody
 waiting at the other end: do it to its end, then say what came of it with
 `yonder remind done`, as its text says. That is all that is heard of you:
@@ -54,7 +43,7 @@ helps the next of you do the job.
 - Ask with a tool that waits for a person at your terminal: nobody is
   there. What can be undone, decide yourself and say so in your report;
   the rest, ask whoever started you.
-- Start other workers or bots, or hand out jobs: Yonder refuses it.
+- Start other workers or bots: Yonder refuses it.
   If the job needs more hands, say so in your report.
 - Talk to the owner in chat: `yonder send` is for bots. Your report goes
   to whoever started you.

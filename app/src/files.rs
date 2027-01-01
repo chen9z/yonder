@@ -374,9 +374,9 @@ fn corner(icon: &'static str, label: &'static str, id: &str, act: impl Fn() + 's
 /// reads.
 pub fn file_page(live: Live, place: Place, path: String, line: Option<u32>, heading: Option<String>) -> NavPage {
     let full = format!("{}/{path}", place.folder);
-    if crate::jobs::picture_of(&path).is_some() {
+    if crate::pictures::picture_of(&path).is_some() {
         let name = path.rsplit('/').next().unwrap_or(&path).to_owned();
-        return crate::jobs::picture_file(live, place.on, name, full);
+        return crate::pictures::picture_file(live, place.on, name, full);
     }
     let shown = signal(None::<Preview>);
     let (on, at, talks) = (place.on.clone(), full.clone(), live.clone());

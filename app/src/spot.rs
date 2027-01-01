@@ -130,6 +130,11 @@ impl Spot {
             Some(_) if self.passing && !self.pressed && !self.away() => return Vec::new(),
             _ => {}
         }
+        self.shows()
+    }
+
+    /// The rows on screen, read or going by.
+    pub fn shows(&self) -> Vec<String> {
         let (from, to) = (self.offset, self.offset + self.window);
         self.rows.iter().filter(|r| self.tops.get(*r).is_some_and(|(top, tall)| *top < to && top + tall > from)).cloned().collect()
     }

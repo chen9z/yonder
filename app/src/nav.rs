@@ -31,11 +31,6 @@ pub enum Route {
     Talk(String),
     /// A bot, by name: its conversation while it runs ([`crate::bots`]).
     Bot(String),
-    /// What waits for the person, what they handed over and what goes off
-    /// by itself ([`crate::matters`]).
-    Matters,
-    /// One thing handed over, by its id ([`crate::jobs`]).
-    Job(String),
     /// A reminder (by its id) or a worker (by its name) to change
     /// ([`crate::change`]), and what it goes by.
     Change { id: String, title: String },
@@ -119,7 +114,7 @@ impl Route {
 
     /// Of no one conversation: stays beside whichever is talked to.
     fn stays(&self) -> bool {
-        matches!(self, Route::Matters | Route::Job(_) | Route::Change { .. })
+        matches!(self, Route::Change { .. })
     }
 }
 

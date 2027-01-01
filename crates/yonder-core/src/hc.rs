@@ -23,7 +23,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use crate::jobs::{Doer, Ready};
+use crate::shifts::Ready;
 use crate::check_exec::{CheckError, capture, capture_input};
 use crate::config::expand_home;
 
@@ -87,6 +87,10 @@ pub trait Deliver {
     fn interrupt(&mut self, to: &str) -> Result<String, String>;
     /// Presses Esc in terminal `to`.
     fn escape(&mut self, to: &str) -> Result<(), String>;
+    /// The bots defined.
+    fn bots(&self) -> Vec<String>;
+    /// The conversation in `on`, its last lines.
+    fn conversation(&mut self, on: &Running) -> Result<Vec<herdc_transcript::Line>, String>;
     /// The bots with `keep = true` (`bot::kept`).
     fn kept(&self) -> crate::bot::Kept;
     /// Starts `bot` from its hc template, in a terminal of its own; the
@@ -96,11 +100,12 @@ pub trait Deliver {
     fn alive(&mut self, at: &str) -> Result<bool, String>;
     /// Ends terminal `at`.
     fn end(&mut self, at: &str) -> Result<(), String>;
-    /// Has `part`'s doer do it: a worker is started for it.
-    fn give(&mut self, part: &Ready) -> Result<Doer, NotGiven>;
+    /// Starts `shift`'s worker with what it is to do; its address, and
+    /// whether the task went in.
+    fn give(&mut self, shift: &Ready) -> Result<(String, bool), NotGiven>;
 }
 
-/// Why something was given to nobody.
+/// Why a worker was not started.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotGiven {
     pub why: String,
@@ -231,6 +236,18 @@ impl Deliver for Hc {
         self.call(&["keys", to, "esc"], LOOK_TIMEOUT).map(drop).map_err(|e| e.to_string())
     }
 
+    fn bots(&self) -> Vec<String> {
+        let kind = crate::bot::Kind::Bot;
+        crate::bot::list(kind, &kind.root(&self.home)).unwrap_or_default().into_iter().map(|b| b.name).collect()
+    }
+
+    fn conversation(&mut self, on: &Running) -> Result<Vec<herdc_transcript::Line>, String> {
+        let hc = HcBots { bin: self.bin.clone(), stop: self.stop };
+        let pid = hc.record(&on.address).map_err(|e| e.to_string())?["pid"].as_u64().and_then(|p| u32::try_from(p).ok());
+        let harness = on.agent.as_deref().and_then(herdc_transcript::Harness::of).ok_or("its sessions aren't read here")?;
+        crate::feed::lines(&hc, self.stop, &herdc_transcript::feed::Asked { harness, terminal: on.address.clone(), pid, turn: on.turn.unwrap_or(0), ..Default::default() })
+    }
+
     fn kept(&self) -> crate::bot::Kept {
         crate::bot::kept(&self.home)
     }
@@ -254,19 +271,14 @@ impl Deliver for Hc {
         self.call(&["kill", "--json", at], LOOK_TIMEOUT).map(drop).map_err(|e| e.to_string())
     }
 
-    fn give(&mut self, part: &Ready) -> Result<Doer, NotGiven> {
-        use crate::bot::{Kind, find_in};
-        let (hc, Ready { id, who, cwd, task }) = (HcBots { bin: self.bin.clone(), stop: self.stop }, part);
-        if find_in(&self.home, Kind::Bot, who).is_ok() {
-            return Ok(Doer { name: who.clone(), target: who.clone(), ours: false, told: false });
-        }
-        if find_in(&self.home, Kind::Worker, who).is_err() {
-            return Ok(hc.doer_at(who)?);
+    fn give(&mut self, shift: &Ready) -> Result<(String, bool), NotGiven> {
+        let (hc, Ready { id, who, cwd, task }) = (HcBots { bin: self.bin.clone(), stop: self.stop }, shift);
+        if crate::bot::find_in(&self.home, crate::bot::Kind::Worker, who).is_err() {
+            return Err(NotGiven { why: format!("there is no worker {who}"), for_good: true });
         }
         // Started, and yonderd ended before it was written down: that one.
-        let there = hc.holders(&format!("yonder.job={id}"), None)?.into_iter().find(|h| !h.shell).map(|h| (h.address, true));
-        let (at, told) = there.map_or_else(|| hc.start_worker(who, id, cwd, task), Ok)?;
-        Ok(Doer { name: who.clone(), target: format!("@{at}"), ours: true, told })
+        let there = hc.holders(&format!("yonder.shift={id}"), None)?.into_iter().find(|h| !h.shell).map(|h| (h.address, true));
+        Ok(there.map_or_else(|| hc.start_worker(who, id, cwd, task), Ok)?)
     }
 }
 
@@ -486,35 +498,19 @@ impl HcBots {
         resume_words(&file, local, pid).map_err(HcFail::Other)
     }
 
-    /// Starts `worker` in `cwd` with `task`, labelled as at job `job`, a
+    /// Starts `worker` in `cwd` with `task`, labelled as at shift `shift`, a
     /// terminal of its own that ends with nobody else's; its address, and
     /// whether the task went in (hc doesn't type one into a harness that
     /// never says it is ready). As Yonder, not as the terminal this is run
     /// in: hc would have it report there too (hc 0.1.23, 2026-12-26).
-    pub fn start_worker(&self, worker: &str, job: &str, cwd: &str, task: &str) -> Result<(String, bool), HcFail> {
-        let label = format!("yonder.job={job}");
+    pub fn start_worker(&self, worker: &str, shift: &str, cwd: &str, task: &str) -> Result<(String, bool), HcFail> {
+        let label = format!("yonder.shift={shift}");
         let mut command = Command::new(&self.bin);
         command.args(["run", "--json", "--bg", "--no-parent", "--cwd", cwd, "--label", &label, "--", worker, task]);
         as_yonder(&mut command);
         let out = self.run(command, "run", None, SEND_TIMEOUT, MAX_REPLY)?;
         let at = json_line(&out, "address").and_then(|a| a.as_str().map(String::from)).ok_or_else(|| HcFail::Other(format!("hc run: no address in {:?}", first_line(&out))))?;
         Ok((at, json_line(&out, "first_message").is_none_or(|m| m["sent"] != false)))
-    }
-
-    /// Whoever is at the live terminal `at`, to do a job: a bot at its own
-    /// is that bot.
-    pub fn doer_at(&self, at: &str) -> Result<Doer, String> {
-        let t = self.record(at).map_err(|e| format!("{at}: {e}"))?;
-        if t["state"].as_str().is_some_and(|s| s != "live") {
-            return Err(format!("{at} is over"));
-        }
-        let text = |k: &str| t[k].as_str().filter(|s| !s.is_empty());
-        let address = text("address").unwrap_or(at);
-        if let Some(bot) = t["labels"][crate::bot::Kind::Bot.label_key()].as_str() {
-            return Ok(Doer { name: bot.into(), target: bot.into(), ours: false, told: false });
-        }
-        let runs = self.terminals().unwrap_or_default().into_iter().find(|l| l["address"] == address).and_then(|l| l["agent"].as_str().map(String::from));
-        Ok(Doer { name: text("name").map(String::from).or(runs).unwrap_or_else(|| address.into()), target: format!("@{address}"), ours: false, told: false })
     }
 
     /// Starts `bot` again from its template, for what was changed of it:

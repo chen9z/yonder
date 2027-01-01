@@ -1,5 +1,5 @@
 //! What an agent names in its words: as code, a file (`app/src/chat.rs:12`)
-//! or a page's address; anywhere, what Yonder keeps by its number (`J-0019`);
+//! or a page's address; anywhere, what Yonder keeps by its number (`R-0021`);
 //! pressed to open (ADR 0067, 0076). And where a file named so is: what the agent used by that name, in its folder, in its
 //! repository.
 
@@ -25,17 +25,17 @@ pub enum Named {
     /// A file or folder as it is written (from `/`, `~/`, or neither), and
     /// the line.
     File(String, Option<u32>),
-    /// A job, an ask, a reminder or a wait of Yonder's, by its number.
+    /// An ask, a reminder or a wait of Yonder's, by its number.
     Record(String),
 }
 
-/// Where `text` has the number of something Yonder keeps: `J-0019`, not one
+/// Where `text` has the number of something Yonder keeps: `R-0021`, not one
 /// in a path or a longer name.
 pub fn records(text: &str) -> Vec<std::ops::Range<usize>> {
     let mut out: Vec<std::ops::Range<usize>> = Vec::new();
     for (at, _) in text.match_indices('-') {
         let digits = text[at + 1..].bytes().take_while(u8::is_ascii_digit).count();
-        let Some(start) = at.checked_sub(1).filter(|s| matches!(text.as_bytes()[*s], b'J' | b'Q' | b'R' | b'W')) else { continue };
+        let Some(start) = at.checked_sub(1).filter(|s| matches!(text.as_bytes()[*s], b'Q' | b'R' | b'W')) else { continue };
         let end = at + 1 + digits;
         let mut after = text[end..].chars();
         let more = match after.next() {
@@ -297,15 +297,15 @@ mod tests {
     #[test]
     fn a_number_of_yonders_is_one_wherever_it_is_written() {
         let all = |text: &str| records(text).into_iter().map(|at| text[at].to_owned()).collect::<Vec<_>>();
-        assert_eq!(all("取消 R-0021 就行（J-0019）。Q-0006, W-0003."), ["R-0021", "J-0019", "Q-0006", "W-0003"]);
-        assert_eq!(all("提醒R-0021要留着，J-12345"), ["R-0021", "J-12345"]);
+        assert_eq!(all("取消 R-0021 就行（W-0019）。Q-0006, W-0003."), ["R-0021", "W-0019", "Q-0006", "W-0003"]);
+        assert_eq!(all("提醒R-0021要留着，W-12345"), ["R-0021", "W-12345"]);
         for none in ["reminders/R-0021.md", "R-0021.md", "R-0021/x", "R-0021-old", "XR-0021", "a-R-0021", "R-002", "A-0021", "r-0021", "R-0021b", "R-", "-0021"] {
             assert_eq!(all(none), Vec::<String>::new(), "{none}");
         }
-        assert_eq!(named("J-0019"), Some(Named::Record("J-0019".into())));
+        assert_eq!(named("Q-0019"), Some(Named::Record("Q-0019".into())));
         assert_eq!(named("yonder remind now R-0021"), None, "a command");
-        let said = names("Gave `J-0019`, see R-0021; `cat R-0004` [it](file:///tmp/R-0005.md)");
-        assert_eq!(said.keys().collect::<Vec<_>>(), ["J-0019", "R-0021", "file:///tmp/R-0005.md"]);
+        let said = names("Gave `W-0019`, see R-0021; `cat R-0004` [it](file:///tmp/R-0005.md)");
+        assert_eq!(said.keys().collect::<Vec<_>>(), ["R-0021", "W-0019", "file:///tmp/R-0005.md"]);
     }
 
     #[test]

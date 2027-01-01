@@ -31,9 +31,6 @@ pub const MAX_OPTIONS: usize = 4;
 /// What starts the message id of an answer's delivery, or of a wait's: not from a chat
 /// app, so nothing said in its turn goes back there (`firing`).
 pub const ANSWERS: &str = "yonder/";
-/// One of those that goes while its bot works too: the owner's own words
-/// on a job (`jobs`).
-pub const AT_ONCE: &str = "yonder/now/";
 
 const DONE: Edge = RUN.edge("open", "done", Kind::Said);
 const NOTHING: Edge = RUN.edge("open", "nothing", Kind::Said);
@@ -190,14 +187,14 @@ impl Store {
         } else {
             get_reminder(&tx, reminder)?;
         }
-        let n = tx.execute(
-            "UPDATE deliveries SET run = ?3, run_said = ?4, run_file = ?5, run_at = ?6
-             WHERE id = (SELECT max(id) FROM deliveries WHERE (reminder_id = ?1 OR id = (SELECT delivery FROM waits WHERE id = ?1)) AND run = ?2)",
-            params![reminder, edge.from, edge.to, said, file, format_utc(now)],
-        )?;
-        if n == 0 {
+        let id: Option<i64> = tx.query_row("SELECT max(id) FROM deliveries WHERE (reminder_id = ?1 OR id = (SELECT delivery FROM waits WHERE id = ?1)) AND run = ?2", params![reminder, edge.from], |r| r.get(0))?;
+        let Some(id) = id else {
             let last: Option<Option<String>> = tx.query_row("SELECT run FROM deliveries WHERE reminder_id = ?1 OR id = (SELECT delivery FROM waits WHERE id = ?1) ORDER BY id DESC LIMIT 1", [reminder], |r| r.get(0)).optional()?;
             return Err(StoreError::WrongState { id: reminder.into(), state: last.flatten().unwrap_or_else(|| "not given to its bot".into()), want: edge.from });
+        };
+        tx.execute("UPDATE deliveries SET run = ?2, run_said = ?3, run_file = ?4, run_at = ?5 WHERE id = ?1", params![id, edge.to, said, file, format_utc(now)])?;
+        if came != Came::Nothing {
+            crate::news::of_run(&tx, id, came == Came::Failed, now)?;
         }
         tx.commit()?;
         Ok(())
@@ -286,7 +283,7 @@ impl Store {
         let links = self.links().unwrap_or_default();
         let linked = |bot: &str| links.iter().any(|l| l.bot == bot && l.state == "linked");
         let defined = |kind| crate::edit::defined(&self.dir, kind, linked);
-        let mut all = serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": defined(bot::Kind::Worker), "bots": defined(bot::Kind::Bot), "lead": crate::edit::lead(&self.dir).unwrap_or_default(), "stuck": self.stuck(now)?});
+        let mut all = serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "news": self.news()?, "hears": self.hears(now)?, "workers": defined(bot::Kind::Worker), "bots": defined(bot::Kind::Bot), "lead": crate::edit::lead(&self.dir).unwrap_or_default(), "stuck": self.stuck(now)?});
         all["mark"] = mark(&all.to_string()).into();
         Ok(all)
     }

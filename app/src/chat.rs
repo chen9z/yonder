@@ -420,21 +420,6 @@ fn items(lines: &[Line], open: &HashSet<String>, going: bool) -> Vec<Item> {
     out
 }
 
-/// Under which row each of `jobs` (its id, when it was handed over) shows:
-/// the last of the turn it was handed over in; not there, if that is
-/// further back than what is read. `open`: the folds opened.
-fn handed_over(lines: &[Line], jobs: &[(String, u64)], open: &HashSet<String>, going: bool) -> std::collections::HashMap<String, Vec<String>> {
-    let (folded, _) = folds(lines, going);
-    let mut under = std::collections::HashMap::<String, Vec<String>>::new();
-    for (id, at) in jobs {
-        let Some(said) = lines.iter().rposition(|l| l.at > 0 && l.at <= *at) else { continue };
-        let last = lines[said + 1..].iter().position(|l| starts_turn(&l.said)).map_or(lines.len(), |p| said + 1 + p) - 1;
-        let row = folded[last].clone().filter(|k| !open.contains(k)).unwrap_or_else(|| lines[last].id.clone());
-        under.entry(row).or_default().push(id.clone());
-    }
-    under
-}
-
 /// How long a turn worked: seconds, minutes, or hours and minutes.
 pub(crate) fn worked_for(ms: u64) -> String {
     let s = ms / 1000;
@@ -465,7 +450,7 @@ pub(crate) fn machine_of(live: &Live, address: &str) -> Option<String> {
 /// instead) or not `on_top`, it isn't read on.
 fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Memo<bool>) -> impl IntoElement {
     let world = live.view;
-    let waits_for_you = crate::matters::strip(live.clone(), address.clone());
+    let waits_for_you = crate::matters::inbox(live.clone(), Some(address.clone()));
     let lines = signal(Vec::<Line>::new());
     // Pi's status line, as last read; the folded turns opened.
     let shows = signal(None::<transcript::Footer>);
@@ -597,6 +582,26 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     };
     // A bot's: what shows is seen, for the home page ([`crate::lasts`]).
     let bot = world.with_untracked(|v| v.terminal(&address).and_then(|t| t["labels"][crate::bots::LABEL].as_str().filter(|b| !b.is_empty()).map(str::to_owned)));
+    // And what is new of it, once on screen, on every device.
+    let news = bot.as_deref().map(|b| crate::matters::in_talk(&live, b));
+    let looks: Rc<dyn Fn()> = {
+        let (live, spot) = (live.clone(), spot.clone());
+        Rc::new(move || {
+            let Some(news) = news.filter(|n| n.with_untracked(|n| !n.is_empty())) else { return };
+            if !untracked(|| on_top.get() && faced.get() && lifecycle() == nsh_core::platform::Lifecycle::Active) {
+                return;
+            }
+            let shows = spot.borrow().shows();
+            crate::matters::saw(&live, news.with_untracked(|n| n.iter().filter(|(_, line)| shows.contains(line)).map(|(id, _)| *id).collect()));
+        })
+    };
+    {
+        let looks = looks.clone();
+        effect(move || {
+            let _ = (news.map(|n| n.get()), on_top.get(), faced.get(), lifecycle());
+            looks();
+        });
+    }
     if let Some(bot) = bot {
         let computer = live.computer.id();
         effect(move || lines.with(|l| untracked(|| crate::lasts::seen(&computer, &bot, l))));
@@ -1054,19 +1059,6 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         });
     }
     let asked = (live.clone(), address.clone(), name.clone());
-    let jobs = {
-        let address = address.clone();
-        crate::jobs::led_by(&live, move || world.with(|v| v.terminal(&address).and_then(crate::bots::bot_of).map(str::to_owned)))
-    };
-    let handed = computed(move || {
-        let when: Vec<(String, u64)> = jobs.with(|j| j.iter().filter_map(|j| Some((j.id.clone(), crate::reminders::ms_of(&j.opened_at)?))).collect());
-        if when.is_empty() {
-            return Default::default();
-        }
-        let last = lines.with(|l| l.last().map(|l| l.id.clone()));
-        let going = matches!(status.get(), "working" | "blocked") && done.get() != last;
-        lines.with(|l| opened.with(|o| handed_over(l, &when, o, going)))
-    });
     // Nothing read of it, what it asks or has open shows, and what waits
     // to go to it.
     let page = computed(move || match found.get() {
@@ -1111,7 +1103,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                             .element_ref(&list)
                             .keyboard_dismiss_mode(KeyboardDismissMode::OnDrag)
                             .on_scroll({
-                                let spot = spot.clone();
+                                let (spot, looks) = (spot.clone(), looks.clone());
                                 move |e: &ScrollEvent| {
                                     let more = {
                                         let mut p = spot.borrow_mut();
@@ -1124,6 +1116,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                     if !more && unseen.get_untracked() {
                                         unseen.set(false);
                                     }
+                                    looks();
                                 }
                             })
                             .on_scroll_drag_start({
@@ -1143,10 +1136,11 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                 spot.clone(),
                                 view()
                                     .on_layout({
-                                        let (spot, settle) = (spot.clone(), settle.clone());
+                                        let (spot, settle, looks) = (spot.clone(), settle.clone(), looks.clone());
                                         move |b: &Bounds<Points>| {
                                             let grew = spot.borrow_mut().grew(b.size.height.0);
                                             settle();
+                                            looks();
                                             let last = lines.with_untracked(|l| l.last().cloned());
                                             let was = grown.replace(last.clone());
                                             if grew && was.is_some() && was != last && away.get_untracked() && !unseen.get_untracked() {
@@ -1200,11 +1194,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                             Item::key,
                                             move |i, _| {
                                                 let key = i.with_untracked(Item::key);
-                                                let under = key.clone();
-                                                let here = computed(move || handed.with(|h| h.get(&under).cloned()).map(|ids| jobs.with(|j| j.iter().filter(|j| ids.contains(&j.id)).cloned().collect::<Vec<_>>())).unwrap_or_default());
-                                                row(key).child(item(i, edit.clone(), link.clone(), opened, Now { began, at_work: working })).child(when(move || here.with(|j| !j.is_empty()), move || {
-                                                    view().pt(px(12.0)).gap(px(8.0)).child(each(move || here.get(), |j| j.id.clone(), |j, _| crate::jobs::in_talk(j)))
-                                                }))
+                                                row(key).child(item(i, edit.clone(), link.clone(), opened, Now { began, at_work: working }))
                                             },
                                         )
                                     })
@@ -3084,20 +3074,6 @@ fn utc_offset(_: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_job_shows_under_the_turn_it_was_handed_over_in() {
-        let line = |id: &str, at: u64, said: Said| Line { id: id.into(), said, at };
-        let you = |s: &str| Said::You { text: s.into(), images: 0 };
-        let lines = [line("1", 10, you("fix it")), line("2", 20, Said::Reply("I hand it over".into())), line("3", 30, Said::Reply("handed over".into())), line("4", 40, you("and?")), line("5", 50, Said::Reply("wait".into()))];
-        let under = |at: u64, going: bool| handed_over(&lines, &[("J-1".into(), at)], &HashSet::new(), going).into_keys().next();
-        assert_eq!((under(25, false).as_deref(), under(35, false).as_deref(), under(99, true).as_deref()), (Some("3"), Some("3"), Some("5")));
-        assert_eq!(under(5, false), None, "further back than what is read");
-        // Its turn stopped with no last words: under its fold, or, opened, its last step.
-        let lines = [line("1", 10, you("fix it")), line("2", 20, Said::Tools(Vec::new()))];
-        let under = |open: &[&str]| handed_over(&lines, &[("J-1".into(), 25)], &open.iter().map(|o| (*o).to_owned()).collect(), false).into_keys().next();
-        assert_eq!((under(&[]).as_deref(), under(&["worked:2"]).as_deref()), (Some("worked:2"), Some("2")));
-    }
 
     #[test]
     fn a_reply_is_quoted_by_its_first_sentence_in_plain_words() {

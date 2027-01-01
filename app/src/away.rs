@@ -1,6 +1,6 @@
 //! The phone's own notifications, while the app is out of sight: an agent
 //! that needs the person (or, asked for all, one that finished), and the
-//! answer to what the person wrote; and what is new on the Tasks page
+//! answer to what the person wrote; and what bots have for the person
 //! ([`crate::matters`]). In front, the notes over the page say
 //! it ([`crate::notes`]). They come for as long as Android lets the app
 //! run and the line stand; nothing outside the app sends them.
@@ -93,9 +93,15 @@ pub fn follow_answers(live: &Live) {
                 w.asked.remove(&id);
                 w.answered.insert(id, Instant::now());
             });
-            untracked(|| if notify() != Notify::Off { show(&live, &address, "done") });
+            untracked(|| if notify() != Notify::Off && !is_news(&live, &address) { show(&live, &address, "done") });
         }
     });
+}
+
+/// Whether what the agent at `address` says last is told as news: a bot's
+/// is ([`crate::matters`]).
+fn is_news(live: &Live, address: &str) -> bool {
+    crate::matters::tells_news(live) && live.view.with_untracked(|v| v.terminal(address).and_then(crate::bots::bot_of).is_some())
 }
 
 /// Tells the engine's `note` about an agent, if it is one to tell.
@@ -104,7 +110,7 @@ pub fn tell(live: &Live, note: &Note) {
     let id = id(&live.computer.id(), &address);
     // An answer: [`follow_answers`] tells it.
     let answer = alert == "done" && global::<Wrote>().with_untracked(|w| w.asked.contains_key(&id) || w.answered.get(&id).is_some_and(|at| at.elapsed() < SAME));
-    if !answer && notify().shows(note) {
+    if !answer && notify().shows(note) && !(alert == "done" && is_news(live, &address)) {
         show(live, &address, alert);
     }
 }
@@ -144,7 +150,7 @@ fn show(live: &Live, address: &str, alert: &str) {
 /// address does.
 const MATTER: &str = "matter:";
 
-/// Tells something of the Tasks page (`which`: its own id), whether the
+/// Tells something a bot has for the person (`which`: its own id), whether the
 /// app is out of sight or, `alone` (the only news), in front.
 pub fn matter(live: &Live, which: &str, title: String, body: String, alone: bool) {
     if notify() == Notify::Off {
@@ -164,6 +170,11 @@ pub fn matter(live: &Live, which: &str, title: String, body: String, alone: bool
     }
 }
 
+/// `which` was seen: its notification, if one shows, goes.
+pub fn no_matter(live: &Live, which: &str) {
+    close_notification(id(&live.computer.id(), &format!("{MATTER}{which}")));
+}
+
 /// Starts with the app: which news `prefs` wants, and the notifications
 /// pressed, for as long as it runs: each opens its agent.
 pub fn start(prefs: Prefs) {
@@ -176,8 +187,8 @@ pub fn start(prefs: Prefs) {
             // The press may have started the app: once it knows what runs.
             while since.elapsed() < REACHED {
                 let live = crate::live::live().filter(|l| l.computer.id() == computer);
-                if live.is_some() && let Some(which) = address.strip_prefix(MATTER) {
-                    crate::matters::show(which);
+                if let (Some(live), Some(which)) = (&live, address.strip_prefix(MATTER)) {
+                    crate::matters::show(live, which);
                     break;
                 }
                 if let Some(live) = live

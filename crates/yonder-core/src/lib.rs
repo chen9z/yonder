@@ -6,7 +6,7 @@
 //! keychain (`keychain`), the ledger (`store`, `firing` for what
 //! yonderd does to it, and `flight` for the state machines of what is
 //! sent out, `matters` for what came of reminders and what bots ask the
-//! owner, `waits` for what they wait for, `jobs` for what the owner hands over, `shifts` for the reminders workers
+//! owner, `waits` for what they wait for, `shifts` for the reminders workers
 //! do, `edit` for what the owner changes by hand), times and repeat rules (`when`), running a
 //! command to its end or its deadline (`check_exec`), hc (`hc`),
 //! yonderd's rounds (`daemon`) and its launchd plist (`service`), masking secrets (`redact`), the config file
@@ -29,7 +29,6 @@ pub mod hc;
 pub mod history;
 pub mod home;
 pub mod inbox;
-pub mod jobs;
 pub mod keychain;
 mod kind;
 pub mod links;
@@ -37,6 +36,7 @@ pub mod listen;
 pub mod matters;
 pub mod memory;
 pub mod models;
+pub mod news;
 pub mod redact;
 pub mod replies;
 pub mod seat;

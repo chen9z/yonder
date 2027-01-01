@@ -241,12 +241,12 @@ mod tests {
         assert!(matches!(of("In `a.rs`")[..], [Piece::Blocks(_)]));
         assert_eq!(of("Run `ls`"), [Piece::Whole("Run `ls`".into())]);
         // Yonder's numbers, as code or not; the words around them stay.
-        let (doc, _) = parsed("Of R-0021, **J-0019** and `Q-0006`: [R-0004](https://example.com).");
-        assert_eq!(doc.plain_text().trim(), "Of R-0021, J-0019 and Q-0006: R-0004.");
+        let (doc, _) = parsed("Of R-0021, **W-0019** and `Q-0006`: [R-0004](https://example.com).");
+        assert_eq!(doc.plain_text().trim(), "Of R-0021, W-0019 and Q-0006: R-0004.");
         let Block::Paragraph { content, .. } = &doc.blocks[0] else { panic!() };
         let mut all = Vec::new();
         urls(content, &mut all);
-        assert_eq!(all, ["R-0021", "J-0019", "Q-0006", "https://example.com"]);
+        assert_eq!(all, ["R-0021", "W-0019", "Q-0006", "https://example.com"]);
         assert!(matches!(of("Stop R-0021?")[..], [Piece::Blocks(_)]));
     }
 }

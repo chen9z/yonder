@@ -86,11 +86,12 @@ pub fn home_page(live: Live) -> impl IntoElement {
     let list = {
         let live = live.clone();
         move || {
-            let (its_bots, others) = (live.clone(), live.clone());
+            let (top, its_bots, others) = (live.clone(), live.clone(), live.clone());
             scroll().flex_1().child(
                 view()
                     .pb(px(16.0))
                     .test_id("home")
+                    .child(view().pt(px(8.0)).child(matters::inbox(top.clone(), None)))
                     .child(when(move || any_bots.get(), move || bots::bots_card(its_bots.clone(), rows)))
                     .child(talks::list(others))
                     .child(when(move || nobody.get(), || text(t!("Nobody to talk to yet: bots, and the agents running in Herdr, show up here")).px(px(24.0)).py(px(16.0)).text_size(theme::FOOTNOTE).line_height(px(18.0)).text_color(theme::MUTED))),
@@ -156,7 +157,7 @@ fn home_tab(label: &'static str, icon: &'static str, tab: Signal<Home>, mine: Ho
 /// The tab's name, and what is reached from both. (The
 /// computer's connection, machines, commands, leaving: in Settings.)
 fn top_bar(live: &Live, tab: Signal<Home>, reorder: Signal<bool>) -> impl IntoElement {
-    let (new_space, tasks) = (live.clone(), live.clone());
+    let new_space = live.clone();
     ui::top_bar()
         .border_b(px(0.0))
         .child(text(move || if tab.get() == Home::Spaces { t!("Spaces") } else { t!("Agents") }).flex_1().pl(px(12.0)).text_size(theme::TITLE).font_weight(FontWeight::BOLD).text_color(theme::FOREGROUND).number_of_lines(1))
@@ -184,7 +185,6 @@ fn top_bar(live: &Live, tab: Signal<Home>, reorder: Signal<bool>) -> impl IntoEl
                 .child(when(move || tab.get() == Home::Spaces, move || new_space_button(new_space.clone())))
                 .child(ui::icon_button("search", t!("Jump to a terminal"), || nav::push(Route::Search)))
                 .child(ui::icon_button("settings", t!("Settings"), || nav::push(Route::Settings)))
-                .child(matters::over_button(&tasks))
         }))
 }
 

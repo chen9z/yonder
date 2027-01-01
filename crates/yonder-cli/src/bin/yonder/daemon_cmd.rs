@@ -6,8 +6,7 @@
 //! (`listen`), and delivers what their owners say there as soon as it
 //! is heard; once the bot's turn is over, what it said goes back to them
 //! (`replies`), looked for every second while one waits. What bots wait
-//! for (`waits`) is looked for from a thread of its own, and so are the
-//! jobs handed in checked (`jobs`).
+//! for (`waits`) is looked for from a thread of its own.
 //! One per Yonder home; SIGTERM or SIGINT stop it within two seconds.
 //! Logs to `logs/yonderd.log` in Yonder's home (the names of its files
 //! are yonderd's still, so a home it ran in keeps working).
@@ -28,7 +27,7 @@ use yonder_core::keychain::{Keychain, wechat_account};
 use yonder_core::listen::{self, Listeners, News, Polled};
 use yonder_core::wechat::Ilink;
 use yonder_core::when::{self, format_utc};
-use yonder_core::{Store, StoreError, jobs, store, waits};
+use yonder_core::{Store, store, waits};
 
 /// The log is started afresh (the old one kept as `.1`) past this.
 const MAX_LOG: u64 = 10 << 20;
@@ -87,9 +86,6 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
         if let Err(e) = waits::round(&mut daemon.store, || now, &STOP, &mut |line| log.borrow_mut().line(line)) {
             log.borrow_mut().line(&format!("looking for what bots wait for failed: {e}"));
         }
-        if let Err(e) = jobs::check(&mut daemon.store, || now, &STOP, &mut |line| log.borrow_mut().line(line)) {
-            log.borrow_mut().line(&format!("checking the jobs handed in failed: {e}"));
-        }
         return daemon.tick(now).map_err(|e| (e.code(), e.to_string(), "try again; the log says more"));
     }
     let tick = Duration::from_secs(config.daemon.tick_secs);
@@ -99,12 +95,11 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     let mut web_wait = (!config.web.listen.is_empty()).then(String::new);
     let (news_tx, news) = std::sync::mpsc::channel();
     let mut listeners = Listeners::new(dir.clone(), &STOP, news_tx.clone());
-    // Threads of their own: a look may take a minute, a check half an hour.
-    let mut looking = Vec::new();
-    for (what, round) in [("looking for what bots wait for", (|s, log| waits::round(s, when::now, &STOP, log)) as Round), ("checking the jobs handed in", |s, log| jobs::check(s, when::now, &STOP, log))] {
+    // A thread of its own: a look may take a minute.
+    let looking = {
         let (store, news) = (Store::open(&dir).map_err(state_err)?, news_tx.clone());
-        looking.push(std::thread::spawn(move || look_out(store, news, tick, what, round)));
-    }
+        std::thread::spawn(move || look_out(store, news, tick))
+    };
     let mut last = when::now();
     // The ledger copied and the bots' files committed once a day; missed
     // while asleep, at the next round.
@@ -202,7 +197,7 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     }
     // A push or a look going on ends at STOP, all but at once.
     let stopping = Instant::now();
-    while (pushing.as_ref().is_some_and(|p| !p.is_finished()) || looking.iter().any(|l| !l.is_finished())) && stopping.elapsed() < Duration::from_secs(1) {
+    while (pushing.as_ref().is_some_and(|p| !p.is_finished()) || !looking.is_finished()) && stopping.elapsed() < Duration::from_secs(1) {
         std::thread::sleep(Duration::from_millis(20));
     }
     for n in news.try_iter() {
@@ -214,17 +209,14 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     Ok(())
 }
 
-/// A round of looks, saying whether somebody is to be told of it.
-type Round = fn(&mut Store, &mut dyn FnMut(&str)) -> Result<bool, StoreError>;
-
-/// Makes `round` (`what` it does) every `tick` till `STOP`; whoever is to
-/// be told of what it found is told at once.
-fn look_out(mut store: Store, news: std::sync::mpsc::Sender<News>, tick: Duration, what: &str, round: Round) {
+/// Looks for what bots wait for every `tick` till `STOP`; whoever is to be
+/// told of what came is told at once.
+fn look_out(mut store: Store, news: std::sync::mpsc::Sender<News>, tick: Duration) {
     let mut trouble = String::new();
     while !STOP.load(Ordering::Relaxed) {
         let started = Instant::now();
         let log = &mut |line: &str| drop(news.send(News::Log(line.into())));
-        match round(&mut store, log) {
+        match waits::round(&mut store, when::now, &STOP, log) {
             Ok(wakes) => {
                 trouble.clear();
                 if wakes {
@@ -233,7 +225,7 @@ fn look_out(mut store: Store, news: std::sync::mpsc::Sender<News>, tick: Duratio
             }
             Err(e) if e.to_string() != trouble => {
                 trouble = e.to_string();
-                log(&format!("{what} failed: {e}"));
+                log(&format!("looking for what bots wait for failed: {e}"));
             }
             Err(_) => {}
         }

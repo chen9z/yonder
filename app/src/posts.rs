@@ -21,16 +21,7 @@ fn label(what: What) -> &'static str {
         What::Unclear => t!("Can't tell if it has come"),
         What::Answer => t!("Your answer"),
         What::PutAway => t!("Put away, no answer"),
-        What::Given => t!("A job for it"),
-        What::Back => t!("Sent back"),
-        What::Failed => t!("Check failed"),
-        What::Parts => t!("All its parts are done"),
         What::Stopped => t!("Asked to hand it in"),
-        What::Added => t!("You added"),
-        What::Dropped => t!("Called off"),
-        What::Told => t!("From another part"),
-        What::HandedIn => t!("Handed in, to look at"),
-        What::Trouble => t!("To see how it goes"),
         What::Other => "Yonder",
     }
 }
@@ -39,14 +30,14 @@ fn glyph(what: What) -> &'static str {
     match what {
         What::Reminder | What::Found | What::NotDone => "bell",
         What::Came | What::NotCome | What::Unclear => "clock",
-        What::Answer | What::PutAway | What::Added | What::Told => "message-square-text",
+        What::Answer | What::PutAway => "message-square-text",
         _ => "layers",
     }
 }
 
 /// Whether something is wrong with it.
 fn wrong(what: What) -> bool {
-    matches!(what, What::NotDone | What::NotCome | What::Unclear | What::Back | What::Failed | What::Stopped | What::Trouble)
+    matches!(what, What::NotDone | What::NotCome | What::Unclear | What::Stopped)
 }
 
 /// What the last of `text`'s says, for a list: the person's words, or

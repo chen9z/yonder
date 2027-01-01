@@ -134,7 +134,7 @@ fn put_away(live: &Live, id: u64) {
 fn go(live: &Live, note: Note) {
     let Some(action) = note.action else { return };
     if action.name == crate::matters::SHOW {
-        return crate::matters::show(action.args.as_str().unwrap_or_default());
+        return crate::matters::show(live, action.args.as_str().unwrap_or_default());
     }
     match about_action(&action.name, &action.args) {
         Some(address) => show(live, &address),

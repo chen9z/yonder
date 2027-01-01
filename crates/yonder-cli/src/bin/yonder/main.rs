@@ -68,7 +68,6 @@ fn out(text: std::fmt::Arguments) {
 mod daemon_cmd;
 mod defs_cmd;
 mod exec_cmd;
-mod job_cmd;
 mod matters_cmd;
 mod wait_cmd;
 mod wechat_cmd;
@@ -95,10 +94,6 @@ enum Cmd {
     /// until it says it has come; the bot is woken then.
     #[command(subcommand)]
     Wait(wait_cmd::WaitCmd),
-    /// What the owner hands over: who does it, how it goes, and whether it
-    /// is done.
-    #[command(subcommand)]
-    Job(job_cmd::JobCmd),
     /// What waits for the owner, what they handled, and what came of the
     /// reminders that went off.
     Matters {
@@ -122,6 +117,13 @@ enum Cmd {
     /// chooses it there; '' for none.
     #[command(hide = true)]
     Lead { bot: String },
+    /// Internal: the owner has seen this of what is new (`yonder matters
+    /// --json`'s `news`), by its ids.
+    #[command(hide = true)]
+    Seen {
+        #[arg(required = true)]
+        ids: Vec<i64>,
+    },
     /// Internal: the models `harness` may be switched to here, as JSON.
     #[command(hide = true)]
     Models { harness: String },
@@ -474,11 +476,9 @@ impl From<StoreError> for Fail {
     fn from(e: StoreError) -> Fail {
         let hint = match &e {
             StoreError::NotFound("ask", _) => "see yonder matters",
-            StoreError::NotFound("job", _) => "see yonder job ls --all",
             StoreError::NotFound("wait", _) => "see yonder wait ls --all",
             StoreError::NotFound(..) => "see yonder remind ls --all",
             StoreError::WrongState { id, .. } if id.starts_with("Q-") => "see yonder matters",
-            StoreError::WrongState { id, .. } if id.starts_with("J-") => "see yonder job ls --all",
             StoreError::WrongState { id, .. } if id.starts_with("W-") => "see yonder wait ls --all and yonder matters",
             StoreError::WrongState { want: "open", .. } => "each time it goes off is told of once; see yonder matters",
             StoreError::WrongState { want: "over", .. } => "try again once it is; see yonder matters",
@@ -490,8 +490,7 @@ impl From<StoreError> for Fail {
             StoreError::Home(home::HomeError::Relative(_)) => home::ABSOLUTE,
             StoreError::Home(_) | StoreError::Dir(..) => "set YONDER_HOME to a writable directory",
             StoreError::TooNew(_) => "use a newer yonder",
-            StoreError::TooOld(_) => "bring it up to version 20 with a yonder from before version 21 first",
-            StoreError::Part(_) => "yonder job show <id> has the whole and its parts",
+            StoreError::TooOld(_) => "bring it up to version 22 with a yonder from before version 23 first",
             StoreError::Sql(_) => "try again; if it stays, look at ledger.db in Yonder's home",
         };
         Fail { code: e.code(), msg: e.to_string(), hint }
@@ -602,6 +601,7 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
             println!("{}", edit::write(&mut store, &id, &to, user_home.as_deref(), now)?);
         }
         Cmd::Lead { bot } => edit::choose_lead(&yonder_core::home::dir().map_err(|e| Fail { code: "home", msg: e.to_string(), hint: "set HOME" })?, &bot)?,
+        Cmd::Seen { ids } => store.seen(&ids)?,
         Cmd::Models { harness } => {
             let bad = |msg: String| Fail { code: "models", msg, hint: "give pi, codex or agy" };
             let h = herdc_transcript::Harness::of(&harness).ok_or_else(|| bad(format!("{harness} is not known here")))?;
@@ -612,7 +612,6 @@ fn run(cmd: Cmd) -> Result<(), Fail> {
         Cmd::Remind(RemindCmd::Done(args)) => matters_cmd::done(&mut store, args, now)?,
         Cmd::Ask(cmd) => matters_cmd::ask(&mut store, cmd, now)?,
         Cmd::Wait(cmd) => wait_cmd::wait(&mut store, cmd, now)?,
-        Cmd::Job(cmd) => job_cmd::job(&mut store, cmd, now)?,
         Cmd::Matters { days, json, had } => matters_cmd::matters(&store, days, json, had.as_deref(), now)?,
         Cmd::Remind(RemindCmd::Cancel { id }) => print_reminder(&store.cancel_reminder(&id, now)?),
         Cmd::Remind(RemindCmd::How { id, file, none }) => {

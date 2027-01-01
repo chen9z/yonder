@@ -10,7 +10,7 @@ use crate::nav::{self, Route};
 use crate::pick::{Icon, Item, Section};
 use crate::prefs::Prefs;
 use crate::talks::{self, fold_key, lines, projects, Line, Project};
-use crate::{bots, chat, face, jobs, lasts, matters, palette, settings, theme, ui};
+use crate::{bots, chat, face, lasts, matters, palette, settings, theme, ui};
 use herdc_engine::tools::Place;
 use nsh_base::nav_stack;
 use nsh_core::desktop::{TitleBarOptions, TitleBarStyle, WindowAttributes};
@@ -289,7 +289,6 @@ fn menus(desk: &Desk) {
             item(t!("New conversation…"), "mod+n", act(begin_talk)),
             item(t!("Next one waiting"), "mod+alt+a", act(|d| if let Some(r) = d.next_waiting() { nav::to(r) })),
             MenuItem::separator(),
-            item(t!("Tasks"), "mod+t", Rc::new(|| toggle(Route::Matters))),
             item(t!("Files"), "mod+shift+e", act(|d| if let Some(p) = d.place() { toggle(Route::Files(p)) })),
             item(t!("Changes"), "mod+shift+g", act(|d| if let Some(p) = d.place() { toggle(Route::Changes(p)) })),
             item(t!("Conversation or terminal"), "mod+j", talks_only(|| chat::talking().update(|t| t.0 = !t.0))),
@@ -368,8 +367,7 @@ fn with_bot(desk: Desk, bot: String) -> impl IntoElement {
     let page = computed(move || found.with(|f| f.as_ref().map(|f| f.address.clone())));
     let turns = computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)));
     let talks = computed(move || turns.get() && talking.get());
-    let jobs = jobs::of_bot(&live, &bot);
-    let how = move || [Some(bots::word(found.with(|f| f.as_ref().map(|f| f.status))).to_owned()), jobs.get()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let how = move || bots::word(found.with(|f| f.as_ref().map(|f| f.status))).to_owned();
     let mine = {
         let (id, whose, look, of) = (computer.clone(), bot.clone(), computer.clone(), bot.clone());
         view()
@@ -515,10 +513,9 @@ pub fn head(title: impl IntoReactive<SharedString>, corner: impl IntoElement) ->
 fn left(desk: Desk) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
     let (live, now) = (desk.live.clone(), desk.now);
-    let (any, waits) = (matters::any(&live), matters::waiting(&live));
     let (bots, lines, computer, asking) = (desk.bots, desk.lines, live.computer.id(), matters::asking(&live));
     let starts = desk.clone();
-    let on_page = |f: fn(&Route) -> bool| move || nav::routes().with(|r| r.0.iter().any(f));
+    let setting = || nav::routes().with(|r| r.0.contains(&Route::Settings));
     view()
         .w(px(LEFT))
         .bg(theme::CHROME)
@@ -532,10 +529,7 @@ fn left(desk: Desk) -> impl IntoElement {
             view()
                 .px(px(8.0))
                 .pb(px(8.0))
-                .child(entry("pencil", t!("New conversation"), || false, String::new, move || begin_talk(&starts)).test_id("new-talk"))
-                .child(when(move || any.get(), move || {
-                    entry("layers", t!("Tasks"), on_page(|r| matches!(r, Route::Matters | Route::Job(_))), move || Some(waits.get()).filter(|n| *n > 0).map(|n| n.to_string()).unwrap_or_default(), || toggle(Route::Matters)).test_id("matters-over")
-                })),
+                .child(entry("pencil", t!("New conversation"), || false, String::new, move || begin_talk(&starts)).test_id("new-talk")),
         )
         .child(
             scroll().flex_1().child(
@@ -553,7 +547,7 @@ fn left(desk: Desk) -> impl IntoElement {
             ),
         )
         .child(crate::workspace::link_banner(live.clone()))
-        .child(view().px(px(8.0)).py(px(8.0)).child(entry("settings", t!("Settings"), on_page(|r| matches!(r, Route::Settings)), String::new, || toggle(Route::Settings)).test_id("settings")))
+        .child(view().px(px(8.0)).py(px(8.0)).child(entry("settings", t!("Settings"), setting, String::new, || toggle(Route::Settings)).test_id("settings")))
 }
 
 /// The ground every row of the column stands on.
@@ -684,12 +678,12 @@ fn hint(said: impl Fn() -> String + 'static) -> View {
 
 // ---- ⌘K and ⌘N --------------------------------------------------------------
 
-/// Everything by its name: whom to talk to, tasks, what is set, what may
+/// Everything by its name: whom to talk to, what is set, what may
 /// be done.
 fn find_all(desk: Desk) -> impl IntoElement {
     let (live, computer) = (desk.live.clone(), desk.live.computer.id());
     let prefs = use_context::<Prefs>().expect("prefs");
-    let (jobs, changeable) = (matters::jobs(&live), matters::changeable(&live));
+    let changeable = matters::changeable(&live);
     let (bots, projects, world) = (desk.bots, desk.projects, live.view);
     let sections = move || {
         let talks = bots.with(|b| {
@@ -718,16 +712,14 @@ fn find_all(desk: Desk) -> impl IntoElement {
         let doing = [
             ("do:new", t!("New conversation"), "pencil", "⌘N"),
             ("do:next", t!("Next one waiting"), "bell", "⌥⌘A"),
-            ("do:tasks", t!("Tasks"), "layers", "⌘T"),
             ("do:files", t!("Files"), "folder", "⇧⌘E"),
             ("do:changes", t!("Changes"), "file-diff", "⇧⌘G"),
             ("do:turn", t!("Conversation or terminal"), "terminal", "⌘J"),
             ("do:settings", t!("Settings"), "settings", "⌘,"),
         ];
         let doing = doing.into_iter().map(|(id, label, icon, keys)| Item { more: keys.into(), ..Item::glyph(id, label, icon) }).collect();
-        let tasks = jobs.with(|j| j.iter().map(|j| Item::glyph(format!("job:{}", j.id), j.title.clone(), "check")).collect());
         let set = changeable.with(|c| c.iter().map(|(id, title, what)| Item { more: settings::Group::of(*what).name().into(), ..Item::glyph(format!("change:{id}"), title.clone(), "pencil") }).collect());
-        [(t!("Conversations"), talks.into_iter().chain(agents).collect()), (t!("Do"), doing), (t!("Tasks"), tasks), (t!("Change"), set), (t!("Terminals"), others)]
+        [(t!("Conversations"), talks.into_iter().chain(agents).collect()), (t!("Do"), doing), (t!("Change"), set), (t!("Terminals"), others)]
             .into_iter()
             .map(|(title, items)| Section { title: Some(title.to_owned()), items })
             .collect()
@@ -741,7 +733,6 @@ fn find_all(desk: Desk) -> impl IntoElement {
             ("bot", bot) => nav::to(Route::Bot(bot.to_owned())),
             ("talk", at) => nav::to(Route::Talk(at.to_owned())),
             ("peek", at) => nav::to(Route::Peek(at.to_owned())),
-            ("job", id) => nav::beside(Route::Job(id.to_owned())),
             ("change", id) => {
                 let Some((id, title, what)) = changeable.with_untracked(|c| c.iter().find(|c| c.0 == id).cloned()) else { return };
                 settings::group().set(settings::Group::of(what));
@@ -750,7 +741,6 @@ fn find_all(desk: Desk) -> impl IntoElement {
             }
             ("do", "new") => owner.run(|| begin_talk(&desk)),
             ("do", "next") => if let Some(r) = desk.next_waiting() { nav::to(r) },
-            ("do", "tasks") => nav::beside(Route::Matters),
             ("do", "files") => if let Some(p) = desk.place() { nav::beside(Route::Files(p)) },
             ("do", "changes") => if let Some(p) = desk.place() { nav::beside(Route::Changes(p)) },
             ("do", "turn") => chat::talking().update(|t| t.0 = !t.0),

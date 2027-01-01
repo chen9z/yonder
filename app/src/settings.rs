@@ -83,7 +83,7 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
         return ui::page(move || at.get().name().to_owned()).child(page(dynamic(move || match at.get() {
             Group::General => view().child(general(&live)).child(ui::card_heading(t!("ABOUT"))).child(about(&live)).into_element(),
             Group::Terminal => terminal().into_element(),
-            Group::Scheduled => listed(&live, Kind::Scheduled).into_element(),
+            Group::Scheduled => matters::scheduled(&live).into_element(),
             Group::Workers => listed(&live, Kind::Workers).into_element(),
             Group::Bots => listed(&live, Kind::Bots).into_element(),
             Group::Computer => computer(&live).into_element(),
@@ -99,6 +99,10 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
             .child(general(&live))
             .child(ui::card_heading(t!("TERMINAL")))
             .child(terminal())
+            .child({
+                let (any, live) = (matters::any_scheduled(&live), live.clone());
+                when(move || any.get(), move || view().child(ui::card_heading(t!("SCHEDULED"))).child(matters::scheduled(&live)))
+            })
             .child(titled(t!("WORKERS"), Kind::Workers))
             .child(titled(t!("BOTS"), Kind::Bots))
             .child(ui::card_heading(t!("COMPUTER")))
@@ -113,13 +117,13 @@ pub fn settings_page(live: Live) -> nsh_core::element::NavPage {
     ))
 }
 
-/// The scheduled tasks, the workers or the bots: a press to change one.
+/// The workers or the bots: a press to change one.
 fn listed(live: &Live, kind: Kind) -> View {
     let those = matters::set(live, kind);
-    view().child(when(move || those.with(|s| !s.is_empty()), move || matters::set_card(those)).otherwise(move || match kind {
-        Kind::Scheduled => ui::empty("clock", || t!("Nothing is scheduled").into(), t!("Tell a bot what to do and when, and it is listed here.")),
-        Kind::Workers => ui::empty("layout-grid", || t!("No workers yet").into(), t!("One is made on the computer: yonder worker new.")),
-        Kind::Bots => ui::empty("bot", || t!("No bots yet").into(), t!("One is made on the computer: yonder bot new.")),
+    view().child(when(move || those.with(|s| !s.is_empty()), move || matters::set_card(those)).otherwise(move || if kind == Kind::Workers {
+        ui::empty("layout-grid", || t!("No workers yet").into(), t!("One is made on the computer: yonder worker new."))
+    } else {
+        ui::empty("bot", || t!("No bots yet").into(), t!("One is made on the computer: yonder bot new."))
     }))
 }
 

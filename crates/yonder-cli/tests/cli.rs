@@ -260,7 +260,7 @@ fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
     let now = when::now();
     let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
     let none = matters();
-    assert_eq!(none, serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "jobs": [], "workers": [], "bots": [], "lead": null, "stuck": [], "mark": none["mark"]}));
+    assert_eq!(none, serde_json::json!({"asks": [], "runs": [], "reminders": [], "waits": [], "news": [], "hears": false, "workers": [], "bots": [], "lead": null, "stuck": [], "mark": none["mark"]}));
     l.ok(&["remind", "set", "news", "--in", "1m"]);
     assert_eq!(matters()["reminders"][0]["id"], "R-0001");
     let early = l.run(&["remind", "done", "R-0001", "x"]);
@@ -276,6 +276,13 @@ fn the_owner_follows_what_bots_do_and_answers_what_they_ask() {
     assert_eq!((&run["state"], &run["said"], &run["content"]), (&"done".into(), &"3 stories".into(), &"news".into()));
     assert!(run["file"].as_str().unwrap().ends_with("/news.md"));
     assert!(stderr(&l.run(&["remind", "done", "R-0001", "--nothing-new"])).contains("told of once"));
+    // It is news till the owner has seen it.
+    let all = matters();
+    let news = &all["news"][0];
+    assert_eq!((&news["of"], &news["title"], &news["said"], &news["failed"]), (&"R-0001".into(), &"news".into(), &"3 stories".into(), &false.into()));
+    assert!(news["file"].as_str().unwrap().ends_with("/news.md"));
+    l.ok(&["seen", &news["id"].to_string()]);
+    assert_eq!(matters()["news"], serde_json::json!([]));
 
     let set = l.ok(&["ask", "set", "Stop gpu-box?", "--why", "idle", "--option", "Stop it", "--option", "Keep it"]);
     assert!(set.starts_with("Q-0001 asked; the answer comes to nova"), "{set}");
@@ -342,134 +349,6 @@ fn a_bot_waits_for_something_and_is_woken_as_it_comes() {
     assert!(l.ok(&["wait", "cancel", "W-0002"]).starts_with("W-0002  cancelled"));
     assert!(stderr(&l.run(&["wait", "cancel", "W-0002"])).starts_with("wrong_state: W-0002 is cancelled, not open; see yonder wait ls --all"));
     assert!(stderr(&l.run(&["wait", "done", "W-0009", "x"])).starts_with("not_found: no wait W-0009; see yonder wait ls --all"));
-}
-
-/// What the owner hands over: a worker of its own is started with all of
-/// it, the check run once it is handed in, and it is told what failed;
-/// its doer can't say it is done.
-#[test]
-fn a_job_goes_from_the_owner_s_words_to_its_check() {
-    let l = Ledger::new("a_job_goes_from_the_owner_s_words_to_its_check");
-    l.nova();
-    worker(&l, "builder", "name = \"builder\"\ndescription = \"writes code\"\nharness = \"pi\"\n");
-    let new = |more: &[&str]| l.cmd(&[&["job", "new", "Keep the place", "--said", "it jumps when I come back", "--good", "the same line is on top"], more].concat()).env("HC_TERMINAL_ID", "t9").current_dir(&l.0).output().unwrap();
-    let matters = || -> serde_json::Value { serde_json::from_str(&l.ok(&["matters", "--json"])).unwrap() };
-    let now = when::now();
-    std::fs::write(l.0.join("brief.md"), "start at spot.rs").unwrap();
-    let out = new(&["--check", "echo looked; test -e fixed", "--brief", "brief.md", "--give", "builder"]);
-    assert!(out.status.success(), "{}", stderr(&out));
-    let sent = l.sent();
-    assert!(sent.contains(&format!(">>> run builder in {} as t50\n", l.0.canonicalize().unwrap().display())), "{sent}");
-    for part in ["> it jumps when I come back", "It is done when: the same line is on top", "start at spot.rs", "yonder job done J-0001"] {
-        assert!(sent.contains(part), "no {part:?} in {sent}");
-    }
-    let as_builder = |args: &[&str]| l.cmd(args).env("YONDER_BOT", "").env("YONDER_WORKER", "builder").env("HC_TERMINAL_ID", "t50").output().unwrap();
-    assert!(stderr(&as_builder(&["job", "ok", "J-0001"])).starts_with("own_job: J-0001 is yours to do"));
-    assert!(stderr(&as_builder(&["job", "give", "J-0001", "builder"])).starts_with("worker: builder is a worker"));
-    assert!(as_builder(&["job", "done", "J-0001", "it stays"]).status.success());
-    assert_eq!((&matters()["jobs"][0]["state"], &matters()["jobs"][0]["result"]), (&"checking".into(), &"it stays".into()));
-    l.round(now + 15, "t9");
-    assert_eq!(matters()["jobs"][0]["state"], "open");
-    assert!(l.sent().contains(">>> send to t50\n[yonder kind=job id=J-0001 end=failed ") && l.sent().contains("\n> looked\n"), "{}", l.sent());
-    std::fs::write(l.0.join("fixed"), "").unwrap();
-    assert!(as_builder(&["job", "done", "J-0001", "now it does"]).status.success());
-    l.round(now + 30, "t9");
-    let job = &matters()["jobs"][0];
-    assert_eq!((&job["state"], &job["ended_by"], &job["back"]), (&"done".into(), &"check".into(), &1.into()));
-    // The owner disagrees, on their phone: any words, on stdin.
-    l.ok(&["job", "back", "J-0001", "--owner", "--", "-- on the tablet it jumps"]);
-    l.round(now + 45, "t9");
-    assert!(l.sent().contains("The owner says: -- on the tablet it jumps"));
-    // To another: the first one's terminal goes.
-    assert!(l.ok(&["job", "give", "J-0001", "builder"]).starts_with("J-0001  open"));
-    assert!(l.sent().contains(">>> kill t50"), "{}", l.sent());
-    assert!(l.sent().contains("Last heard of it: The owner says: -- on the tablet it jumps"));
-    l.ok(&["job", "drop", "J-0001"]);
-    assert!(stderr(&l.run(&["job", "done", "J-0001", "x"])).starts_with("wrong_state: J-0001 is dropped, not open; see yonder job ls --all"));
-
-    // The bot does it itself: the owner looks. No bot of its own: nobody leads.
-    assert!(new(&["--give", "me"]).status.success());
-    l.ok(&["job", "done", "J-0002", "drawn", "--file", l.0.join("brief.md").to_str().unwrap()]);
-    assert_eq!(matters()["jobs"][0]["state"], "showing");
-    assert!(stderr(&l.run(&["job", "ok", "J-0002"])).starts_with("own_job: "));
-    assert!(l.ok(&["job", "ok", "J-0002", "--owner"]).starts_with("J-0002  done (owner)"));
-    // It was over before the bot was idle: it isn't told to do it now, but
-    // is of one that is still to be done.
-    assert!(new(&["--give", "me"]).status.success());
-    l.round(now + 60, "t9");
-    assert!(!l.sent().contains("id=J-0002 end=given") && l.sent().contains("id=J-0003 end=given"), "{}", l.sent());
-    assert!(l.ok(&["ctl", "status"]).contains("lost deliveries: 0"));
-    let own = l.cmd(&["job", "new", "x", "--said", "y", "--good", "z", "--give", "me"]).env("YONDER_BOT", "").env("HC_TERMINAL_ID", "t7").output().unwrap();
-    assert!(own.status.success(), "{}", stderr(&own));
-    let job = matters()["jobs"][0].clone();
-    assert_eq!((&job["target"], &job["lead"], &job["ours"]), (&"@t7".into(), &serde_json::Value::Null, &false.into()));
-    let shown = l.ok(&["job", "show", "J-0002"]);
-    assert!(shown.contains("handed in  drawn") && shown.contains("opened     it jumps"), "{shown}");
-    assert!(stderr(&l.run(&["job", "say", "J-0009", "x"])).starts_with("not_found: no job J-0009; see yonder job ls --all"));
-}
-
-/// A large one in parts, by the daemon alone: the second is given once the
-/// first is done, with what came of it; those at them talk; then whoever
-/// has the whole is told.
-#[test]
-fn a_job_in_parts_goes_on_by_itself() {
-    let l = Ledger::new("a_job_in_parts_goes_on_by_itself");
-    l.nova();
-    worker(&l, "builder", "name = \"builder\"\ndescription = \"writes code\"\nharness = \"pi\"\n");
-    let now = when::now();
-    let run = |args: &[&str]| l.cmd(args).current_dir(&l.0).output().unwrap();
-    let made = |args: &[&str]| {
-        let out = run(&[&["job", "new"], args].concat());
-        assert!(out.status.success(), "{}", stderr(&out));
-        String::from_utf8(out.stdout).unwrap()
-    };
-    let jobs = || -> Vec<serde_json::Value> { serde_json::from_str::<serde_json::Value>(&l.ok(&["matters", "--json"])).unwrap()["jobs"].as_array().unwrap().clone() };
-    let job = |id: &str| jobs().into_iter().find(|j| j["id"] == id).unwrap();
-    let at = |t: &str, args: &[&str]| l.cmd(args).env("YONDER_BOT", "").env("YONDER_WORKER", "builder").env("HC_TERMINAL_ID", t).output().unwrap();
-    made(&["A page about it", "--said", "a page, with pictures", "--good", "it reads well", "--owner-judges", "--give", "me"]);
-    made(&["The words", "--part-of", "J-0001", "--good", "nine of them", "--check", "test -e words", "--give", "builder"]);
-    let third = made(&["The page", "--part-of", "J-0001", "--good", "both on it", "--after", "J-0002", "--give", "builder"]);
-    assert!(third.contains("waits for J-0002"), "{third}");
-    assert_eq!((&job("J-0003")["waits"], &job("J-0003")["after"], &job("J-0003")["whole"]), (&true.into(), &serde_json::json!(["J-0002"]), &"J-0001".into()));
-    for (args, why) in [
-        (vec!["job", "new", "x", "--good", "y"], "--said"),
-        (vec!["job", "new", "x", "--said", "z", "--good", "y", "--after", "J-0002", "--give", "me"], "J-0002 is no part of the same job"),
-        (vec!["job", "new", "x", "--part-of", "J-0002", "--good", "y"], "J-0002 is a part itself"),
-        (vec!["job", "done", "J-0001", "x"], "J-0001 has parts not over: J-0002, J-0003"),
-    ] {
-        assert!(stderr(&run(&args)).contains(why), "{args:?}: {}", stderr(&run(&args)));
-    }
-    // Rounds go by: nothing begins before its turn, and whoever waits for
-    // the parts to put them together isn't told it stopped.
-    l.round(now + 15, "t9");
-    assert!(!l.sent().contains(">>> run"), "more parts may come: {}", l.sent());
-    l.round(now + 75, "t9");
-    assert!(l.sent().contains("as t50") && l.sent().contains("- J-0003 The page (builder), waits for J-0002"), "{}", l.sent());
-    l.round(now + 90, "t9");
-    l.round(now + 1300, "t9");
-    assert!(!l.sent().contains("as t51") && !l.sent().contains("id=J-0003"), "{}", l.sent());
-    std::fs::write(l.0.join("words"), "").unwrap();
-    assert!(at("t50", &["job", "done", "J-0002", "nine words", "--file", l.0.join("words").to_str().unwrap()]).status.success());
-    // Its check in one round; the next is given in the one after.
-    l.round(now + 1315, "t9");
-    assert!(l.sent().contains("The words: you stopped") && !l.sent().contains("A page about it: you stopped"), "{}", l.sent());
-    l.round(now + 1330, "t9");
-    let sent = l.sent();
-    let given = sent.split(">>> run builder").nth(2).unwrap_or_else(|| panic!("not given: {sent}"));
-    for part in ["as t51", "one part of J-0001, A page about it", "- J-0002 The words (builder), done: nine words", "> a page, with pictures", "yonder job done J-0003"] {
-        assert!(given.contains(part), "no {part:?} in {given}");
-    }
-    assert_eq!((&job("J-0003")["target"], &job("J-0003")["waits"]), (&"@t51".into(), &false.into()));
-    // One asks the other, and is answered.
-    assert!(at("t51", &["job", "tell", "J-0002", "is the ninth right?"]).status.success());
-    l.round(now + 1345, "t9");
-    assert!(l.sent().contains("builder (J-0003) says:\nis the ninth right?\n\nAn answer, if it needs one: yonder job tell J-0003"), "{}", l.sent());
-    assert!(stderr(&at("t77", &["job", "tell", "J-0002", "x"])).starts_with("worker: builder has no part in the same job"));
-    assert!(at("t51", &["job", "done", "J-0003", "the page is up"]).status.success());
-    l.ok(&["job", "ok", "J-0003", "read it"]);
-    l.round(now + 1360, "t9");
-    l.round(now + 1375, "t9");
-    assert_eq!(l.sent().matches("all its parts are over").count(), 1, "{}", l.sent());
 }
 
 /// The daemon looks from a thread of its own: one that hangs holds up no
@@ -578,6 +457,12 @@ fn a_worker_does_a_reminder_and_its_bot_hears_what_it_found() {
     assert!(l.sent().contains(">>> kill t50"), "{}", l.sent());
     l.ok(&["remind", "done", "R-0001", "two releases worth reading"]);
     assert!(l.ok(&["matters"]).contains("two releases worth reading"));
+
+    // Its definition gone: said at once.
+    std::fs::remove_dir_all(l.0.join("workers/scout")).unwrap();
+    l.round(now + 11_100, "t9");
+    l.round(now + 11_115, "t9");
+    assert!(l.sent().contains("it did not start: there is no worker scout"), "{}", l.sent());
 }
 
 /// Told to go off now, a worker's reminder does as at its time, which
@@ -882,7 +767,7 @@ fn the_manual_is_for_agents() {
     // In every bot's system prompt whole: when to use what, not how.
     let all = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/manual.md")).unwrap();
     assert!(all.len() <= 5 * 1024, "{} bytes", all.len());
-    for said in ["[yonder kind=", "yonder remind set", "yonder wait set", "yonder job new", "--part-of J-0001", "yonder ask set", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
+    for said in ["[yonder kind=", "yonder remind set", "yonder wait set", "yonder ask set", "SOUL.md", "MEMORY.md", "hc send", "[yonder kind=message id=7 at=", "yonder send", "hc run --bg <worker> '...'"] {
         assert!(manual.contains(said), "{said}");
     }
     for gone in ["yonder task", "bot sync", "lead", "via=", "from=owner", "yonder wechat send", "Nothing you say here reaches them", "group=", "Feishu", "yonder worker run", "<worker> \"...\"", "<address>\n\"...\"", "remind set --check", "<payload"] {
@@ -894,7 +779,7 @@ fn the_manual_is_for_agents() {
         assert!(flat.contains(said), "{said}");
     }
     // What is not in it is said where it is used.
-    for (cmd, said) in [(["remind", "set"], "no passwords or keys"), (["remind", "set"], "yonder remind now"), (["wait", "set"], "gh pr view 412"), (["wait", "set"], "with this conversation forgotten"), (["job", "new"], "Two that change the same files go one after the other")] {
+    for (cmd, said) in [(["remind", "set"], "no passwords or keys"), (["remind", "set"], "yonder remind now"), (["wait", "set"], "gh pr view 412"), (["wait", "set"], "with this conversation forgotten")] {
         let help = l.ok(&[cmd[0], cmd[1], "--help"]);
         assert!(help.contains(said), "{cmd:?}: {said}: {help}");
     }
@@ -2627,7 +2512,7 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     std::fs::write(home.join("raw.md"), [0u8, 1, 2]).unwrap();
     let dir = l.0.join("dir").display().to_string();
     let step = |id: &str, name: &str, args: serde_json::Value| serde_json::json!({"type": "toolCall", "id": id, "name": name, "arguments": args});
-    let said = format!("Changed `plan.txt:2`, see `{dir}/shot.png`, `{dir}/`, `~/raw.md`, `gone.md`, `10.0.0.5:80/x` and [it](file://{dir}/plan.txt). `/etc/hosts x` Of R-0001 and `J-0002`.");
+    let said = format!("Changed `plan.txt:2`, see `{dir}/shot.png`, `{dir}/`, `~/raw.md`, `gone.md`, `10.0.0.5:80/x` and [it](file://{dir}/plan.txt). `/etc/hosts x` Of R-0001 and `Q-0002`.");
     let turns: String = [
         serde_json::json!({"type": "message", "id": "2", "parentId": "1", "message": {"role": "assistant", "stopReason": "toolUse", "content": [step("c1", "edit", serde_json::json!({"path": format!("{dir}/plan.txt"), "edits": [{"oldText": "one", "newText": "one\ntwo"}]})), step("c2", "bash", serde_json::json!({"command": "ls"})), step("c3", "bash", serde_json::json!({"command": "ls"}))]}}),
         serde_json::json!({"type": "message", "id": "3", "parentId": "2", "message": {"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": said}]}}),
@@ -2742,7 +2627,7 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     assert_eq!(get("/api/edits?t=t9&call=c404", &at).0, 502);
     let names = row("reply")["names"].clone();
     assert_eq!((names["10.0.0.5:80/x"].as_str(), names.get("plan.txt:2"), names.as_object().unwrap().len()), (Some("http://10.0.0.5:80/x"), Some(&serde_json::Value::Null), 9), "{names}");
-    assert_eq!((&names["R-0001"], &names["J-0002"]), (&"#R-0001".into(), &"#J-0002".into()));
+    assert_eq!((&names["R-0001"], &names["Q-0002"]), (&"#R-0001".into(), &"#Q-0002".into()));
     let open = |name: &str, more: &str| get(&format!("/api/file?t=t9&name={}{more}", name.replace('/', "%2F")), &at);
     let opened = |name: &str| -> serde_json::Value { let (code, v) = open(name, ""); assert_eq!(code, 200, "{name}: {v}"); serde_json::from_str(&v).unwrap() };
     assert_eq!(opened("plan.txt:2"), serde_json::json!({"path": format!("{dir}/plan.txt"), "line": 2, "text": "one\ntwo\n"}));
@@ -2767,41 +2652,20 @@ fn the_web_page_talks_to_agents_only_for_itself() {
     assert_eq!(post("/api/send", r#"{"t":"t9","text":"hello"}"#, &format!("{json}Origin: http://{at}\r\n")).0, 200);
     assert_eq!(post("/api/stop", r#"{"t":"t9"}"#, json).0, 200);
 
-    // What waits for the owner and what they handed over: as the phone
-    // has them, answered and judged as there.
+    // What waits for the owner: as the phone has it, answered as there.
     l.ok(&["ask", "set", "Stop gpu-box?", "--option", "Stop it"]);
-    for (title, judge) in [("Draw the icon", "--owner-judges"), ("Keep the place", "--owner-judges")] {
-        l.ok(&["job", "new", title, "--said", "a rounder one", "--good", "it looks right", judge, "--give", "me"]);
-    }
-    // The picture handed in, and nothing else of the disk.
-    let (drawn, notes) = (l.0.join("drawn.png"), l.0.join("notes.txt"));
-    std::fs::write(&drawn, "a picture").unwrap();
-    std::fs::write(&notes, "a secret").unwrap();
-    assert_eq!(get("/api/picture?id=J-0001", &at).0, 404);
-    l.ok(&["job", "done", "J-0001", "drawn", "--file", drawn.to_str().unwrap()]);
-    l.ok(&["job", "done", "J-0002", "kept", "--file", notes.to_str().unwrap()]);
-    assert_eq!(get("/api/picture?id=J-0001", &at), (200, "a picture".to_owned()));
-    assert_eq!((get("/api/picture?id=J-0002", &at).0, get("/api/picture?id=/etc/hosts", &at).0), (404, 404));
-    l.ok(&["job", "back", "J-0002", "--owner", "not yet"]);
     let matters = || told(r#"{"matters":""}"#, "matters")["all"].clone();
     assert_eq!(matters(), serde_json::from_str::<serde_json::Value>(&l.ok(&["matters", "--json"])).unwrap());
-    assert_eq!((&matters()["asks"][0]["state"], &matters()["jobs"].as_array().unwrap().len()), (&"open".into(), &2));
+    assert_eq!(matters()["asks"][0]["state"], "open");
     // Asked with the mark of what the phone has: all of it only once any of
     // it changed.
     let mark = matters()["mark"].as_str().unwrap().to_owned();
     assert_eq!(l.ok(&["matters", "--json", "--had", &mark]).trim(), r#"{"same":true}"#);
-    l.ok(&["job", "say", "J-0002", "half of it"]);
+    l.ok(&["ask", "set", "Update it?"]);
     let now: serde_json::Value = serde_json::from_str(&l.ok(&["matters", "--json", "--had", &mark])).unwrap();
-    assert!(now["mark"] != mark.as_str() && now["jobs"].as_array().unwrap().len() == 2, "{now}");
-    let shown: serde_json::Value = serde_json::from_str(&get("/api/job?id=J-0001", &at).1).unwrap();
-    assert_eq!((&shown["job"]["state"], &shown["log"][0]["what"]), (&"showing".into(), &"opened".into()));
-    assert_eq!(get("/api/job?id=J-0009", &at).0, 502);
-    assert_eq!(post("/api/do", r#"{"what":"ok","id":"J-0001"}"#, &format!("{json}Origin: http://evil.example\r\n")).0, 403);
+    assert!(now["mark"] != mark.as_str() && now["asks"].as_array().unwrap().len() == 2, "{now}");
+    assert_eq!(post("/api/do", r#"{"what":"dismiss","id":"Q-0002"}"#, &format!("{json}Origin: http://evil.example\r\n")).0, 403);
     for (body, code) in [
-        (r#"{"what":"back","id":"J-0001","text":" "}"#, 502),
-        (r#"{"what":"back","id":"J-0001","text":"too dark"}"#, 200),
-        (r#"{"what":"ok","id":"J-0001"}"#, 502),
-        (r#"{"what":"drop","id":"J-0002"}"#, 200),
         (r#"{"what":"answer","id":"Q-0001","text":"-- keep it"}"#, 200),
         (r#"{"what":"dismiss","id":"Q-0001"}"#, 502),
         (r#"{"what":"burn","id":"Q-0001"}"#, 400),
@@ -2810,12 +2674,7 @@ fn the_web_page_talks_to_agents_only_for_itself() {
         assert_eq!(got, code, "{body}: {said}");
     }
     let now = matters();
-    let job = |id: &str| now["jobs"].as_array().unwrap().iter().find(|j| j["id"] == id).unwrap().clone();
-    assert_eq!((&job("J-0001")["state"], &job("J-0001")["back"], &job("J-0002")["state"]), (&"open".into(), &1.into(), &"dropped".into()));
-    assert_eq!(now["asks"][0]["answer"], "-- keep it");
-    l.ok(&["job", "done", "J-0001", "lighter"]);
-    assert_eq!(post("/api/do", r#"{"what":"ok","id":"J-0001"}"#, json).0, 200);
-    assert!(matters()["jobs"].as_array().unwrap().iter().any(|j| j["id"] == "J-0001" && j["ended_by"] == "owner"));
+    assert!(now["asks"].as_array().unwrap().iter().any(|a| a["id"] == "Q-0001" && a["answer"] == "-- keep it"), "{now}");
 
     // A reminder and a worker, changed there; from what isn't so any
     // more, or wrong, not.

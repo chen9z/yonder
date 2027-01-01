@@ -126,7 +126,7 @@ pub fn talk_page(live: Live, address: String, on_top: Memo<bool>) -> nsh_core::e
     ui::page(name)
         .map(|p| if nav::first() { crate::home::with_menu(p) } else { p })
         .header_title(title)
-        .header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(crate::chat::turn_button()))
+        .header_right(crate::chat::turn_button())
         // Above the keyboard, as the workspace's terminal is.
         .child(view().flex_1().pb(ui::bottom_inset).child(crate::bots::team(live.clone(), address.clone())).child(
             crate::chat::talk_or_terminal(live, address, program, talking, on_top),

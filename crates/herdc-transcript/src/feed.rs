@@ -188,6 +188,22 @@ pub fn answer(src: &mut impl Source, asked: &Asked) -> Vec<Out> {
     out
 }
 
+/// The rows of `asked`'s session's last [`TAIL`] lines, whole; none: no
+/// session yet.
+pub fn lines(src: &mut impl Source, asked: &Asked) -> Result<Vec<Line>, String> {
+    let Some(s) = locate::session(src, asked)?.filter(|s| s.path.ends_with(".jsonl")) else { return Ok(Vec::new()) };
+    let total = src.lines(&s.path)?;
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+    let first = (total.saturating_sub(TAIL) + 1).max(1);
+    let (mut text, lines) = src.read(&s.path, first)?;
+    text.truncate(text.rfind('\n').map_or(0, |i| i + 1));
+    let mut t = Transcript::new(asked.harness);
+    t.take(&Read { text, first, lines });
+    Ok(t.lines())
+}
+
 /// Between `header` and `end`; failed: `locate` or `read`, and why.
 fn told(src: &mut impl Source, asked: &Asked) -> Result<Vec<Out>, (&'static str, String)> {
     let key = key(asked);

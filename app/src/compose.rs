@@ -5,7 +5,7 @@
 //! put out by a press.
 
 use crate::i18n::t;
-use crate::{jobs, steps, terminal, theme, ui};
+use crate::{pictures, steps, terminal, theme, ui};
 use nsh_core::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -32,7 +32,7 @@ fn from_root(path: &str) -> bool {
 
 /// A picture's path, whole.
 fn is_picture(line: &str) -> bool {
-    from_root(line) && jobs::picture_of(line).is_some()
+    from_root(line) && pictures::picture_of(line).is_some()
 }
 
 /// What a quote's line quotes, the file it is from before it.
@@ -96,7 +96,7 @@ const KEPT: usize = 12;
 
 pub fn keep(path: &str, name: &str, bytes: &[u8]) {
     use nsh_core::platform::clipboard::{data_uri, image_size};
-    let (Some(mime), Some((w, h))) = (jobs::picture_of(name), image_size(bytes).filter(|(w, h)| *w > 0 && *h > 0)) else { return };
+    let (Some(mime), Some((w, h))) = (pictures::picture_of(name), image_size(bytes).filter(|(w, h)| *w > 0 && *h > 0)) else { return };
     let picture = Arc::new((data_uri(mime, bytes), w as f32 / h as f32));
     global::<Sent>().update(|s| {
         if s.0.len() >= KEPT {
@@ -164,7 +164,7 @@ fn tile(on: Option<String>, path: String) -> View {
     let shown = match known {
         Some(picture) => signal(Some(Some((*picture).clone()))),
         None => match crate::live::live() {
-            Some(live) => jobs::loaded(live, on, path.clone()),
+            Some(live) => pictures::loaded(live, on, path.clone()),
             None => signal(Some(None)),
         },
     };

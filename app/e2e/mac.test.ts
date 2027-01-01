@@ -125,15 +125,15 @@ describe("mac", () => {
     await app.waitFor("id:terminal", { state: "gone" });
   }, 60000);
 
-  test("tasks: an ask answered", async () => {
-    await app.keyboard.press("mod+t");
-    await app.waitFor("id:beside >> text:/今晚停掉/", { timeout: 20000 });
-    await app.screenshot(`${OUT}/tasks.png`);
-    await app.press("id:beside >> text:留着");
-    await until("nothing waits", () => !app.shows("id:beside >> text:/今晚停掉/") || app.shows("id:nothing-waits"));
-    await app.screenshot(`${OUT}/tasks2.png`);
-    await app.keyboard.press("mod+t");
-    await app.waitFor("id:beside", { state: "gone" });
+  test("an ask answered over the field", async () => {
+    await app.waitFor("id:inbox >> text:/今晚停掉/", { timeout: 20000 });
+    await app.screenshot(`${OUT}/inbox.png`);
+    await app.press("id:inbox >> text:…");
+    await app.waitFor("id:inbox-sheet >> text:/今晚停掉/");
+    await app.wait(400);
+    await app.screenshot(`${OUT}/inbox-sheet.png`);
+    await app.press("id:inbox-sheet >> text:留着");
+    await app.waitFor("id:inbox", { state: "gone", timeout: 20000 });
   }, 60000);
 
   test("settings, files, changes", async () => {
@@ -247,15 +247,15 @@ describe("mac", () => {
   test("dark, narrow", async () => {
     await app.setColorScheme("dark");
     await app.setViewport(760, 600);
-    await app.keyboard.press("mod+t");
+    await app.keyboard.press("mod+shift+g");
     await app.wait(500);
     expect(app.shows("id:home")).toBe(false);
     await app.screenshot(`${OUT}/dark.png`);
     await app.press("label:左栏");
     await app.waitFor("id:home");
     expect(app.shows("id:beside")).toBe(false);
-    await app.keyboard.press("mod+t");
-    await app.keyboard.press("mod+t");
+    await app.keyboard.press("mod+shift+g");
+    await app.keyboard.press("mod+shift+g");
     await app.setViewport(1064, 820);
   }, 60000);
 

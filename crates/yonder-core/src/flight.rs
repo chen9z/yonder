@@ -5,8 +5,8 @@
 //! refused before anything went (and waits again), or may have gone
 //! (never again, ADR 0005). Two are of what the owner follows
 //! (`matters`): what came of a reminder (`deliveries.run`), and what a bot
-//! asks (`asks.state`); one of what a bot waits for (`waits.state`), one
-//! of what the owner hands over (`jobs.state`), and one of a worker's go
+//! asks (`asks.state`); one of what a bot waits for (`waits.state`), and
+//! one of a worker's go
 //! at a reminder (`shifts.state`). Every change of state in the ledger is an
 //! edge of these tables, found at compile time (`Machine::edge`); what
 //! AGENTS.md rule 2 asks of them is tested here.
@@ -156,35 +156,6 @@ pub const SHIFT: Machine = Machine {
     ],
 };
 
-pub const JOB: Machine = Machine {
-    table: "jobs",
-    column: "state",
-    start: "open",
-    ends: &["closed", "dropped", "expired"],
-    edges: &[
-        // Handed in: to the check, to its lead, or to the owner.
-        ("open", "checking", Said),
-        ("open", "looking", Said),
-        ("open", "showing", Said),
-        ("open", "dropped", Said),
-        ("open", "expired", Timeout),
-        ("checking", "done", Said),
-        ("checking", "showing", Said),
-        ("checking", "open", Said),
-        ("checking", "open", Timeout),
-        ("looking", "done", Said),
-        ("looking", "open", Said),
-        ("looking", "showing", Said),
-        ("looking", "showing", Timeout),
-        ("showing", "done", Said),
-        ("showing", "open", Said),
-        ("showing", "done", Timeout),
-        // It was not, after all.
-        ("done", "open", Said),
-        ("done", "closed", Timeout),
-    ],
-};
-
 impl Machine {
     /// Its edge from `from` to `to` for `kind`. Used in a `const`, one
     /// not in the table does not compile.
@@ -238,7 +209,7 @@ pub(crate) const SENDS: [&Machine; 3] = [&DELIVERY, &ANSWER, &HELD];
 mod tests {
     use super::*;
 
-    const MACHINES: [&Machine; 8] = [&DELIVERY, &ANSWER, &HELD, &RUN, &ASK, &WAIT, &JOB, &SHIFT];
+    const MACHINES: [&Machine; 7] = [&DELIVERY, &ANSWER, &HELD, &RUN, &ASK, &WAIT, &SHIFT];
 
     /// The states the ledger's schema allows in `m`'s column.
     fn schema_states(m: &Machine) -> Vec<String> {

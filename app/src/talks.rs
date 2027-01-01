@@ -60,9 +60,9 @@ fn called(v: &World, t: &Value, project: &str) -> String {
 
 /// Whether terminal `t` has a row among the projects: no bot (it has one of
 /// its own), nor what Yonder or another agent started (it is seen from its
-/// job, or its agent).
+/// result, or its agent).
 pub fn lists(t: &Value) -> bool {
-    let started = t["parent"].as_str().is_some_and(|p| !p.is_empty()) || labelled(t, "yonder.job") || labelled(t, "yonder.worker");
+    let started = t["parent"].as_str().is_some_and(|p| !p.is_empty()) || labelled(t, "yonder.shift") || labelled(t, "yonder.worker");
     t["state"] != "finished" && bots::bot_of(t).is_none() && !started && chat::readable_record(t)
 }
 
@@ -272,7 +272,7 @@ mod tests {
                 {"address": "t3", "state": "live", "status": "idle", "program": codex, "folder": "/tmp/example/ops", "title": "ops"},
                 {"address": "t4", "state": "live", "status": "blocked", "program": codex, "folder": "/tmp/example/lab/", "title": "Tidy up | lab"},
                 {"address": "t5", "state": "live", "program": codex, "labels": {"yonder.bot": "nova"}},
-                {"address": "t6", "state": "live", "program": codex, "labels": {"yonder.job": "J-1"}},
+                {"address": "t6", "state": "live", "program": codex, "labels": {"yonder.shift": "1"}},
                 {"address": "t7", "state": "live", "program": codex, "parent": "t1"},
                 {"address": "t8", "state": "finished", "program": codex},
                 {"address": "t9", "state": "live", "program": {"key": "zsh", "name": "zsh"}},
@@ -317,7 +317,7 @@ mod tests {
         // t4 is blocked; t2 is done, t1 done and seen.
         assert_eq!(waiting(&v, |_| false), (1, "blocked"));
         assert_eq!(waiting(&v, |a| a == "t4"), (1, "done"));
-        // A bot counts, one at a job doesn't: it has no row.
+        // A bot counts, one started for a reminder doesn't: it has no row.
         v.terminals[4]["status"] = "blocked".into();
         v.terminals[5]["status"] = "blocked".into();
         assert_eq!(waiting(&v, |_| false), (2, "blocked"));

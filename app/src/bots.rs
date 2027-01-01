@@ -348,16 +348,15 @@ pub fn bot_page(live: Live, bot: String, on_top: Memo<bool>) -> nsh_core::elemen
     let turns = computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)));
     let talks = computed(move || turns.get() && talking.get());
     let name = bot.clone();
-    let jobs = crate::jobs::of_bot(&live, &bot);
-    ui::page(bot.clone()).map(|p| if nav::first() { crate::home::with_menu(p) } else { p }).header_title(switcher(live.clone(), bot.clone(), jobs)).header_right(view().flex_row().items_center().child(crate::matters::over_button(&live)).child(when(move || turns.get(), crate::chat::turn_button))).child(view().flex_1().pb(ui::bottom_inset).child(dynamic(move || match page.get() {
+    ui::page(bot.clone()).map(|p| if nav::first() { crate::home::with_menu(p) } else { p }).header_title(switcher(live.clone(), bot.clone())).header_right(when(move || turns.get(), crate::chat::turn_button)).child(view().flex_1().pb(ui::bottom_inset).child(dynamic(move || match page.get() {
         Some(address) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks, on_top)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))
 }
 
-/// A bot's page's title: its name, how it is and its `jobs`, a press from the others (a dot while
+/// A bot's page's title: its name, how it is, a press from the others (a dot while
 /// one of them is done or needs you).
-fn switcher(live: Live, bot: String, jobs: Memo<Option<String>>) -> impl IntoElement {
+fn switcher(live: Live, bot: String) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
     let (world, id, first) = (live.view, live.computer.id(), chosen(&live));
     let all = computed(move || {
@@ -419,7 +418,7 @@ fn switcher(live: Live, bot: String, jobs: Memo<Option<String>>) -> impl IntoEle
         .child(
             view()
                 .child(ui::at_most(150.0, text(name).text_size(theme::BODY).line_height(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1)))
-                .child(view().test_id("bot-how").child(text(move || [Some(word(how.get()).to_owned()), jobs.get(), held.get()].into_iter().flatten().collect::<Vec<_>>().join(" · ")).text_size(theme::SMALL).line_height(px(14.0)).text_color(theme::MUTED).number_of_lines(1))),
+                .child(view().test_id("bot-how").child(text(move || [Some(word(how.get()).to_owned()), held.get()].into_iter().flatten().collect::<Vec<_>>().join(" · ")).text_size(theme::SMALL).line_height(px(14.0)).text_color(theme::MUTED).number_of_lines(1))),
         )
         .child(ui::glyph("chevron-down", 14.0, theme::DIM))
         .child(when(move || calls.get().is_some(), move || ui::dot(move || calls.get())));

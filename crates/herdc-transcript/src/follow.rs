@@ -120,21 +120,21 @@ mod tests {
 
     #[test]
     fn only_what_changed_goes_and_makes_the_same() {
-        let was = json!({"asks": [], "jobs": [{"id": "J-1", "state": "open"}, {"id": "J-2", "state": "open"}, {"id": "J-3", "state": "done"}], "lead": "nova", "workers": [{"name": "scout"}], "mark": "a"});
+        let was = json!({"asks": [], "waits": [{"id": "W-1", "state": "open"}, {"id": "W-2", "state": "open"}, {"id": "W-3", "state": "done"}], "lead": "nova", "workers": [{"name": "scout"}], "mark": "a"});
         let mut now = was.clone();
-        now["jobs"] = json!([{"id": "J-4", "state": "open"}, {"id": "J-2", "state": "done"}, {"id": "J-1", "state": "open"}]);
+        now["waits"] = json!([{"id": "W-4", "state": "open"}, {"id": "W-2", "state": "done"}, {"id": "W-1", "state": "open"}]);
         now["workers"] = json!([{"name": "scout"}, {"name": "builder"}]);
         now["mark"] = json!("b");
         let set = changed(&was, &now);
-        assert_eq!(set["jobs"], json!({"ids": ["J-4", "J-2", "J-1"], "new": [{"id": "J-4", "state": "open"}, {"id": "J-2", "state": "done"}]}));
-        assert_eq!(set.as_object().unwrap().keys().collect::<Vec<_>>(), ["jobs", "mark", "workers"]);
+        assert_eq!(set["waits"], json!({"ids": ["W-4", "W-2", "W-1"], "new": [{"id": "W-4", "state": "open"}, {"id": "W-2", "state": "done"}]}));
+        assert_eq!(set.as_object().unwrap().keys().collect::<Vec<_>>(), ["mark", "waits", "workers"]);
         assert_eq!(apply(&was, &set), Some(now.clone()));
         assert_eq!(changed(&now, &now), json!({}));
         // A list empty before has all of it new.
         let asked = json!({"asks": [{"id": "Q-1"}]});
         assert_eq!(apply(&was, &changed(&was, &asked)).unwrap()["asks"], asked["asks"]);
         // Not what it was told from: nothing is guessed.
-        assert_eq!(apply(&json!({"jobs": []}), &set), None);
+        assert_eq!(apply(&json!({"waits": []}), &set), None);
     }
 
     #[test]

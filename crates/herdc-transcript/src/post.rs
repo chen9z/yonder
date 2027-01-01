@@ -25,19 +25,8 @@ pub enum What {
     /// The owner's answer to what a bot asked, or that there is none.
     Answer,
     PutAway,
-    /// A job: given to it, sent back, its check failed, all its parts over,
-    /// stopped without handing in (or a worker at a reminder, without a word), words added, called off; another's words;
-    /// to its lead: handed in, in trouble.
-    Given,
-    Back,
-    Failed,
-    Parts,
+    /// To a worker at a reminder, stopped without a word.
     Stopped,
-    Added,
-    Dropped,
-    Told,
-    HandedIn,
-    Trouble,
     Other,
 }
 
@@ -103,7 +92,7 @@ fn post(fields: &[(&str, &str)], body: String) -> Post {
     let until = |text: &str, ends: &[&str]| ends.iter().filter_map(|e| text.find(e)).min().map_or(text, |i| &text[..i]).trim().to_owned();
     // The rest of the line after `mark`.
     let after = |mark: &str| body.split_once(mark).map(|(_, rest)| rest.lines().next().unwrap_or_default().trim().to_owned());
-    // A job's title goes before what became of it.
+    // A title goes before what became of it.
     let titled = |mark: &str| first.split_once(mark).map_or(first, |(t, _)| t).to_owned();
     let named = |what, title: String| (what, title, String::new());
     let (what, title, said) = match (field("kind").unwrap_or("typed"), field("end").unwrap_or_default()) {
@@ -134,22 +123,6 @@ fn post(fields: &[(&str, &str)], body: String) -> Post {
             let said = until(&body, &["\n\n(What came of it", "\n\nYou asked: "]);
             if said.starts_with("The owner put this away") { named(What::PutAway, title) } else { (What::Answer, title, said) }
         }
-        ("job", "given") => named(What::Given, first.to_owned()),
-        ("job", "back") => (What::Back, titled(": not done yet."), until(body.split_once(" says: ").map_or("", |(_, w)| w), &["\n\n"])),
-        ("job", "failed") => (What::Failed, titled(": not done yet."), after("\n> ").unwrap_or_default()),
-        ("job", "parts") => named(What::Parts, titled(": all its parts are over")),
-        ("job", "stopped") => named(What::Stopped, titled(": you stopped")),
-        ("job", "added") => (What::Added, titled(": the owner adds"), body.split_once('\n').map_or("", |(_, w)| w).trim().to_owned()),
-        ("job", "dropped") => named(What::Dropped, titled(": the owner wants no more of it")),
-        ("job", "told") => {
-            let title = first.rsplit_once(": ").map_or(first, |(t, _)| t).to_owned();
-            (What::Told, title, until(body.split_once('\n').map_or("", |(_, w)| w), &["\n\nAn answer, if it needs one"]))
-        }
-        ("job", "handed-in") => {
-            let (who, said) = first.split_once(" says it is done: ").unwrap_or((first, ""));
-            (What::HandedIn, who.rsplit_once(": ").map_or(who, |(t, _)| t).to_owned(), said.to_owned())
-        }
-        ("job", "trouble") => (What::Trouble, first.strip_prefix("See how this goes: ").unwrap_or(first).to_owned(), body.lines().nth(1).unwrap_or_default().to_owned()),
         _ => named(What::Other, first.to_owned()),
     };
     Post { what, at, title, said, body }

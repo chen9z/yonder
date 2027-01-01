@@ -11,7 +11,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use yonder_model::{Reminder, ReminderState, envelope};
 
 use crate::flight::{ANSWER, DELIVERY, Edge, Kind, RUN};
-use crate::matters::{ANSWERS, AT_ONCE};
+use crate::matters::ANSWERS;
 use crate::redact::redact;
 use crate::store::{HOW_DIR, MAX_HOW, Result, Store, StoreError, get_reminder};
 use crate::when::{Rule, format_utc};
@@ -177,10 +177,10 @@ impl Store {
         let (mut claimed, mut too_big, mut size) = (Vec::new(), Vec::new(), 0);
         {
             let mut stmt = tx.prepare(
-                "SELECT id, coalesce(reminder_id, message_id), body, reminder_id IS NULL AND (substr(message_id, 1, length(?3)) <> ?3 OR substr(message_id, 1, length(?4)) = ?4) FROM deliveries WHERE state = ?2 AND bot = ?1 ORDER BY id",
+                "SELECT id, coalesce(reminder_id, message_id), body, reminder_id IS NULL AND substr(message_id, 1, length(?3)) <> ?3 FROM deliveries WHERE state = ?2 AND bot = ?1 ORDER BY id",
             )?;
             let all: Vec<(Delivery, bool)> = stmt
-                .query_map(params![bot, TAKE.from, ANSWERS, AT_ONCE], |r| Ok((Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }, r.get(3)?)))?
+                .query_map(params![bot, TAKE.from, ANSWERS], |r| Ok((Delivery { id: r.get(0)?, what: r.get(1)?, body: r.get(2)? }, r.get(3)?)))?
                 .collect::<rusqlite::Result<_>>()?;
             let owners = all.iter().any(|(_, owner)| *owner);
             if !owners && !idle {
@@ -343,11 +343,8 @@ fn deliver(tx: &Transaction, home: &Path, r: &Reminder, trigger: &str, at: &str)
 /// `cmd` says which), under each firing: read when it matters, by a bot
 /// started before the manual said it too.
 pub(crate) fn told(cmd: &str, id: &str) -> String {
-    format!("Once it is all done, also when there is nothing for the owner: yonder {cmd} done {id} '<what came of it>' (--nothing-new or --failed if so; --file <its report>). {LINE}")
+    format!("Once it is all done: yonder {cmd} done {id} '<one line for the owner>' [--nothing-new|--failed] [--file <report>]")
 }
-
-/// How to word what came of it, wherever an agent is asked to say it.
-pub(crate) const LINE: &str = "The owner's phone shows that line: at most 30 characters, clear to someone who has not seen the work, no internal names.";
 
 /// What `r`'s file in `home` says about how to do it, as it goes into a
 /// delivery, `more` said of the file; or, if it cannot be, why. None if it

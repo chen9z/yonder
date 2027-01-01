@@ -143,7 +143,7 @@ pub fn preview(line: &Line) -> String {
 
 /// `text` on one line, without markdown's marks: headings', quotes',
 /// lists', bold and code's, and where its links go.
-fn plain(text: &str) -> String {
+pub fn plain(text: &str) -> String {
     let lines = text.lines().map(|l| {
         let l = l.trim_start();
         let l = l.trim_start_matches('#').trim_start_matches('>').trim_start();

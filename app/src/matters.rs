@@ -1,17 +1,16 @@
-//! The Tasks page (`docs/adr/0060`, `0063`), in two parts. Jobs: what
-//! waits for the person (what bots ask of them, bots stopped at a choice
-//! in their terminals, jobs nobody else sees to), and what they handed
-//! over ([`crate::jobs`]). Scheduled: what came of each reminder, and what
-//! bots wait for (`docs/adr/0062`). Yonder on the computer tells it as it
-//! changes ([`crate::follow`]), the app looked at or not; it is kept on the
-//! phone, and what is new in it told ([`crate::away`]). An answer goes
-//! back with `yonder ask answer`: Yonder keeps the first, so one sent
-//! twice is one.
+//! What bots have for the person, over the field of every conversation
+//! ([`inbox`], `docs/adr/0085`): first what waits for their word (what
+//! bots ask, bots stopped at a choice or an error, or taking nothing),
+//! then what is new, each till it was seen, here or on another device. And
+//! what goes off by itself, with what came of it each time, in Settings
+//! ([`scheduled`]). Yonder on the computer tells it as it changes
+//! ([`crate::follow`]), the app looked at or not; it is kept on the phone,
+//! and what is new in it told ([`crate::away`]). An answer goes back with
+//! `yonder ask answer`: Yonder keeps the first, so one sent twice is one.
 
 use crate::bots::Row;
 use crate::chat::time_of;
 use crate::i18n::t;
-use crate::jobs::{self, Job, Part};
 use crate::live::{off, Live};
 use crate::nav::{self, Route};
 use crate::reminders::{due_said, in_said, ms_of, often, yonder_any, Reminder};
@@ -60,6 +59,47 @@ struct Run {
     state: String,
     said: Option<String>,
     file: Option<String>,
+}
+
+/// What the person has not seen yet: what a bot said last in a turn of
+/// theirs, or what came of a reminder or a wait.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct News {
+    id: i64,
+    bot: String,
+    said: String,
+    #[serde(default)]
+    failed: bool,
+    /// Its row in the bot's conversation.
+    line: Option<String>,
+    /// The reminder or the wait it came of, and what that is.
+    of: Option<String>,
+    title: Option<String>,
+    file: Option<String>,
+    at: String,
+}
+
+impl News {
+    /// Not something said: its bot is stopped at an error.
+    fn at_an_error(&self) -> bool {
+        self.failed && self.of.is_none()
+    }
+
+    /// Whose, and what it came of.
+    fn from(&self) -> String {
+        self.title.as_ref().map_or_else(|| self.bot.clone(), |t| format!("{} · {}", self.bot, named(t)))
+    }
+
+    /// What it says; not known, that it is done.
+    fn words(&self) -> String {
+        if self.said.is_empty() && !self.failed { t!("Finished; what it said can't be read").to_owned() } else { self.said.clone() }
+    }
+
+    /// What it says, on one line.
+    fn line(&self) -> String {
+        let said = crate::lasts::plain(&self.words());
+        if self.failed { t!("Failed: {}", said) } else { said }
+    }
 }
 
 /// What a bot waits for, still. When it was last looked for isn't read:
@@ -115,9 +155,12 @@ struct Matters {
     /// The first set first; none from a Yonder before them.
     #[serde(default)]
     waits: Vec<Wait>,
-    /// Last moved first.
+    /// Newest first; None from a Yonder before it.
     #[serde(default)]
-    jobs: Vec<Job>,
+    news: Option<Vec<News>>,
+    /// What bots say last is told as news now: Yonder's daemon runs.
+    #[serde(default)]
+    hears: bool,
     #[serde(default)]
     stuck: Vec<Stuck>,
     /// None from a Yonder that can't have them (or a reminder) changed.
@@ -143,7 +186,7 @@ struct All {
     read: BTreeMap<String, Matters>,
 }
 
-/// The asks and jobs something is being done about now.
+/// The asks and reminders something is being done about now.
 #[derive(Clone, Default, PartialEq)]
 pub struct Going(BTreeSet<String>);
 
@@ -155,6 +198,48 @@ impl Going {
 
 pub fn going() -> Signal<Going> {
     global::<Going>()
+}
+
+/// What is new the person saw here, by computer: gone here at once, and
+/// once it is told there, there.
+#[derive(Clone, Default, PartialEq)]
+struct Seen(BTreeSet<(String, i64)>);
+
+/// The person saw `ids` of what is new.
+pub fn saw(live: &Live, ids: Vec<i64>) {
+    let (seen, computer) = (global::<Seen>(), live.computer.id());
+    let new: Vec<_> = ids.into_iter().map(|id| (computer.clone(), id)).filter(|k| seen.with_untracked(|s| !s.0.contains(k))).collect();
+    if new.is_empty() {
+        return;
+    }
+    seen.update(|s| s.0.extend(new));
+    tell_seen(live);
+}
+
+/// Tells the computer what was seen of what it still has as new: told
+/// again with its next word, if this is lost.
+fn tell_seen(live: &Live) {
+    let (seen, computer) = (global::<Seen>(), live.computer.id());
+    let has: BTreeSet<i64> = all().with_untracked(|a| a.read.get(&computer).and_then(|m| m.news.as_ref()).into_iter().flatten().map(|n| n.id).collect());
+    let old = |(whose, id): &(String, i64)| *whose == computer && !has.contains(id);
+    if seen.with_untracked(|s| s.0.iter().any(old)) {
+        seen.update(|s| s.0.retain(|k| !old(k)));
+    }
+    let ids: Vec<String> = seen.with_untracked(|s| s.0.iter().filter(|k| k.0 == computer).map(|k| k.1.to_string()).collect());
+    if !ids.is_empty() {
+        let l = live.clone();
+        live.outlive(async move {
+            if let Err(why) | Ok(Err(why)) = yonder(&l, &format!("seen {}", ids.join(" "))).await {
+                log::info!("not told as seen yet: {why}");
+            }
+        });
+    }
+}
+
+/// Whether the computer's Yonder tells what its bots say last as news: it
+/// isn't told from their terminals then.
+pub fn tells_news(live: &Live) -> bool {
+    all().with_untracked(|a| a.read.get(&live.computer.id()).is_some_and(|m| m.hears))
 }
 
 fn all() -> Signal<All> {
@@ -223,7 +308,11 @@ pub fn took(live: &Live, now: serde_json::Value) -> bool {
     let (all, computer) = (all(), live.computer.id());
     let was = all.with_untracked(|a| a.read.get(&computer).cloned());
     // The first ever read has nothing new in it: all of it is.
-    let news = was.map(|was| told(&was, &now)).unwrap_or_default();
+    let news = was.as_ref().map(|was| told(was, &now)).unwrap_or_default();
+    // Seen, here or elsewhere: nothing to tell any more.
+    for gone in was.iter().flat_map(|w| w.news.iter().flatten()).filter(|w| !now.news.iter().flatten().any(|n| n.id == w.id)) {
+        crate::away::no_matter(live, &which(gone));
+    }
     all.update(|a| {
         a.raw.insert(computer.clone(), text);
         a.read.insert(computer, now);
@@ -233,17 +322,25 @@ pub fn took(live: &Live, now: serde_json::Value) -> bool {
     }
     let alone = news.len() == 1;
     for (which, title, body) in news {
-        crate::away::matter(live, &which, title, body, alone);
+        // In front, what is new shows over the field.
+        let over = alone && !which.starts_with(NEWS);
+        crate::away::matter(live, &which, title, body, over);
     }
+    tell_seen(live);
     true
 }
 
-/// What `now` has to tell that `was` had not: asks, and what came of
-/// reminders. What had nothing new isn't told.
-fn news<'a>(was: &Matters, now: &'a Matters) -> (Vec<&'a Ask>, Vec<&'a Run>) {
+/// What `now` has that `was` had not: asks, and what is new.
+fn fresh<'a>(was: &Matters, now: &'a Matters) -> (Vec<&'a Ask>, Vec<&'a News>) {
     let asks = now.asks.iter().filter(|a| a.state == "open" && !was.asks.iter().any(|w| w.id == a.id)).collect();
-    let runs = now.runs.iter().filter(|r| matches!(r.state.as_str(), "done" | "failed") && !was.runs.iter().any(|w| w.id == r.id && w.state == r.state)).collect();
-    (asks, runs)
+    let news = now.news.iter().flatten().filter(|n| !was.news.iter().flatten().any(|w| w.id == n.id)).collect();
+    (asks, news)
+}
+
+/// What a notification of it goes by: what it came of, else its bot, for
+/// where a press leads once it isn't news any more.
+fn which(n: &News) -> String {
+    format!("{NEWS}{}:{}", n.id, n.of.as_ref().unwrap_or(&n.bot))
 }
 
 fn newly_stuck<'a>(was: &'a Matters, now: &'a Matters) -> impl Iterator<Item = &'a Stuck> {
@@ -252,18 +349,11 @@ fn newly_stuck<'a>(was: &'a Matters, now: &'a Matters) -> impl Iterator<Item = &
 
 /// All `now` has to tell that `was` had not: its id, a title, what it says.
 fn told(was: &Matters, now: &Matters) -> Vec<(String, String, String)> {
-    let (asks, runs) = news(was, now);
+    let (asks, news) = fresh(was, now);
     let asks = asks.into_iter().map(|a| (a.id.clone(), t!("{} needs you", a.bot), a.question.clone()));
-    let runs = runs.into_iter().map(|r| {
-        let first: String = named(&r.content).chars().take(30).collect();
-        (format!("run-{}", r.id), format!("{} · {first}", r.bot), said(r))
-    });
-    let jobs = now.jobs.iter().filter_map(|j| {
-        let (title, said) = j.news(was.jobs.iter().find(|w| w.id == j.id))?;
-        Some((format!("{JOB}{}", j.id), title, said))
-    });
-    let stuck = newly_stuck(was, now).map(|s| (format!("stuck-{}", s.bot), t!("Messages for {} are held up", s.bot), s.says()));
-    stuck.chain(asks).chain(runs).chain(jobs).collect()
+    let news = news.into_iter().map(|n| (which(n), if n.at_an_error() { t!("{} stopped at an error", n.bot) } else { n.from() }, n.line()));
+    let stuck = newly_stuck(was, now).map(|s| (format!("{STUCK}{}", s.bot), t!("Messages for {} are held up", s.bot), s.says()));
+    stuck.chain(asks).chain(news).collect()
 }
 
 /// Whether the computer's Yonder keeps any of this (followed).
@@ -298,33 +388,50 @@ pub async fn choose_lead(live: &Live, bot: &str) -> Result<(), String> {
     }
 }
 
-/// The jobs handed over (followed), last moved first.
-pub fn jobs(live: &Live) -> Memo<Vec<Job>> {
-    let (all, computer) = (all(), live.computer.id());
-    computed(move || all.with(|a| a.read.get(&computer).map(|m| m.jobs.clone()).unwrap_or_default()))
-}
-
 /// Something that waits for the person's word.
 #[derive(Clone, Debug, PartialEq)]
 enum Waits {
     Ask(Ask),
-    Job(Job),
     /// A bot stopped at a choice in its terminal.
     Choice(String),
+    /// A bot stopped at an error.
+    Error(News),
     Stuck(Stuck),
+}
+
+impl Waits {
+    /// The bot whose conversation shows it.
+    fn bot(&self) -> Option<&str> {
+        match self {
+            Waits::Ask(_) => None,
+            Waits::Choice(bot) => Some(bot),
+            Waits::Error(n) => Some(&n.bot),
+            Waits::Stuck(s) => Some(&s.bot),
+        }
+    }
+
+    fn says(&self) -> String {
+        match self {
+            Waits::Ask(a) => a.question.lines().next().unwrap_or_default().to_owned(),
+            Waits::Choice(b) => t!("{} waits for you to choose", b),
+            Waits::Error(n) => t!("{} stopped at an error", n.bot),
+            Waits::Stuck(s) => t!("Messages for {} are held up", s.bot),
+        }
+    }
 }
 
 fn waits(live: &Live) -> Memo<Vec<Waits>> {
     let (all, computer) = (all(), live.computer.id());
     let rows = crate::bots::rows(live);
     computed(move || {
-        let known = all.with(|a| a.read.get(&computer).map(|m| (m.asks.clone(), m.jobs.clone(), m.stuck.clone())).unwrap_or_default());
-        let blocked = blocked(&rows.get());
-        // One at a choice says so itself.
-        let stuck: Vec<Waits> = known.2.into_iter().filter(|s| !blocked.contains(&s.bot)).map(Waits::Stuck).collect();
-        let choices = blocked.into_iter().map(Waits::Choice).chain(stuck);
-        let asks = known.0.into_iter().filter(|a| a.state == "open").map(Waits::Ask);
-        choices.chain(asks).chain(known.1.into_iter().filter(|j| j.part(0) == Part::Stuck).map(Waits::Job)).collect()
+        let (asks, stuck, news) = all.with(|a| a.read.get(&computer).map(|m| (m.asks.clone(), m.stuck.clone(), m.news.clone().unwrap_or_default())).unwrap_or_default());
+        let choices = blocked(&rows.get()).into_iter().map(Waits::Choice);
+        let mut all: Vec<Waits> = choices.chain(news.into_iter().filter(News::at_an_error).map(Waits::Error)).collect();
+        // One at a choice, or an error, says why itself.
+        let stuck: Vec<Waits> = stuck.into_iter().filter(|s| !all.iter().any(|w| w.bot() == Some(&s.bot))).map(Waits::Stuck).collect();
+        all.extend(stuck);
+        all.extend(asks.into_iter().filter(|a| a.state == "open").map(Waits::Ask));
+        all
     })
 }
 
@@ -332,6 +439,21 @@ fn waits(live: &Live) -> Memo<Vec<Waits>> {
 pub fn waiting(live: &Live) -> Memo<usize> {
     let waits = waits(live);
     computed(move || waits.with(Vec::len))
+}
+
+/// What the person has not seen, newest first.
+fn unseen(live: &Live) -> Memo<Vec<News>> {
+    let (all, seen, computer) = (all(), global::<Seen>(), live.computer.id());
+    computed(move || {
+        let news = all.with(|a| a.read.get(&computer).and_then(|m| m.news.clone())).unwrap_or_default();
+        seen.with(|s| news.into_iter().filter(|n| !n.at_an_error() && !s.0.contains(&(computer.clone(), n.id))).collect())
+    })
+}
+
+/// What of it `bot`'s conversation shows: its id, its row there.
+pub fn in_talk(live: &Live, bot: &str) -> Memo<Vec<(i64, String)>> {
+    let (unseen, bot) = (unseen(live), bot.to_owned());
+    computed(move || unseen.with(|n| n.iter().filter(|n| n.bot == bot).filter_map(|n| Some((n.id, n.line.clone()?))).collect()))
 }
 
 /// What the person may change by hand: its id, its title, what it is.
@@ -370,14 +492,14 @@ pub fn quoted(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
-/// Whom an answer being written to ask or job `id` is kept for, among
+/// Whom an answer being written to ask `id` is kept for, among
 /// the drafts.
-pub fn draft_key(live: &Live, id: &str) -> String {
+fn draft_key(live: &Live, id: &str) -> String {
     format!("{}\0ask:{id}", live.computer.id())
 }
 
-/// Has Yonder do `words` (`ask answer …`, `job ok …`) about ask or job `id`.
-pub fn act(live: &Live, id: &str, words: String) {
+/// Has Yonder do `words` (`ask answer …`, `remind now …`) about `id`.
+fn act(live: &Live, id: &str, words: String) {
     let going = going();
     if going.with_untracked(|g| g.contains(id)) {
         return;
@@ -508,15 +630,6 @@ impl Task {
         self.runs.first().map_or("", |r| &r.state)
     }
 
-    /// The time it went off that its card is of: the last, if it
-    /// [`tells`]; else the last result still, for a day, when all that
-    /// went off since came to nothing or isn't done.
-    fn telling(&self, now: u64) -> Option<&Run> {
-        const STAYS: u64 = 24 * 3600 * 1000;
-        let (n, run) = self.runs.iter().enumerate().find(|(_, r)| tells(&r.state))?;
-        (n == 0 || run.state == "done" && ms_of(&run.due_at).is_some_and(|at| now < at + STAYS)).then_some(run)
-    }
-
     fn due(&self) -> Option<String> {
         self.next.as_ref().and_then(due_said)
     }
@@ -557,33 +670,33 @@ enum Open {
 
 /// The action of a note of what is new here; its argument, which.
 pub const SHOW: &str = "matters.show";
-/// What starts a job's id there.
-const JOB: &str = "job-";
-
-/// The part of the page shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Shown {
-    #[default]
-    Jobs,
-    Scheduled,
-}
+/// What starts [`which`] of what is new, and of a bot taking nothing.
+const NEWS: &str = "news-";
+const STUCK: &str = "stuck-";
 
 /// Shows `which` of what was told, over the page shown.
-pub fn show(which: &str) {
-    if let Some(id) = which.strip_prefix(JOB) {
-        return nav::to(Route::Job(id.to_owned()));
+pub fn show(live: &Live, which: &str) {
+    if let Some(bot) = which.strip_prefix(STUCK) {
+        return see(live, bot, true);
     }
-    global::<Shown>().set(if which.starts_with("run-") { Shown::Scheduled } else { Shown::Jobs });
-    nav::to(Route::Matters);
+    let Some((id, of)) = which.strip_prefix(NEWS).and_then(|n| n.split_once(':')) else {
+        return global::<Option<Open>>().set(Some(Open::Ask(which.to_owned())));
+    };
+    let computer = live.computer.id();
+    // What came of a reminder is in no conversation.
+    if all().with_untracked(|a| a.read.get(&computer).is_some_and(|m| m.runs.iter().any(|r| r.reminder == of))) {
+        global::<Option<Open>>().set(Some(Open::Task(of.to_owned())));
+        return saw(live, id.parse().into_iter().collect());
+    }
+    see(live, of, true);
 }
 
-/// Shows what Yonder keeps by number `id`, named in a conversation: a job's
-/// page, else its sheet, over the conversation.
+/// Shows what Yonder keeps by number `id`, named in a conversation: its
+/// sheet, over the conversation.
 pub fn look_at(live: &Live, id: &str) {
     let computer = live.computer.id();
     let kept = all().with_untracked(|a| {
         a.read.get(&computer).is_some_and(|m| match id.as_bytes()[0] {
-            b'J' => m.jobs.iter().any(|j| j.id == id),
             b'Q' => m.asks.iter().any(|a| a.id == id),
             b'W' => m.waits.iter().any(|w| w.id == id),
             _ => m.reminders.iter().any(|r| r.id == id) || m.runs.iter().any(|r| r.reminder == id),
@@ -591,11 +704,10 @@ pub fn look_at(live: &Live, id: &str) {
     });
     let id = id.to_owned();
     if !kept {
-        return live.say(Note::info(t!("No longer among the tasks"), id));
+        return live.say(Note::info(t!("No longer kept"), id));
     }
     dismiss_keyboard();
     let open = match id.as_bytes()[0] {
-        b'J' => return nav::to(Route::Job(id)),
         b'Q' => Open::Ask(id),
         b'W' => Open::Wait(id),
         _ => Open::Task(id),
@@ -603,119 +715,174 @@ pub fn look_at(live: &Live, id: &str) {
     global::<Option<Open>>().set(Some(open));
 }
 
-/// The page, over the one it is looked at from, which is under it as it was.
-pub fn over_page(live: Live) -> nsh_core::element::NavPage {
-    ui::page(t!("Tasks")).child(scroll().flex_1().child(view().pb(ui::bottom_inset).child(page(live))))
-}
-
-/// The press, on the top right, that opens it, with how much waits there
-/// for the person's word; nothing where this computer's Yonder keeps none.
-pub fn over_button(live: &Live) -> impl IntoElement {
-    let (any, waits) = (any(live), waits(live));
-    let count = move || waits.with(Vec::len);
-    when(move || any.get(), move || {
+/// Over the field of the conversation with the agent at `address`, and over
+/// the list of them (None): what waits for the person's word, decided
+/// there, and what is new, whoever's. Nothing while typing: the room above
+/// the keyboard is small.
+pub fn inbox(live: Live, address: Option<String>) -> impl IntoElement {
+    let (waits, unseen, world) = (waits(&live), unseen(&live), live.view);
+    let (whose, at) = (address.clone(), address);
+    let here = computed(move || world.with(|v| v.terminal(whose.as_deref()?).and_then(crate::bots::bot_of).map(str::to_owned)));
+    // It asks something itself: that is large, this a line.
+    let asked = computed(move || world.with(|v| v.terminal(at.as_deref()?).and_then(crate::agents::status_of)) == Some("blocked"));
+    // What the conversation under it shows, it says itself.
+    let waits = computed(move || here.with(|here| waits.with(|w| w.iter().filter(|w| here.is_none() || w.bot() != here.as_deref()).cloned().collect::<Vec<_>>())));
+    let fresh = computed(move || here.with(|here| unseen.with(|n| n.iter().filter(|n| n.line.is_none() || Some(&n.bot) != here.as_ref()).cloned().collect::<Vec<_>>())));
+    let typing = computed(|| keyboard_height().0 > 0.0);
+    let open = signal(false);
+    let quickly = computed(move || waits.with(|w| match w.first() {
+        Some(Waits::Ask(a)) if quick(a) && !asked.get() => Some(a.clone()),
+        _ => None,
+    }));
+    let any = computed(move || !waits.with(Vec::is_empty) || !fresh.with(Vec::is_empty));
+    let (wait, new) = (move || waits.with(Vec::len), move || fresh.with(Vec::len));
+    let said = move || waits.with(|w| w.first().map(Waits::says)).or_else(|| fresh.with(|n| n.first().map(|n| format!("{}: {}", n.from(), n.line())))).unwrap_or_default();
+    let counted = move || {
+        let of = |what: &str, n: usize| match n { 0 => None, 1 => Some(what.to_owned()), n => Some(format!("{what} {n}")) };
+        [of(t!("Needs your word"), wait()), of(t!("News"), new())].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    };
+    let to = live.clone();
+    let line = move || {
+        let to = to.clone();
         view()
             .flex_row()
             .items_center()
-            .gap(px(5.0))
-            .h(px(34.0))
-            .hit_slop(ui::reach(34.0))
-            .mx(px(4.0))
-            .px(px(12.0))
-            .rounded(px(17.0))
-            .bg(theme::RAISED)
+            .gap(px(10.0))
+            .mx(px(if crate::desk::on() { 24.0 } else { 12.0 }))
+            .mb(px(6.0))
+            .px(px(14.0))
+            .h(px(44.0))
+            .rounded(px(14.0))
+            .bg(theme::POPOVER)
+            .border_1()
+            .border_color(theme::BORDER)
             .active(|s| s.bg(theme::HOVER))
             .role(AccessibilityRole::Button)
-            .label(move || if count() == 0 { t!("Tasks").to_owned() } else { format!("{} · {}", t!("Tasks"), count()) })
-            .test_id("matters-over")
-            .on_press(|| show(""))
-            .child(text(t!("Tasks")).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
-            .child(when(move || count() > 0, move || text(move || count().to_string()).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(theme::BLOCKED)))
-    })
+            .label(move || format!("{}: {}", counted(), said()))
+            .test_id("inbox")
+            .on_press(move || {
+                // One that is decided in its bot's conversation, alone: there.
+                let there = waits.with_untracked(|w| if w.len() == 1 && untracked(new) == 0 { w[0].bot().map(str::to_owned) } else { None });
+                match there {
+                    Some(bot) => see(&to, &bot, true),
+                    None => open.set(true),
+                }
+            })
+            .child(view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(move || theme::now(if wait() > 0 { theme::WORKING } else { theme::ACCENT })))
+            .child(text(said).flex_1().text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND).number_of_lines(1))
+            .child(text(counted).text_size(theme::CAPTION).text_color(theme::DIM))
+    };
+    let answers = live.clone();
+    view()
+        .child(dynamic(move || match quickly.get() {
+            _ if typing.get() || !any.get() => view().into_element(),
+            Some(a) => quick_card(answers.clone(), a, move || wait() + new(), move || open.set(true)).into_element(),
+            None => line().into_element(),
+        }))
+        .child(whole(live, waits, fresh, open))
 }
 
-/// Over the field of the conversation with the agent at `address`: what
-/// waits for the person's word, whoever's, decided there. Nothing while
-/// typing: the room above the keyboard is small.
-pub fn strip(live: Live, address: String) -> impl IntoElement {
-    let (all, world) = (waits(&live), live.view);
-    let whose = address.clone();
-    let here = computed(move || world.with(|v| v.terminal(&whose).and_then(|t| crate::bots::bot_of(t)).map(str::to_owned)));
-    // It asks something itself: that is large, this a line.
-    let asked = computed(move || world.with(|v| v.terminal(&address).and_then(crate::agents::status_of) == Some("blocked")));
-    // Its own choice is under its conversation already.
-    // Nor what the page beside it shows.
-    let beside = computed(|| crate::desk::on().then(|| nav::routes().with(|r| r.0.last().cloned())).flatten());
-    let first = computed(move || {
-        let (here, beside) = (here.get(), beside.get());
-        let elsewhere = |w: &&Waits| match (w, &beside) {
-            (_, Some(Route::Matters)) => true,
-            (Waits::Job(j), Some(Route::Job(id))) => j.id == *id,
-            (Waits::Choice(b), _) => Some(b) == here.as_ref(),
-            (Waits::Stuck(s), _) => Some(&s.bot) == here.as_ref(),
-            _ => false,
-        };
-        all.with(|w| w.iter().filter(|w| !elsewhere(w)).cloned().collect::<Vec<_>>())
-    });
-    let asks = computed(move || first.with(|w| w.iter().filter_map(|w| if let Waits::Ask(a) = w { Some(a.clone()) } else { None }).collect::<Vec<_>>()));
-    let (top, typing) = (computed(move || first.with(|w| w.first().cloned())), computed(|| keyboard_height().0 > 0.0));
-    let (answers, to) = (live.clone(), live.clone());
-    let open = signal(false);
-    effect(move || if open.get() && asks.with(Vec::is_empty) { open.set(false) });
-    let said = move || first.with(|w| match w.first() {
-        Some(Waits::Ask(a)) => a.question.lines().next().unwrap_or_default().to_owned(),
-        Some(Waits::Job(j)) => format!("{}: {}", j.title, j.how()),
-        Some(Waits::Choice(b)) => t!("{} waits for you to choose", b),
-        Some(Waits::Stuck(s)) => t!("Messages for {} are held up", s.bot),
-        None => String::new(),
-    });
+/// All of it, each new thing in full: seen once the sheet is closed, as
+/// far down as it was read.
+fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Signal<bool>) -> impl IntoElement {
     let close = move || open.set(false);
-    view()
-        .child(dynamic(move || {
-            let Some(top) = top.get().filter(|_| !typing.get()) else { return view().into_element() };
-            if let Waits::Ask(a) = &top
-                && quick(a)
-                && !asked.get()
-            {
-                return quick_card(answers.clone(), a.clone(), move || first.with(Vec::len), move || open.set(true)).into_element();
-            }
-            let to = to.clone();
-            view()
-                .flex_row()
-                .items_center()
-                .gap(px(10.0))
-                .mx(px(if crate::desk::on() { 24.0 } else { 12.0 }))
-                .mb(px(6.0))
-                .px(px(14.0))
-                .h(px(44.0))
-                .rounded(px(14.0))
-                .bg(theme::POPOVER)
-                .border_1()
-                .border_color(theme::BORDER)
-                .active(|s| s.bg(theme::HOVER))
-                .role(AccessibilityRole::Button)
-                .label(move || format!("{}: {}", t!("Needs your word"), said()))
-                .test_id("waits-strip")
-                .on_press(move || match first.with_untracked(|w| w.first().cloned()) {
-                    Some(Waits::Ask(_)) => open.set(true),
-                    Some(Waits::Job(j)) => nav::push(Route::Job(j.id)),
-                    Some(Waits::Choice(b)) => nav::to(Route::Bot(b)),
-                    Some(Waits::Stuck(s)) => see(&to, &s.bot, true),
-                    None => {}
-                })
-                .child(view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(theme::WORKING))
-                .child(text(said).flex_1().text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND).number_of_lines(1))
-                .child(text(move || match first.with(Vec::len) { 0 | 1 => t!("Needs your word").to_owned(), n => format!("{} {n}", t!("Needs your word")) }).text_size(theme::CAPTION).text_color(theme::DIM))
-                .into_element()
-        }))
-        .child(ui::bottom_sheet().open(move || Some(open.get())).on_close(close).on_cancel(close).child(view().w_full().child(
-            ui::sheet_panel().pb(move || px(safe_area().bottom.0 + 16.0)).child(ui::grabber().mb(px(12.0))).child(
-                scroll().max_h(move || px(window().height.0 * 0.7)).child(view().gap(px(10.0)).test_id("waits-sheet").child(each(move || asks.get(), |a| a.id.clone(), {
-                    let live = live.clone();
-                    move |a, _| ask_card(live.clone(), a.get_untracked(), close)
-                }))),
+    // Each one's end in the sheet, and how far down it was read.
+    let ends = stored(BTreeMap::<i64, f32>::new());
+    let (read, room) = (stored(0.0f32), stored(0.0f32));
+    let was = stored(false);
+    let sees = live.clone();
+    effect(move || {
+        let now = open.get();
+        if was.replace(now) && !now {
+            let down = read.get().max(room.get());
+            saw(&sees, ends.with(|e| e.iter().filter(|(_, end)| **end <= down + 1.0).map(|(id, _)| *id).collect()));
+        }
+        if now {
+            ends.replace(BTreeMap::new());
+            read.replace(0.0);
+        }
+    });
+    // Nothing left in it.
+    effect(move || if open.get() && waits.with(Vec::is_empty) && fresh.with(Vec::is_empty) { open.set(false) });
+    let heading = |title: &'static str| text(title).px(px(20.0)).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED);
+    let inside = move || {
+        let (live, others) = (live.clone(), live.clone());
+        scroll()
+            .max_h(move || px(window().height.0 * 0.7))
+            .on_layout(move |b: &Bounds<Points>| {
+                room.replace(b.size.height.0);
+            })
+            .on_scroll(move |e: &ScrollEvent| {
+                let down = e.offset.y.0 + e.size.height.0;
+                read.replace(read.get().max(down));
+            })
+            .child(
+                view()
+                    .gap(px(10.0))
+                    .test_id("inbox-sheet")
+                    .child(when(move || !waits.with(Vec::is_empty), move || heading(t!("Needs your word"))))
+                    .child(each(
+                        move || waits.get(),
+                        |w| match w {
+                            Waits::Ask(a) => a.id.clone(),
+                            Waits::Choice(b) => format!("choice {b}"),
+                            Waits::Error(n) => format!("error {}", n.id),
+                            Waits::Stuck(s) => format!("stuck {}", s.bot),
+                        },
+                        move |w, _| match w.get_untracked() {
+                            Waits::Ask(a) => ask_card(live.clone(), a, close).into_element(),
+                            Waits::Choice(b) => to_see(&live, &b, t!("Needs your word"), t!("It waits in its terminal for you to choose").into(), close).into_element(),
+                            Waits::Error(n) => to_see(&live, &n.bot, t!("Stopped at an error"), if n.said.is_empty() { at(&n.at) } else { n.said.clone() }, close).into_element(),
+                            Waits::Stuck(s) => to_see(&live, &s.bot, t!("Messages held up"), s.says(), close).into_element(),
+                        },
+                    ))
+                    .child(when(move || !fresh.with(Vec::is_empty), move || heading(t!("News"))))
+                    .child(each(move || fresh.get(), |n| n.id, move |n, _| {
+                        let n = n.get_untracked();
+                        let id = n.id;
+                        news_card(&others, n, close).on_layout(move |b: &Bounds<Points>| {
+                            let mut all = ends.get();
+                            all.insert(id, b.origin.y.0 + b.size.height.0);
+                            ends.replace(all);
+                        })
+                    })),
+            )
+    };
+    ui::bottom_sheet().open(move || Some(open.get())).on_close(close).on_cancel(close).child(
+        view().w_full().child(ui::sheet_panel().pb(move || px(safe_area().bottom.0 + 16.0)).child(ui::grabber().mb(px(12.0))).child(when(move || open.get(), inside))),
+    )
+}
+
+/// Something new: whose, what it came of, when; all it says, its file, and
+/// the way to its conversation.
+fn news_card(live: &Live, n: News, first: impl Fn() + Copy + 'static) -> View {
+    let doc = crate::pieces::parsed(&if n.failed { t!("Failed: {}", n.said) } else { n.words() }).0;
+    card(
+        view()
+            .px(px(16.0))
+            .pt(px(14.0))
+            .pb(px(8.0))
+            .gap(px(6.0))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(text(n.from()).flex_1().text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(if n.failed { theme::BLOCKED } else { theme::FOREGROUND }).number_of_lines(1))
+                    .child(text(at(&n.at)).text_size(theme::CAPTION).text_color(theme::DIM)),
+            )
+            .child(nsh_base::text_view().document(move || Some(doc.clone())).text_size(theme::CALLOUT).line_height(px(21.0)).text_color(theme::FOREGROUND))
+            .child(
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .min_h(px(36.0))
+                    .child(view().flex_shrink(1.0).children(n.file.clone().map(|f| file_button(f, None, first))))
+                    .child(see_button(live, &n.bot, true, first)),
             ),
-        )))
+    )
+    .test_id(&format!("news:{}", n.id))
 }
 
 /// An ask that is [`quick`], over the field: its answers to press, and the
@@ -741,7 +908,7 @@ fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: imp
         .bg(theme::POPOVER)
         .border_1()
         .border_color(ui::faint(theme::WORKING))
-        .test_id("waits-strip")
+        .test_id("inbox")
         .child(calls(t!("Needs your word"), {
             let bot = a.bot.clone();
             move || if count() > 1 { format!("{bot} · {}", t!("{} in all", count())) } else { bot.clone() }
@@ -796,157 +963,52 @@ pub fn calls(what: &'static str, more: impl Fn() -> String + 'static) -> View {
         .child(text(move || Some(more()).filter(|m| !m.is_empty()).map(|m| format!("· {m}")).unwrap_or_default()).flex_1().text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1))
 }
 
-fn page(live: Live) -> impl IntoElement {
+/// What goes off by itself, each with what came of it last and when it does
+/// next, and what bots wait for.
+pub fn scheduled(live: &Live) -> View {
     let (all, computer) = (all(), live.computer.id());
     let known = computed(move || all.with(|a| a.read.get(&computer).cloned().unwrap_or_default()));
-    let shown = global::<Shown>();
-    let waits = waits(&live);
     let open = global::<Option<Open>>();
-    // Whose it is, said where there is more than one.
-    let several = computed(move || known.with(|m| m.asks.iter().map(|a| &a.bot).chain(m.waits.iter().map(|w| &w.bot)).chain(m.runs.iter().map(|r| &r.bot)).collect::<BTreeSet<_>>().len() > 1));
-    let scheduled = move || shown.get() == Shown::Scheduled;
-    view()
-        .pb(px(16.0))
-        .test_id("matters")
-        .child(
-            view()
-                .flex_row()
-                .mx(theme::INSET)
-                .mt(px(8.0))
-                .p(px(3.0))
-                .rounded(px(12.0))
-                .bg(theme::RAISED)
-                .child(part(t!("Jobs"), Shown::Jobs, "part:jobs", move || waits.with(Vec::len)))
-                .child(part(t!("Scheduled"), Shown::Scheduled, "part:scheduled", || 0)),
-        )
-        .child(when(scheduled, move || scheduled_part(known, several, open)).otherwise(move || jobs_part(live.clone(), known, waits, several, open)))
-}
-
-/// One of the two parts, to turn to.
-fn part(name: &'static str, mine: Shown, id: &'static str, count: impl Fn() -> usize + Copy + 'static) -> impl IntoElement {
-    let shown = global::<Shown>();
-    let on = move || shown.get() == mine;
-    view()
-        .flex_1()
-        .flex_row()
-        .h(px(38.0))
-        .gap(px(5.0))
-        .items_center()
-        .justify_center()
-        .rounded(px(10.0))
-        // Raised off the track, in the light as in the dark.
-        .bg(move || if !on() { Hsla::transparent_black() } else if dark() { theme::now(theme::SELECTED) } else { theme::now(theme::BACKGROUND) })
-        .border_1()
-        .border_color(move || if on() { theme::now(theme::BORDER) } else { Hsla::transparent_black() })
-        .role(AccessibilityRole::Tab)
-        .label(name)
-        .accessibility_state(move || AccessibilityState { selected: on(), ..Default::default() })
-        .test_id(id)
-        .on_press(move || shown.set(mine))
-        .child(text(name).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(move || theme::now(if on() { theme::FOREGROUND } else { theme::MUTED })))
-        .child(when(move || count() > 0, move || text(move || count().to_string()).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::BLOCKED)))
-}
-
-/// What waits for the person, and what they handed over: by what they
-/// have to do with it.
-fn jobs_part(live: Live, known: Memo<Matters>, waits: Memo<Vec<Waits>>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
-    let of = move |part: Part| {
-        computed(move || {
-            let now = crate::chat::now_ms();
-            known.with(|m| m.jobs.iter().filter(|j| j.part(now) == part && !j.told_with_whole()).cloned().collect::<Vec<_>>())
-        })
-    };
-    let (look, fresh, going, over) = (of(Part::Look), of(Part::Fresh), of(Part::Going), of(Part::Over));
-    let handled = computed(move || known.with(|m| m.asks.iter().filter(|a| a.state != "open").cloned().collect::<Vec<_>>()));
-    let unfolded = signal(BTreeSet::<&'static str>::new());
-    view()
-        .pt(px(12.0))
-        .gap(px(10.0))
-        .child(when(move || waits.with(Vec::is_empty) && look.with(Vec::is_empty), || {
-            card(view().flex_row().items_center().gap(px(12.0)).px(px(16.0)).py(px(12.0)).child(mark(|| "answered".into())).child(text(t!("Nothing needs your word")).flex_1().text_size(theme::ROW).text_color(theme::MUTED))).test_id("nothing-waits")
-        }))
-        .child(each(
-            move || waits.get(),
-            |w| match w {
-                Waits::Ask(a) => a.id.clone(),
-                Waits::Job(j) => j.id.clone(),
-                Waits::Choice(b) => format!("choice {b}"),
-                Waits::Stuck(s) => format!("stuck {}", s.bot),
-            },
-            move |w, _| match w.get_untracked() {
-                Waits::Ask(a) => ask_card(live.clone(), a, || {}).into_element(),
-                Waits::Job(j) => card(jobs::job_row(signal(j).read_only(), || false)).into_element(),
-                Waits::Choice(b) => at_a_choice(b).into_element(),
-                Waits::Stuck(s) => is_stuck(live.clone(), s).into_element(),
-            },
-        ))
-        .child(each(move || look.get(), |j| j.id.clone(), |j, _| jobs::look_card(j)))
-        .child(when(move || fresh.with(|j| !j.is_empty()), move || card(each(move || fresh.get(), |j| j.id.clone(), |j, n| jobs::job_row(j, move || n.get() > 0)))))
-        .child(fold("going", "clock", t!("Under way"), move || going.with(Vec::len), unfolded, move || each(move || going.get(), |j| j.id.clone(), |j, _| jobs::job_row(j, || true)).into_element()))
-        .child(fold("over", "check", t!("Over"), move || over.with(Vec::len) + handled.with(Vec::len), unfolded, move || {
-            view()
-                .child(each(move || over.get(), |j| j.id.clone(), |j, _| jobs::job_row(j, || true)))
-                .child(each(move || handled.get(), |a| a.id.clone(), move |a, _| handled_row(a, || true, several, open)))
-                .into_element()
-        }))
-}
-
-/// What needs nothing of the person, in a line: how many; pressed, which.
-/// None: not there.
-fn fold(id: &'static str, icon: &'static str, title: &'static str, count: impl Fn() -> usize + Copy + 'static, unfolded: Signal<BTreeSet<&'static str>>, rows: impl Fn() -> AnyElement + Copy + 'static) -> impl IntoElement {
-    let open = move || unfolded.with(|u| u.contains(id));
-    when(move || count() > 0, move || {
-        card(
-            view()
-                .child(
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(12.0))
-                        .px(px(16.0))
-                        .h(px(52.0))
-                        .active(|s| s.bg(theme::HOVER))
-                        .role(AccessibilityRole::Button)
-                        .label(move || format!("{title} · {}", count()))
-                        .test_id(&format!("fold:{id}"))
-                        .on_press(move || {
-                            ui::smoothly();
-                            unfolded.update(|u| if !u.remove(id) { u.insert(id); })
-                        })
-                        .child(view().w(px(28.0)).items_center().child(ui::glyph(icon, 16.0, theme::DIM)))
-                        .child(text(title).flex_1().text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED))
-                        .child(text(move || count().to_string()).text_size(theme::FOOTNOTE).text_color(theme::DIM))
-                        .child(ui::chevron(open, 14.0)),
-                )
-                .child(when(open, rows)),
-        )
-    })
-}
-
-/// What came of what goes off by itself, and when it does next.
-fn scheduled_part(known: Memo<Matters>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
-    let went = computed(move || {
-        let now = crate::chat::now_ms();
-        known.with(|m| tasks(m).into_iter().map(|t| (t.telling(now).cloned(), t)).collect::<Vec<_>>())
-    });
-    let results = computed(move || went.with(|all| all.iter().filter_map(|(run, t)| Some((t.clone(), run.clone()?))).collect::<Vec<_>>()));
-    let quiet = move |goes: bool| computed(move || went.with(|all| all.iter().filter(|(run, t)| run.is_none() && t.next.is_some() == goes).map(|(_, t)| t.clone()).collect::<Vec<_>>()));
-    let (others, stopped) = (quiet(true), quiet(false));
-    let unfolded = signal(BTreeSet::<&'static str>::new());
+    let set = computed(move || known.with(tasks));
+    let of = move |goes: bool| computed(move || set.with(|all| all.iter().filter(|t| t.next.is_some() == goes).cloned().collect::<Vec<_>>()));
+    let (on, stopped) = (of(true), of(false));
     let awaited = computed(move || known.with(|m| m.waits.clone()));
+    let unfolded = signal(false);
+    // Whose it is, said where there is more than one.
+    let several = computed(move || set.with(|t| t.iter().map(|t| &t.bot).collect::<BTreeSet<_>>().len() > 1));
     view()
-        .child(when(move || went.with(Vec::is_empty) && awaited.with(Vec::is_empty), || ui::empty("clock", || t!("Nothing is scheduled").into(), t!("Tell a bot what to do and when, and it is listed here."))))
-        .child(when(move || results.with(|w| !w.is_empty()), move || {
-            view().child(ui::card_heading(t!("Latest results"))).child(view().gap(px(10.0)).child(each(move || results.get(), |(t, _)| t.id.clone(), move |t, _| result_card(t, several, open))))
+        .child(when(move || set.with(Vec::is_empty) && awaited.with(Vec::is_empty), || ui::empty("clock", || t!("Nothing is scheduled").into(), t!("Tell a bot what to do and when, and it is listed here."))))
+        .child(when(move || on.with(|t| !t.is_empty()), move || card(each(move || on.get(), |t| t.id.clone(), move |t, n| task_row(t, n, several, open)))))
+        .child(when(move || stopped.with(|t| !t.is_empty()), move || {
+            let shown = move || unfolded.get();
+            let press = view()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .px(px(16.0))
+                .h(px(52.0))
+                .active(|s| s.bg(theme::HOVER))
+                .role(AccessibilityRole::Button)
+                .label(move || format!("{} · {}", t!("Not going off any more"), stopped.with(Vec::len)))
+                .test_id("stopped")
+                .on_press(move || {
+                    ui::smoothly();
+                    unfolded.update(|u| *u = !*u);
+                })
+                .child(text(t!("Not going off any more")).flex_1().text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED))
+                .child(text(move || stopped.with(Vec::len).to_string()).text_size(theme::FOOTNOTE).text_color(theme::DIM))
+                .child(ui::chevron(shown, 14.0));
+            view().pt(px(10.0)).child(card(view().child(press).child(when(shown, move || each(move || stopped.get(), |t| t.id.clone(), move |t, n| task_row(t, n, several, open))))))
         }))
-        .child(when(move || others.with(|w| !w.is_empty()), move || {
-            let heading = dynamic(move || ui::card_heading(if results.with(Vec::is_empty) { t!("All") } else { t!("The others") }));
-            view().child(heading).child(card(each(move || others.get(), |t| t.id.clone(), move |t, n| task_row(t, n, several, open))))
-        }))
-        .child(view().pt(move || px(if stopped.with(Vec::is_empty) { 0.0 } else { 10.0 })).child(fold("stopped", "archive", t!("Not going off any more"), move || stopped.with(Vec::len), unfolded, move || each(move || stopped.get(), |t| t.id.clone(), move |t, n| task_row(t, n, several, open)).into_element())))
         .child(when(move || awaited.with(|w| !w.is_empty()), move || {
             view().child(ui::card_heading(t!("Watched for"))).child(card(each(move || awaited.get(), |w| w.id.clone(), move |w, n| wait_row(w, n, several, open))))
         }))
+}
+
+/// Whether anything does, or is waited for.
+pub fn any_scheduled(live: &Live) -> Memo<bool> {
+    let (all, computer) = (all(), live.computer.id());
+    computed(move || all.with(|a| a.read.get(&computer).is_some_and(|m| !m.reminders.is_empty() || !m.waits.is_empty() || !m.runs.is_empty())))
 }
 
 /// What Settings lists to be changed (docs/adr/0072).
@@ -957,45 +1019,28 @@ pub enum Kind {
     Bots,
 }
 
-/// One of them: its id, its name, what it is (or what is `wrong` with it).
+/// A worker or a bot: its name, what it is (or what is `wrong` with it).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Set {
-    id: String,
     name: String,
     about: String,
     wrong: bool,
 }
 
-/// The computer's scheduled tasks, workers or bots (followed).
+/// The computer's workers, or its bots (followed).
 pub fn set(live: &Live, kind: Kind) -> Memo<Vec<Set>> {
     let (all, computer) = (all(), live.computer.id());
-    let joined = |parts: Vec<&str>| parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-    let defined = move |d: &Defined| Set {
-        id: d.name.clone(),
-        name: d.name.clone(),
-        about: d.wrong.clone().unwrap_or_else(|| joined(vec![&d.description, &d.harness, d.model.as_deref().and_then(|m| m.rsplit('/').next()).unwrap_or_default()])),
-        wrong: d.wrong.is_some(),
-    };
+    let about = |d: &Defined| [&d.description, &d.harness, d.model.as_deref().and_then(|m| m.rsplit('/').next()).unwrap_or_default()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    let defined = move |d: &Defined| Set { name: d.name.clone(), about: d.wrong.clone().unwrap_or_else(|| about(d)), wrong: d.wrong.is_some() };
     computed(move || {
-        let of = |m: &Matters| match kind {
-            Kind::Scheduled => tasks(m)
-                .into_iter()
-                .filter_map(|k| {
-                    let every = k.next.as_ref()?.every.as_deref().map(often).unwrap_or_default();
-                    let about = joined(vec![&k.bot, &every, &k.due().unwrap_or_default()]);
-                    Some(Set { id: k.id, name: k.name, about, wrong: false })
-                })
-                .collect(),
-            Kind::Workers => m.workers.iter().flatten().map(defined).collect::<Vec<_>>(),
-            Kind::Bots => m.bots.iter().map(defined).collect(),
-        };
+        let of = |m: &Matters| if kind == Kind::Workers { m.workers.iter().flatten().map(defined).collect() } else { m.bots.iter().map(defined).collect::<Vec<_>>() };
         all.with(|a| a.read.get(&computer).map(of).unwrap_or_default())
     })
 }
 
 /// [`set`], a row each: pressed, to be changed.
 pub fn set_card(those: Memo<Vec<Set>>) -> impl IntoElement {
-    card(each(move || those.get(), |s| s.id.clone(), set_row))
+    card(each(move || those.get(), |s| s.name.clone(), set_row))
 }
 
 /// Whether bot `name` goes on with its conversation once started again.
@@ -1004,7 +1049,7 @@ pub fn goes_on(live: &Live, name: &str) -> bool {
 }
 
 fn set_row(s: ReadSignal<Set>, n: ReadSignal<usize>) -> impl IntoElement {
-    let id = s.with_untracked(|s| s.id.clone());
+    let id = s.with_untracked(|s| s.name.clone());
     view()
         .flex_row()
         .items_center()
@@ -1016,7 +1061,7 @@ fn set_row(s: ReadSignal<Set>, n: ReadSignal<usize>) -> impl IntoElement {
         .active(|s| s.bg(theme::HOVER))
         .role(AccessibilityRole::Button)
         .test_id(&format!("defined:{id}"))
-        .on_press(move || nav::push(s.with_untracked(|s| Route::Change { id: s.id.clone(), title: s.name.clone() })))
+        .on_press(move || nav::push(s.with_untracked(|s| Route::Change { id: s.name.clone(), title: s.name.clone() })))
         .child(
             view()
                 .flex_1()
@@ -1083,26 +1128,11 @@ fn see_button(live: &Live, bot: &str, newest: bool, first: impl Fn() + 'static) 
         .child(ui::glyph("chevron-right", 12.0, theme::ACCENT))
 }
 
-/// A bot stopped at a choice: its page has it.
-fn at_a_choice(bot: String) -> impl IntoElement {
-    let id = format!("at-a-choice:{bot}");
-    card(view().px(px(16.0)).py(px(12.0)).gap(px(4.0)).child(calls(t!("Needs your word"), {
-        let bot = bot.clone();
-        move || bot.clone()
-    })).child(text(t!("It waits in its terminal for you to choose")).text_size(theme::ROW).text_color(theme::FOREGROUND)))
-        .active(|s| s.bg(theme::HOVER))
-        .role(AccessibilityRole::Button)
-        .test_id(&id)
-        .on_press(move || nav::to(Route::Bot(bot.clone())))
-}
-
-/// One that has taken nothing of what came for it: its conversation shows why.
-fn is_stuck(live: Live, s: Stuck) -> impl IntoElement {
-    let who = s.bot.clone();
-    card(
-        view().px(px(16.0)).pt(px(12.0)).pb(px(4.0)).gap(px(4.0)).child(calls(t!("Messages held up"), move || who.clone())).child(text(s.says()).text_size(theme::ROW).text_color(theme::FOREGROUND)).child(view().flex_row().justify_end().child(see_button(&live, &s.bot, true, || {}))),
-    )
-    .test_id(&format!("stuck:{}", s.bot))
+/// What its conversation shows more of: a press on its card goes there.
+fn to_see(live: &Live, bot: &str, what: &'static str, said: String, first: impl Fn() + Copy + 'static) -> View {
+    let who = bot.to_owned();
+    let words = view().px(px(16.0)).pt(px(12.0)).pb(px(4.0)).gap(px(4.0));
+    card(words.child(calls(what, move || who.clone())).child(text(said).text_size(theme::ROW).text_color(theme::FOREGROUND).number_of_lines(6)).child(view().flex_row().justify_end().child(see_button(live, bot, true, first)))).test_id(&format!("to-see:{bot}"))
 }
 
 /// An ask, open: what it is, its answers to press, the person's own
@@ -1202,47 +1232,14 @@ fn whose(several: Memo<bool>, bot: &str, said: String) -> String {
     if several.get() { format!("{bot} · {said}") } else { said }
 }
 
-/// A reminder that came to something: what, and its file ([`Task::telling`]).
-fn result_card(t: ReadSignal<(Task, Run)>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
-    let id = t.with_untracked(|(t, _)| t.id.clone());
-    let file = computed(move || t.with(|(_, r)| r.file.clone()));
-    let when_ = move || t.with(|(t, r)| whose(several, &t.bot, if t.state() == "nothing" { format!("{} · {}", at(&r.due_at), t!("nothing new since")) } else { at(&r.due_at) }));
-    let told = move || t.with(|(_, r)| if r.state == "failed" { r.said.clone().unwrap_or_default() } else { said(r) });
-    card(
-        view()
-            .p(px(16.0))
-            .gap(px(10.0))
-            .child(
-                view()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(mark(move || t.with(|(_, r)| r.state.clone())))
-                    .child(
-                        view()
-                            .flex_1()
-                            .gap(px(1.0))
-                            .child(text(move || t.with(|(t, _)| t.name.clone())).text_size(theme::ROW).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
-                            .child(text(when_).text_size(theme::CAPTION).text_color(theme::DIM).number_of_lines(1)),
-                    ),
-            )
-            .child(text(told).text_size(theme::CALLOUT).line_height(px(21.0)).text_color(theme::FOREGROUND).number_of_lines(4))
-            .child(when(move || file.with(Option::is_some), move || file.get().map(|f| file_button(f, Some(t!("Open the file")), || {})))),
-    )
-    .active(|s| s.bg(theme::HOVER))
-    .role(AccessibilityRole::Button)
-    .test_id(&format!("task:{id}"))
-    .on_press(move || open.set(Some(Open::Task(id.clone()))))
-}
-
-/// A reminder with nothing to read: that, and when it goes off next.
+/// A reminder: what came of it last, when, and when it goes off next.
 fn task_row(t: ReadSignal<Task>, n: ReadSignal<usize>, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
     let id = t.with_untracked(|t| t.id.clone());
     row(
         format!("task:{id}"),
         move || t.with(|t| t.state().to_owned()),
         move || t.with(|t| t.name.clone()),
-        move || t.with(|t| whose(several, &t.bot, [Some(how(t.state()).to_owned()), t.runs.first().map(|r| at(&r.due_at))].into_iter().flatten().collect::<Vec<_>>().join(" · "))),
+        move || t.with(|t| whose(several, &t.bot, t.runs.first().map_or_else(|| how("").to_owned(), |r| format!("{} · {}", at(&r.due_at), if tells(&r.state) { crate::lasts::plain(&said(r)) } else { how(&r.state).to_owned() })))),
         move || t.with(|t| t.due().unwrap_or_default()),
         move || n.get() > 0,
         move || open.set(Some(Open::Task(id.clone()))),
@@ -1272,19 +1269,6 @@ fn looks(w: &Wait) -> String {
         Some(since) => t!("Can't tell since {}", at(since)),
         None => often(&every),
     }
-}
-
-fn handled_row(a: ReadSignal<Ask>, below: impl Fn() -> bool + 'static, several: Memo<bool>, open: Signal<Option<Open>>) -> impl IntoElement {
-    let id = a.with_untracked(|a| a.id.clone());
-    row(
-        format!("handled:{id}"),
-        move || a.with(|a| a.state.clone()),
-        move || a.with(|a| a.question.lines().next().unwrap_or_default().to_owned()),
-        move || a.with(|a| whose(several, &a.bot, a.came.as_ref().map_or_else(|| ended(a), |c| t!("Then: {}", c)))),
-        move || a.with(|a| a.closed_at.as_deref().map(at).unwrap_or_default()),
-        below,
-        move || open.set(Some(Open::Ask(id.clone()))),
-    )
 }
 
 /// Opens `file` (whole path, on the computer itself), called `label`, else
@@ -1431,17 +1415,22 @@ mod tests {
         Ask { id: id.into(), bot: "nova".into(), question: "go on?".into(), state: state.into(), ..Ask::default() }
     }
 
+    fn new(id: i64, of: Option<&str>) -> News {
+        News { id, bot: "nova".into(), said: "**up**\nsince noon".into(), of: of.map(Into::into), title: of.map(|_| "Daily news: pick three".into()), ..News::default() }
+    }
+
     #[test]
-    fn what_is_new_is_told_once_and_nothing_new_is_not() {
-        let was = Matters { asks: vec![ask("Q-0001", "open")], runs: vec![run(1, "R-0001", "open"), run(2, "R-0002", "open"), run(3, "R-0003", "done")], ..Matters::default() };
-        let now = Matters {
-            asks: vec![ask("Q-0001", "open"), ask("Q-0002", "open"), ask("Q-0003", "answered")],
-            runs: vec![run(4, "R-0001", "open"), run(1, "R-0001", "done"), run(2, "R-0002", "nothing"), run(3, "R-0003", "done"), run(5, "R-0004", "failed")],
-            ..Matters::default()
-        };
-        let (asks, runs) = news(&was, &now);
-        assert_eq!((asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), runs.iter().map(|r| r.id).collect::<Vec<_>>()), (vec!["Q-0002"], vec![1, 5]));
-        assert_eq!(news(&now, &now), (vec![], vec![]));
+    fn what_is_new_is_told_once() {
+        let was = Matters { asks: vec![ask("Q-0001", "open")], news: Some(vec![new(1, None)]), ..Matters::default() };
+        let now = Matters { asks: vec![ask("Q-0001", "open"), ask("Q-0002", "open"), ask("Q-0003", "answered")], news: Some(vec![new(3, Some("R-0001")), new(2, None), new(1, None)]), ..Matters::default() };
+        let (asks, news) = fresh(&was, &now);
+        assert_eq!((asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), news.iter().map(|n| n.id).collect::<Vec<_>>()), (vec!["Q-0002"], vec![3, 2]));
+        assert_eq!(fresh(&now, &now), (vec![], vec![]));
+        // Its notification says where it leads, gone or not.
+        assert_eq!((which(news[0]), which(news[1])), ("news-3:R-0001".into(), "news-2:nova".into()));
+        assert_eq!((news[0].from(), news[1].from(), news[1].said.as_str()), ("nova · Daily news".into(), "nova".into(), "**up**\nsince noon"));
+        // A Yonder before it has none.
+        assert_eq!(serde_json::from_str::<Matters>(r#"{"asks":[],"runs":[]}"#).unwrap().news, None);
     }
 
     #[test]
@@ -1480,25 +1469,6 @@ mod tests {
         let of = |id: i64, content: &str| Run { reminder: format!("R-{id}"), content: content.into(), ..run(id, "", "done") };
         let m = Matters { runs: vec![of(1, "Every morning: water\nhow"), of(2, "Every morning: pills"), of(3, "Backups: check")], ..Matters::default() };
         assert_eq!(tasks(&m).into_iter().map(|t| t.name).collect::<Vec<_>>(), ["Every morning: water", "Every morning: pills", "Backups"]);
-    }
-
-    #[test]
-    fn a_result_stays_a_day_though_nothing_is_new_since() {
-        let of = |states: &[&str]| {
-            let runs = states.iter().enumerate().map(|(n, s)| Run { due_at: format!("2026-01-05T{:02}:00:00Z", 18 - 6 * n), ..run(n as i64, "R-0001", s) }).collect();
-            tasks(&Matters { runs, ..Matters::default() }).remove(0)
-        };
-        let now = ms_of("2026-01-05T18:10:00Z").unwrap();
-        let shown = |states: &[&str], now: u64| of(states).telling(now).map(|r| r.id);
-        assert_eq!(shown(&["nothing", "nothing", "done"], now), Some(2));
-        assert_eq!(shown(&["open", "done", "done"], now), Some(1));
-        assert_eq!(shown(&["nothing", "done"], ms_of("2026-01-06T12:00:00Z").unwrap()), None);
-        // The last goes before it, however old; what failed and then didn't
-        // is over.
-        assert_eq!(shown(&["failed", "done"], now), Some(0));
-        assert_eq!(shown(&["quiet", "done"], u64::MAX), Some(0));
-        assert_eq!(shown(&["nothing", "failed", "done"], now), None);
-        assert_eq!(shown(&["nothing", "nothing"], now), None);
     }
 
     #[test]

@@ -11,10 +11,9 @@
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use yonder_model::{Reminder, envelope};
 
-use crate::firing::{LINE, how_of, told};
+use crate::firing::{how_of, told};
 use crate::flight::{DELIVERY, Edge, Kind, SHIFT};
 use crate::hc::NotGiven;
-use crate::jobs::{Ready, STOPPED, STUCK, Stands};
 use crate::matters::{ANSWERS, Came, words};
 use crate::redact::redact;
 use crate::store::{Result, Store, StoreError, get_reminder};
@@ -24,6 +23,10 @@ use crate::when::format_utc;
 const START_LIMIT: i64 = 600;
 /// The longest one takes.
 const LIMIT: i64 = 2 * 3600;
+/// Stopped this long without a word, it is told so; stuck or gone this
+/// long, it is over.
+const STOPPED: i64 = 600;
+const STUCK: i64 = 120;
 /// Stopped without a word, it is told so this often; then it is over.
 const NUDGES: i64 = 3;
 /// Its terminal is kept for so long after: to end its turn; one that could
@@ -41,6 +44,46 @@ const FAILED: Edge = SHIFT.edge("open", "failed", Kind::Said);
 const BROKE_OFF: Edge = SHIFT.edge("open", "failed", Kind::Gone);
 const OUT_OF_TIME: Edge = SHIFT.edge("open", "failed", Kind::Timeout);
 
+/// One to be started: its worker, and all it is to do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ready {
+    pub id: String,
+    pub who: String,
+    pub cwd: String,
+    pub task: String,
+}
+
+/// How its worker stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stands {
+    Working,
+    Stopped,
+    Blocked,
+    Error,
+    Gone,
+}
+
+impl Stands {
+    fn word(self) -> &'static str {
+        match self {
+            Stands::Working => "",
+            Stands::Stopped => "stopped",
+            Stands::Blocked => "blocked",
+            Stands::Error => "error",
+            Stands::Gone => "gone",
+        }
+    }
+
+    fn trouble(self) -> &'static str {
+        match self {
+            Stands::Blocked => "it waits for an answer in its terminal",
+            Stands::Error => "it stopped at an error",
+            Stands::Stopped => "it stopped without saying what came of it",
+            Stands::Working | Stands::Gone => "its session is gone",
+        }
+    }
+}
+
 /// Why one still open is over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Broke {
@@ -48,16 +91,6 @@ pub enum Broke {
     Off(&'static str),
     /// It took too long: its terminal is to be ended now.
     OutOfTime,
-}
-
-/// How what came of reminder `id` is said by its worker.
-fn to_say(id: &str) -> String {
-    format!(
-        "say what came of it, by one of these:\n\
-         - nothing new: yonder remind done {id} '<what you looked at>' --nothing-new\n\
-         - something new: yonder remind done {id} '<what>' --file <your report>\n\
-         - it could not be done, or you can't tell: yonder remind done {id} '<why>' --failed\n{LINE}"
-    )
 }
 
 /// Writes that `r`'s worker is to start, for the time it was due (`trigger`
@@ -70,7 +103,7 @@ pub(crate) fn due(tx: &Transaction, home: &std::path::Path, r: &Reminder, worker
     }
     let header = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", trigger), ("due", r.due_at())]);
     let how = how_of(home, r, "").map(|how| format!("\n\n{how}")).unwrap_or_default();
-    let task = format!("{header}\n{}{how}\n\nOnce it is all done, and last of all, {}", envelope::escape(&r.content), to_say(&r.id));
+    let task = format!("{header}\n{}{how}\n\n{}", envelope::escape(&r.content), told("remind", &r.id));
     tx.execute(
         "INSERT INTO shifts (reminder, worker, task, due_at, state, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT (reminder, due_at) DO NOTHING",
         params![r.id, worker, task, r.due_at(), SHIFT.start, at],
@@ -183,7 +216,7 @@ impl Store {
             return Ok(None);
         }
         let limit = match stands {
-            Stands::Working | Stands::Waiting => return Ok(None),
+            Stands::Working => return Ok(None),
             Stands::Stopped => STOPPED,
             Stands::Blocked | Stands::Error | Stands::Gone => STUCK,
         };
@@ -192,7 +225,7 @@ impl Store {
             self.nudge(id, nudged + 1, now)?;
             return Ok(None);
         }
-        Ok(long.then(|| Broke::Off(if stands == Stands::Stopped { "it stopped without saying what came of it" } else { stands.trouble() })))
+        Ok(long.then(|| Broke::Off(stands.trouble())))
     }
 
     /// Tells shift `id`'s worker, for the `nth` time, that it stopped.
@@ -203,7 +236,7 @@ impl Store {
             tx.query_row("SELECT r.id, r.content, s.terminal FROM shifts s JOIN reminders r ON r.id = s.reminder WHERE s.id = ?1", [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let header = envelope::header(&[("kind", "remind"), ("id", &reminder), ("end", "stopped"), ("at", &at)]);
         let title = content.lines().next().unwrap_or_default();
-        let body = format!("{header}\n{}: you stopped, and did not say what came of it.\n\nWhat is not done yet, do now. Once it is all done, {}", envelope::escape(title), to_say(&reminder));
+        let body = format!("{header}\n{}: you stopped, and did not say what came of it.\n\nWhat is not done yet, do now.\n\n{}", envelope::escape(title), told("remind", &reminder));
         tx.execute("UPDATE shifts SET nudged = ?2, stands_since = ?3 WHERE id = ?1", params![id, nth, at])?;
         tx.execute(
             "INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, created_at) VALUES (?1, ?2, 'message', ?3, ?4, ?3)",
@@ -350,7 +383,7 @@ mod tests {
         let said = told(&mut s).remove(0).body;
         let card = &posts(&said)[0];
         assert_eq!((card.what, card.title.as_str()), (What::Stopped, "the releases"));
-        assert!(said.contains("yonder remind done R-0001 '<what you looked at>' --nothing-new"), "{said}");
+        assert!(said.contains("yonder remind done R-0001 '"), "{said}");
         assert_eq!(s.watch_shift(1, Stands::Stopped, T0 + 1200).unwrap(), None);
         s.end_shift("R-0001", "t5", Came::Nothing, Some("x"), None, T0 + 1201).unwrap();
         assert!(told(&mut s).is_empty());

@@ -2,10 +2,9 @@
 
 use clap::Subcommand;
 use yonder_core::Store;
-use yonder_core::waits::{EVERY, Found, LONGEST, NewWait, Wait};
+use yonder_core::waits::{EVERY, Found, LONGEST, Look, NewWait, Wait};
 use yonder_core::when;
 
-use crate::job_cmd::look;
 use crate::matters_cmd::{DoneArgs, done};
 use crate::{DURATION_HINT, Fail, NEVER, bad_duration, local, owner, print_json};
 
@@ -68,7 +67,7 @@ pub fn wait(store: &mut Store, cmd: WaitCmd, now: i64) -> Result<(), Fail> {
             if !(every..=LONGEST).contains(&at_most) {
                 return Err(Fail { code: "bad_time", msg: "--for is from one --every to 30d".into(), hint: DURATION_HINT });
             }
-            let look = look(command, None)?;
+            let look = look(command)?;
             let said = match look.run(&NEVER) {
                 Some(Found::NotYet(said)) => said,
                 Some(Found::Came(said)) => return Err(Fail { code: "came_already", msg: format!("{what}: it has come already: {said}"), hint: "go on; nothing is waited for" }),
@@ -95,6 +94,14 @@ pub fn wait(store: &mut Store, cmd: WaitCmd, now: i64) -> Result<(), Fail> {
         WaitCmd::Done(args) => done(store, args, now)?,
     }
     Ok(())
+}
+
+/// `command`, to be run here with this PATH.
+fn look(command: String) -> Result<Look, Fail> {
+    let bad = |msg: String, hint| Fail { code: "bad_input", msg, hint };
+    let cwd = std::env::current_dir().map_err(|e| bad(format!("the folder: {e}"), "run it in a folder that is there"))?;
+    let text = |what: &str, s: std::ffi::OsString| s.into_string().map_err(|_| bad(format!("{what} is not UTF-8"), "change it for this command"));
+    Ok(Look { command, cwd: text("the folder's name", cwd.into_os_string())?, path: text("PATH", std::env::var_os("PATH").unwrap_or_default())? })
 }
 
 /// Seconds as `--every` takes them.

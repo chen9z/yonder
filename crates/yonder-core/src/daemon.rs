@@ -26,8 +26,7 @@ use crate::commands::{self, Command, Plan};
 use crate::firing::{Await, BATCH_BYTES, COMMAND, Delivery, Fired, Outcome, SEPARATOR};
 use crate::flight::{ANSWER, Edge, Kind};
 use crate::hc::{Deliver, NotGiven, Running, SendError, terminal_of};
-use crate::jobs::Stands;
-use crate::shifts::{Broke, last_lines};
+use crate::shifts::{Broke, Stands, last_lines};
 use crate::replies::{self, ANSWER_LIMIT, Said, Sessions, Tails, Waiting};
 use crate::store::{Store, StoreError};
 use crate::when::format_utc;
@@ -51,6 +50,9 @@ const ANSWER_WAIT: Duration = Duration::from_secs(8);
 /// itself (a codex takes one sent while it worked in a turn after).
 const NO_END_YET: Duration = Duration::from_secs(3);
 const NOT_IN_A_FILE: Duration = Duration::from_secs(60);
+/// The rounds a turn's end is looked for in its conversation, for what is
+/// new in it (`hear`).
+const UNHEARD: u32 = 4;
 /// The files looked through were written since a little before the
 /// message went in.
 const FILE_SLACK: u64 = 120;
@@ -112,6 +114,9 @@ pub struct Daemon<D: Deliver, N: Notifier> {
     unanswered: HashMap<i64, Instant>,
     /// Each bot's session files as read for its messages waited on.
     tails: HashMap<String, Tails>,
+    /// The rounds each bot's ended turn was looked for in its conversation
+    /// and not found over (`hear`).
+    unheard: HashMap<String, u32>,
     /// Whether an owner's message waits for its answer.
     awaiting: bool,
     /// The bots with `keep = true`, as of the last round.
@@ -168,7 +173,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let answer = crate::listen::answer;
         let sessions = Sessions::under(Path::new(&std::env::var_os("HOME").unwrap_or_default()));
         let (unanswered, awaiting) = (HashMap::new(), true);
-        Ok(Daemon { store, to, notifier, log, stop, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, tails: HashMap::new(), awaiting, kept: Vec::new(), keeping: HashMap::new(), held: HashMap::new(), looked: HashMap::new() })
+        Ok(Daemon { store, to, notifier, log, stop, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, tails: HashMap::new(), unheard: HashMap::new(), awaiting, kept: Vec::new(), keeping: HashMap::new(), held: HashMap::new(), looked: HashMap::new() })
     }
 
     /// Whether an owner's message waits for its answer (as of the last
@@ -202,6 +207,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         }
         self.keep_up(now);
         self.watch_shifts(now)?;
+        self.hear(now)?;
         self.deliver(now)?;
         self.answer_waiting(now)?;
         for bot in self.store.expire_held(now)? {
@@ -211,9 +217,61 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         if runs + asks > 0 {
             (self.log)(&format!("{runs} reminders whose bot never said what came of them, and {asks} asks nobody answered, are over"));
         }
-        self.watch_jobs(now)?;
+        self.store.expire_news(now)?;
         self.start_shifts(now)?;
         self.store.set_meta("last_tick_at", &format_utc(now))
+    }
+
+    /// Hears what each bot said in the turns it ended, and whether it is
+    /// stopped at an error, for its owner (`news`). One never heard before
+    /// is heard from now on.
+    fn hear(&mut self, now: i64) -> Result<(), StoreError> {
+        for bot in self.to.bots() {
+            if self.stopping() {
+                return Ok(());
+            }
+            let Ok(Some(on)) = self.find(&bot) else { continue };
+            let stopped = self.store.at_error(&bot, on.status.as_deref() == Some("error"), now)?;
+            let turn = on.turn.unwrap_or(0);
+            let is = format!("{} {turn}", on.address);
+            let Some((was, since)) = self.store.heard_to(&bot)? else {
+                self.store.hear(&bot, &is, now as u64 * 1000, &[])?;
+                continue;
+            };
+            if on.busy() {
+                continue;
+            }
+            if was == is && !stopped {
+                continue;
+            }
+            let heard = self.to.conversation(&on).map(|rows| crate::news::results(&rows, since));
+            let why = heard.as_ref().err().cloned();
+            let mut heard = heard.unwrap_or_default();
+            if stopped {
+                self.store.stopped_at(&bot, heard.failed.as_ref().map(|(why, line)| (why.as_str(), line.as_str())), now)?;
+            }
+            if was == is {
+                continue;
+            }
+            // The harness may write a turn's end a little later than hc
+            // says it is over; never found, it is read with the next one.
+            let tries = self.unheard.entry(bot.clone()).or_default();
+            *tries += 1;
+            let upto = heard.upto.filter(|u| *u > since);
+            if upto.is_some() || *tries > UNHEARD {
+                self.unheard.remove(&bot);
+                if let Some(why) = why {
+                    (self.log)(&format!("what {bot} said is not known: {why}"));
+                    // Still told: its owner may wait for it. Just started,
+                    // it has ended no turn.
+                    if turn > 0 && !stopped && on.status.as_deref() != Some("error") {
+                        heard.results.push(crate::news::Outcome { line: String::new(), at: now as u64 * 1000, said: String::new() });
+                    }
+                }
+                self.store.hear(&bot, &is, upto.unwrap_or(since), &heard.results)?;
+            }
+        }
+        Ok(())
     }
 
     /// Starts the workers whose reminder went off (`shifts`): last in a
@@ -225,17 +283,12 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             }
             let started = match self.to.give(&shift) {
                 Err(not) => Err(not),
-                Ok(doer) => match terminal_of(&doer.target).filter(|_| doer.ours) {
-                    Some(at) if doer.told => Ok(at.to_owned()),
-                    Some(at) => {
-                        let screen = self.to.screen(at).unwrap_or_default();
-                        let _ = self.to.end(at);
-                        Err(NotGiven { why: format!("{} was never ready for its task{}", shift.who, last_lines(&screen)), for_good: true })
-                    }
-                    // Its definition is gone: whoever has its name now is
-                    // somebody else.
-                    None => Err(NotGiven { why: format!("there is no worker {}", shift.who), for_good: true }),
-                },
+                Ok((at, true)) => Ok(at),
+                Ok((at, false)) => {
+                    let screen = self.to.screen(&at).unwrap_or_default();
+                    let _ = self.to.end(&at);
+                    Err(NotGiven { why: format!("{} was never ready for its task{}", shift.who, last_lines(&screen)), for_good: true })
+                }
             };
             match started {
                 Ok(at) => {
@@ -262,8 +315,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             let target = format!("@{at}");
             // hc not answering: looked at again next round.
             let Ok(on) = self.find(&target) else { continue };
-            let waits = self.store.awaits(&target)?;
-            let Some(broke) = self.store.watch_shift(id, stands(on.as_ref(), waits), now)? else { continue };
+            let Some(broke) = self.store.watch_shift(id, stands(on.as_ref()), now)? else { continue };
             let screen = on.and_then(|on| self.to.screen(&on.address).ok()).unwrap_or_default();
             self.store.break_off_shift(id, &broke, &screen, now)?;
             (self.log)(&format!("the worker at {at} broke off its reminder: {broke:?}"));
@@ -279,50 +331,6 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
             // Gone already, most often.
             if let Err(e) = self.to.end(&at) {
                 (self.log)(&format!("{at}, a worker's, was not ended: {e}"));
-            }
-        }
-        Ok(())
-    }
-
-    /// How those at the owner's jobs stand (`jobs`), and what goes on by
-    /// itself; the terminals started for jobs long over are ended.
-    fn watch_jobs(&mut self, now: i64) -> Result<(), StoreError> {
-        self.store.move_parts(now)?;
-        for part in self.store.ready_parts(now)? {
-            if self.stopping() {
-                return Ok(());
-            }
-            match self.to.give(&part) {
-                Ok(doer) => {
-                    (self.log)(&format!("gave {} to {} ({}): what it comes after is done", part.id, doer.name, doer.target));
-                    self.store.give_job(&part.id, &doer, now)?;
-                }
-                Err(e) => {
-                    (self.log)(&format!("{} was not given to {}: {}", part.id, part.who, e.why));
-                    self.store.not_given(&part.id, &e.why, now)?;
-                }
-            }
-        }
-        for (id, target) in self.store.open_jobs()? {
-            if self.stopping() {
-                return Ok(());
-            }
-            let stands = match target.as_deref().map(|t| self.find(t)) {
-                None => None,
-                // hc not answering: looked at again next round.
-                Some(Err(_)) => continue,
-                Some(Ok(on)) => {
-                    let waits = self.store.awaits(target.as_deref().unwrap_or_default())? || self.store.parts_going(&id)?;
-                    Some(stands(on.as_ref(), waits))
-                }
-            };
-            self.store.watch_job(&id, stands, now)?;
-        }
-        self.store.move_jobs(now)?;
-        for at in self.store.spent_terminals(now)? {
-            match self.to.end(&at) {
-                Ok(()) => (self.log)(&format!("ended {at}: the job it was started for is over")),
-                Err(e) => (self.log)(&format!("the job {at} was started for is over, but it was not ended: {e}")),
             }
         }
         Ok(())
@@ -414,9 +422,6 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     /// `batch_bytes`, the bot waited for longest first; the rest goes in
     /// later rounds.
     fn deliver(&mut self, now: i64) -> Result<(), StoreError> {
-        for what in self.store.take_back()? {
-            (self.log)(&format!("not sending {what}: its job was handed in or is over"));
-        }
         for (bot, waiting) in self.store.pending_bots()? {
             if self.stopping() {
                 break;
@@ -438,7 +443,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         self.forget(bot);
         let mut on = match self.find(bot) {
             Ok(Some(on)) => on,
-            // A terminal gone is never back: whoever sees to its job is told.
+            // A terminal gone is never back: `watch_shifts` sees to it.
             Ok(None) if terminal_of(bot).is_some() => {
                 let lost = self.store.lose_pending(bot, "its terminal is gone")?;
                 (self.log)(&format!("lost {lost} for {bot}: its terminal is gone"));
@@ -760,14 +765,13 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
     }
 }
 
-/// How whoever is to be at `on` stands, `waits` for something or not.
-fn stands(on: Option<&Running>, waits: bool) -> Stands {
+/// How whoever is to be at `on` stands.
+fn stands(on: Option<&Running>) -> Stands {
     match on.map(|on| on.status.as_deref()) {
         None => Stands::Gone,
         Some(Some("working")) => Stands::Working,
         Some(Some("blocked")) => Stands::Blocked,
         Some(Some("error")) => Stands::Error,
-        Some(_) if waits => Stands::Waiting,
         Some(_) => Stands::Stopped,
     }
 }
@@ -904,10 +908,12 @@ mod tests {
         /// The terminal a worker is started at, if it can be; whether it
         /// takes its task in; who was started, for what.
         starts: Rc<RefCell<Option<(String, bool)>>>,
-        /// hc refuses to start one; it is somebody else's terminal.
+        /// hc refuses to start one.
         refuses: Rc<RefCell<bool>>,
-        anothers: Rc<RefCell<bool>>,
-        given: Rc<RefCell<Vec<crate::jobs::Ready>>>,
+        given: Rc<RefCell<Vec<crate::shifts::Ready>>>,
+        /// nova's conversation, if it is heard; whether it can't be read.
+        said: Rc<RefCell<Option<Vec<herdc_transcript::Line>>>>,
+        unreadable: Rc<RefCell<bool>>,
         /// Once the first is looked for, the second starts working.
         then_working: Rc<RefCell<Option<(String, String)>>>,
     }
@@ -949,6 +955,12 @@ mod tests {
             self.keys.borrow_mut().push(format!("esc {to}"));
             Ok(())
         }
+        fn bots(&self) -> Vec<String> {
+            if self.said.borrow().is_some() { vec!["nova".into()] } else { Vec::new() }
+        }
+        fn conversation(&mut self, _: &Running) -> Result<Vec<herdc_transcript::Line>, String> {
+            self.said.borrow().clone().filter(|_| !*self.unreadable.borrow()).ok_or_else(|| "no session".into())
+        }
         fn kept(&self) -> crate::bot::Kept {
             crate::bot::Kept { up: self.kept.borrow().clone(), held: self.held.borrow().clone() }
         }
@@ -962,10 +974,9 @@ mod tests {
             self.keys.borrow_mut().push(format!("end {at}"));
             Ok(())
         }
-        fn give(&mut self, part: &crate::jobs::Ready) -> Result<crate::jobs::Doer, NotGiven> {
-            self.given.borrow_mut().push(part.clone());
-            let Some((at, told)) = self.starts.borrow().clone() else { return Err(NotGiven { why: format!("no {} here", part.who), for_good: *self.refuses.borrow() }) };
-            Ok(crate::jobs::Doer { name: part.who.clone(), target: format!("@{at}"), ours: !*self.anothers.borrow(), told })
+        fn give(&mut self, shift: &crate::shifts::Ready) -> Result<(String, bool), NotGiven> {
+            self.given.borrow_mut().push(shift.clone());
+            self.starts.borrow().clone().ok_or_else(|| NotGiven { why: format!("no {} here", shift.who), for_good: *self.refuses.borrow() })
         }
         fn alive(&mut self, at: &str) -> Result<bool, String> {
             Ok(self.live.borrow().iter().any(|t| t == at))
@@ -1033,56 +1044,94 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A worker at its own terminal is told there, the owner's words while
-    /// it works too; watched; its terminal ended a day after.
+    /// What a bot said at the end of its turns is news, each once, however
+    /// late its harness writes it; before it was first heard, none is.
     #[test]
-    fn a_job_s_worker_is_watched_and_told_at_its_terminal() {
-        use crate::jobs::{By, Doer, Judge, NewJob};
-        let (mut d, hc, _, dir) = daemon("a_job_s_worker_is_watched_and_told_at_its_terminal");
+    fn what_a_bot_said_last_is_news() {
+        use herdc_transcript::{Line, Said};
+        let (mut d, hc, _, dir) = daemon("what_a_bot_said_last_is_news");
         hc.at("t9");
-        let is = |status: &str| drop(hc.agent.borrow_mut().insert("@t5".into(), ("pi".into(), status.into())));
-        let job = |d: &mut Daemon<FakeHc, FakeNotifier>| {
-            let new = NewJob { title: "fix it".into(), said: "it breaks".into(), good: "it holds".into(), judge: Judge::Lead, lead: Some("nova".into()), ..Default::default() };
-            let id = d.store.add_job(&new, T0).unwrap().id;
-            d.store.give_job(&id, &Doer { name: "builder".into(), target: "@t5".into(), ours: true, told: true }, T0).unwrap();
-            id
+        let line = |id: &str, said: Said, at: i64| Line { id: id.into(), said, at: at as u64 * 1000 };
+        let you = |id: &str, at| line(id, Said::You { text: "go on".into(), images: 0 }, at);
+        let says = |id: &str, text: &str, at| line(id, Said::Reply(text.into()), at);
+        let news = |d: &Daemon<FakeHc, FakeNotifier>| d.store.news().unwrap().into_iter().map(|n| n.said).collect::<Vec<_>>();
+        let is = |status: &str| {
+            hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), status.into()));
         };
-        let id = job(&mut d);
-        hc.to.borrow_mut().insert("@t5".into(), "t5".into());
-        is("working");
-        d.store.add_to_job(&id, "on the tablet too", T0).unwrap();
+        *hc.said.borrow_mut() = Some(vec![you("a", T0 - 20), says("b", "long ago", T0 - 10)]);
         d.tick(T0).unwrap();
-        assert_eq!(hc.sent.borrow().iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(), ["t5"]);
-        // Stopped, it is told once; what is not the owner's waits for a pause.
+        // At work on the next, then over, its end written a round later.
+        hc.said.borrow_mut().as_mut().unwrap().push(you("c", T0 + 5));
+        is("working");
+        d.tick(T0 + 15).unwrap();
+        *hc.turn.borrow_mut() += 1;
         is("idle");
-        d.tick(T0 + 15).unwrap();
-        d.tick(T0 + 615).unwrap();
-        d.tick(T0 + 630).unwrap();
-        d.tick(T0 + 645).unwrap();
-        assert_eq!(hc.sent.borrow().len(), 2);
-        assert!(hc.sent.borrow()[1].1.contains("end=stopped"));
-        d.store.hand_in(&id, "it holds now", None, T0 + 700).unwrap();
-        d.tick(T0 + 705).unwrap();
-        assert_eq!(hc.sent.borrow()[2].0, "t9");
-        d.store.ok_job(&id, By::Lead, None, T0 + 710).unwrap();
-        d.tick(T0 + 720).unwrap();
-        assert!(hc.keys.borrow().is_empty());
-        d.tick(T0 + 710 + 86_400).unwrap();
-        assert_eq!(*hc.keys.borrow(), ["end t5"]);
+        d.tick(T0 + 30).unwrap();
+        assert!(news(&d).is_empty());
+        hc.said.borrow_mut().as_mut().unwrap().push(says("d", "it is up", T0 + 29));
+        for s in [45, 60] {
+            d.tick(T0 + s).unwrap();
+        }
+        assert_eq!(news(&d), ["it is up"]);
 
-        // Gone: what waits for it is lost, and its lead told.
-        let id = job(&mut d);
-        hc.to.borrow_mut().remove("@t5");
-        d.store.add_to_job(&id, "quick", T0).unwrap();
+        // Never written in time: it comes with the next turn's.
+        *hc.turn.borrow_mut() += 1;
+        for s in 0..8 {
+            d.tick(T0 + 100 + 15 * s).unwrap();
+        }
+        hc.said.borrow_mut().as_mut().unwrap().extend([you("e", T0 + 90), says("f", "late", T0 + 95), you("g", T0 + 300), says("h", "in time", T0 + 310)]);
+        d.tick(T0 + 320).unwrap();
+        assert_eq!(news(&d).len(), 1);
+        *hc.turn.borrow_mut() += 1;
+        d.tick(T0 + 335).unwrap();
+        assert_eq!(news(&d), ["in time", "late", "it is up"]);
+
+        // Stopped at an error: told of after a while, till it goes on.
+        *hc.turn.borrow_mut() += 1;
+        hc.said.borrow_mut().as_mut().unwrap().extend([you("i", T0 + 400), line("j", Said::Failed("no credits".into()), T0 + 410)]);
+        is("error");
+        d.tick(T0 + 415).unwrap();
+        assert_eq!(news(&d).len(), 3, "it may try again");
+        for s in [600, 615] {
+            d.tick(T0 + s).unwrap();
+        }
+        assert_eq!(news(&d)[0], "no credits");
+        assert_eq!(news(&d).len(), 4);
+        is("idle");
+        d.tick(T0 + 630).unwrap();
+        assert_eq!(news(&d).len(), 3);
+
+        // Its conversation can't be read: that it is done is told, once.
+        for s in 0..6 {
+            d.tick(T0 + 700 + 15 * s).unwrap();
+        }
+        *hc.unreadable.borrow_mut() = true;
+        *hc.turn.borrow_mut() += 1;
+        for s in 0..8 {
+            d.tick(T0 + 900 + 15 * s).unwrap();
+        }
+        let all = d.store.news().unwrap();
+        assert_eq!((all.len(), all[0].said.as_str(), &all[0].line, all[0].failed), (4, "", &None, false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The first turn of a bot new here is heard too.
+    #[test]
+    fn what_a_new_bot_says_first_is_news() {
+        use herdc_transcript::{Line, Said};
+        let (mut d, hc, _, dir) = daemon("what_a_new_bot_says_first_is_news");
+        hc.at("t9");
+        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "working".into()));
+        *hc.said.borrow_mut() = Some(Vec::new());
+        d.tick(T0).unwrap();
+        *hc.turn.borrow_mut() += 1;
+        hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "idle".into()));
+        *hc.said.borrow_mut() = Some(vec![
+            Line { id: "a".into(), said: Said::You { text: "hello".into(), images: 0 }, at: (T0 as u64 - 5) * 1000 },
+            Line { id: "b".into(), said: Said::Reply("here".into()), at: (T0 as u64 + 9) * 1000 },
+        ]);
         d.tick(T0 + 15).unwrap();
-        assert_eq!((d.store.pending().unwrap(), d.store.lost().unwrap()), (0, 1));
-        d.tick(T0 + 135).unwrap();
-        d.tick(T0 + 150).unwrap();
-        let last = hc.sent.borrow().last().cloned().unwrap();
-        assert!(last.0 == "t9" && last.1.contains("its session is gone"), "{last:?}");
-        // hc not answering says nothing of it.
-        *hc.ls_fails.borrow_mut() = true;
-        d.tick(T0 + 700).unwrap();
+        assert_eq!(d.store.news().unwrap().into_iter().map(|n| n.said).collect::<Vec<_>>(), ["here"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1183,8 +1232,7 @@ mod tests {
         assert!(hc.keys.borrow().contains(&"end t11".to_owned()));
         assert!(hc.sent.borrow().last().unwrap().1.contains("never ready for its task\nIts terminal showed last:\n> missing_file"));
 
-        // hc says it can't be started, or its name is another's terminal
-        // by now (left alone): that at once too.
+        // hc says it can't be started: that at once too.
         let t = t + 3615;
         *hc.starts.borrow_mut() = None;
         *hc.refuses.borrow_mut() = true;
@@ -1192,12 +1240,6 @@ mod tests {
         d.tick(t + 15).unwrap();
         assert!(hc.sent.borrow().last().unwrap().1.contains("it did not start: no scout here"));
         *hc.refuses.borrow_mut() = false;
-        let t = t + 3615;
-        *hc.starts.borrow_mut() = Some(("t12".into(), false));
-        *hc.anothers.borrow_mut() = true;
-        d.tick(t).unwrap();
-        d.tick(t + 15).unwrap();
-        assert!(hc.sent.borrow().last().unwrap().1.contains("there is no worker scout") && !hc.keys.borrow().contains(&"end t12".to_owned()));
 
         // hc not answering: tried again for a while.
         let t = t + 3615;
@@ -1255,7 +1297,7 @@ mod tests {
         d.batch_bytes = 1100;
         for i in 1..=7 {
             // R-0003 is too big for any message.
-            let content = if i == 3 { "y".repeat(1200) } else { format!("{i}{}", "x".repeat(150)) };
+            let content = if i == 3 { "y".repeat(1200) } else { format!("{i}{}", "x".repeat(310)) };
             remind(&mut d, &content, None);
         }
         d.tick(T0 + 60).unwrap();

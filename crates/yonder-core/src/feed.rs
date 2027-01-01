@@ -32,6 +32,11 @@ pub fn answer_from(hc: &HcBots, stop: &AtomicBool, files: &mut Files, asked: &As
     }
 }
 
+/// The last lines of a conversation on this computer, as they are.
+pub fn lines(hc: &HcBots, stop: &AtomicBool, asked: &Asked) -> Result<Vec<herdc_transcript::Line>, String> {
+    herdc_transcript::feed::lines(&mut Here { hc, stop, files: &mut Files::default() }, asked)
+}
+
 /// What `sh -c <script> sh <args>` printed where `terminal` is.
 pub fn sh(hc: &HcBots, stop: &AtomicBool, terminal: &str, script: &str, args: &[String]) -> Result<String, String> {
     match terminal.split_once('/') {

@@ -169,6 +169,12 @@ impl Deliver for Hc {
     fn escape(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
+    fn bots(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn conversation(&mut self, _: &Running) -> Result<Vec<herdc_transcript::Line>, String> {
+        Err("not here".into())
+    }
     fn kept(&self) -> crate::bot::Kept {
         crate::bot::Kept { up: vec![], held: vec![] }
     }
@@ -178,7 +184,7 @@ impl Deliver for Hc {
     fn end(&mut self, _: &str) -> Result<(), String> {
         Ok(())
     }
-    fn give(&mut self, _: &crate::jobs::Ready) -> Result<crate::jobs::Doer, NotGiven> {
+    fn give(&mut self, _: &crate::shifts::Ready) -> Result<(String, bool), NotGiven> {
         Err("not here".to_owned().into())
     }
     fn alive(&mut self, _: &str) -> Result<bool, String> {

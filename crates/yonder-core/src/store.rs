@@ -13,10 +13,10 @@ use crate::redact::redact;
 use crate::when::{Rule, format_utc};
 
 /// The ledger's version (`PRAGMA user_version`): a new one is made at it
-/// (`schema.sql`); one a version older is brought to it (`schema22.sql`).
-const VERSION: i64 = 22;
+/// (`schema.sql`); one a version older is brought to it (`schema23.sql`).
+const VERSION: i64 = 23;
 const SCHEMA: &str = include_str!("schema.sql");
-const FROM_21: &str = include_str!("schema22.sql");
+const FROM_22: &str = include_str!("schema23.sql");
 
 /// The longest an open waits for another writer of the ledger.
 const OPEN_WAIT: Duration = Duration::from_secs(5);
@@ -35,8 +35,6 @@ pub enum StoreError {
     TooLong(&'static str, usize),
     #[error("{1} {0}, more than {2}")]
     TooMany(&'static str, usize, usize),
-    #[error("{0}")]
-    Part(String),
     #[error("{0} has a secret in it")]
     Secret(&'static str),
     #[error("{0}")]
@@ -45,7 +43,7 @@ pub enum StoreError {
     Dir(PathBuf, std::io::Error),
     #[error("the ledger is version {0}, newer than this yonder knows")]
     TooNew(i64),
-    #[error("the ledger is version {0}, older than this yonder brings up to date (20)")]
+    #[error("the ledger is version {0}, older than this yonder brings up to date (22)")]
     TooOld(i64),
     #[error("ledger: {0}")]
     Sql(#[from] rusqlite::Error),
@@ -58,7 +56,7 @@ impl StoreError {
             StoreError::NotFound(..) => "not_found",
             StoreError::WrongState { .. } => "wrong_state",
             StoreError::Empty(_) => "empty",
-            StoreError::TooLong(..) | StoreError::TooMany(..) | StoreError::Part(_) | StoreError::Secret(_) => "bad_input",
+            StoreError::TooLong(..) | StoreError::TooMany(..) | StoreError::Secret(_) => "bad_input",
             StoreError::Home(crate::home::HomeError::Relative(_)) => "bad_home",
             StoreError::Home(_) | StoreError::Dir(..) => "home",
             StoreError::TooNew(_) => "ledger_too_new",
@@ -363,7 +361,7 @@ fn migrate(conn: &mut Connection) -> Result<()> {
     match version(&tx)? {
         VERSION => return Ok(()),
         0 => tx.execute_batch(SCHEMA)?,
-        21 => tx.execute_batch(FROM_21)?,
+        22 => tx.execute_batch(FROM_22)?,
         v if v > VERSION => return Err(StoreError::TooNew(v)),
         v => return Err(StoreError::TooOld(v)),
     }
@@ -543,15 +541,23 @@ mod tests {
         shape
     }
 
-    /// A version 21 ledger keeps everything, ending as a new one is made.
+    /// A version 22 ledger keeps everything but its jobs, ending as a new
+    /// one is made.
     #[test]
-    fn a_version_21_ledger_is_brought_up_to_date() {
-        let dir = crate::test_dir("a_version_21_ledger_is_brought_up_to_date");
+    fn a_version_22_ledger_is_brought_up_to_date() {
+        let dir = crate::test_dir("a_version_22_ledger_is_brought_up_to_date");
         let conn = Connection::open(dir.join("ledger.db")).unwrap();
         conn.execute_batch(&format!(
             "{SCHEMA}
-             ALTER TABLE shifts DROP COLUMN nudged;
-             INSERT INTO jobs (id, title, said, good, judge, cwd, path, state, due_at, opened_at, word_at, moved_at) VALUES ('J-0001', 'a', 'b', 'c', 'lead', '/', '/bin', 'open', 'z', 't', 't', 't');
+             DROP TABLE news;
+             CREATE TABLE jobs (id TEXT PRIMARY KEY, state TEXT NOT NULL, whole TEXT REFERENCES jobs(id));
+             CREATE TABLE job_after (job TEXT NOT NULL REFERENCES jobs(id), after TEXT NOT NULL REFERENCES jobs(id), PRIMARY KEY (job, after));
+             CREATE TABLE job_log (id INTEGER PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id));
+             CREATE INDEX idx_jobs_state ON jobs(state);
+             INSERT INTO jobs VALUES ('J-0001', 'open', NULL), ('J-0002', 'done', 'J-0001');
+             INSERT INTO job_after VALUES ('J-0002', 'J-0001');
+             INSERT INTO job_log (job) VALUES ('J-0001');
+             INSERT INTO deliveries (bot, message_id, trigger_kind, due_at, body, state, created_at) VALUES ('ops', 'yonder/J-0001/1', 'message', 'a', '[yonder kind=job id=J-0001 end=given at=t]', 'pending', 't');
              INSERT INTO asks (id, bot, question, options, state, asked_at) VALUES ('Q-0001', 'ops', 'go on?', '[]', 'open', 't');
              INSERT INTO reminders (id, content, state, next_fire_at, every_spec, created_at, updated_at, bot) VALUES ('R-0001', 'stand-up', 'active', 'n', 'daily@09:00', 't', 't', 'ops');
              INSERT INTO shifts (reminder, worker, task, due_at, state, at, terminal, live) VALUES ('R-0001', 'scout', 'x', 'c', 'open', 't', 't5', 1);
@@ -561,18 +567,17 @@ mod tests {
              INSERT INTO held (bot, platform, text, state, held_at, updated_at) VALUES ('ops', 'wechat', 'later', 'held', 'h', 'u');"
         ))
         .unwrap();
-        conn.pragma_update(None, "user_version", 21).unwrap();
+        conn.pragma_update(None, "user_version", 22).unwrap();
         drop(conn);
         let mut s = Store::open(&dir).unwrap();
         assert_eq!(s.version().unwrap(), VERSION);
         assert_eq!((count(&s, "reminders"), count(&s, "deliveries"), count(&s, "held"), count(&s, "asks"), count(&s, "waits")), (1, 3, 1, 1, 0));
-        assert_eq!(s.job("J-0001", T0).map(|j| (j.title, j.whole, j.waits)).unwrap(), ("a".into(), None, false));
         assert_eq!(s.open_shifts().unwrap(), [(1, "t5".into())]);
         let reply: String = s.conn.query_row("SELECT reply FROM deliveries WHERE message_id = 'wechat/7'", [], |r| r.get(0)).unwrap();
         assert_eq!(reply, "waiting");
         assert_eq!(s.runs(0, T0).unwrap().iter().map(|r| r.state.as_str()).collect::<Vec<_>>(), ["waiting"], "the one sent before: not known");
         assert_eq!(s.add_reminder(&once("next", T0), T0).unwrap().id, "R-0002");
-        let (new, new_dir) = store("a_version_21_ledger_is_brought_up_to_date_new");
+        let (new, new_dir) = store("a_version_22_ledger_is_brought_up_to_date_new");
         assert_eq!(shape(&s.conn), shape(&new.conn));
         drop((s, new));
         std::fs::remove_dir_all(dir).unwrap();
