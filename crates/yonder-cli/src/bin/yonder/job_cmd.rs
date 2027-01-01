@@ -105,7 +105,8 @@ pub struct NewArgs {
     #[arg(long, value_name = "ID", conflicts_with = "owner_judges")]
     part_of: Option<String>,
     /// The parts it comes after (J-0002,J-0003): it is given once they are
-    /// done, with what came of them.
+    /// done, with what came of them. Two that change the same files go one
+    /// after the other.
     #[arg(long, value_name = "IDS", value_delimiter = ',', requires = "part_of", requires = "give")]
     after: Vec<String>,
     /// The bot that sees to it. In a bot's terminal ($YONDER_BOT), that bot

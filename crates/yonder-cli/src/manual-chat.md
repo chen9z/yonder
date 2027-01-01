@@ -18,7 +18,7 @@ What your owner writes you in chat comes into your terminal:
 @@ send
 - `yonder send '...'` (or text on stdin) writes to them in chat: for
   what they asked to get there, or asked you there and is done only in a
-  later turn. The rest goes on their phone's page (What the owner sees).
+  later turn. The rest goes on their phone's page (`yonder matters`).
   When it fails with `uncertain`, it may have arrived: do not send it
   again.
 @@ wechat

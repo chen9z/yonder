@@ -9,10 +9,16 @@ use crate::job_cmd::look;
 use crate::matters_cmd::{DoneArgs, done};
 use crate::{DURATION_HINT, Fail, NEVER, bad_duration, local, owner, print_json};
 
+const SET_LIKE: &str = "Such as:
+  yonder wait set 'PR 412 of example/app is merged' --every 10m --for 3d \\
+    --when 's=$(gh pr view 412 -R example/app --json state -q .state) || exit 2; test \"$s\" = MERGED' \\
+    --then 'pull main, build it, install it, and say what changed'";
+
 #[derive(Subcommand)]
 pub enum WaitCmd {
     /// Wait for something: a command is run now and then until it says it
     /// has come, and the bot is woken then, or once it is out of time.
+    #[command(after_help = SET_LIKE)]
     Set {
         /// What it waits for, in words.
         what: String,
@@ -21,7 +27,8 @@ pub enum WaitCmd {
         /// this environment; once now, to see that it can.
         #[arg(long = "when", value_name = "COMMAND")]
         command: String,
-        /// What to do once it came.
+        /// What to do once it came. It comes back as written here: write it
+        /// for yourself with this conversation forgotten.
         #[arg(long)]
         then: String,
         /// How often it is run: 1m at least, 1d at most.

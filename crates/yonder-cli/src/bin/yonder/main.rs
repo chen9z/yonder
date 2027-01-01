@@ -427,6 +427,8 @@ struct FeedArgs {
 
 #[derive(Args)]
 struct SetArgs {
+    /// What it says when it goes off. Kept as written, and its file too: no
+    /// passwords or keys.
     content: String,
     #[command(flatten)]
     when: When,
@@ -441,7 +443,8 @@ struct SetArgs {
     how: Option<String>,
     /// The worker that does it, started anew each time: the bot is told
     /// what it found, or that it could not be done; nothing new is only
-    /// kept.
+    /// kept. All it knows is --how; once set, `yonder remind now` shows
+    /// what is wrong at once.
     #[arg(long, value_name = "WORKER")]
     by: Option<String>,
 }
