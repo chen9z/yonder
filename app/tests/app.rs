@@ -3139,6 +3139,29 @@ fn from_what_a_bot_asks_to_its_conversation_and_back() {
     app.wait_until("home", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:bot-title") == Ok(0)).unwrap();
 }
 
+/// What came for a bot and has waited an hour is told of, and gone once it
+/// takes it.
+#[test]
+fn what_waits_an_hour_for_a_bot_is_told_of() {
+    let (mut app, out) = away_from_nova("Important");
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let run = |args: &[&str]| {
+        let ran = out.session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).env("YONDER_BOT", "nova").current_dir(out.session.home()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+    };
+    let ledger = |sql: &str| assert!(std::process::Command::new("sqlite3").arg(out.session.path(".yonder/ledger.db")).arg(sql).status().unwrap().success());
+    run(&["bot", "new", "nova", "--harness", "pi"]);
+    run(&["bot", "new", "ops", "--harness", "pi"]);
+    run(&["job", "new", "Count the files", "--said", "how many", "--good", "a number", "--give", "ops"]);
+    app.press("id:matters-over").unwrap();
+    app.wait_for_within("id:fold:going", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:stuck:ops"), Ok(0));
+    ledger("UPDATE deliveries SET created_at = '2026-01-05T08:20:00Z' WHERE bot = 'ops'");
+    app.wait_for_within("id:stuck:ops >> text:/^What came for it has waited since/", SLOW).unwrap();
+    ledger("UPDATE deliveries SET state = 'sent' WHERE bot = 'ops'");
+    app.wait_until("it is over", SLOW, |s| s.count("id:stuck:ops") == Ok(0)).unwrap();
+}
+
 /// A large one in parts is one thing to the person: over the conversation,
 /// on the Tasks page and in what they are told; its page is a board of its
 /// parts, each with a page of its own.

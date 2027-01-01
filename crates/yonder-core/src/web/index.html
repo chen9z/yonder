@@ -1050,6 +1050,7 @@ function jobsPart() {
   const past = of("over").map(jobRow).concat(matters.asks.filter((a) => a.state !== "open").map((a) => item(a.id, "", a.question, [a.answer || T("Put away", "放下了"), a.bot].join(" · "), ago(a.closed_at))
     + (unfolded === a.id ? `<div class="more"><div>${esc(a.question)}</div>${a.why ? `<div class="s2">${esc(a.why)}</div>` : ""}${a.state === "answered" ? `<h4>${T("Your answer", "你的回答")}</h4>` : ""}<div>${esc(a.answer || T("Put away", "放下了"))}</div></div>` : "")));
   return (needs().length ? "" : `<div class="sum">${T("Nothing needs your word", "没有等你定的事")}</div>`)
+    + (matters.stuck || []).map((s) => `<div class="box2 ask">${by(T("Messages held up", "消息积压"), s.bot)}<div>${T(`What came for it has waited since ${ago(s.since)}`, `发给它的消息从${ago(s.since)}等到现在`)}</div><div class="quiets">${see(s.bot)}</div></div>`).join("")
     + matters.asks.filter((a) => a.state === "open").map(askCard).join("") + of("stuck").map(box).join("") + of("look").map(box).join("") + of("fresh").map(box).join("")
     + fold("going", T("Under way", "在办"), of("going").map(jobRow)) + fold("over", T("Over", "办完的"), past);
 }
@@ -1077,9 +1078,9 @@ function scheduledPart() {
     || `<div class="sum">${T("Nothing is scheduled", "没有定时任务")}</div>`;
 }
 
-const waiting = () => matters.asks.filter((a) => a.state === "open").length + matters.jobs.filter((j) => place(j) === "stuck").length;
+const waiting = () => (matters.stuck || []).length + matters.asks.filter((a) => a.state === "open").length + matters.jobs.filter((j) => place(j) === "stuck").length;
 // What the owner has to decide, or to look at.
-const needs = () => matters.asks.filter((a) => a.state === "open").map((a) => a.id).concat(matters.jobs.filter((j) => ["stuck", "look"].includes(place(j))).map((j) => j.id));
+const needs = () => (matters.stuck || []).map((s) => "stuck " + s.bot).concat(matters.asks.filter((a) => a.state === "open").map((a) => a.id)).concat(matters.jobs.filter((j) => ["stuck", "look"].includes(place(j))).map((j) => j.id));
 function drawMatters() {
   if (!matters) return;
   const need = needs();

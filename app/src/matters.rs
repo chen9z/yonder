@@ -92,6 +92,19 @@ struct Defined {
     goes_on: bool,
 }
 
+/// A bot that has taken nothing of what came for it, since.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+struct Stuck {
+    bot: String,
+    since: String,
+}
+
+impl Stuck {
+    fn says(&self) -> String {
+        t!("What came for it has waited since {}", at(&self.since))
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 struct Matters {
     asks: Vec<Ask>,
@@ -105,6 +118,8 @@ struct Matters {
     /// Last moved first.
     #[serde(default)]
     jobs: Vec<Job>,
+    #[serde(default)]
+    stuck: Vec<Stuck>,
     /// None from a Yonder that can't have them (or a reminder) changed.
     #[serde(default)]
     workers: Option<Vec<Defined>>,
@@ -231,6 +246,10 @@ fn news<'a>(was: &Matters, now: &'a Matters) -> (Vec<&'a Ask>, Vec<&'a Run>) {
     (asks, runs)
 }
 
+fn newly_stuck<'a>(was: &'a Matters, now: &'a Matters) -> impl Iterator<Item = &'a Stuck> {
+    now.stuck.iter().filter(|s| !was.stuck.contains(s))
+}
+
 /// All `now` has to tell that `was` had not: its id, a title, what it says.
 fn told(was: &Matters, now: &Matters) -> Vec<(String, String, String)> {
     let (asks, runs) = news(was, now);
@@ -243,7 +262,8 @@ fn told(was: &Matters, now: &Matters) -> Vec<(String, String, String)> {
         let (title, said) = j.news(was.jobs.iter().find(|w| w.id == j.id))?;
         Some((format!("{JOB}{}", j.id), title, said))
     });
-    asks.chain(runs).chain(jobs).collect()
+    let stuck = newly_stuck(was, now).map(|s| (format!("stuck-{}", s.bot), t!("Messages for {} are held up", s.bot), s.says()));
+    stuck.chain(asks).chain(runs).chain(jobs).collect()
 }
 
 /// Whether the computer's Yonder keeps any of this (followed).
@@ -291,14 +311,18 @@ enum Waits {
     Job(Job),
     /// A bot stopped at a choice in its terminal.
     Choice(String),
+    Stuck(Stuck),
 }
 
 fn waits(live: &Live) -> Memo<Vec<Waits>> {
     let (all, computer) = (all(), live.computer.id());
     let rows = crate::bots::rows(live);
     computed(move || {
-        let known = all.with(|a| a.read.get(&computer).map(|m| (m.asks.clone(), m.jobs.clone())).unwrap_or_default());
-        let choices = blocked(&rows.get()).into_iter().map(Waits::Choice);
+        let known = all.with(|a| a.read.get(&computer).map(|m| (m.asks.clone(), m.jobs.clone(), m.stuck.clone())).unwrap_or_default());
+        let blocked = blocked(&rows.get());
+        // One at a choice says so itself.
+        let stuck: Vec<Waits> = known.2.into_iter().filter(|s| !blocked.contains(&s.bot)).map(Waits::Stuck).collect();
+        let choices = blocked.into_iter().map(Waits::Choice).chain(stuck);
         let asks = known.0.into_iter().filter(|a| a.state == "open").map(Waits::Ask);
         choices.chain(asks).chain(known.1.into_iter().filter(|j| j.part(0) == Part::Stuck).map(Waits::Job)).collect()
     })
@@ -628,19 +652,21 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
             (_, Some(Route::Matters)) => true,
             (Waits::Job(j), Some(Route::Job(id))) => j.id == *id,
             (Waits::Choice(b), _) => Some(b) == here.as_ref(),
+            (Waits::Stuck(s), _) => Some(&s.bot) == here.as_ref(),
             _ => false,
         };
         all.with(|w| w.iter().filter(|w| !elsewhere(w)).cloned().collect::<Vec<_>>())
     });
     let asks = computed(move || first.with(|w| w.iter().filter_map(|w| if let Waits::Ask(a) = w { Some(a.clone()) } else { None }).collect::<Vec<_>>()));
     let (top, typing) = (computed(move || first.with(|w| w.first().cloned())), computed(|| keyboard_height().0 > 0.0));
-    let answers = live.clone();
+    let (answers, to) = (live.clone(), live.clone());
     let open = signal(false);
     effect(move || if open.get() && asks.with(Vec::is_empty) { open.set(false) });
     let said = move || first.with(|w| match w.first() {
         Some(Waits::Ask(a)) => a.question.lines().next().unwrap_or_default().to_owned(),
         Some(Waits::Job(j)) => format!("{}: {}", j.title, j.how()),
         Some(Waits::Choice(b)) => t!("{} waits for you to choose", b),
+        Some(Waits::Stuck(s)) => t!("Messages for {} are held up", s.bot),
         None => String::new(),
     });
     let close = move || open.set(false);
@@ -653,6 +679,7 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
             {
                 return quick_card(answers.clone(), a.clone(), move || first.with(Vec::len), move || open.set(true)).into_element();
             }
+            let to = to.clone();
             view()
                 .flex_row()
                 .items_center()
@@ -673,6 +700,7 @@ pub fn strip(live: Live, address: String) -> impl IntoElement {
                     Some(Waits::Ask(_)) => open.set(true),
                     Some(Waits::Job(j)) => nav::push(Route::Job(j.id)),
                     Some(Waits::Choice(b)) => nav::to(Route::Bot(b)),
+                    Some(Waits::Stuck(s)) => see(&to, &s.bot, true),
                     None => {}
                 })
                 .child(view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(theme::WORKING))
@@ -843,11 +871,13 @@ fn jobs_part(live: Live, known: Memo<Matters>, waits: Memo<Vec<Waits>>, several:
                 Waits::Ask(a) => a.id.clone(),
                 Waits::Job(j) => j.id.clone(),
                 Waits::Choice(b) => format!("choice {b}"),
+                Waits::Stuck(s) => format!("stuck {}", s.bot),
             },
             move |w, _| match w.get_untracked() {
                 Waits::Ask(a) => ask_card(live.clone(), a, || {}).into_element(),
                 Waits::Job(j) => card(jobs::job_row(signal(j).read_only(), || false)).into_element(),
                 Waits::Choice(b) => at_a_choice(b).into_element(),
+                Waits::Stuck(s) => is_stuck(live.clone(), s).into_element(),
             },
         ))
         .child(each(move || look.get(), |j| j.id.clone(), |j, _| jobs::look_card(j)))
@@ -1064,6 +1094,15 @@ fn at_a_choice(bot: String) -> impl IntoElement {
         .role(AccessibilityRole::Button)
         .test_id(&id)
         .on_press(move || nav::to(Route::Bot(bot.clone())))
+}
+
+/// One that has taken nothing of what came for it: its conversation shows why.
+fn is_stuck(live: Live, s: Stuck) -> impl IntoElement {
+    let who = s.bot.clone();
+    card(
+        view().px(px(16.0)).pt(px(12.0)).pb(px(4.0)).gap(px(4.0)).child(calls(t!("Messages held up"), move || who.clone())).child(text(s.says()).text_size(theme::ROW).text_color(theme::FOREGROUND)).child(view().flex_row().justify_end().child(see_button(&live, &s.bot, true, || {}))),
+    )
+    .test_id(&format!("stuck:{}", s.bot))
 }
 
 /// An ask, open: what it is, its answers to press, the person's own
@@ -1403,6 +1442,16 @@ mod tests {
         let (asks, runs) = news(&was, &now);
         assert_eq!((asks.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), runs.iter().map(|r| r.id).collect::<Vec<_>>()), (vec!["Q-0002"], vec![1, 5]));
         assert_eq!(news(&now, &now), (vec![], vec![]));
+    }
+
+    #[test]
+    fn one_that_takes_nothing_is_told_of_once() {
+        let of = |stuck: &[(&str, &str)]| Matters { stuck: stuck.iter().map(|(bot, since)| Stuck { bot: (*bot).into(), since: (*since).into() }).collect(), ..Matters::default() };
+        let told = |was: &Matters, now: &Matters| newly_stuck(was, now).map(|s| s.bot.clone()).collect::<Vec<_>>();
+        let (nova, both) = (of(&[("nova", "08:20")]), of(&[("nova", "08:20"), ("ops", "09:00")]));
+        assert_eq!((told(&of(&[]), &nova), told(&nova, &nova), told(&nova, &both)), (vec!["nova".into()], vec![], vec!["ops".into()]));
+        // Took it, and takes nothing once more.
+        assert_eq!(told(&nova, &of(&[("nova", "11:00")])), ["nova"]);
     }
 
     #[test]

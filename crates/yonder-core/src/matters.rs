@@ -23,6 +23,9 @@ const DAY: i64 = 86_400;
 const QUIET: i64 = 3 * 3600;
 const SILENT_AFTER: i64 = 7 * DAY;
 const ASK_LIMIT: i64 = 30 * DAY;
+/// What waits for a bot goes as soon as its turn ends: waiting so long, it
+/// is at one long thing or isn't getting on, and can't say so itself.
+const STUCK: i64 = 3600;
 /// The most answers an ask offers.
 pub const MAX_OPTIONS: usize = 4;
 /// What starts the message id of an answer's delivery, or of a wait's: not from a chat
@@ -60,6 +63,13 @@ pub struct NewAsk {
     /// Answers to choose from, the one the bot would pick first.
     pub options: Vec<String>,
     pub file: Option<String>,
+}
+
+/// A bot that has taken nothing of what came for it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Stuck {
+    pub bot: String,
+    pub since: String,
 }
 
 /// How an ask is closed.
@@ -276,9 +286,15 @@ impl Store {
         let links = self.links().unwrap_or_default();
         let linked = |bot: &str| links.iter().any(|l| l.bot == bot && l.state == "linked");
         let defined = |kind| crate::edit::defined(&self.dir, kind, linked);
-        let mut all = serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": defined(bot::Kind::Worker), "bots": defined(bot::Kind::Bot), "lead": crate::edit::lead(&self.dir).unwrap_or_default()});
+        let mut all = serde_json::json!({"asks": self.asks(since)?, "runs": self.runs(since, now)?, "reminders": self.reminders(false)?, "waits": self.waits(false)?, "jobs": self.jobs(since, now)?, "workers": defined(bot::Kind::Worker), "bots": defined(bot::Kind::Bot), "lead": crate::edit::lead(&self.dir).unwrap_or_default(), "stuck": self.stuck(now)?});
         all["mark"] = mark(&all.to_string()).into();
         Ok(all)
+    }
+
+    /// The bots something has waited for for [`STUCK`], and since when.
+    pub fn stuck(&self, now: i64) -> Result<Vec<Stuck>> {
+        let mut stmt = self.conn.prepare("SELECT bot, min(created_at) AS since FROM deliveries WHERE state = 'pending' AND bot NOT LIKE '@%' GROUP BY bot HAVING since <= ?1 ORDER BY since, bot")?;
+        Ok(stmt.query_map([format_utc(now - STUCK)], |r| Ok(Stuck { bot: r.get(0)?, since: r.get(1)? }))?.collect::<rusqlite::Result<_>>()?)
     }
 
     /// The asks open, oldest first, then those closed since `since`, last
@@ -342,6 +358,22 @@ mod tests {
 
     fn states(s: &Store, now: i64) -> Vec<String> {
         s.runs(0, now).unwrap().into_iter().map(|r| r.state).collect()
+    }
+
+    #[test]
+    fn a_bot_that_takes_nothing_for_an_hour_is_stuck() {
+        let (mut s, dir) = store("a_bot_that_takes_nothing_for_an_hour_is_stuck");
+        for (content, at) in [("stand-up", T0), ("drink water", T0 + 600)] {
+            let r = s.add_reminder(&NewReminder { content: content.into(), next_fire_at: at, bot: "nova".into(), ..NewReminder::default() }, T0).unwrap();
+            s.fire(&r.id, at).unwrap().unwrap();
+        }
+        assert_eq!(s.stuck(T0 + STUCK - 1).unwrap(), []);
+        // The same one the whole time, by what came first: told of once.
+        let since = || vec![Stuck { bot: "nova".into(), since: format_utc(T0) }];
+        assert_eq!((s.stuck(T0 + STUCK).unwrap(), s.stuck(T0 + 5 * STUCK).unwrap()), (since(), since()));
+        send(&mut s, T0 + 5 * STUCK);
+        assert_eq!(s.stuck(T0 + 5 * STUCK).unwrap(), []);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
