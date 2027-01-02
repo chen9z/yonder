@@ -3338,11 +3338,14 @@ fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
 
     let mut app = start();
     app.wait_for_within("id:conversation", Duration::from_secs(45)).unwrap();
+    app.type_text("id:talk", "edits").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Edited them", SLOW).unwrap();
     app.type_text("id:talk", "hello").unwrap();
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Done with hello", SLOW).unwrap();
     // Its reply copied whole, a press under it.
-    app.press("id:copy-reply").unwrap();
+    app.press("id:copy-reply >> nth=1").unwrap();
     app.wait_until("the reply copied", SLOW, |s| s.clipboard() == Some("Done with hello")).unwrap();
     app.type_text("id:talk", "half a thought for nova").unwrap();
     // What it said of the copy, put away: it is over the title.
@@ -3383,6 +3386,9 @@ fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
     let mut app = start();
     app.wait_for_within("text:Done with hello", SLOW).unwrap();
     assert_eq!(written(app.screen()), "half a thought for nova");
+    // What it changed opens, though nothing came from the computer yet.
+    app.press("id:edited").unwrap();
+    app.wait_until("its page", SLOW, |s| s.texts() == ["What it changed", "Not connected"]).unwrap();
     let _ = std::fs::remove_dir_all(&kept);
 }
 

@@ -107,7 +107,7 @@ describe("mac", () => {
 
   test("changed files, one line, beside; Escape", async () => {
     await send("edits");
-    await until("what it did, and changed", () => app.shows("text:改了 2 个文件") && app.shows("id:edited"));
+    await until("what it did, and changed", () => app.shows("text:改了 2 个文件") && app.shows("text:Edited them") && app.shows("id:edited"));
     await app.press("id:edited");
     await app.waitFor("id:beside >> text:/three/");
     await app.screenshot(`${OUT}/edited.png`);

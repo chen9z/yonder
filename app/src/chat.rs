@@ -1841,6 +1841,10 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, wake: Rc<tokio:
             args.extend(cursor.iter().flat_map(|c| ["--cursor".to_owned(), c.clone()]));
             args
         };
+        // Before it answers too: what was kept shows already.
+        if let Some(yonder) = &yonder {
+            *held.whole.0.borrow_mut() = Some(feed_argv(yonder, &asked(&held.shown.cursor)));
+        }
         // Just reached, it has not said all: that Yonder isn't there is not
         // known yet, and what was kept stays shown.
         if !reached || yonder.is_some() {
@@ -1922,9 +1926,6 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, wake: Rc<tokio:
                         continue;
                     }
                     live.follow.had(l.n, held.shown.cursor.clone());
-                }
-                if let Some(yonder) = &yonder {
-                    *held.whole.0.borrow_mut() = Some(feed_argv(yonder, &asked(&held.shown.cursor)));
                 }
                 match took {
                     Ok(changed) => {
