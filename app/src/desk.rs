@@ -25,7 +25,9 @@ use std::time::{Duration, Instant};
 
 /// The top bar, the window's buttons in it.
 const BAR: f32 = 46.0;
-const LEFT: f32 = 250.0;
+pub const LEFT: f32 = 250.0;
+/// As narrow, and as wide, as it is pulled.
+const LEFT_ROOM: (f32, f32) = (180.0, 420.0);
 /// The page beside the conversation: at first, at least; and what the
 /// conversation keeps.
 const BESIDE: f32 = 460.0;
@@ -65,20 +67,37 @@ pub fn in_sight() -> bool {
 #[derive(Clone, Copy, Default, PartialEq)]
 struct Folded(bool);
 
+/// How wide the left column is.
+fn left_wide() -> f32 {
+    use_context::<Prefs>().map_or(LEFT, |p| p.left.get()).clamp(LEFT_ROOM.0, LEFT_ROOM.1)
+}
+
 /// The left column isn't shown: put away, or no room for it while a page
 /// is beside the conversation.
 fn away() -> bool {
-    global::<Folded>().get().0 || window().width.0 < LEFT + TALK_LEAST + BESIDE_LEAST && nav::routes().with(|r| r.0.iter().any(|r| !r.talk()))
+    global::<Folded>().get().0 || window().width.0 < left_wide() + TALK_LEAST + BESIDE_LEAST && nav::routes().with(|r| r.0.iter().any(|r| !r.talk()))
 }
 
-/// The left column, put away or back: with no room for both, instead of
-/// the page beside.
+/// The left column is over the conversation: there is no room beside it.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Lifted(bool);
+
+/// The left column, put away or back: with no room for both it and the page
+/// beside, over the conversation until one is turned to.
 fn turn_left() {
-    let folds = !untracked(away);
-    global::<Folded>().set(Folded(folds));
-    if !folds && untracked(away) {
-        nav::truncate(0);
+    let (folded, lifted) = (global::<Folded>(), global::<Lifted>());
+    if lifted.get_untracked().0 {
+        return lifted.set(Lifted(false));
     }
+    let folds = !untracked(away);
+    folded.set(Folded(folds));
+    lifted.set(Lifted(!folds && untracked(away)));
+}
+
+/// Turned to in the left column: that, over the conversation, goes.
+fn turn_to(route: Route) {
+    global::<Lifted>().set(Lifted(false));
+    nav::to(route);
 }
 
 /// What ⌘K opens is open.
@@ -212,6 +231,14 @@ pub fn connected(live: Live) -> impl IntoElement {
     }
     menus(&desk);
     let gone = computed(away);
+    let lifted = computed(move || global::<Lifted>().get().0 && gone.get() && !routes.with(nav::setting));
+    {
+        // Room for it again: down.
+        effect(move || {
+            let _ = gone.get();
+            untracked(|| global::<Lifted>().set(Lifted(false)));
+        });
+    }
     let finding = global::<Finding>();
     let wide = signal(BESIDE);
     let setting = computed(move || routes.with(nav::setting));
@@ -222,24 +249,28 @@ pub fn connected(live: Live) -> impl IntoElement {
         .bg(theme::BACKGROUND)
         .child(when(move || !gone.get() && !setting.get(), {
             let desk = desk.clone();
-            move || left(desk.clone())
+            move || view().flex_row().child(left(desk.clone())).child(edge(prefs))
         }))
-        .child({
-            let desk = desk.clone();
-            view().flex_1().min_w(px(TALK_LEAST)).child(dynamic(move || match desk.now.get().filter(|_| !setting.get()) {
-                _ if setting.get() => set_up(desk.live.clone()).into_element(),
-                Some(Route::Bot(bot)) => with_bot(desk.clone(), bot).into_element(),
-                Some(Route::Talk(address)) => with_agent(desk.clone(), address).into_element(),
-                Some(Route::Peek(address)) => view().flex_1().child(bar(&desk, {
-                    let (world, address) = (world, address.clone());
-                    move || world.with(|v| v.terminal(&address).map(|t| talks::named(v, t)).unwrap_or_default())
-                }, String::new, None, false)).child(crate::terminal::terminal(desk.live.engine.clone(), address, crate::terminal::Swipes::Nothing)).into_element(),
-                _ => view().flex_1().child(bar(&desk, String::new, String::new, None, false)).into_element(),
-            }))
-        })
+        .child(middle(desk.clone(), setting))
         .child(when(move || beside.get(), {
             let live = live.clone();
             move || right(live.clone(), wide)
+        }))
+        .child(when(move || lifted.get(), {
+            let desk = desk.clone();
+            move || {
+                let down = || global::<Lifted>().set(Lifted(false));
+                on_key_with("escape", KeyOptions { when: When::Always, ..Default::default() }, move |_| down());
+                view()
+                    .absolute()
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .left(px(0.0))
+                    .right(px(0.0))
+                    .flex_row()
+                    .child(left(desk.clone()).shadow_xl())
+                    .child(view().flex_1().focusable(false).on_press(down))
+            }
         }))
         // Over all of it: toasts, what a command asks for, and ⌘K's list.
         .child(view().absolute().top(px(BAR)).right(px(4.0)).w(px(380.0)).pointer_events(PointerEvents::BoxNone).child(crate::notes::notes(live.clone())))
@@ -249,6 +280,80 @@ pub fn connected(live: Live) -> impl IntoElement {
             move |words| live.answered(words)
         }))
         .child(when(move || finding.get().0, move || find_all(desk.clone())))
+}
+
+/// Conversations stay made, this many: the one shown and the one before it.
+/// Made again, a long one takes a fifth of a second.
+const KEPT: usize = 2;
+/// One more is let go of this long after another was turned to, not while
+/// that one is made.
+const LET_GO: Duration = Duration::from_millis(600);
+
+/// Whom one talks to, or the settings over it.
+fn middle(desk: Desk, setting: Memo<bool>) -> impl IntoElement {
+    let now = desk.now;
+    let talks = |r: &Route| matches!(r, Route::Bot(_) | Route::Talk(_));
+    // In the order they were made; `recent`, the last turned to first.
+    let (made, recent) = (signal(Vec::<Route>::new()), stored(Vec::<Route>::new()));
+    effect(move || {
+        let Some(route) = now.get().filter(talks) else { return };
+        let mut last = recent.get();
+        last.retain(|r| *r != route);
+        last.insert(0, route.clone());
+        last.truncate(KEPT);
+        recent.replace(last);
+        if made.with_untracked(|m| !m.contains(&route)) {
+            made.update(|m| m.push(route));
+        }
+        set_timeout(LET_GO, move || {
+            let last = recent.get();
+            if made.with_untracked(|m| m.iter().any(|r| !last.contains(r))) {
+                made.update(|m| m.retain(|r| last.contains(r)));
+            }
+        });
+    });
+    let (own, over) = (desk.clone(), desk.live.clone());
+    view()
+        .flex_1()
+        .min_w(px(TALK_LEAST))
+        .child(each(move || made.get(), Route::key, move |route, _| {
+            let route = route.get_untracked();
+            let mine = route.clone();
+            let front = computed(move || !setting.get() && now.with(|n| n.as_ref() == Some(&mine)));
+            let page = view().flex_1().style_when(move || !front.get(), |s| s.absolute().top(px(0.0)).bottom(px(0.0)).left(px(0.0)).right(px(0.0)).invisible());
+            match route {
+                Route::Bot(bot) => page.child(with_bot(own.clone(), bot, front)),
+                Route::Talk(address) => page.child(with_agent(own.clone(), address, front)),
+                _ => page,
+            }
+        }))
+        // Over the one still shown, till the new one is there.
+        .child(when(move || global::<Starting>().with(|s| s.0.is_some()), || view().absolute().top(px(BAR + 8.0)).left(px(0.0)).right(px(0.0)).items_center().pointer_events(PointerEvents::None).child(
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(34.0))
+                .px(px(14.0))
+                .rounded(px(17.0))
+                .bg(theme::POPOVER)
+                .border_1()
+                .border_color(theme::BORDER)
+                .shadow_md()
+                .test_id("starting")
+                .child(ui::glyph("spinner", 13.0, theme::MUTED).animate_spin())
+                .child(text(|| global::<Starting>().with(|s| s.0.as_ref().map(|n| t!("Starting {}…", n)).unwrap_or_default())).text_size(theme::FOOTNOTE).text_color(theme::FOREGROUND)),
+        )))
+        .child(when(move || setting.get(), move || set_up(over.clone())))
+        .child(dynamic(move || match now.get().filter(|n| !talks(n)) {
+            _ if setting.get() => view().into_element(),
+            Some(Route::Peek(address)) => view().flex_1().child(bar(&desk, {
+                let (world, address) = (desk.live.view, address.clone());
+                move || world.with(|v| v.terminal(&address).map(|t| talks::named(v, t)).unwrap_or_default())
+            }, String::new, None, false)).child(crate::terminal::terminal(desk.live.engine.clone(), address, crate::terminal::Swipes::Nothing)).into_element(),
+            _ if now.with(Option::is_some) => view().into_element(),
+            _ => view().flex_1().child(bar(&desk, String::new, String::new, None, false)).into_element(),
+        }))
 }
 
 /// What the person looks at, for Herdr's marks and the engine's alerts.
@@ -314,7 +419,7 @@ fn toggle(route: Route) {
 }
 
 /// A small button of a bar.
-fn press(icon: &'static str, label: &'static str, on: impl Fn() -> bool + Copy + 'static, act: impl Fn() + 'static) -> View {
+fn press(icon: &'static str, label: &'static str, keys: &'static str, on: impl Fn() -> bool + Copy + 'static, act: impl Fn() + 'static) -> View {
     view()
         .w(px(30.0))
         .h(px(28.0))
@@ -322,9 +427,11 @@ fn press(icon: &'static str, label: &'static str, on: impl Fn() -> bool + Copy +
         .items_center()
         .justify_center()
         .bg(move || if on() { theme::now(theme::SELECTED) } else { Hsla::transparent_black() })
-        .hover(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .label(label)
+        // (Over a bar at the window's top there is no room.)
+        .tooltip(nsh_base::tooltip().placement(Placement::Bottom).child(ui::tip(label, keys)))
         .accessibility_state(move || AccessibilityState { selected: on(), ..Default::default() })
         .on_press(act)
         .child(ui::glyph(icon, 16.0, theme::MUTED))
@@ -347,16 +454,16 @@ fn bar(desk: &Desk, name: impl Fn() -> String + 'static, how: impl Fn() -> Strin
         .pr(px(10.0))
         .window_drag(true)
         .test_id("bar")
-        .child(when(move || gone.get(), || press("columns-2", t!("Left column"), || false, turn_left)))
+        .child(when(move || gone.get(), || press("columns-2", t!("Left column"), "⌘B", || false, turn_left)))
         .children(before)
         .child(text(name).flex_shrink(1.0).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
         .child(text(how).flex_1().pl(px(4.0)).text_size(theme::FOOTNOTE).text_color(theme::DIM).number_of_lines(1))
-        .child(press("folder", t!("Files"), move || has(|r| matches!(r, Route::Files(_))), move || if let Some(p) = files.place() { toggle(Route::Files(p)) }))
-        .child(press("file-diff", t!("Changes"), move || has(|r| matches!(r, Route::Changes(_))), move || if let Some(p) = changes.place() { toggle(Route::Changes(p)) }))
-        .children(turns.then(|| press("terminal", t!("Terminal"), || !chat::talking().get().0, || chat::talking().update(|t| t.0 = !t.0)).test_id("turn")))
+        .child(press("folder", t!("Files"), "⇧⌘E", move || has(|r| matches!(r, Route::Files(_))), move || if let Some(p) = files.place() { toggle(Route::Files(p)) }))
+        .child(press("file-diff", t!("Changes"), "⇧⌘G", move || has(|r| matches!(r, Route::Changes(_))), move || if let Some(p) = changes.place() { toggle(Route::Changes(p)) }))
+        .children(turns.then(|| press("terminal", t!("Terminal"), "⌘J", || !chat::talking().get().0, || chat::talking().update(|t| t.0 = !t.0)).test_id("turn")))
 }
 
-fn with_bot(desk: Desk, bot: String) -> impl IntoElement {
+fn with_bot(desk: Desk, bot: String, front: Memo<bool>) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
     let (live, world, computer) = (desk.live.clone(), desk.live.view, desk.live.computer.id());
     let found = {
@@ -377,18 +484,17 @@ fn with_bot(desk: Desk, bot: String) -> impl IntoElement {
             .child(face::face(move || prefs.face(&id, &whose), move || found.with(|f| f.as_ref().map(|f| f.status)), 22.0))
             .into_element()
     };
-    let top = always();
     let name = bot.clone();
     view()
         .flex_1()
         .child(bar(&desk, move || name.clone(), how, Some(mine), true))
         .child(dynamic(move || match page.get() {
-            Some(address) => view().flex_1().child(bots::team(live.clone(), address.clone())).child(chat::talk_or_terminal(live.clone(), address, bot.clone(), talks, top)).into_element(),
+            Some(address) => view().flex_1().child(bots::team(live.clone(), address.clone())).child(chat::talk_or_terminal(live.clone(), address, bot.clone(), talks, front)).into_element(),
             None => bots::asleep(live.clone(), bot.clone()).into_element(),
         }))
 }
 
-fn with_agent(desk: Desk, address: String) -> impl IntoElement {
+fn with_agent(desk: Desk, address: String, front: Memo<bool>) -> impl IntoElement {
     let world = desk.live.view;
     let named = {
         let address = address.clone();
@@ -401,19 +507,14 @@ fn with_agent(desk: Desk, address: String) -> impl IntoElement {
         .flex_1()
         .child(bar(&desk, move || named.with(|n| n.0.clone()), how, None, true))
         .child(bots::team(desk.live.clone(), address.clone()))
-        .child(chat::talk_or_terminal(desk.live.clone(), address, program, talking, always()))
-}
-
-/// The middle is always in sight.
-fn always() -> Memo<bool> {
-    computed(|| true)
+        .child(chat::talk_or_terminal(desk.live.clone(), address, program, talking, front))
 }
 
 /// Beside the conversation, the pages opened from it, the last on top.
 fn right(live: Live, wide: Signal<f32>) -> impl IntoElement {
     let from = stored(BESIDE);
     let gone = computed(away);
-    let most = move || (window().width.0 - TALK_LEAST - if gone.get() { 0.0 } else { LEFT }).max(BESIDE_LEAST);
+    let most = move || (window().width.0 - TALK_LEAST - if gone.get() { 0.0 } else { left_wide() }).max(BESIDE_LEAST);
     view()
         .flex_row()
         .w(move || px(wide.get().min(most())))
@@ -502,28 +603,28 @@ pub fn head(title: impl IntoReactive<SharedString>, corner: impl IntoElement) ->
         .pr(px(10.0))
         .bg(theme::CANVAS)
         .window_drag(true)
-        .child(when(under, || press("chevron-left", t!("Back"), || false, nav::back)))
+        .child(when(under, || press("chevron-left", t!("Back"), "esc", || false, nav::back)))
         .child(text(title).flex_1().pl(px(8.0)).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
         .child(corner)
-        .child(when(|| !nav::routes().with(nav::setting), || press("x", t!("Close"), || false, || nav::truncate(0)).test_id("beside-close")))
+        .child(when(|| !nav::routes().with(nav::setting), || press("x", t!("Close"), "", || false, || nav::truncate(0)).test_id("beside-close")))
 }
 
 // ---- the left column --------------------------------------------------------
 
-fn left(desk: Desk) -> impl IntoElement {
+fn left(desk: Desk) -> View {
     let prefs = use_context::<Prefs>().expect("prefs");
     let (live, now) = (desk.live.clone(), desk.now);
     let (bots, lines, computer, asking) = (desk.bots, desk.lines, live.computer.id(), matters::asking(&live));
     let starts = desk.clone();
     let setting = || nav::routes().with(|r| r.0.contains(&Route::Settings));
     view()
-        .w(px(LEFT))
+        .w(move || px(left_wide()))
         .bg(theme::CHROME)
         .border_r(px(1.0))
         .border_color(theme::BORDER)
         .test_id("home")
         .child(
-            view().flex_row().items_center().justify_end().h(px(BAR)).pr(px(10.0)).window_drag(true).child(press("columns-2", t!("Left column"), || false, turn_left)),
+            view().flex_row().items_center().justify_end().h(px(BAR)).pr(px(10.0)).window_drag(true).child(press("columns-2", t!("Left column"), "⌘B", || false, turn_left)),
         )
         .child(
             view()
@@ -550,6 +651,24 @@ fn left(desk: Desk) -> impl IntoElement {
         .child(view().px(px(8.0)).py(px(8.0)).child(entry("settings", t!("Settings"), setting, String::new, || toggle(Route::Settings)).test_id("settings")))
 }
 
+/// The left column's edge: pulled, it is wider or narrower.
+fn edge(prefs: Prefs) -> View {
+    let from = stored(LEFT);
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .right(px(0.0))
+        .w(px(7.0))
+        .cursor(Cursor::ColResize)
+        .test_id("left-edge")
+        .claim_touches(TouchClaim::on_start())
+        .on_responder_grant(move |_: &ResponderEvent| {
+            from.replace(untracked(left_wide));
+        })
+        .on_responder_move(move |e: &ResponderEvent| prefs.left.set((from.get() + e.gesture.delta.x.0).clamp(LEFT_ROOM.0, LEFT_ROOM.1)))
+}
+
 /// The ground every row of the column stands on.
 fn row(on: impl Fn() -> bool + Copy + 'static) -> View {
     view()
@@ -560,7 +679,7 @@ fn row(on: impl Fn() -> bool + Copy + 'static) -> View {
         .px(px(10.0))
         .rounded(px(8.0))
         .bg(move || if on() { theme::now(theme::SELECTED) } else { Hsla::transparent_black() })
-        .hover(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .accessibility_state(move || AccessibilityState { selected: on(), ..Default::default() })
 }
@@ -595,10 +714,20 @@ fn bot_row(computer: String, b: ReadSignal<bots::Row>, now: Memo<Option<Route>>,
         })
     };
     let (id, whose, to, label) = (computer.clone(), name.clone(), name.clone(), name.clone());
+    let (of, bot) = (computer.clone(), name.clone());
     row(move || on.get())
         .label(label)
         .test_id(&format!("bot:{name}"))
-        .on_press(move || nav::to(Route::Bot(to.clone())))
+        .on_press(move || turn_to(Route::Bot(to.clone())))
+        .map(|v| crate::pick::holds(v, move || {
+            let (computer, bot) = (of.clone(), bot.clone());
+            spawn(async move {
+                use crate::pick::{self, Item};
+                if pick::held(&bot, vec![Item::glyph("face", t!("Change its face"), "pencil")]).await.is_some() {
+                    face::choose(&computer, &bot);
+                }
+            });
+        }))
         .child(face::face(move || prefs.face(&id, &whose), status, 20.0))
         .child(text(name.clone()).flex_1().text_size(theme::CALLOUT).style_when(move || told.get() == "done", |s| s.font_weight(FontWeight::SEMIBOLD)).text_color(move || theme::now(if status().is_some() { theme::FOREGROUND } else { theme::DIM })).number_of_lines(1))
         .child(when({
@@ -646,10 +775,20 @@ fn talk_row(live: Live, l: ReadSignal<Line>, now: Memo<Option<Route>>) -> impl I
     };
     let name = move || talk.with(|t| t.as_ref().map(|t| t.name.clone()).unwrap_or_default());
     let (computer, whose) = (live.computer.id(), address.clone());
+    let held = address.clone();
     row(move || on.get())
         .label(name)
         .test_id(&format!("talk:{address}"))
-        .on_press(move || nav::to(route.clone()))
+        .on_press(move || turn_to(route.clone()))
+        .map(|v| crate::pick::holds(v, move || {
+            let (live, address, called) = (live.clone(), held.clone(), untracked(name));
+            spawn(async move {
+                use crate::pick::{self, Item};
+                if pick::held(&called, vec![Item::glyph("kill", t!("Stop it"), "square").danger()]).await.is_some() {
+                    crate::agents::stop(live, address).await;
+                }
+            });
+        }))
         .child(view().w(px(20.0)).items_center().child(ui::program_icon(move || talk.with(|t| t.as_ref().map(|t| t.program.clone()).unwrap_or_default()), 14.0)))
         .child(text(name).flex_1().text_size(theme::CALLOUT).style_when(move || status() == "done", |s| s.font_weight(FontWeight::SEMIBOLD)).text_color(theme::FOREGROUND).number_of_lines(1))
         .child(mark(status))
@@ -750,6 +889,10 @@ fn find_all(desk: Desk) -> impl IntoElement {
     }))
 }
 
+/// What is being started, until it is there.
+#[derive(Clone, Default, PartialEq)]
+struct Starting(Option<String>);
+
 /// A new terminal is looked for this long after it was asked for.
 const COMES: Duration = Duration::from_secs(20);
 
@@ -769,17 +912,33 @@ fn begin_talk(desk: &Desk) {
         spaces.sort_by_key(|s| Some(&s.0) != here.as_ref());
         let color = |s: &str| prefs.colors.with_untracked(|c| c.get(&format!("{id}\u{0}{s}")).copied()).unwrap_or(0);
         let items = spaces.iter().map(|(s, name, folder)| Item { more: folder.clone(), ..Item::new(s.clone(), name.clone(), Icon::Space(name.clone(), color(s))) }).collect();
-        let Some(space) = crate::pick::one(t!("In which project?"), items).await else { return };
+        // Asked only where there is something to choose.
+        let space = match &spaces[..] {
+            [] => None,
+            [one] => Some(one.0.clone()),
+            _ => match crate::pick::one(t!("In which project?"), items).await {
+                Some(space) => Some(space),
+                None => return,
+            },
+        };
         let before = live.engine.started();
-        live.run("tab.new", json!({ "name": with.name(), "space": space, "argv": with.run() }));
+        match space {
+            Some(space) => live.run("tab.new", json!({ "name": with.name(), "space": space, "argv": with.run() })),
+            None => live.run("space.new", json!({ "tab": with.name(), "argv": with.run() })),
+        }
         let asked = Instant::now();
+        let starting = global::<Starting>();
+        starting.set(Starting(Some(with.name().to_string())));
         while asked.elapsed() < COMES {
             off(tokio::time::sleep(Duration::from_millis(150))).await;
             let new = live.engine.started().into_iter().find(|a| !before.contains(a) && live.view.with_untracked(|v| v.terminal(a).is_some_and(chat::readable_record)));
             if let Some(address) = new {
+                starting.set(Starting(None));
                 return nav::to(Route::Talk(address));
             }
         }
+        starting.set(Starting(None));
+        live.say(herdc_engine::Note::info(t!("{} hasn't come up", with.name()), t!("Its terminal may say why: look for it with ⌘K.")));
     });
 }
 

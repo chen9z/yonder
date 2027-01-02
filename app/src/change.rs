@@ -374,7 +374,7 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
             .role(AccessibilityRole::Button)
             .label(name)
             .test_id(id)
-            .active(|s| s.opacity(0.6))
+            .map(ui::dims)
             .on_press(press)
             .child(text(name).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
     };
@@ -406,7 +406,7 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
                     .test_id("change-restart")
                     .disabled(off)
                     .opacity(move || if off() { 0.45_f32 } else { 1.0 })
-                    .active(|s| s.opacity(0.6))
+                    .map(ui::dims)
                     .on_press(restart)
                     .child(text(words).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND)),
             )
@@ -448,7 +448,7 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
                 .role(AccessibilityRole::Button)
                 .label(t!("Save"))
                 .test_id("change-save")
-                .active(|s| s.opacity(0.6))
+                .map(ui::dims)
                 .on_press(save)
                 .child(text(move || if saving.get() { t!("Saving…") } else { t!("Save") }).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::ACCENT))
         }))

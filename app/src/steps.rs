@@ -82,7 +82,7 @@ pub fn heading(said: impl Fn() -> String + Copy + 'static, long: impl Fn() -> St
         .h(px(26.0))
         .hit_slop(ui::reach(26.0))
         .pr(px(8.0))
-        .active(|s| s.opacity(0.6))
+        .map(ui::dims)
         .role(AccessibilityRole::Button)
         .label(said)
         .accessibility_state(move || AccessibilityState { expanded: Some(open()), ..Default::default() })
@@ -237,7 +237,7 @@ fn one(c: ReadSignal<Call>, alone: bool) -> impl IntoElement {
                 .items_center()
                 .gap(px(8.0))
                 .h(px(28.0))
-                .active(|s| s.opacity(0.6))
+                .map(ui::dims)
                 .role(AccessibilityRole::Button)
                 .label(move || c.with(|c| format!("{} {}", name_of(c), c.said)))
                 .accessibility_state(move || AccessibilityState { expanded: Some(open.get()), ..Default::default() })
@@ -272,15 +272,16 @@ fn whole(c: ReadSignal<Call>, kept: Rc<RefCell<HashMap<String, Call>>>) -> impl 
     let id = c.with_untracked(|c| c.id.clone());
     let got = signal(kept.borrow().get(&id).cloned().map(Ok::<Call, String>));
     let done = computed(move || c.with(|c| c.result.is_some()));
+    let asked = use_context::<chat::Asked>();
     effect(move || {
         let done = done.get();
         if kept.borrow().get(&id).is_some_and(|c| c.result.is_some() || !done) {
             return;
         }
-        let (id, kept) = (id.clone(), kept.clone());
+        let (id, kept, argv) = (id.clone(), kept.clone(), asked.as_ref().and_then(|a| a.whole(std::slice::from_ref(&id))));
         untracked(|| {
             spawn(async move {
-                let said = ask(id.clone()).await;
+                let said = ask(argv).await;
                 if let Ok(call) = &said {
                     kept.borrow_mut().insert(id, call.clone());
                 }
@@ -295,8 +296,8 @@ fn whole(c: ReadSignal<Call>, kept: Rc<RefCell<HashMap<String, Call>>>) -> impl 
     }))
 }
 
-async fn ask(id: String) -> Result<Call, String> {
-    let argv = chat::whole(&[id]).ok_or("")?;
+async fn ask(argv: Option<Vec<String>>) -> Result<Call, String> {
+    let argv = argv.ok_or("")?;
     let there = live().ok_or("")?.there(None)?;
     let text = off(chat::on_computer(there, argv)).await.unwrap_or_else(|| Err(t!("Not connected").to_owned()))?;
     let said = text.lines().find_map(|l| match serde_json::from_str::<Out>(l) {
@@ -334,7 +335,7 @@ fn body(c: Call) -> View {
                 .p(px(4.0))
                 .ml(px(-4.0))
                 .hit_slop(EdgeInsets::all(px(8.0)))
-                .active(|s| s.opacity(0.6))
+                .map(ui::dims)
                 .role(AccessibilityRole::Button)
                 .label(t!("Copy the step"))
                 .on_press(move || {
@@ -394,7 +395,7 @@ pub fn small(picture: Arc<(String, f32)>, across: f32) -> View {
         .role(AccessibilityRole::ImageButton)
         .label(t!("Enlarge the picture"))
         .test_id("thumb")
-        .active(|s| s.opacity(0.7))
+        .map(ui::dims)
         .on_press(move || nav::push(Route::Picture(picture.clone())))
         .child(image(uri).w(px(across)).h(px((across / wide).clamp(across * 0.4, across * 1.4))).rounded(px(8.0)).border_1().border_color(theme::BORDER).object_fit(ResizeMode::Cover))
 }
@@ -405,7 +406,7 @@ pub fn square(picture: Arc<(String, f32)>, across: f32) -> View {
     view()
         .role(AccessibilityRole::ImageButton)
         .label(t!("Enlarge the picture"))
-        .active(|s| s.opacity(0.7))
+        .map(ui::dims)
         .on_press(move || nav::push(Route::Picture(picture.clone())))
         .child(image(uri).w(px(across)).h(px(across)).rounded(px(10.0)).object_fit(ResizeMode::Cover))
 }

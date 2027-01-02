@@ -330,7 +330,7 @@ fn about(live: &Live) -> View {
 
 /// A setting that leads to a page or a choice: pressed, with a chevron.
 fn leads(row: View, press: impl Fn() + 'static) -> View {
-    row.hover(|s| s.bg(theme::HOVER)).active(|s| s.bg(theme::HOVER)).role(AccessibilityRole::Button).on_press(press).child(ui::glyph("chevron-right", 16.0, theme::DIM))
+    row.map(ui::lit).role(AccessibilityRole::Button).on_press(press).child(ui::glyph("chevron-right", 16.0, theme::DIM))
 }
 
 /// A row that does something: its glyph and words in the color of what
@@ -352,8 +352,7 @@ fn action_saying(icon: &'static str, title: &'static str, said: String, act: Act
         .gap(px(14.0))
         .px(px(16.0))
         .h(px(if crate::desk::on() { 46.0 } else { 52.0 }))
-        .hover(|s| s.bg(theme::HOVER))
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .label(title)
         .on_press(press)
@@ -426,7 +425,7 @@ fn step(icon: &'static str, label: &'static str, press: impl Fn() + 'static) -> 
         .h_full()
         .items_center()
         .justify_center()
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .label(label)
         .on_press(press)

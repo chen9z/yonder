@@ -81,7 +81,7 @@ pub fn card(live: Live, address: String, harness: Harness, p: Panel, shown: Sign
             .hit_slop(ui::reach(30.0))
             .justify_center()
             .rounded(px(8.0))
-            .active(|s| s.bg(theme::HOVER))
+            .map(ui::lit)
             .role(AccessibilityRole::Button)
             .test_id(id)
             .on_press(move || press())

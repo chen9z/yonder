@@ -547,7 +547,7 @@ fn pane_strip(live: Live, panes: Memo<Vec<Chip>>) -> impl IntoElement {
                     .rounded(px(8.0))
                     .border_1()
                     .border_color(move || if p.with(|p| p.focused) { theme::now(theme::ACCENT) } else { theme::now(theme::BORDER) })
-                    .active(|s| s.bg(theme::HOVER))
+                    .map(ui::lit)
                     .role(AccessibilityRole::Button)
                     .label(move || p.with(|p| p.title.clone()))
                     .accessibility_state(move || AccessibilityState { selected: p.with(|p| p.focused), ..Default::default() })

@@ -999,7 +999,7 @@ say idle
 printf ' Said before\n'
 field
 while IFS= read -r m; do
-  case "$m" in today*) ts=$(date -u +%Y-%m-%dT%H:%M:%S.000Z);; *) ts="";; esac
+  case "$m" in today*) ts=$(date -u +%Y-%m-%dT%H:%M:%S.)$(printf %03d "$n")Z;; *) ts="";; esac
   case "$m" in
     ask) you ask; reply "Which one?"; say blocked; printf 'Pick one:\n> yes\n  no\n'; IFS= read -r a; reply Answered; say idle;;
     pick) you pick; pick;;
@@ -2575,7 +2575,7 @@ fn away_from_nova(notify: &str) -> (Headless, Away) {
     let storage = MemoryStorage::new(vec![
         ("computers".to_owned(), serde_json::json!([{ "name": "Studio", "host": "127.0.0.1", "port": served.port, "user": "me", "fingerprint": served.fingerprint, "password": "open sesame" }]).to_string()),
         ("open".to_owned(), id.clone()),
-        ("prefs".to_owned(), serde_json::json!({ "leads": { id.clone(): { "bot": "nova" } }, "notify": notify }).to_string()),
+        ("prefs".to_owned(), serde_json::json!({ "leads": { id.clone(): { "bot": "nova" } }, "bots": { format!("{id}\0trainer"): { "bot": "trainer", "command": ["pi"] } }, "notify": notify }).to_string()),
     ]);
     let out = Away { runtime, session, _served: served, nova, id, storage: storage.clone() };
     out.core("terminal.label", serde_json::json!({ "terminal": out.nova, "labels": { "yonder.bot": "nova" } }));
@@ -3016,6 +3016,7 @@ fn what_is_new_is_told_and_shown_till_it_was_seen() {
     app.wait_for_within("id:bot:nova", SLOW).unwrap();
     turn(&mut app, "today three");
     app.wait_for_within("id:inbox >> text:nova: Done with today three", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:bot:trainer"), Ok(0), "seen running before, deleted there since");
     yonder(&["remind", "now", "R-0001"]);
     for _ in 0..40 {
         yonder(&["daemon", "--once"]);
@@ -4047,12 +4048,14 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     app.press("label:Changed 2 files").unwrap();
     app.wait_for_within("id:beside >> text:What it changed", SLOW).unwrap();
     app.wait_for("id:conversation").unwrap();
-    // No room for the left column too: it gives way, and comes back
-    // instead of what is beside.
+    // No room for the left column too: it gives way, and comes back over
+    // the conversation: what is beside, being read, stays.
     app.set_viewport(size(px(760.0), px(600.0))).unwrap();
     app.wait_until("the left column gone", SLOW, |s| s.count("id:home") == Ok(0) && s.count("id:beside") == Ok(1)).unwrap();
     app.press("label:Left column").unwrap();
-    app.wait_until("the left column back", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:beside") == Ok(0)).unwrap();
+    app.wait_until("the left column back", SLOW, |s| s.count("id:home") == Ok(1) && s.count("id:beside") == Ok(1)).unwrap();
+    app.press_key("escape").unwrap();
+    app.wait_until("put away alone", SLOW, |s| s.count("id:home") == Ok(0) && s.count("id:beside") == Ok(1)).unwrap();
     app.set_viewport(size(px(1240.0), px(820.0))).unwrap();
     app.press_key("mod+,").unwrap();
     // The settings are the whole window, a kind at a time.

@@ -86,8 +86,8 @@ pub const SELECTED: AdaptiveColor = tone_a(0x00000012, 0xffffff17);
 pub const BORDER: AdaptiveColor = tone_a(0x00000017, 0xffffff18);
 pub const INPUT: AdaptiveColor = tone_a(0x00000026, 0xffffff24);
 pub const FOREGROUND: AdaptiveColor = tone(LIGHT_FG, DARK_FG);
-pub const MUTED: AdaptiveColor = tone(mix(PAPER_BG, LIGHT_FG, 0.66), mix(GRAPHITE_BG, DARK_FG, 0.6));
-pub const DIM: AdaptiveColor = tone(mix(PAPER_BG, LIGHT_FG, 0.46), mix(GRAPHITE_BG, DARK_FG, 0.38));
+pub const MUTED: AdaptiveColor = tone(mix(PAPER_BG, LIGHT_FG, 0.66), mix(GRAPHITE_BG, DARK_FG, 0.68));
+pub const DIM: AdaptiveColor = tone(mix(PAPER_BG, LIGHT_FG, 0.46), mix(GRAPHITE_BG, DARK_FG, 0.5));
 pub const ACCENT: AdaptiveColor = tone(PAPER_ANSI[4], GRAPHITE_ANSI[4]);
 pub const ACCENT_FOREGROUND: AdaptiveColor = tone(PAPER_BG, GRAPHITE_BG);
 /// The main action's button.

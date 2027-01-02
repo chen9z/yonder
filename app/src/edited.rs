@@ -27,6 +27,7 @@ pub fn button(files: &[Edit], calls: Vec<String>) -> View {
         [one] => one.path.rsplit('/').next().unwrap_or(&one.path).to_owned(),
         many => t!("{} files", many.len()),
     };
+    let asked = use_context::<crate::chat::Asked>();
     view()
         .flex_row()
         .flex_shrink(1.0)
@@ -34,12 +35,12 @@ pub fn button(files: &[Edit], calls: Vec<String>) -> View {
         .gap(px(7.0))
         .h(px(28.0))
         .hit_slop(ui::reach(28.0))
-        .active(|s| s.opacity(0.6))
+        .map(ui::dims)
         .role(AccessibilityRole::Button)
         .label(t!("Changed {}", head.clone()))
         .test_id("edited")
         .on_press(move || {
-            if let Some(argv) = crate::chat::whole(&calls) {
+            if let Some(argv) = asked.as_ref().and_then(|a| a.whole(&calls)) {
                 nav::push(nav::Route::Edited(Arc::new(argv)));
             }
         })

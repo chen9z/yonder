@@ -90,7 +90,7 @@ pub fn host() -> impl IntoElement {
                 .justify_center()
                 .border_2()
                 .border_color(move || if chosen.get() { theme::now(theme::ACCENT) } else { rgb(0).to_hsla().alpha(0.0) })
-                .active(|s| s.bg(theme::HOVER))
+                .map(ui::lit)
                 .role(AccessibilityRole::Button)
                 .accessibility_state(move || AccessibilityState { selected: chosen.get(), ..Default::default() })
                 .label(label)

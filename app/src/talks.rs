@@ -214,7 +214,7 @@ fn row(live: Live, t: ReadSignal<Talk>) -> impl IntoElement {
         .px(px(16.0))
         .min_h(px(64.0))
         .py(px(8.0))
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .label(move || format!("{}, {}", name(), bots::word(Some(status()))))
         .test_id(&format!("talk:{address}"))

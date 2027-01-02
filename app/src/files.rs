@@ -126,8 +126,7 @@ pub fn files_page(live: Live, place: Place) -> NavPage {
                         .pr(px(10.0))
                         .h(px(if crate::desk::on() { 34.0 } else { 44.0 }))
                         .rounded(px(10.0))
-                        .hover(|s| s.bg(theme::HOVER))
-                        .active(|s| s.bg(theme::HOVER))
+                        .map(ui::lit)
                         .role(AccessibilityRole::Button)
                         .label(move || row().map(|r| r.name).unwrap_or_default())
                         .accessibility_state(move || AccessibilityState {
@@ -365,7 +364,7 @@ fn more(live: &Live, full: String, words: Option<SharedString>, cut: bool, readi
 /// A small press at the right of a file's header.
 fn corner(icon: &'static str, label: &'static str, id: &str, act: impl Fn() + 'static) -> View {
     let (across, size) = if crate::desk::on() { (30.0, 16.0) } else { (40.0, 20.0) };
-    view().w(px(across)).h(px(across)).rounded(px(8.0)).items_center().justify_center().hover(|s| s.bg(theme::HOVER)).active(|s| s.bg(theme::HOVER)).role(AccessibilityRole::Button).label(label).test_id(id).on_press(act).child(ui::glyph(icon, size, theme::FOREGROUND))
+    view().w(px(across)).h(px(across)).rounded(px(8.0)).items_center().justify_center().map(ui::lit).role(AccessibilityRole::Button).label(label).test_id(id).on_press(act).child(ui::glyph(icon, size, theme::FOREGROUND))
 }
 
 /// One file's text, or the picture it is; Markdown is shown as it reads

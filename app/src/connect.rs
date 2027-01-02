@@ -139,7 +139,7 @@ fn computer_row(c: ReadSignal<Computer>, status: Option<&'static str>, then: imp
         .px(px(16.0))
         .min_h(px(60.0))
         .py(px(8.0))
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .child(ui::glyph("monitor", 20.0, theme::MUTED))
         .child(
@@ -196,7 +196,7 @@ fn seen_space(s: &SpaceView) -> View {
         .pl(px(50.0))
         .pr(px(16.0))
         .h(px(36.0))
-        .active(|st| st.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .label(s.name.clone())
         .child(ui::dot(move || status))
@@ -423,7 +423,7 @@ fn password_field(password: Signal<String>, is_edit: bool) -> impl IntoElement {
                         .justify_center()
                         .role(AccessibilityRole::Button)
                         .label(t!("Show the password"))
-                        .active(|s| s.bg(theme::HOVER))
+                        .map(ui::lit)
                         .on_press(move || shown.update(|s| *s = !*s))
                         .child(text(move || if shown.get() { t!("Hide") } else { t!("Show") }).text_size(theme::CALLOUT).text_color(theme::MUTED)),
                 ),

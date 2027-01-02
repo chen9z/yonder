@@ -127,7 +127,7 @@ pub fn worktrees_page(live: Live, place: Place) -> NavPage {
                             .px(px(16.0))
                             .min_h(px(60.0))
                             .py(px(8.0))
-                            .active(|s| s.bg(theme::HOVER))
+                            .map(ui::lit)
                             .child(ui::glyph("branch", 20.0, theme::MUTED))
                             .child(
                                 view()

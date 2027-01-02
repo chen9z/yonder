@@ -126,8 +126,7 @@ pub fn changes_page(live: Live, place: Place) -> NavPage {
                             .px(px(10.0))
                             .h(px(if crate::desk::on() { 38.0 } else { 48.0 }))
                             .rounded(px(10.0))
-                            .hover(|s| s.bg(theme::HOVER))
-                            .active(|s| s.bg(theme::HOVER))
+                            .map(ui::lit)
                             .role(AccessibilityRole::Button)
                             .on_press(move || {
                                 if let Some(changes) = found.get_untracked() {

@@ -61,11 +61,25 @@ pub fn shown(text: &str, at: u64, link: &crate::files::Press) -> Option<View> {
 }
 
 fn copied(words: &str) {
-    ui::felt(ui::Felt::Held);
     drop(set_clipboard_text(words.to_owned()));
     if let Some(live) = crate::live::live() {
         live.say(Note::info(t!("Copied"), t!("The message is on the clipboard.")));
     }
+}
+
+/// Held, its `words` are copied; on the desktop a menu says so first.
+pub fn copies(v: View, words: impl Fn() -> String + 'static) -> View {
+    crate::pick::holds(v, move || {
+        let words = words();
+        if !crate::desk::on() {
+            return copied(&words);
+        }
+        spawn(async move {
+            if crate::pick::held("", vec![crate::pick::Item::glyph("copy", t!("Copy"), "copy")]).await.is_some() {
+                copied(&words);
+            }
+        });
+    })
 }
 
 /// The person's own, said elsewhere: their bubble, where from over it.
@@ -78,7 +92,7 @@ fn own(p: Post, at: u64) -> View {
         .pl(px(48.0))
         .gap(px(4.0))
         .child(when(move || p.what != What::Typed, move || text(from.clone()).pr(px(6.0)).text_size(theme::CAPTION).text_color(theme::DIM)))
-        .child(chat::bubble(move || words.clone(), || 0).active(|s| s.opacity(0.8)).on_long_press(move || copied(&held)))
+        .child(chat::bubble(move || words.clone(), || 0).map(ui::dims).map(|v| copies(v, move || held.clone())))
 }
 
 fn card(p: Post, at: u64, link: crate::files::Press) -> View {
@@ -100,7 +114,7 @@ fn card(p: Post, at: u64, link: crate::files::Press) -> View {
                 .px(px(14.0))
                 .py(px(11.0))
                 .gap(px(5.0))
-                .active(|s| s.bg(theme::HOVER))
+                .map(ui::lit)
                 .role(AccessibilityRole::Button)
                 .label([name, &p.title].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(": "))
                 .accessibility_state(move || AccessibilityState { expanded: Some(open.get()), ..Default::default() })
@@ -108,7 +122,7 @@ fn card(p: Post, at: u64, link: crate::files::Press) -> View {
                     ui::smoothly();
                     open.update(|o| *o = !*o);
                 })
-                .on_long_press(move || copied(&held))
+                .map(|v| copies(v, move || held.clone()))
                 .child(
                     view()
                         .flex_row()

@@ -478,11 +478,12 @@ fn picker(ask: Rc<Ask>, close: impl Fn() + Copy + 'static) -> View {
                         Row::Heading(h) => text(h.said()).px(px(12.0)).pt(px(12.0)).pb(px(4.0)).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::DIM).number_of_lines(1).into_element(),
                         Row::Model(part, m) => {
                             // Of one there twice, only the first is it.
-                            let first = { let id = m.id.clone(); move || list.with(|l| l.iter().find_map(|r| match r { Row::Model(p, k) if k.id == id => Some(*p == part), _ => None }) == Some(true)) };
+                            let first = { let id = m.id.clone(); Rc::new(move || list.with(|l| l.iter().find_map(|r| match r { Row::Model(p, k) if k.id == id => Some(*p == part), _ => None }) == Some(true))) };
+                            let once = first.clone();
                             let id = m.id.clone();
                             let on = computed(move || at.with(|a| a.as_ref().is_some_and(|a| a.0 == id)) && first());
                             let id = m.id.clone();
-                            let uses = move || is.with(|i| i.as_ref().is_some_and(|i| i.0 == id));
+                            let uses = move || is.with(|i| i.as_ref().is_some_and(|i| i.0 == id)) && once();
                             model_row(part, m, on, uses, at, picked, pick).into_element()
                         }
                     })),
@@ -513,7 +514,7 @@ fn picker(ask: Rc<Ask>, close: impl Fn() + Copy + 'static) -> View {
                         .px(px(18.0))
                         .rounded(px(18.0))
                         .bg(move || theme::now(if changes() { theme::ACCENT } else { theme::RAISED }))
-                        .active(|s| s.opacity(0.7))
+                        .map(ui::dims)
                         .role(AccessibilityRole::Button)
                         .test_id("model-use")
                         .disabled(move || !changes() || switching.get())
@@ -541,8 +542,7 @@ fn model_row(part: &'static str, m: Model, on: Memo<bool>, uses: impl Fn() -> bo
                 .min_h(px(if crate::desk::on() { 38.0 } else { 46.0 }))
                 .px(px(12.0))
                 .rounded(px(12.0))
-                .hover(|s| s.opacity(0.75))
-                .active(|s| s.opacity(0.6))
+                .map(ui::dims)
                 .role(AccessibilityRole::Radio)
                 .accessibility_state(move || AccessibilityState { selected: on.get(), ..Default::default() })
                 .label(m.name.clone())
@@ -568,7 +568,7 @@ fn model_row(part: &'static str, m: Model, on: Memo<bool>, uses: impl Fn() -> bo
                             .border_1()
                             .border_color(move || if on.get() { theme::now(theme::ACCENT) } else { theme::now(theme::BORDER) })
                             .bg(move || theme::now(if on.get() { theme::ACCENT } else { theme::POPOVER }))
-                            .active(|s| s.opacity(0.7))
+                            .map(ui::dims)
                             .role(AccessibilityRole::Radio)
                             .accessibility_state(move || AccessibilityState { selected: on.get(), ..Default::default() })
                             .test_id(&format!("level:{l}"))

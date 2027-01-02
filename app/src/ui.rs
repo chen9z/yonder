@@ -29,6 +29,39 @@ pub fn reach(high: f32) -> EdgeInsets {
     Edges { top: y, right: px(0.0), bottom: y, left: px(0.0) }
 }
 
+/// Where the keyboard is, as Tab moves it.
+fn at_focus(v: View) -> View {
+    v.focus_visible(|s| s.outline(px(2.0)).outline_color(theme::ACCENT))
+}
+
+/// Something pressed with no ground of its own: lit under the pointer, and
+/// more as it is pressed.
+pub fn lit(v: View) -> View {
+    at_focus(v.hover(|s| s.bg(theme::HOVER)).active(|s| s.bg(if crate::desk::on() { theme::SELECTED } else { theme::HOVER })))
+}
+
+/// One with a ground, or words alone: fainter.
+pub fn dims(v: View) -> View {
+    at_focus(v.hover(|s| s.opacity(0.8)).active(|s| s.opacity(0.6)))
+}
+
+/// What a press does, by the pointer resting on it, and its keys.
+pub fn tip(what: impl IntoReactive<SharedString>, keys: &'static str) -> View {
+    view()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .px(px(8.0))
+        .h(px(26.0))
+        .rounded(px(7.0))
+        .bg(theme::POPOVER)
+        .border_1()
+        .border_color(theme::BORDER)
+        .shadow_md()
+        .child(text(what).text_size(theme::CAPTION).text_color(theme::FOREGROUND))
+        .children((!keys.is_empty()).then(|| text(keys).text_size(theme::CAPTION).text_color(theme::DIM)))
+}
+
 /// A square press target with one of the lists' glyphs (`assets/chrome`).
 pub fn icon_button(icon: &'static str, label: &'static str, press: impl Fn() + 'static) -> View {
     view()
@@ -37,11 +70,13 @@ pub fn icon_button(icon: &'static str, label: &'static str, press: impl Fn() + '
         .rounded(px(10.0))
         .items_center()
         .justify_center()
-        .active(|s| s.bg(theme::HOVER).scale(PRESSED))
+        .map(lit)
+        .active(|s| s.scale(PRESSED))
         .transition()
         .duration(QUICK)
         .role(AccessibilityRole::Button)
         .label(label)
+        .tooltip(tip(label, ""))
         .on_press(press)
         .child(glyph(icon, 22.0, theme::FOREGROUND))
 }
@@ -139,7 +174,7 @@ pub fn action_row(title: &'static str, act: Act, press: impl Fn() + 'static) -> 
         .items_center()
         .px(px(16.0))
         .h(px(52.0))
-        .active(|s| s.bg(theme::HOVER))
+        .map(lit)
         .role(AccessibilityRole::Button)
         .label(title)
         .on_press(press)
@@ -400,7 +435,7 @@ pub fn row(title: impl Fn() -> String + 'static, detail: impl Fn() -> String + '
         .px(px(16.0))
         .min_h(px(56.0))
         .py(px(8.0))
-        .active(|s| s.bg(theme::HOVER))
+        .map(lit)
         .child(
             view()
                 .flex_1()
@@ -424,7 +459,7 @@ pub fn group_heading(open: impl Fn() -> bool + 'static, title: impl Fn() -> Stri
         .pr(px(4.0))
         .h(px(36.0))
         .rounded(px(8.0))
-        .active(|s| s.bg(theme::HOVER))
+        .map(lit)
         .role(AccessibilityRole::Button)
         .child(chevron(open, 12.0))
         .child(text(title).flex_shrink(1.0).text_size(theme::CAPTION).font_weight(FontWeight::SEMIBOLD).text_color(ink).number_of_lines(1))

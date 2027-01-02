@@ -22,6 +22,7 @@ use nsh_core::prelude::*;
 use nsh_core::storage::Storage;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Where the last answer of each computer is kept, as it came.
@@ -469,6 +470,12 @@ pub fn changeable(live: &Live) -> Memo<Vec<(String, String, Kind)>> {
     })
 }
 
+/// Whether computer `id`'s Yonder says it has no `bot` (followed): deleted
+/// there. Not known, it may have.
+pub fn deleted(id: &str, bot: &str) -> bool {
+    all().with(|a| a.read.get(id).is_some_and(|m| !m.bots.is_empty() && !m.bots.iter().any(|b| b.name == bot)))
+}
+
 /// The bots with an ask that waits for the person.
 pub fn asking(live: &Live) -> Memo<BTreeSet<String>> {
     let (all, computer) = (all(), live.computer.id());
@@ -756,7 +763,7 @@ pub fn inbox(live: Live, address: Option<String>) -> impl IntoElement {
             .bg(theme::POPOVER)
             .border_1()
             .border_color(theme::BORDER)
-            .active(|s| s.bg(theme::HOVER))
+            .map(ui::lit)
             .role(AccessibilityRole::Button)
             .label(move || format!("{}: {}", counted(), said()))
             .test_id("inbox")
@@ -773,17 +780,19 @@ pub fn inbox(live: Live, address: Option<String>) -> impl IntoElement {
             .child(text(counted).text_size(theme::CAPTION).text_color(theme::DIM))
     };
     let answers = live.clone();
+    let desk = crate::desk::on();
     view()
         .child(dynamic(move || match quickly.get() {
             _ if typing.get() || !any.get() => view().into_element(),
+            _ if desk && open.get() => view().into_element(),
             Some(a) => quick_card(answers.clone(), a, move || wait() + new(), move || open.set(true)).into_element(),
             None => line().into_element(),
         }))
         .child(whole(live, waits, fresh, open))
 }
 
-/// All of it, each new thing in full: seen once the sheet is closed, as
-/// far down as it was read.
+/// All of it, each new thing in full: seen once it is closed, as far down
+/// as it was read. From the bottom; on the desktop, over the field.
 fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Signal<bool>) -> impl IntoElement {
     let close = move || open.set(false);
     // Each one's end in the sheet, and how far down it was read.
@@ -791,12 +800,21 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
     let (read, room) = (stored(0.0f32), stored(0.0f32));
     let was = stored(false);
     let sees = live.clone();
+    let closed = Rc::new(move || if was.replace(false) {
+        let down = read.get().max(room.get());
+        saw(&sees, ends.with(|e| e.iter().filter(|(_, end)| **end <= down + 1.0).map(|(id, _)| *id).collect()));
+    });
+    // Another conversation turned to closes it too.
+    cleanup({
+        let closed = closed.clone();
+        move || closed()
+    });
     effect(move || {
         let now = open.get();
-        if was.replace(now) && !now {
-            let down = read.get().max(room.get());
-            saw(&sees, ends.with(|e| e.iter().filter(|(_, end)| **end <= down + 1.0).map(|(id, _)| *id).collect()));
+        if !now {
+            closed();
         }
+        was.replace(now);
         if now {
             ends.replace(BTreeMap::new());
             read.replace(0.0);
@@ -808,7 +826,7 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
     let inside = move || {
         let (live, others) = (live.clone(), live.clone());
         scroll()
-            .max_h(move || px(window().height.0 * 0.7))
+            .max_h(move || px(window().height.0 * if crate::desk::on() { 0.55 } else { 0.7 }))
             .on_layout(move |b: &Bounds<Points>| {
                 room.replace(b.size.height.0);
             })
@@ -848,9 +866,29 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
                     })),
             )
     };
+    if crate::desk::on() {
+        return when(move || open.get(), move || {
+            on_key_with("escape", KeyOptions { when: nsh_core::keymap::When::Always, ..Default::default() }, move |_| close());
+            view()
+                .mx(px(24.0))
+                .mb(px(6.0))
+                .pb(px(12.0))
+                .rounded(px(14.0))
+                .bg(theme::CHROME)
+                .border_1()
+                .border_color(theme::BORDER)
+                .shadow_md()
+                .overflow_hidden()
+                .child(view().pt(px(12.0)).child(inside()))
+                // In the first heading's line.
+                .child(view().absolute().top(px(7.0)).right(px(8.0)).w(px(26.0)).h(px(26.0)).rounded(px(7.0)).items_center().justify_center().map(ui::lit).role(AccessibilityRole::Button).label(t!("Close")).tooltip(ui::tip(t!("Close"), "esc")).test_id("inbox-close").on_press(close).child(ui::glyph("x", 14.0, theme::MUTED)))
+        })
+        .into_element();
+    }
     ui::bottom_sheet().open(move || Some(open.get())).on_close(close).on_cancel(close).child(
         view().w_full().child(ui::sheet_panel().pb(move || px(safe_area().bottom.0 + 16.0)).child(ui::grabber().mb(px(12.0))).child(when(move || open.get(), inside))),
     )
+    .into_element()
 }
 
 /// Something new: whose, what it came of, when; all it says, its file, and
@@ -889,7 +927,7 @@ fn news_card(live: &Live, n: News, first: impl Fn() + Copy + 'static) -> View {
 /// way to its whole card (`more`).
 fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: impl Fn() + 'static) -> impl IntoElement {
     /// Just come, it may be under a finger meant for what was there.
-    const SETTLED: Duration = Duration::from_millis(600);
+    const SETTLED: Duration = Duration::from_millis(250);
     let came = Instant::now();
     let (all, id, world) = (going(), a.id.clone(), live.view);
     let going = computed(move || all.with(|g| g.contains(&id)));
@@ -897,7 +935,7 @@ fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: imp
     let several = a.options.len() > 1;
     let answers = a.options.iter().enumerate().map(|(n, o)| {
         let (live, id, said) = (live.clone(), a.id.clone(), o.clone());
-        choice(o.clone(), n == 0 && several, false).flex_1().justify_center().test_id(&format!("quick:{}:{}", a.id, n + 1)).disabled(off).on_press(move || if came.elapsed() >= SETTLED { answer(&live, &id, &said) })
+        choice(o.clone(), n == 0 && several, false).map(|v| if crate::desk::on() { v } else { v.flex_1() }).justify_center().test_id(&format!("quick:{}:{}", a.id, n + 1)).disabled(off).on_press(move || if came.elapsed() >= SETTLED { answer(&live, &id, &said) })
     });
     view()
         .mx(px(if crate::desk::on() { 24.0 } else { 12.0 }))
@@ -921,6 +959,7 @@ fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: imp
                 .gap(px(8.0))
                 .pt(px(4.0))
                 .opacity(move || if off() { 0.5_f32 } else { 1.0 })
+                .map(|v| if crate::desk::on() { v.flex_wrap() } else { v })
                 .children(answers)
                 .child(choice("…".into(), false, false).w(px(48.0)).justify_center().label(t!("In your own words…")).test_id(&format!("quick-more:{}", a.id)).on_press(more)),
         )
@@ -929,6 +968,7 @@ fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: imp
 /// An answer to press; the one its bot would pick stands out, and (with
 /// room) says so.
 fn choice(said: String, picked: bool, room: bool) -> View {
+    let desk = crate::desk::on();
     let (ink, under) = match (picked, room) {
         (true, false) => (theme::ACCENT_FOREGROUND, theme::ACCENT),
         // As wide as the card, all of it in that color is too much.
@@ -938,17 +978,16 @@ fn choice(said: String, picked: bool, room: bool) -> View {
     view()
         .flex_row()
         .items_center()
-        .min_h(px(44.0))
+        .min_h(px(if desk { 30.0 } else { 44.0 }))
         .px(px(12.0))
-        .py(px(9.0))
-        .rounded(px(10.0))
+        .py(px(if desk { 4.0 } else { 9.0 }))
+        .rounded(px(if desk { 8.0 } else { 10.0 }))
         .bg(under)
         .map(|v| if picked && room { v.bg(ui::faint(theme::ACCENT)) } else { v })
-        .hover(|s| s.opacity(0.85))
-        .active(|s| s.opacity(0.7))
+        .map(ui::dims)
         .role(AccessibilityRole::Button)
         .label(said.clone())
-        .child(text(said).flex_shrink(1.0).map(|t| if room { t.flex_1() } else { t }).text_size(theme::ROW).font_weight(FontWeight::MEDIUM).text_color(ink))
+        .child(text(said).flex_shrink(1.0).map(|t| if room { t.flex_1() } else { t }).text_size(if desk { theme::CALLOUT } else { theme::ROW }).font_weight(FontWeight::MEDIUM).text_color(ink))
         .children((picked && room).then(|| text(t!("Suggested")).text_size(theme::CAPTION).text_color(ink)))
 }
 
@@ -987,7 +1026,7 @@ pub fn scheduled(live: &Live) -> View {
                 .gap(px(12.0))
                 .px(px(16.0))
                 .h(px(52.0))
-                .active(|s| s.bg(theme::HOVER))
+                .map(ui::lit)
                 .role(AccessibilityRole::Button)
                 .label(move || format!("{} · {}", t!("Not going off any more"), stopped.with(Vec::len)))
                 .test_id("stopped")
@@ -1057,8 +1096,7 @@ fn set_row(s: ReadSignal<Set>, n: ReadSignal<usize>) -> impl IntoElement {
         .px(px(16.0))
         .py(px(10.0))
         .min_h(px(60.0))
-        .hover(|s| s.bg(theme::HOVER))
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .test_id(&format!("defined:{id}"))
         .on_press(move || nav::push(s.with_untracked(|s| Route::Change { id: s.name.clone(), title: s.name.clone() })))
@@ -1119,7 +1157,7 @@ fn see_button(live: &Live, bot: &str, newest: bool, first: impl Fn() + 'static) 
         .role(AccessibilityRole::Button)
         .label(format!("{}: {bot}", t!("Open chat")))
         .test_id(&format!("see:{bot}"))
-        .active(|s| s.opacity(0.6))
+        .map(ui::dims)
         .on_press(move || {
             first();
             see(&live, &whose, newest);
@@ -1196,7 +1234,7 @@ fn quiet(said: &'static str, press: impl Fn() + 'static) -> View {
         .justify_center()
         .role(AccessibilityRole::Button)
         .label(said)
-        .active(|s| s.opacity(0.6))
+        .map(ui::dims)
         .on_press(press)
         .child(text(said).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED))
 }
@@ -1211,7 +1249,7 @@ pub fn row(id: String, state: impl Fn() -> String + 'static, title: impl Fn() ->
         .px(px(16.0))
         .py(px(10.0))
         .min_h(px(60.0))
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .test_id(&id)
         .on_press(press)
@@ -1288,7 +1326,7 @@ pub fn file_button(file: String, label: Option<&'static str>, first: impl Fn() +
         .hit_slop(ui::reach(32.0))
         .role(AccessibilityRole::Button)
         .label(format!("{}: {name}", t!("Open the file")))
-        .active(|s| s.opacity(0.6))
+        .map(ui::dims)
         .on_press(move || {
             first();
             nav::push(crate::files::route(Place { on: None, folder: "/".into() }, file.clone(), None));

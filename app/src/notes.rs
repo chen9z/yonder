@@ -107,7 +107,7 @@ pub fn notes(live: Live) -> impl IntoElement {
                 .bg(theme::POPOVER)
                 .border_1()
                 .border_color(theme::BORDER)
-                .active(|s| s.bg(theme::HOVER))
+                .map(ui::lit)
                 .role(AccessibilityRole::Button)
                 .on_press(move || {
                     ui::smoothly();
@@ -187,7 +187,7 @@ fn note(live: Live, n: ReadSignal<(u64, Note)>) -> impl IntoElement {
         .shadow_lg()
         .translate_y(move || px(pulled.get()))
         .opacity(move || 1.0 - (-pulled.get() / (PUT_AWAY * 3.0)).clamp(0.0, 0.6))
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .label(move || n.with(|n| [n.1.title.clone(), n.1.body.clone().unwrap_or_default()].join(", ")))
         .claim_touches(TouchClaim::on_pan(PanActivation::vertical(px(8.0), px(16.0))))

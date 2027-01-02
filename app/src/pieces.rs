@@ -38,6 +38,14 @@ impl Piece {
         }
     }
 
+    /// Its words, without markup.
+    pub fn says(&self) -> String {
+        match self {
+            Piece::Whole(words) => parsed(words).0.plain_text(),
+            Piece::Blocks(doc) => doc.plain_text(),
+        }
+    }
+
     /// The room over it more than [`GAP`], when it isn't the first: a
     /// heading first in its view leaves none.
     pub fn over(&self) -> f32 {

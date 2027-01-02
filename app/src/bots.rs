@@ -163,6 +163,12 @@ pub fn listed(v: &View, seen: &[String], first: Option<&str>) -> Vec<Row> {
     names.into_iter().map(|name| Row { found: find(v, &name), name }).collect()
 }
 
+/// The bots seen running on computer `id` (followed), but those deleted
+/// there since.
+fn known(prefs: Prefs, id: &str) -> Vec<String> {
+    prefs.bots(id).into_iter().map(|b| b.bot).filter(|b| !crate::matters::deleted(id, b)).collect()
+}
+
 /// The computer's bots, as the home page lists them (followed); how each
 /// running is started is kept as it runs.
 pub fn rows(live: &Live) -> Memo<Vec<Row>> {
@@ -171,7 +177,7 @@ pub fn rows(live: &Live) -> Memo<Vec<Row>> {
     let rows = {
         let id = id.clone();
         computed(move || {
-            let seen: Vec<String> = prefs.bots(&id).into_iter().map(|b| b.bot).collect();
+            let seen = known(prefs, &id);
             let first = first.get();
             let rows = world.with(|v| listed(v, &seen, first.as_deref()));
             by_recent(rows, first.as_deref(), |bot| crate::lasts::last(&id, bot).map_or(0, |l| l.at))
@@ -279,7 +285,7 @@ fn row(computer: String, r: ReadSignal<Row>, asking: Memo<std::collections::BTre
         .px(px(16.0))
         .min_h(px(72.0))
         .py(px(10.0))
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .label(move || format!("{}, {}", name(), status()))
         .test_id(&format!("bot:{bot}"))
@@ -360,7 +366,7 @@ fn switcher(live: Live, bot: String) -> impl IntoElement {
     let prefs = use_context::<Prefs>().expect("prefs");
     let (world, id, first) = (live.view, live.computer.id(), chosen(&live));
     let all = computed(move || {
-        let seen: Vec<String> = prefs.bots(&id).into_iter().map(|b| b.bot).collect();
+        let seen = known(prefs, &id);
         world.with(|v| listed(v, &seen, first.get().as_deref()))
     });
     let calls = {
@@ -424,7 +430,7 @@ fn switcher(live: Live, bot: String) -> impl IntoElement {
         .child(when(move || calls.get().is_some(), move || ui::dot(move || calls.get())));
     view()
         .rounded(px(8.0))
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .label(label)
         .test_id("bot-switch")
@@ -565,7 +571,7 @@ pub fn pick(live: &Live) {
         use crate::pick::{self, Icon, Item};
         let id = live.computer.id();
         let now = live.view.with_untracked(|v| lead(v, untracked(|| prefs.lead(&id)).map(|l| l.bot)));
-        let seen: Vec<String> = untracked(|| prefs.bots(&id)).into_iter().map(|b| b.bot).collect();
+        let seen = untracked(|| known(prefs, &id));
         let bots: Vec<String> = live.view.with_untracked(|v| listed(v, &seen, now.as_deref())).into_iter().map(|r| r.name).collect();
         let mut items = vec![Item::new("none", t!("None"), Icon::None).checked(now.is_none())];
         items.extend(bots.iter().map(|b| Item::new(format!("bot:{b}"), b.clone(), Icon::Bot(untracked(|| prefs.face(&id, b)), Some("idle"))).checked(now.as_ref() == Some(b))));

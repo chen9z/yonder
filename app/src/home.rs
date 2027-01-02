@@ -168,7 +168,7 @@ fn top_bar(live: &Live, tab: Signal<Home>, reorder: Signal<bool>) -> impl IntoEl
                 .rounded(px(20.0))
                 .items_center()
                 .justify_center()
-                .active(|s| s.bg(theme::HOVER))
+                .map(ui::lit)
                 .role(AccessibilityRole::Button)
                 .label(t!("Done"))
                 .on_press(move || {
@@ -288,7 +288,7 @@ pub(crate) fn spaces(live: Live, reorder: Signal<bool>) -> impl IntoElement {
                             .gap(px(10.0))
                             .px(px(16.0))
                             .h(px(48.0))
-                            .active(|s| s.bg(theme::HOVER))
+                            .map(ui::lit)
                             .role(AccessibilityRole::Button)
                             .on_press(move || {
                                 if several.get_untracked() && g.with_untracked(|g| !g.loading) {
@@ -339,7 +339,7 @@ fn machine_heading(live: Live, g: ReadSignal<Group>, folded: Signal<Vec<String>>
                 .rounded(px(8.0))
                 .items_center()
                 .justify_center()
-                .active(|s| s.bg(theme::HOVER))
+                .map(ui::lit)
                 .role(AccessibilityRole::Button)
                 .label(move || g.with(|g| t!("New space on {}", g.name)))
                 .on_press(move || {
@@ -384,7 +384,7 @@ fn space_row(live: Live, s: ReadSignal<SpaceView>, g: ReadSignal<Group>, drag: S
         .pr(move || px(if reorder.get() { 0.0 } else { 12.0 }))
         .h(px(52.0))
         .bg(move || if dragged.get() != 0.0 { theme::now(theme::HOVER) } else if s.with(|s| s.active) { theme::now(theme::SELECTED) } else { Hsla::transparent_black() })
-        .active(|st| st.bg(theme::HOVER))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .on_press(move || {
             press.run("space.select", json!({ "id": s.get_untracked().id }));

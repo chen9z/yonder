@@ -4,6 +4,7 @@
 
 use crate::face::{self, Face};
 use crate::{theme, ui};
+use nsh_core::element::desktop::{popup_menu, MenuItem};
 use nsh_core::prelude::*;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -101,6 +102,40 @@ pub async fn one(title: &str, items: Vec<Item>) -> Option<String> {
     menu(title, vec![Section { title: None, items }]).await
 }
 
+/// One of `items`, about what was held, or clicked with the other button:
+/// on the desktop, the system's menu at the pointer.
+pub async fn held(title: &str, items: Vec<Item>) -> Option<String> {
+    if !crate::desk::on() {
+        return one(title, items).await;
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let items = items.into_iter().map(|i| {
+        let tx = tx.clone();
+        MenuItem::new(i.label).on_select(move || drop(tx.send(i.id.clone())))
+    });
+    let closed = popup_menu(items.collect());
+    drop(tx);
+    tokio::select! {
+        biased;
+        picked = rx.recv() => picked,
+        // Closed: what was chosen may come just after.
+        _ = async { closed.await; crate::live::off(tokio::time::sleep(std::time::Duration::from_millis(200))).await } => None,
+    }
+}
+
+/// `act` as it is held, or clicked with the other button.
+pub fn holds(v: View, act: impl Fn() + 'static) -> View {
+    let act = Rc::new(act);
+    let click = act.clone();
+    if crate::desk::on() {
+        return v.on_context_menu(move |_: &ContextMenuEvent| click());
+    }
+    v.on_long_press(move || {
+        ui::felt(ui::Felt::Held);
+        act();
+    })
+}
+
 /// The sheet, over every page.
 pub fn host() -> impl IntoElement {
     let shown = signal(Shown::None);
@@ -179,7 +214,7 @@ fn row(item: Item, press: impl Fn() + 'static) -> impl IntoElement {
         .gap(px(14.0))
         .px(px(20.0))
         .h(px(52.0))
-        .active(|s| s.bg(theme::HOVER))
+        .map(ui::lit)
         .test_id(&format!("pick-{}", item.id))
         .role(AccessibilityRole::Button)
         .label(item.label.clone())

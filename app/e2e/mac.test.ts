@@ -132,6 +132,19 @@ describe("mac", () => {
     await app.waitFor("id:inbox-sheet >> text:/今晚停掉/");
     await app.wait(400);
     await app.screenshot(`${OUT}/inbox-sheet.png`);
+    // Escape puts it away, and not the page beside.
+    await app.keyboard.press("escape");
+    await app.waitFor("id:inbox-sheet", { state: "gone" });
+    await app.keyboard.press("mod+shift+e");
+    await app.waitFor("id:beside");
+    await app.press("id:inbox >> text:…");
+    await app.waitFor("id:inbox-sheet");
+    await app.keyboard.press("escape");
+    await app.waitFor("id:inbox-sheet", { state: "gone" });
+    expect(app.shows("id:beside")).toBe(true);
+    await app.press("id:beside-close");
+    await app.press("id:inbox >> text:…");
+    await app.waitFor("id:inbox-sheet");
     await app.press("id:inbox-sheet >> text:留着");
     await app.waitFor("id:inbox", { state: "gone", timeout: 20000 });
   }, 60000);
@@ -180,6 +193,24 @@ describe("mac", () => {
     await app.keyboard.press("mod+2");
     await app.keyboard.press("mod+1");
     await at("nova");
+  }, 60000);
+
+  test("left column pulled wider, what a press does, the other button", async () => {
+    const wide = () => app.layout("id:home").width;
+    const was = wide();
+    await app.drag("id:left-edge", { x: 80, y: 0 });
+    await until("wider", () => Math.abs(wide() - was - 80) < 4);
+    await app.drag("id:left-edge", { x: -80, y: 0 });
+    await until("as it was", () => Math.abs(wide() - was) < 4);
+    await app.hover("label:文件");
+    await app.waitFor("text:⇧⌘E");
+    await app.screenshot(`${OUT}/tip.png`);
+    await go("talk:t1", "one");
+    await app.rightClick("text:hello >> nth=0");
+    await app.wait(300);
+    await app.chooseMenuItem("放进输入框");
+    await until("in the field", () => field() === "hello");
+    await app.clear("id:talk");
   }, 60000);
 
   test("a picture pasted", async () => {
@@ -232,7 +263,9 @@ describe("mac", () => {
     await app.keyboard.press("mod+f");
     await app.waitFor("id:find-field");
     await app.type("id:find-field", "Banana");
-    await until("one found", () => app.texts("id:find-count").join("").includes("1/1"));
+    await until("one found", () => app.texts("id:find-count").join("").includes("1/3"));
+    await app.press("id:find-next");
+    await until("the first, around", () => app.texts("id:find-count").join("").includes("3/3"));
     await app.screenshot(`${OUT}/find.png`);
     await app.keyboard.press("escape");
     await app.waitFor("id:find-field", { state: "gone" });
@@ -240,8 +273,14 @@ describe("mac", () => {
     await app.waitFor("id:palette-field");
     await app.wait(500);
     await app.screenshot(`${OUT}/new.png`);
-    await app.keyboard.press("escape");
-    await app.waitFor("id:palette-field", { state: "gone" });
+    // No project there yet: not asked in which, and said at once that it starts.
+    for (const key of ["p", "i", "enter"]) await app.keyboard.press(key);
+    await app.waitFor("id:starting");
+    await app.screenshot(`${OUT}/starting.png`);
+    // This one ends at once: said, not waited for in silence.
+    await app.waitFor("id:starting", { state: "gone", timeout: 30000 });
+    await app.screenshot(`${OUT}/started.png`);
+    await go("talk:t1", "one");
   }, 60000);
 
   test("dark, narrow", async () => {
@@ -253,8 +292,12 @@ describe("mac", () => {
     await app.screenshot(`${OUT}/dark.png`);
     await app.press("label:左栏");
     await app.waitFor("id:home");
-    expect(app.shows("id:beside")).toBe(false);
-    await app.keyboard.press("mod+shift+g");
+    // Over the conversation: the page beside stays.
+    expect(app.shows("id:beside")).toBe(true);
+    await app.screenshot(`${OUT}/lifted.png`);
+    await app.press("id:talk:t1");
+    await app.waitFor("id:home", { state: "gone" });
+    expect(app.shows("id:beside")).toBe(true);
     await app.keyboard.press("mod+shift+g");
     await app.setViewport(1064, 820);
   }, 60000);
