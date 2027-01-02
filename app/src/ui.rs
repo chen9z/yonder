@@ -344,75 +344,42 @@ pub fn bottom_sheet() -> nsh_base::SheetElement {
     nsh_base::sheet().close_on_swipe(true).backdrop_class("bg-black/40")
 }
 
+/// Shown by moving as little as may be, at once: as the arrows go through a
+/// list.
+pub fn nearest() -> RevealOptions {
+    RevealOptions::default().vertical(ScrollAlignment::Nearest).animated(false)
+}
+
+/// On the desktop, `panel` over every page (what is under it `dims`), till
+/// Escape or a press beside it, on `id`, lets it go. Where in the window it
+/// is, the caller's.
+pub fn above(id: &str, dims: bool, close: impl Fn() + Clone + 'static, panel: View) -> View {
+    let escaped = close.clone();
+    on_key_with("escape", KeyOptions { when: nsh_core::keymap::When::Always, ..Default::default() }, move |_| escaped());
+    view()
+        .absolute()
+        .top(px(0.0))
+        .bottom(px(0.0))
+        .left(px(0.0))
+        .right(px(0.0))
+        .bg(if dims { rgba(0x00000026).into() } else { Hsla::transparent_black() })
+        .test_id(id)
+        .on_press(close)
+        .child(panel.overflow_hidden().bg(theme::POPOVER).border_1().border_color(theme::BORDER).shadow_xl().on_press(|| {}))
+}
+
 /// `inside`, over every page while `open`: a sheet from the bottom; on the
 /// desktop a panel in the middle, as what is looked for is. `inside`
 /// scrolls by itself.
 pub fn over(open: impl Fn() -> bool + Copy + 'static, close: impl Fn() + Copy + 'static, inside: impl Fn() -> AnyElement + Clone + 'static) -> impl IntoElement {
     if crate::desk::on() {
         return when(open, move || {
-            on_key_with("escape", KeyOptions { when: nsh_core::keymap::When::Always, ..Default::default() }, move |_| close());
-            view()
-                .absolute()
-                .top(px(0.0))
-                .bottom(px(0.0))
-                .left(px(0.0))
-                .right(px(0.0))
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x00000026))
-                .test_id("over-out")
-                .on_press(close)
-                .child(
-                    view()
-                        .w(px(560.0))
-                        .max_w(move || window().width - px(48.0))
-                        .pt(px(18.0))
-                        .pb(px(18.0))
-                        .rounded(px(14.0))
-                        .overflow_hidden()
-                        .bg(theme::POPOVER)
-                        .border_1()
-                        .border_color(theme::BORDER)
-                        .shadow_xl()
-                        .on_press(|| {})
-                        .child(inside()),
-                )
+            let panel = view().w(px(560.0)).max_w(move || window().width - px(48.0)).pt(px(18.0)).pb(px(18.0)).rounded(px(14.0)).child(inside());
+            above("over-out", true, close, panel).items_center().justify_center()
         })
         .into_element();
     }
     bottom_sheet().open(move || Some(open())).on_close(close).on_cancel(close).child(view().w_full().child(sheet_panel().pb(move || px(safe_area().bottom.0 + 16.0)).child(grabber().mb(px(12.0))).child(inside()))).into_element()
-}
-
-/// On the desktop, over the words selected, at `chosen` in the view it is
-/// in: the press `id` that quotes them. It goes with them as they scroll.
-pub fn by_words(chosen: Signal<Option<Bounds<Points>>>, id: &'static str, quote: impl Fn() + 'static) -> View {
-    let spot = element_ref();
-    let at = move |of: fn(Bounds<Points>) -> Points| move || chosen.get().map_or(px(0.0), of);
-    let press = view()
-        .flex_row()
-        .items_center()
-        .gap(px(6.0))
-        .h(px(30.0))
-        .px(px(11.0))
-        .rounded(px(9.0))
-        .bg(theme::POPOVER)
-        .border_1()
-        .border_color(theme::BORDER)
-        .shadow_md()
-        .active(|s| s.opacity(0.7))
-        .role(AccessibilityRole::Button)
-        .label(t!("Quote the selected words"))
-        .test_id(id)
-        .on_press(quote)
-        .child(glyph("text-quote", 13.0, theme::MUTED))
-        .child(text(t!("Quote")).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND));
-    view()
-        .absolute()
-        .top(px(0.0))
-        .left(px(0.0))
-        .pointer_events(PointerEvents::BoxNone)
-        .child(view().element_ref(&spot).absolute().pointer_events(PointerEvents::None).top(at(|b| b.origin.y)).left(at(|b| b.origin.x)).w(at(|b| b.size.width)).h(at(|b| b.size.height)))
-        .child(overlay().anchor(&spot).placement(Placement::Top).offset(px(6.0)).child(press))
 }
 
 /// A bottom sheet's panel: as wide as the window up to 560 pt, centered,

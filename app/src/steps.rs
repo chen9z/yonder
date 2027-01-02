@@ -356,7 +356,7 @@ fn body(c: Call) -> View {
 fn some_of(all: String, id: &'static str, ink: AdaptiveColor) -> View {
     let all = all.trim_end().to_owned();
     let lines = all.lines().take(BACK).collect::<Vec<_>>().join("\n");
-    let start = chat::cut(&lines, LONG);
+    let start = crate::quote::cut(&lines, LONG);
     let less = start.trim_end() != all;
     let more = all.lines().count().saturating_sub(start.lines().count());
     let stays = use_context::<chat::Stays>();

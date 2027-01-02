@@ -375,8 +375,8 @@ impl<D: Deliver> Daemon<D> {
             if self.stopping() {
                 break;
             }
-            if let Some(fired) = self.store.fire(&r.id, now)? {
-                (self.log)(&format!("{} fired", fired.reminder_id));
+            if self.store.fire(&r.id, now)? {
+                (self.log)(&format!("{} fired", r.id));
             }
         }
         Ok(())

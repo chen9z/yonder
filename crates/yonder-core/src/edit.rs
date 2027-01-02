@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(write(&mut s, &id, &seen, None, T0 + 12).unwrap_err().code(), "changed");
         // That it went off meanwhile changes nothing of it.
         let seen = read(&s);
-        s.fire(&id, T0 + 200).unwrap().unwrap();
+        assert!(s.fire(&id, T0 + 200).unwrap());
 
         // Another time, and no file how.
         let to = write(&mut s, &id, &with(&seen, json!({"when": "daily@21:30", "how": " "})), None, T0 + 201).unwrap();

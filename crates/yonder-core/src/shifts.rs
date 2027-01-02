@@ -314,7 +314,7 @@ mod tests {
 
     /// The reminder goes off at `at`, and its worker is at `t5`: its task.
     fn goes_off(s: &mut Store, at: i64) -> String {
-        s.fire("R-0001", at).unwrap().unwrap();
+        assert!(s.fire("R-0001", at).unwrap());
         let (id, shift) = s.due_shifts().unwrap().remove(0);
         s.shift_started(id, "t5", at).unwrap();
         shift.task
@@ -420,7 +420,7 @@ mod tests {
     fn one_at_a_time() {
         let (mut s, dir) = store("one_at_a_time");
         goes_off(&mut s, T0);
-        assert_eq!(s.fire("R-0001", T0 + 3600).unwrap(), None);
+        assert!(!s.fire("R-0001", T0 + 3600).unwrap());
         assert_eq!(s.due(T0 + 3600).unwrap().len(), 1);
         s.end_shift("R-0001", "t5", Came::Nothing, Some("x"), None, T0 + 3700).unwrap();
         goes_off(&mut s, T0 + 3700);

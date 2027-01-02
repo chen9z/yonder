@@ -675,6 +675,7 @@ fn zh(en: &str) -> Option<&'static str> {
         "No answer" => "没有回答",
         "Skip" => "跳过",
         "Model" => "模型",
+        "How hard is {} to think?" => "{} 想多深？",
         "Find a model" => "找模型",
         "Choose a model" => "选模型",
         "Lately" => "最近用过",

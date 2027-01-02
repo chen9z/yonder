@@ -3860,10 +3860,15 @@ fn what_an_agent_asks_at_once_is_answered_at_once() {
 /// The `pi` a login shell of the test computer finds: it lists its models,
 /// slowly the first time as Pi does.
 fn lists_models(session: &Session) {
+    lists(session, "printf 'provider  model    context  max-out  thinking  images\\nfake      model-x  400K     32K      yes       yes\\nfake      model-y  1M       32K      yes       no\\nfake      small    8K       2K       no        no\\n'");
+}
+
+/// The same, listing them as `how` prints them.
+fn lists(session: &Session, how: &str) {
     let bin = session.home().join("fake-bin");
     std::fs::create_dir_all(&bin).unwrap();
     std::fs::write(session.home().join(".profile"), format!("PATH='{}':$PATH\n", bin.display())).unwrap();
-    std::fs::write(bin.join("pi"), "#!/bin/sh\n[ \"$1\" = --list-models ] || exit 1\nprintf 'provider  model    context  max-out  thinking  images\\nfake      model-x  400K     32K      yes       yes\\nfake      model-y  1M       32K      yes       no\\nfake      small    8K       2K       no        no\\n'\n").unwrap();
+    std::fs::write(bin.join("pi"), format!("#!/bin/sh\n[ \"$1\" = --list-models ] || exit 1\n{how}\n")).unwrap();
     std::fs::set_permissions(bin.join("pi"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 }
 
@@ -3929,6 +3934,125 @@ fn another_model_is_chosen_with_how_hard_it_thinks() {
     app.wait_for_within("id:model:fake/small", SLOW).unwrap();
     app.wait(Duration::from_millis(1500)).unwrap();
     assert_eq!(app.screen().count("id:levels"), Ok(0));
+}
+
+/// Its terminal doesn't say how hard it thinks now: a model chosen asks
+/// that, and nothing is made up.
+#[test]
+fn a_model_chosen_asks_how_hard_it_thinks_where_that_is_unknown() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    lists_models(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, &FAKE_PI.replace("on=fake/model-x;", "on=else/unlisted;"));
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    app.type_text("id:talk", "s").unwrap();
+    app.wait_for_within("id:model", SLOW).unwrap();
+    app.press("id:model").unwrap();
+    app.wait_for_within("id:model:fake/model-y", SLOW).unwrap();
+    app.press("id:model:fake/model-y").unwrap();
+    app.wait_for_within("id:level:low", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:models"), Ok(1));
+    app.press("id:level:low").unwrap();
+    app.wait_until("put away", SLOW, |s| s.count("id:models") == Ok(0)).unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    app.type_text("id:talk", "so").unwrap();
+    app.wait_for_within("label:/Model model-y · Low/", SLOW).unwrap();
+}
+
+/// Put away before its harness has said its models, they are there the
+/// next time.
+#[test]
+fn models_asked_for_are_kept_though_the_list_was_put_away() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    lists(&session, "sleep 2; printf 'provider  model    context  max-out  thinking  images\\nfake      model-x  400K     32K      yes       yes\\nfake      model-y  1M       32K      yes       no\\n'; : > \"$HOME/listed\"");
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = connected(&served);
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    app.type_text("id:talk", "s").unwrap();
+    app.wait_for_within("id:model", SLOW).unwrap();
+    app.press("id:model").unwrap();
+    app.wait_for_within("id:models", SLOW).unwrap();
+    app.wait(Duration::from_millis(500)).unwrap();
+    app.back().unwrap();
+    app.wait_until("put away", SLOW, |s| s.count("id:models") == Ok(0)).unwrap();
+    let listed = session.home().join("listed");
+    app.wait_until("its models said", SLOW, |_| listed.exists()).unwrap();
+    app.wait(Duration::from_millis(1000)).unwrap();
+    lists(&session, "exit 1");
+    app.type_text("id:talk", "so").unwrap();
+    app.wait_for_within("id:model", SLOW).unwrap();
+    app.press("id:model").unwrap();
+    app.wait_for_within("id:model:fake/model-y", SLOW).unwrap();
+}
+
+/// On a Mac the arrows go through the models, each in sight as it is come
+/// to in a low window too, and Return takes it.
+#[test]
+fn the_arrows_choose_a_model_in_sight() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    lists(&session, "printf 'provider  model    context  max-out  thinking  images\\nfake      model-x  400K     32K      yes       yes\\n'; for n in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16; do printf 'fake      m%s  1M       32K      yes       no\\n' $n; done");
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let address = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let mut app = on_a_mac(&served);
+    app.set_viewport(size(px(900.0), px(460.0))).unwrap();
+    let row = format!("id:talk:{address}");
+    app.wait_for_within(&row, Duration::from_secs(45)).unwrap();
+    app.press(&row).unwrap();
+    app.wait_for_within("id:talk", SLOW).unwrap();
+    app.type_text("id:talk", "hello").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with hello", SLOW).unwrap();
+    app.wait_for_within("id:model", SLOW).unwrap();
+    app.press("id:model").unwrap();
+    app.wait_for_within("id:model:fake/m16", SLOW).unwrap();
+    app.wait_for_within("id:levels", SLOW).unwrap();
+    // The one it is on first, then the others.
+    let sight = |s: &nsh_testing::Screen, id: &str| {
+        let at = |what: &str| s.layout(what).unwrap().unwrap().bounds;
+        let (row, field, levels) = (at(&format!("id:model:fake/{id}")), at("id:model-field"), at("id:levels"));
+        row.origin.y.0 >= field.origin.y.0 + field.size.height.0 && row.origin.y.0 + row.size.height.0 <= levels.origin.y.0
+    };
+    for _ in 0..9 {
+        app.press_key("down").unwrap();
+    }
+    app.wait_until("m08 in sight", SLOW, |s| sight(s, "m08")).unwrap();
+    for _ in 0..8 {
+        app.press_key("up").unwrap();
+    }
+    app.wait_until("the first again", SLOW, |s| sight(s, "model-x")).unwrap();
+    app.press_key("up").unwrap();
+    app.wait_until("around, the last", SLOW, |s| sight(s, "m16")).unwrap();
+    app.press_key("enter").unwrap();
+    app.wait_until("put away", SLOW, |s| s.count("id:models") == Ok(0)).unwrap();
+    app.wait_for_within("label:/Model m16 · High/", SLOW).unwrap();
+
+    // What ⌘K opens stays in the window too: one lower than there is, for
+    // the few there are to list here.
+    app.set_viewport(size(px(900.0), px(300.0))).unwrap();
+    app.press_key("mod+k").unwrap();
+    app.wait_for_within("id:palette", SLOW).unwrap();
+    app.press_key("up").unwrap();
+    app.wait_until("whole", SLOW, |s| s.layout("id:palette").unwrap().is_some_and(|l| l.bounds.origin.y.0 + l.bounds.size.height.0 <= 300.0)).unwrap();
 }
 
 /// A press on one of the app's notifications brings its window back, closed

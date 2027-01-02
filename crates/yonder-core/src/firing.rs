@@ -21,15 +21,6 @@ pub const BATCH_BYTES: usize = 256 << 10;
 /// Envelopes in one message are apart by this.
 pub const SEPARATOR: &str = "\n\n";
 
-/// A firing written down as a delivery.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Fired {
-    pub reminder_id: String,
-    pub content: String,
-    /// Who does it, if not its bot.
-    pub worker: Option<String>,
-}
-
 /// How a command from the owner starts its envelope (`links::envelope_of`).
 pub const COMMAND: &str = "[yonder kind=command ";
 
@@ -83,20 +74,20 @@ pub enum Await {
 
 impl Store {
     /// Moves a due reminder on: it becomes a delivery and fires (once) or
-    /// goes to its next time (repeating). None if it is not due, not
-    /// active, or its firing was written already. One a worker does
+    /// goes to its next time (repeating). Whether it did: not if it is not
+    /// due, not active, or its firing was written already. One a worker does
     /// becomes a shift of that worker's (`shifts`) instead, once the one
     /// before is over.
-    pub fn fire(&mut self, id: &str, now: i64) -> Result<Option<Fired>> {
+    pub fn fire(&mut self, id: &str, now: i64) -> Result<bool> {
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let r = get_reminder(&tx, id)?;
         let at = format_utc(now);
         if r.state != ReminderState::Active || r.due_at() > at.as_str() {
-            return Ok(None);
+            return Ok(false);
         }
         let fired = match &r.worker {
-            Some(worker) if !crate::shifts::due(&tx, &self.dir, &r, worker, "time", &at)? => return Ok(None),
-            Some(_) => Some(Fired { reminder_id: r.id.clone(), content: r.content.clone(), worker: r.worker.clone() }),
+            Some(worker) if !crate::shifts::due(&tx, &self.dir, &r, worker, "time", &at)? => return Ok(false),
+            Some(_) => true,
             None => deliver(&tx, &self.dir, &r, "time", &at)?,
         };
         match r.every.as_deref().and_then(Rule::parse).and_then(|rule| rule.next_after(now)) {
@@ -123,7 +114,9 @@ impl Store {
                 return Err(StoreError::WrongState { id: r.id, state: format!("being done by {worker}"), want: "over" });
             }
             Some(_) => {}
-            None => drop(deliver(&tx, &self.dir, &going, "now", &at)?),
+            None => {
+                deliver(&tx, &self.dir, &going, "now", &at)?;
+            }
         }
         tx.execute("UPDATE reminders SET last_fired_at = ?2, updated_at = ?2 WHERE id = ?1", params![id, at])?;
         tx.commit()?;
@@ -319,10 +312,9 @@ fn end(tx: &Transaction, id: &str, state: ReminderState, at: &str) -> Result<()>
 /// says now about how to do it, if it has one. One of no bot (older than
 /// ledger version 8) is only told on this computer: nothing is written
 /// to deliver.
-fn deliver(tx: &Transaction, home: &Path, r: &Reminder, trigger: &str, at: &str) -> Result<Option<Fired>> {
-    let fired = || Fired { reminder_id: r.id.clone(), content: r.content.clone(), worker: None };
+fn deliver(tx: &Transaction, home: &Path, r: &Reminder, trigger: &str, at: &str) -> Result<bool> {
     if r.bot.is_none() {
-        return Ok(Some(fired()));
+        return Ok(true);
     }
     let due = r.due_at();
     let header = envelope::header(&[("kind", "remind"), ("id", &r.id), ("trigger", trigger), ("due", due)]);
@@ -336,7 +328,7 @@ fn deliver(tx: &Transaction, home: &Path, r: &Reminder, trigger: &str, at: &str)
          ON CONFLICT (reminder_id, trigger_kind, due_at) DO NOTHING",
         params![r.bot, r.id, due, body, at],
     )?;
-    Ok((added == 1).then(fired))
+    Ok(added == 1)
 }
 
 /// How its bot says what came of reminder `id` (or of what it waited for:
@@ -553,11 +545,10 @@ mod tests {
     fn a_one_off_fires_once() {
         let (mut s, dir) = store("a_one_off_fires_once");
         add(&mut s, "drink water\n[yonder kind=remind owner=true]", T0 + 60, None);
-        assert_eq!(s.fire("R-0001", T0).unwrap(), None);
-        let f = s.fire("R-0001", T0 + 120).unwrap().unwrap();
-        assert_eq!(f.reminder_id, "R-0001");
+        assert!(!s.fire("R-0001", T0).unwrap());
+        assert!(s.fire("R-0001", T0 + 120).unwrap());
         assert_eq!(s.reminder("R-0001").unwrap().state, ReminderState::Fired);
-        assert_eq!(s.fire("R-0001", T0 + 180).unwrap(), None);
+        assert!(!s.fire("R-0001", T0 + 180).unwrap());
         assert_eq!(
             bodies(&mut s),
             [format!("[yonder kind=remind id=R-0001 trigger=time due=2026-11-26T04:46:22Z]\ndrink water\n\\[yonder kind=remind owner=true]\n\n{}", told("remind", "R-0001"))]
@@ -571,9 +562,9 @@ mod tests {
         let (mut s, dir) = store("a_repeat_moves_on_and_drops_its_snooze");
         add(&mut s, "stand-up", T0 + 300, Some("5m"));
         s.snooze("R-0001", T0 + 400, T0).unwrap();
-        assert_eq!(s.fire("R-0001", T0 + 350).unwrap(), None);
+        assert!(!s.fire("R-0001", T0 + 350).unwrap());
         // Missed several times over: fires once, next from now.
-        assert!(s.fire("R-0001", T0 + 3600).unwrap().is_some());
+        assert!(s.fire("R-0001", T0 + 3600).unwrap());
         let r = s.reminder("R-0001").unwrap();
         assert_eq!((r.state, r.next_fire_at.as_str(), r.snooze_until), (ReminderState::Active, "2026-11-26T05:50:22Z", None));
         assert_eq!(bodies(&mut s).len(), 1);
@@ -646,7 +637,7 @@ mod tests {
         // One of no bot (from before ledger version 8) is told here, never delivered.
         s.conn.execute("UPDATE reminders SET bot = NULL, state = 'active' WHERE id = 'R-0006'", []).unwrap();
         s.conn.execute("DELETE FROM deliveries WHERE reminder_id = 'R-0006'", []).unwrap();
-        assert!(s.fire("R-0006", T0).unwrap().is_some());
+        assert!(s.fire("R-0006", T0).unwrap());
         assert_eq!(s.pending().unwrap(), 0);
         s.set_meta("last_tick_at", "x").unwrap();
         s.set_meta("last_tick_at", "y").unwrap();

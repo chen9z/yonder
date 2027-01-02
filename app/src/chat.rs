@@ -16,7 +16,9 @@ use crate::live::{off, Live};
 use crate::panel::Panel;
 use crate::prefs::Prefs;
 use crate::spot::{self, Go, Newest, Spot};
-use crate::{edited as changed, reminders, steps, theme, ui};
+use crate::foot::{foot, Pointed};
+use crate::quote::{self, Picked, Words};
+use crate::{reminders, steps, theme, ui};
 use herdc_engine::tools::{panel, There};
 use herdc_engine::tools::transcript::did::{did, Did};
 use herdc_engine::tools::transcript::edits;
@@ -487,14 +489,14 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let list = element_ref();
     let scale = use_context::<Prefs>().expect("prefs").text;
     provide_context(crate::zoom::parts(scale));
-    let picked = signal(None::<Part>);
-    provide_context(Picked(picked));
+    let picked = Picked::new();
+    provide_context(picked);
     provide_context(steps::Pressed::new());
     provide_context(Pointed {
         at: signal(None),
         last: computed(move || lines.with(|l| l.iter().rev().find(|l| matches!(l.said, Said::Reply(_))).map(|l| l.id.clone()))),
     });
-    let quoting = computed(move || picked.with(Option::is_some));
+    let quoting = computed(move || picked.any());
     // Where it is read ([`crate::spot`]): not at the end (`away`), more
     // under it may be unseen. Kept as the page goes, or the app.
     let spot = {
@@ -1091,7 +1093,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
             let send = send.clone();
             view()
                 .child(when(move || editing.with(Option::is_some), move || edited(editing)))
-                .child(when(move || !desk && quoting.get(), move || quote_part(picked)))
+                .child(when(move || !desk && quoting.get(), move || quote::over_field(picked)))
                 .child(crate::desk::column(view().child(crate::matters::inbox(live.clone(), Some(address.clone())))))
                 .child(crate::desk::column(view().px(px(if desk { 24.0 } else { 12.0 })).child(meant)))
                 .child(crate::terminal::talk_bar(placeholder.clone(), move |words| send(words), offers))
@@ -2356,66 +2358,6 @@ fn worked(i: ReadSignal<Item>, key: String, opened: Signal<HashSet<String>>) -> 
     })
 }
 
-/// Under a turn done: what it changed in files, and once for all of it
-/// the presses that copy its last words and quote them (what is selected
-/// in one of its `replies`, instead), and when.
-///
-/// On the desktop its presses show by the pointer on the turn, as the
-/// newest's do always: under each of many replies they are only noise.
-fn foot(files: &[edits::Edit], calls: Vec<String>, said: Option<(u64, String)>, replies: Vec<String>) -> View {
-    let pointed = use_context::<Pointed>().expect("a conversation");
-    let whose = replies.clone();
-    let shows = computed(move || !crate::desk::on() || [pointed.at.get(), pointed.last.get()].into_iter().flatten().any(|r| whose.contains(&r)));
-    let mine = replies.last().cloned();
-    let picked = use_context::<Picked>().expect("a conversation").0;
-    let changed = (!files.is_empty()).then(|| changed::button(files, calls));
-    let when = said.as_ref().map(|s| s.0).filter(|at| *at > 0).map(|at| text(time_of(at)).text_size(theme::CAPTION).text_color(theme::DIM));
-    let presses = said.map(|(at, words)| {
-        let (quoted_words, replies) = (words.clone(), replies.clone());
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(if crate::desk::on() { 4.0 } else { 12.0 }))
-            .child(under_reply(t!("Copy the reply"), "copy-reply", "copy", move || {
-                drop(set_clipboard_text(words.clone()));
-                if let Some(live) = crate::live::live() {
-                    live.say(Note::info(t!("Copied"), t!("The reply is on the clipboard.")));
-                }
-            }))
-            .child(under_reply(t!("Quote the reply"), "quote-reply", "text-quote", move || {
-                if picked.with_untracked(|p| p.as_ref().is_some_and(|p| replies.contains(&p.row))) {
-                    quote_picked(picked);
-                } else {
-                    crate::terminal::quote(&quoted(&quoted_words, (at > 0).then(|| time_of(at))));
-                }
-            }))
-    });
-    view().flex_row().items_center().gap(px(12.0)).mt(px(-6.0)).child(view().flex_1().flex_row().children(changed))
-        .children(presses.map(|p| p.opacity(move || if shows.get() { 1.0_f32 } else { 0.0 }).transition_opacity().duration(ui::QUICK)))
-        .children(when)
-        .map(|v| pointed.on(v, mine))
-}
-
-/// The reply the pointer is on, and the newest.
-#[derive(Clone, Copy)]
-struct Pointed {
-    at: Signal<Option<String>>,
-    last: Memo<Option<String>>,
-}
-
-impl Pointed {
-    /// `v` is of reply `row`.
-    fn on(self, v: View, row: Option<String>) -> View {
-        let Some(row) = row.filter(|_| crate::desk::on()) else { return v };
-        let left = row.clone();
-        v.on_mouse_enter(move |_: &MouseEvent| self.at.set(Some(row.clone()))).on_mouse_leave(move |_: &MouseEvent| {
-            if self.at.with_untracked(|a| a.as_ref() == Some(&left)) {
-                self.at.set(None);
-            }
-        })
-    }
-}
-
 /// Words another agent sent it through hc: a line, who from (its name and
 /// program's icon, as the core lists it: by its address, or by its name
 /// once that terminal is gone) and how they begin; pressed, all of them.
@@ -2464,7 +2406,7 @@ fn told(from: String, link: Press, words: impl Fn() -> String + Clone + 'static)
                     None => ui::glyph("message-square-text", 13.0, theme::DIM).into_element(),
                 })
                 .child(text(name).flex_shrink(0.0).max_w(percentage(0.5)).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
-                .child(text(move || if open.get() { String::new() } else { begins().lines().map(plain).find(|l| !l.is_empty()).unwrap_or_default() }).flex_1().text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(1))
+                .child(text(move || if open.get() { String::new() } else { begins().lines().map(quote::plain).find(|l| !l.is_empty()).unwrap_or_default() }).flex_1().text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(1))
                 .child(ui::chevron(move || open.get(), 13.0)),
         )
         .child(when(move || open.get(), move || {
@@ -2630,14 +2572,8 @@ fn said(l: Memo<Line>, way: Memo<bool>, sole: Memo<bool>, run: Memo<(u64, bool)>
 /// quieter on the `way` to its last.
 fn reply(l: Memo<Line>, way: Memo<bool>, link: Press) -> impl IntoElement {
     let scale = use_context::<Prefs>().expect("prefs").text;
-    let picked = use_context::<Picked>().expect("a conversation").0;
-    // Gone with its words selected, nothing says they no longer are.
-    cleanup(move || {
-        let row = l.with_untracked(|l| l.id.clone());
-        if picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.row == row)) {
-            picked.set(None);
-        }
-    });
+    let picked = use_context::<Picked>().expect("a conversation");
+    cleanup(move || picked.gone(&l.with_untracked(|l| l.id.clone())));
     let pieces = computed(move || l.with(|l| match &l.said { Said::Reply(words) => crate::pieces::of(words), _ => Vec::new() }));
     let laid = use_context::<PieceLaid>();
     let sought = use_context::<Sought>();
@@ -2669,10 +2605,9 @@ fn reply(l: Memo<Line>, way: Memo<bool>, link: Press) -> impl IntoElement {
                     .text_color(move || theme::now(if way.get() { theme::MUTED } else { theme::FOREGROUND })),
             )
     };
-    // Where what is selected in it is, once it is: the press that quotes it
-    // is over that, and goes with it as the page scrolls.
-    let chosen = signal(None::<Bounds<Points>>);
-    let ours = computed(move || picked.with(|p| p.as_ref().is_some_and(|p| !p.out && l.with(|l| l.id == p.row))));
+    // The press that quotes what is selected in it is over that, and goes
+    // with it as the page scrolls.
+    let chosen = computed(move || l.with(|l| picked.place(&l.id)));
     view()
         .style_when(move || way.get(), |s| s.pl(px(20.0)))
         .map(|v| use_context::<Pointed>().expect("a conversation").on(v, Some(l.with_untracked(|l| l.id.clone()))))
@@ -2683,205 +2618,11 @@ fn reply(l: Memo<Line>, way: Memo<bool>, link: Press) -> impl IntoElement {
                 .selectable(true)
                 .on_text_selection_change(move |e: &TextSelectionEvent| {
                     let (row, at) = l.with_untracked(|l| (l.id.clone(), l.at));
-                    pick(picked, row, at, &e.text);
-                    chosen.set(e.bounds.filter(|_| !e.dragging && !e.text.trim().is_empty()));
+                    picked.pick(row, at, Words::of(e));
                 })
                 .child(each(move || (0..pieces.with(Vec::len)).collect::<Vec<_>>(), |i| *i, move |i, _| piece(i.get_untracked())))
-                .child(when(move || crate::desk::on() && ours.get() && chosen.with(Option::is_some), move || ui::by_words(chosen, "quote-part", move || quote_picked(picked)))),
+                .child(quote::by_words(chosen, "quote-part", move || picked.quote())),
         )
-}
-
-/// A small press under a reply.
-fn under_reply(label: &str, id: &str, glyph: &str, act: impl Fn() + 'static) -> View {
-    view()
-        .w(px(28.0))
-        .h(px(28.0))
-        .hit_slop(ui::reach(28.0))
-        .rounded(px(14.0))
-        .items_center()
-        .justify_center()
-        .map(ui::lit)
-        .role(AccessibilityRole::Button)
-        .label(label.to_owned())
-        .tooltip(ui::tip(label.to_owned(), ""))
-        .test_id(id)
-        .on_press(act)
-        .child(ui::glyph(glyph, 14.0, if crate::desk::on() { theme::DIM } else { theme::MUTED }))
-}
-
-/// A reply's first sentence, as plain words, this long at most.
-const QUOTED: usize = 40;
-
-/// What was selected in it, chosen by hand: longer.
-const PART: usize = 200;
-
-/// A tap puts a selection out, the one that quotes it too, before it is
-/// a press: it counts as selected this long after.
-const PUT_OUT: Duration = Duration::from_millis(400);
-
-/// The words selected in a reply: in which row, said when.
-#[derive(Clone, Debug, PartialEq)]
-struct Part {
-    row: String,
-    at: u64,
-    words: String,
-    /// Put out: gone in a moment.
-    out: bool,
-}
-
-/// What is selected in the conversation, one part at most.
-#[derive(Clone, Copy)]
-struct Picked(Signal<Option<Part>>);
-
-/// `words` are selected in `row` now; none, no longer.
-fn pick(picked: Signal<Option<Part>>, row: String, at: u64, words: &str) {
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    if !words.is_empty() {
-        picked.set(Some(Part { row, at, words, out: false }));
-        return;
-    }
-    // Another reply's, selected since, stays.
-    if !picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.row == row)) {
-        return;
-    }
-    picked.update(|p| if let Some(p) = p { p.out = true });
-    set_timeout(PUT_OUT, move || {
-        if picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.out)) {
-            picked.set(None);
-        }
-    });
-}
-
-/// Quotes what is selected in what is written.
-fn quote_picked(picked: Signal<Option<Part>>) {
-    if let Some(p) = picked.get_untracked() {
-        crate::terminal::quote(&re(&cut(&p.words.replace('"', "'"), PART), (p.at > 0).then(|| time_of(p.at))));
-        picked.set(None);
-    }
-}
-
-/// On a phone, over the field while words are selected: which, and the
-/// press that quotes them. Not by them, where the phone's handles take the
-/// touch.
-fn quote_part(picked: Signal<Option<Part>>) -> impl IntoElement {
-    let words = stored(String::new());
-    view()
-        .flex_row()
-        .items_center()
-        .gap(px(8.0))
-        .h(px(36.0))
-        .px(px(20.0))
-        .hit_slop(ui::reach(36.0))
-        .map(ui::dims)
-        .role(AccessibilityRole::Button)
-        .label(t!("Quote the selected words"))
-        .test_id("quote-part")
-        .on_press(move || quote_picked(picked))
-        .child(ui::glyph("text-quote", 14.0, theme::MUTED))
-        // (As it goes, what it said.)
-        .child(
-            text(move || {
-                if let Some(w) = picked.with(|p| p.as_ref().map(|p| p.words.clone())) {
-                    words.replace(w);
-                }
-                words.get()
-            })
-            .flex_1()
-            .text_size(theme::FOOTNOTE)
-            .text_color(theme::MUTED)
-            .number_of_lines(1),
-        )
-        .child(text(t!("Quote")).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
-}
-
-/// What says which reply the person's words are about: when it was said
-/// and its first sentence (`Re [14:05] "…"`), as Loomr quotes.
-fn quoted(words: &str, when: Option<String>) -> String {
-    re(&first_sentence(words), when)
-}
-
-fn re(said: &str, when: Option<String>) -> String {
-    match when {
-        Some(when) => format!("Re [{when}] \"{said}\""),
-        None => format!("Re \"{said}\""),
-    }
-}
-
-/// `words`, at most `most` characters.
-pub(crate) fn cut(words: &str, most: usize) -> String {
-    match words.char_indices().nth(most - 1) {
-        Some((at, _)) if words.chars().count() > most => format!("{}…", words[..at].trim_end_matches([' ', ',', '，', '、', ';', '；', ':', '：', '-'])),
-        _ => words.to_owned(),
-    }
-}
-
-/// The first sentence of Markdown `words` with words in it, as plain
-/// text (no code, marks, links' addresses or tables' rules), cut short at
-/// [`QUOTED`].
-fn first_sentence(words: &str) -> String {
-    let mut fenced = false;
-    for line in words.lines() {
-        let t = line.trim();
-        if t.starts_with("```") || t.starts_with("~~~") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced {
-            continue;
-        }
-        let plain = plain(t);
-        if !plain.chars().any(char::is_alphanumeric) {
-            continue;
-        }
-        let end = plain.char_indices().find(|&(i, c)| matches!(c, '。' | '！' | '？' | '!' | '?') || c == '.' && plain[i + 1..].chars().next().is_none_or(char::is_whitespace));
-        let sentence = match end {
-            Some((i, _)) if plain[..i].chars().any(char::is_alphanumeric) => &plain[..i],
-            _ => plain.as_str(),
-        };
-        let sentence = sentence.replace('"', "'");
-        return cut(&sentence, QUOTED);
-    }
-    String::new()
-}
-
-/// A Markdown line as plain words: its quote, heading or list mark, the
-/// addresses of its links and pictures, and its emphasis taken out.
-fn plain(line: &str) -> String {
-    let mut s = line.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
-    s = s.trim_start_matches('#').trim_start();
-    for mark in ["- [ ] ", "- [x] ", "- ", "* ", "+ "] {
-        if let Some(rest) = s.strip_prefix(mark) {
-            s = rest;
-            break;
-        }
-    }
-    if let Some((n, rest)) = s.split_once(['.', ')'])
-        && !n.is_empty()
-        && n.chars().all(|c| c.is_ascii_digit())
-        && rest.starts_with(' ')
-    {
-        s = rest;
-    }
-    // [text](address) and ![text](address): the text.
-    let mut out = String::new();
-    let mut rest = s.trim_matches('|');
-    while let Some(open) = rest.find('[') {
-        let (before, after) = rest.split_at(open);
-        out.push_str(before.strip_suffix('!').unwrap_or(before));
-        match after[1..].split_once("](").and_then(|(text, more)| Some((text, more.split_once(')')?.1))) {
-            Some((text, more)) if !text.contains('[') => {
-                out.push_str(text);
-                rest = more;
-            }
-            _ => {
-                out.push('[');
-                rest = &after[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    let out = out.replace("**", "").replace("__", "").replace("~~", "").replace('`', "");
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The person's words, on the right in a bubble; held, edited (Pi goes
@@ -3251,20 +2992,6 @@ mod tests {
         assert_eq!(super::places("Banana, 和 BANANA", "banana"), [(0, 6), (10, 16)]);
         assert_eq!(super::places("🍌 香蕉香蕉", " 香蕉 "), [(3, 5), (5, 7)], "in UTF-16 units");
         assert!(super::places("anything", "  ").is_empty());
-    }
-
-    #[test]
-    fn a_reply_is_quoted_by_its_first_sentence_in_plain_words() {
-        assert_eq!(quoted("改好了。测试都过了。", Some("14:05".into())), "Re [14:05] \"改好了\"");
-        assert_eq!(quoted("Done. Tests pass.", None), "Re \"Done\"");
-        assert_eq!(first_sentence("## **结论**：可以合并\n\n细节……"), "结论：可以合并");
-        assert_eq!(first_sentence("```sh\nls -la\n```\n---\n- 看 [文档](https://example.com/a) 里的 `foo` 一节"), "看 文档 里的 foo 一节", "code, rules, list marks, addresses, backticks out");
-        assert_eq!(first_sentence("| a | b |\n|---|---|"), "a | b");
-        assert_eq!(first_sentence("1. 先跑 v0.4.1 的 check.sh"), "先跑 v0.4.1 的 check.sh", "a dot in a word ends nothing");
-        assert_eq!(first_sentence("他说 \"好\""), "他说 '好'", "quotes inside don't close it");
-        let long = "字".repeat(50);
-        assert_eq!(first_sentence(&long), format!("{}…", "字".repeat(QUOTED - 1)));
-        assert_eq!(first_sentence("  \n```\n\n```"), "");
     }
 
     #[test]

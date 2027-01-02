@@ -8,7 +8,8 @@ use crate::live::{off, Live};
 use crate::nav::{self, Route};
 use crate::pieces::{Piece, GAP};
 use crate::prefs::Prefs;
-use crate::{chat, desk, files, pictures, terminal, theme, ui, zoom};
+use crate::quote::{self, Words};
+use crate::{desk, files, pictures, terminal, theme, ui, zoom};
 use herdc_engine::tools::files as there;
 use herdc_engine::tools::transcript::named::linked;
 use herdc_engine::Note;
@@ -465,9 +466,6 @@ fn talk() -> Option<usize> {
     nav::routes().with(|r| r.0.iter().rposition(|r| matches!(r, Route::Talk(_) | Route::Bot(_))))
 }
 
-/// A quote's words, at most.
-const QUOTED: usize = 200;
-
 /// `text`, the Markdown file at `full` on machine `on`, as it reads; `go`
 /// is told a piece to show by the page's contents; shown from `heading`.
 pub fn reads(live: Live, on: Option<String>, full: String, words: &str, go: Signal<Option<usize>>, heading: Option<String>) -> View {
@@ -512,7 +510,7 @@ pub fn reads(live: Live, on: Option<String>, full: String, words: &str, go: Sign
         let (live, on, base, here) = (live, on, base, here.clone());
         Rc::new(move |i: &InContext<Image, TextViewImageContext>| picture(live.clone(), on.clone(), base.clone(), &i.0, here.clone()))
     };
-    let picked = signal(String::new());
+    let picked = signal(None::<Words>);
     let body = parts.into_iter().enumerate().fold(view().gap(px(GAP)), |v, (i, part)| {
         let (link, images, here) = (link.clone(), images.clone(), here.clone());
         let over = if let Part::Words(p) = &part { p.over() } else { 0.0 };
@@ -537,13 +535,10 @@ pub fn reads(live: Live, on: Option<String>, full: String, words: &str, go: Sign
             ),
         })
     });
-    let chosen = signal(None::<Bounds<Points>>);
+    let chosen = computed(move || picked.with(|p| p.as_ref().and_then(|p| p.at)).filter(|_| talk().is_some()));
     let quote = move || {
-        let words = picked.get_untracked();
-        if words.is_empty() {
-            return;
-        }
-        terminal::quote(&format!("Re {full} \"{}\"", chat::cut(&words.replace('"', "'"), QUOTED)));
+        let Some(words) = picked.get_untracked() else { return };
+        terminal::quote(&format!("Re {full} \"{}\"", words.quoted()));
         // Beside it, on the desktop; under it, on a phone.
         if let Some(at) = untracked(talk).filter(|_| !desk::on()) {
             nav::truncate(at + 1);
@@ -561,20 +556,14 @@ pub fn reads(live: Live, on: Option<String>, full: String, words: &str, go: Sign
                     .child(
                         view()
                             .selectable(true)
-                            .on_text_selection_change(move |e: &TextSelectionEvent| {
-                                picked.set(e.text.split_whitespace().collect::<Vec<_>>().join(" "));
-                                chosen.set(e.bounds.filter(|_| !e.dragging && !e.text.trim().is_empty()));
-                            })
+                            .on_text_selection_change(move |e: &TextSelectionEvent| picked.set(Words::of(e)))
                             .child(body)
-                            .child(when(move || desk::on() && chosen.with(Option::is_some) && talk().is_some(), {
-                                let quote = quote.clone();
-                                move || ui::by_words(chosen, "quote-file", quote.clone())
-                            })),
+                            .child(quote::by_words(chosen, "quote-file", quote.clone())),
                     ),
             ),
         )
         // (On a phone the handles are by the words.)
-        .child(when(move || !desk::on() && picked.with(|p| !p.is_empty()) && talk().is_some(), move || {
+        .child(when(move || !desk::on() && picked.with(Option::is_some) && talk().is_some(), move || {
             view()
                 .flex_row()
                 .items_center()

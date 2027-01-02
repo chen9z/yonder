@@ -343,7 +343,7 @@ mod tests {
 
     /// The one reminder goes off at `at` and reaches its bot: the message.
     fn goes_off(s: &mut Store, at: i64) -> String {
-        s.fire("R-0001", at).unwrap().unwrap();
+        assert!(s.fire("R-0001", at).unwrap());
         send(s, at).join("\n---\n")
     }
 
@@ -362,7 +362,7 @@ mod tests {
         let (mut s, dir) = store("a_bot_that_takes_nothing_for_an_hour_is_stuck");
         for (content, at) in [("stand-up", T0), ("drink water", T0 + 600)] {
             let r = s.add_reminder(&NewReminder { content: content.into(), next_fire_at: at, bot: "nova".into(), ..NewReminder::default() }, T0).unwrap();
-            s.fire(&r.id, at).unwrap().unwrap();
+            assert!(s.fire(&r.id, at).unwrap());
         }
         assert_eq!(s.stuck(T0 + STUCK - 1).unwrap(), []);
         // The same one the whole time, by what came first: told of once.

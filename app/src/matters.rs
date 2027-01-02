@@ -848,18 +848,18 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
                             Waits::Error(n) => format!("error {}", n.id),
                             Waits::Stuck(s) => format!("stuck {}", s.bot),
                         },
-                        move |w, _| match w.get_untracked() {
+                        move |w, _| listed(match w.get_untracked() {
                             Waits::Ask(a) => ask_card(live.clone(), a, close).into_element(),
                             Waits::Choice(b) => to_see(&live, &b, t!("Needs your word"), t!("It waits in its terminal for you to choose").into(), close).into_element(),
                             Waits::Error(n) => to_see(&live, &n.bot, t!("Stopped at an error"), if n.said.is_empty() { at(&n.at) } else { n.said.clone() }, close).into_element(),
                             Waits::Stuck(s) => to_see(&live, &s.bot, t!("Messages held up"), s.says(), close).into_element(),
-                        },
+                        }),
                     ))
                     .child(when(move || !fresh.with(Vec::is_empty), move || heading(t!("News")).map(|t| if crate::desk::on() { t.pt(px(12.0)) } else { t })))
                     .child(each(move || fresh.get(), |n| n.id, move |n, _| {
                         let n = n.get_untracked();
                         let id = n.id;
-                        news_card(&others, n, close).on_layout(move |b: &Bounds<Points>| {
+                        listed(news_card(&others, n, close)).on_layout(move |b: &Bounds<Points>| {
                             let mut all = ends.get();
                             all.insert(id, b.origin.y.0 + b.size.height.0);
                             ends.replace(all);
@@ -1125,7 +1125,13 @@ pub fn small(s: String) -> Text {
 /// One thing told: a card on the sheet; on the desktop what it is on is
 /// one already.
 fn piece(what: impl IntoElement) -> View {
-    if crate::desk::on() { view().border_b(px(1.0)).border_color(theme::BORDER).child(what) } else { card(what) }
+    if crate::desk::on() { view().child(what) } else { card(what) }
+}
+
+/// One of a list of them: on the desktop a line parts it from the next.
+fn listed(piece: impl IntoElement) -> View {
+    let row = view().child(piece);
+    if crate::desk::on() { row.border_b(px(1.0)).border_color(theme::BORDER) } else { row }
 }
 
 pub fn card(rows: impl IntoElement) -> View {
@@ -1391,8 +1397,7 @@ pub fn sheet(live: Live) -> impl IntoElement {
                     Some(Open::Ask(id)) => {
                         let Some(a) = known.with(|m| m.asks.iter().find(|a| a.id == id).cloned()) else { return view().into_element() };
                         if a.state == "open" {
-                            // Alone: nothing under it to part it from.
-                            return ask_card(own.clone(), a, close).map(|v| if crate::desk::on() { v.border_b(px(0.0)) } else { v }).into_element();
+                            return ask_card(own.clone(), a, close).into_element();
                         }
                         let reached = match (a.told, a.sent.as_deref()) {
                             (true, _) => Some(t!("You told it in the conversation")),
