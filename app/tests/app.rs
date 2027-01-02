@@ -3942,7 +3942,7 @@ fn on_a_mac_a_notification_pressed_brings_the_window() {
     let mut app = on_a_mac(&served);
     let asked = |s: &nsh_testing::Screen, what: WindowRequest| s.commands().iter().any(|(_, c)| matches!(c, Command::Desktop(d) if matches!(&**d, DesktopCommand::Request(r) if *r == what)));
     assert!(!asked(app.screen(), WindowRequest::Focus));
-    press_told(&mut app, "x\0matter:news-1:nova");
+    press_told(&mut app, "x matter:news-1:nova");
     app.wait_until("its window", SLOW, |s| asked(s, WindowRequest::Show) && asked(s, WindowRequest::Focus)).unwrap();
 }
 

@@ -1184,7 +1184,7 @@ fn to_see(live: &Live, bot: &str, what: &'static str, said: String, first: impl 
 
 /// An ask, open: what it is, its answers to press, the person's own
 /// words, or none of it (`first`: what is done before it leads elsewhere).
-fn ask_card(live: Live, a: Ask, first: impl Fn() + Copy + 'static) -> impl IntoElement {
+fn ask_card(live: Live, a: Ask, first: impl Fn() + Copy + 'static) -> View {
     let (all, id, world) = (going(), a.id.clone(), live.view);
     let going = computed(move || all.with(|g| g.contains(&id)));
     let off = move || going.get() || !world.with(|v| v.connected());
@@ -1391,7 +1391,8 @@ pub fn sheet(live: Live) -> impl IntoElement {
                     Some(Open::Ask(id)) => {
                         let Some(a) = known.with(|m| m.asks.iter().find(|a| a.id == id).cloned()) else { return view().into_element() };
                         if a.state == "open" {
-                            return ask_card(own.clone(), a, close).into_element();
+                            // Alone: nothing under it to part it from.
+                            return ask_card(own.clone(), a, close).map(|v| if crate::desk::on() { v.border_b(px(0.0)) } else { v }).into_element();
                         }
                         let reached = match (a.told, a.sent.as_deref()) {
                             (true, _) => Some(t!("You told it in the conversation")),

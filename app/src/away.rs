@@ -34,9 +34,15 @@ struct Wrote {
     answered: BTreeMap<String, Instant>,
 }
 
-/// An agent's notification: a newer one takes its place.
+/// An agent's notification: a newer one takes its place. (macOS keeps of it
+/// only what comes before a NUL.)
 fn id(computer: &str, address: &str) -> String {
-    format!("{computer}\0{address}")
+    format!("{computer} {address}")
+}
+
+/// The computer, and what on it, that the notification `id` is of.
+fn of(id: &str) -> Option<(&str, &str)> {
+    id.split_once(' ')
 }
 
 fn turn(t: &Value) -> u64 {
@@ -182,7 +188,7 @@ pub fn start(prefs: Prefs) {
     spawn(async {
         loop {
             let pressed = next_notification_press().await.id;
-            let Some((computer, address)) = pressed.split_once('\0') else { continue };
+            let Some((computer, address)) = of(&pressed) else { continue };
             // Its window may be closed, only out of sight.
             crate::desk::front();
             let since = Instant::now();
@@ -211,8 +217,15 @@ pub fn start(prefs: Prefs) {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_answered, named};
+    use super::{has_answered, id, named, of};
     use serde_json::json;
+
+    #[test]
+    fn a_notification_s_id_comes_back_whole_from_the_system() {
+        let told = id("me@here:0", "matter:news-1:nova");
+        assert!(!told.contains(char::is_control), "cut there by macOS");
+        assert_eq!(of(&told), Some(("me@here:0", "matter:news-1:nova")));
+    }
 
     #[test]
     fn an_agent_in_no_space_is_told_by_its_name() {
