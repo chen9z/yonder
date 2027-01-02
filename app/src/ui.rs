@@ -261,14 +261,14 @@ pub fn faint(color: AdaptiveColor) -> impl Fn() -> Hsla {
 }
 
 /// An agent's status as the desktop's lists draw it: working turns, done
-/// is a dot, idle a ring, and blocked says "Needs you", or `!` where a
-/// heading already says it (`compact`).
+/// is a dot, idle a ring, and blocked says "Needs you" (at an error,
+/// that), or `!` where a heading already says it (`compact`).
 // Adapted from herdr-app defaults/mods/agents/main.js, Apache-2.0.
 pub fn status_mark(status: impl Fn() -> Option<&'static str> + 'static, compact: impl Fn() -> bool + 'static) -> impl IntoElement {
     let shown = computed(move || (status(), compact()));
     dynamic(move || match shown.get() {
         (Some("working"), _) => glyph("spinner", 12.0, theme::WORKING).mx(px(1.0)).animate_spin().into_element(),
-        (Some("blocked"), true) => view()
+        (Some("blocked" | "error"), true) => view()
             .w(px(14.0))
             .h(px(14.0))
             .rounded(px(4.0))
@@ -277,13 +277,13 @@ pub fn status_mark(status: impl Fn() -> Option<&'static str> + 'static, compact:
             .justify_center()
             .child(text("!").text_size(theme::SMALL).font_weight(FontWeight::BOLD).text_color(theme::BLOCKED))
             .into_element(),
-        (Some("blocked"), false) => view()
+        (Some(word @ ("blocked" | "error")), false) => view()
             .px(px(6.0))
             .h(px(18.0))
             .rounded(px(5.0))
             .bg(faint(theme::BLOCKED))
             .justify_center()
-            .child(text(t!("Needs you")).text_size(theme::SMALL).font_weight(FontWeight::SEMIBOLD).text_color(theme::BLOCKED))
+            .child(text(crate::bots::word(Some(word))).text_size(theme::SMALL).font_weight(FontWeight::SEMIBOLD).text_color(theme::BLOCKED))
             .into_element(),
         // Idle is the usual: nothing to say, as on the tabs and spaces.
         (Some("idle") | None, _) => view().w(px(7.0)).h(px(7.0)).mx(px(3.0)).into_element(),
@@ -297,7 +297,7 @@ pub fn tab_status(status: impl Fn() -> Option<&'static str> + 'static) -> impl I
     let shown = computed(status);
     dynamic(move || match shown.get() {
         Some("working") => glyph("spinner", 12.0, theme::WORKING).animate_spin().into_element(),
-        Some(word @ ("blocked" | "done")) => view().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(theme::status(word)).into_element(),
+        Some(word @ ("blocked" | "error" | "done")) => view().w(px(6.0)).h(px(6.0)).rounded(px(3.0)).bg(theme::status(word)).into_element(),
         _ => view().into_element(),
     })
 }
@@ -596,12 +596,13 @@ pub fn title(raw: &str) -> String {
     }
 }
 
-/// Before panes close (one, or a tab's): an agent among them working or
-/// waiting is asked about first, a phone being easy to mistap. Whether
+/// Before panes close (one, or a tab's): an agent among them working,
+/// waiting or at an error is asked about first, a phone being easy to mistap. Whether
 /// to go on.
 pub async fn close_ok(panes: &[herdc_engine::PaneView], tab: bool) -> bool {
-    let Some(p) = panes.iter().find(|p| matches!(p.status, Some("working" | "blocked"))) else { return true };
-    let (who, how) = (title(&p.title), crate::i18n::tr(p.status.unwrap_or_default()));
+    let Some(p) = panes.iter().find(|p| matches!(p.status, Some("working" | "blocked" | "error"))) else { return true };
+    let how = match p.status { Some("error") => "stopped at an error", s => s.unwrap_or_default() };
+    let (who, how) = (title(&p.title), crate::i18n::tr(how));
     if tab {
         confirm(t!("Close tab?"), &t!("{} is {}. Closing the tab ends it.", who, how), t!("Close")).await
     } else {

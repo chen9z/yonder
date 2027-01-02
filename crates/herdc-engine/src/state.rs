@@ -606,6 +606,7 @@ impl State {
             Some(format!("{} / {}", self.model.space_name(p, &self.home), Model::tab_name(p, c)))
         });
         let (title, level, sound) = match alert {
+            Alert::Blocked if rec.is_some_and(|r| r["status"] == "error") => (format!("{name} stopped at an error"), "error", "blocked"),
             Alert::Blocked => (format!("{name} needs you"), "error", "blocked"),
             Alert::Done => (format!("{name} finished"), "info", "done"),
         };

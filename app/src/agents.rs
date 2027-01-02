@@ -21,12 +21,13 @@ pub struct Sub {
     pub program: Value,
 }
 
-/// A terminal's status as the app shows it: working, blocked (an error
-/// too), done, idle; None when it says none.
+/// A terminal's status as the app shows it: working, blocked (it asks),
+/// stopped at an error, done, idle; None when it says none.
 pub(crate) fn status_of(t: &Value) -> Option<&'static str> {
     match t["status"].as_str() {
         Some("working") => Some("working"),
-        Some("blocked" | "error") => Some("blocked"),
+        Some("blocked") => Some("blocked"),
+        Some("error") => Some("error"),
         Some("done") => Some("done"),
         Some("idle") => Some("idle"),
         _ => None,
@@ -197,7 +198,7 @@ mod tests {
         let shown: Vec<_> = super::subs(&terminals, "t1").into_iter().map(|s| (s.depth, s.name, s.status)).collect();
         assert_eq!(
             shown,
-            [(0, "helper".into(), Some("working")), (1, "reviewer".into(), Some("blocked")), (0, "Codex".into(), None)]
+            [(0, "helper".into(), Some("working")), (1, "reviewer".into(), Some("error")), (0, "Codex".into(), None)]
         );
     }
 }

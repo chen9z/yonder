@@ -42,7 +42,7 @@ pub fn face(face: impl Fn() -> Face + 'static, status: impl Fn() -> Option<&'sta
         let (shape, down) = SHAPES[face.shape % SHAPES.len()];
         let eyes = match status {
             None => "shut",
-            Some("blocked") => "wide",
+            Some("blocked" | "error") => "wide",
             Some(_) => "open",
         };
         view()

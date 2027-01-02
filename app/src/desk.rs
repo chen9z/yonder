@@ -172,7 +172,7 @@ impl Desk {
             b.iter()
                 .map(|b| {
                     let status = b.found.as_ref().map_or("idle", |f| f.status);
-                    (Route::Bot(b.name.clone()), if status == "blocked" { status } else if untracked(|| news(b)) { "done" } else { "idle" })
+                    (Route::Bot(b.name.clone()), if matches!(status, "blocked" | "error") { status } else if untracked(|| news(b)) { "done" } else { "idle" })
                 })
                 .collect::<Vec<_>>()
         });
@@ -203,11 +203,12 @@ impl Desk {
     }
 }
 
-/// The first of `all` after `now`, around, that is blocked, else done.
+/// The first of `all` after `now`, around, that is blocked or at an error,
+/// else done.
 fn after(all: &[(Route, &'static str)], now: Option<&Route>) -> Option<Route> {
     let from = all.iter().position(|(r, _)| Some(r) == now).map_or(0, |i| i + 1);
     let around = || (0..all.len()).map(|i| &all[(from + i) % all.len()]).filter(|(r, _)| Some(r) != now);
-    ["blocked", "done"].into_iter().find_map(|s| around().find(|(_, is)| *is == s)).map(|(r, _)| r.clone())
+    [&["blocked", "error"][..], &["done"]].into_iter().find_map(|s| around().find(|(_, is)| s.contains(is))).map(|(r, _)| r.clone())
 }
 
 // ---- the window -------------------------------------------------------------
@@ -298,9 +299,9 @@ pub fn connected(live: Live) -> impl IntoElement {
         .child(when(move || finding.get().0, move || find_all(desk.clone())))
 }
 
-/// Conversations stay made, this many: the one shown and the one before it.
+/// Conversations stay made, this many: the one shown and those before it.
 /// Made again, a long one takes a fifth of a second.
-const KEPT: usize = 2;
+const KEPT: usize = 4;
 /// One more is let go of this long after another was turned to, not while
 /// that one is made.
 const LET_GO: Duration = Duration::from_millis(600);
@@ -693,8 +694,8 @@ fn entry(icon: &'static str, label: &'static str, on: impl Fn() -> bool + Copy +
         .child(text(aside).text_size(theme::CAPTION).text_color(theme::DIM))
 }
 
-/// What a row says at its end: at work, waiting for you, something new;
-/// else nothing.
+/// What a row says at its end: at work, waiting for you, at an error,
+/// something new; else nothing.
 fn mark(status: impl Fn() -> &'static str + 'static) -> impl IntoElement {
     let shown = computed(status);
     when(move || shown.get() == "blocked", needs_word).otherwise(move || ui::status_mark(move || Some(shown.get()).filter(|s| *s != "idle"), || true))
@@ -714,7 +715,7 @@ fn bot_row(computer: String, b: ReadSignal<bots::Row>, now: Memo<Option<Route>>,
     let told = {
         let (computer, name) = (computer.clone(), name.clone());
         computed(move || match status() {
-            Some(s @ ("working" | "blocked")) => s,
+            Some(s @ ("working" | "blocked" | "error")) => s,
             Some(_) if !on.get() && !b.with(|b| b.found.as_ref().is_some_and(|f| f.seen)) && lasts::unread(&computer, &name) => "done",
             _ => "idle",
         })

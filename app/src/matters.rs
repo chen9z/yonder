@@ -892,12 +892,27 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
     .into_element()
 }
 
+/// The reminder `n` came of, if it failed and can go off again.
+fn again(live: &Live, n: &News) -> Option<String> {
+    let of = n.of.clone().filter(|_| n.failed)?;
+    all().with_untracked(|a| a.read.get(&live.computer.id()).is_some_and(|m| m.reminders.iter().any(|r| r.id == of))).then_some(of)
+}
+
 /// Something new: whose, what it came of, when; all it says, its file, and
-/// the way to its conversation.
+/// the way to its conversation, which a press anywhere on it is too.
 fn news_card(live: &Live, n: News, first: impl Fn() + Copy + 'static) -> View {
     let doc = crate::pieces::parsed(&if n.failed { t!("Failed: {}", n.said) } else { n.words() }).0;
+    let again = again(live, &n).map(|of| {
+        let (live, id) = (live.clone(), n.id);
+        let test = format!("again:{of}");
+        quiet_button(t!("Run it again"), move || {
+            act(&live, &of, format!("remind now {}", quoted(&of)));
+            saw(&live, vec![id]);
+        })
+        .test_id(&test)
+    });
     piece(
-        view()
+        to_talk(live, &n.bot, first)
             .px(px(16.0))
             .pt(px(14.0))
             .pb(px(8.0))
@@ -918,7 +933,7 @@ fn news_card(live: &Live, n: News, first: impl Fn() + Copy + 'static) -> View {
                     .justify_between()
                     .min_h(px(36.0))
                     .child(view().flex_shrink(1.0).children(n.file.clone().map(|f| file_button(f, None, first))))
-                    .child(see_button(live, &n.bot, true, first)),
+                    .child(view().flex_row().items_center().gap(px(12.0)).children(again).child(see_button(live, &n.bot, true, first))),
             ),
     )
     .test_id(&format!("news:{}", n.id))
@@ -1181,10 +1196,32 @@ fn see_button(live: &Live, bot: &str, newest: bool, first: impl Fn() + 'static) 
         .child(ui::glyph("chevron-right", 12.0, theme::DIM))
 }
 
+/// A card's ground: pressed, `bot`'s conversation.
+fn to_talk(live: &Live, bot: &str, first: impl Fn() + 'static) -> View {
+    let (live, whose) = (live.clone(), bot.to_owned());
+    view().map(ui::lit).on_press(move || {
+        first();
+        see(&live, &whose, true);
+    })
+}
+
+/// Words alone to press, beside [`see_button`].
+fn quiet_button(label: &'static str, press: impl Fn() + 'static) -> View {
+    view()
+        .h(px(32.0))
+        .justify_center()
+        .hit_slop(ui::reach(32.0))
+        .role(AccessibilityRole::Button)
+        .label(label)
+        .map(ui::dims)
+        .on_press(press)
+        .child(text(label).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT))
+}
+
 /// What its conversation shows more of: a press on its card goes there.
 fn to_see(live: &Live, bot: &str, what: &'static str, said: String, first: impl Fn() + Copy + 'static) -> View {
     let who = bot.to_owned();
-    let words = view().px(px(16.0)).pt(px(12.0)).pb(px(4.0)).gap(px(4.0));
+    let words = to_talk(live, bot, first).px(px(16.0)).pt(px(12.0)).pb(px(4.0)).gap(px(4.0));
     piece(words.child(calls(what, move || who.clone())).child(text(said).text_size(theme::ROW).text_color(theme::FOREGROUND).number_of_lines(6)).child(view().flex_row().justify_end().child(see_button(live, bot, true, first)))).test_id(&format!("to-see:{bot}"))
 }
 

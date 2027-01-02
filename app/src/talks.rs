@@ -96,7 +96,7 @@ pub fn waiting(v: &World, skip: impl Fn(&str) -> bool) -> (usize, &'static str) 
     let rows = v.terminals.iter().filter(|t| t["state"] != "finished" && (bots::bot_of(t).is_some() || lists(t)) && !t["address"].as_str().is_none_or(&skip));
     let all: Vec<&str> = rows.map(|t| status(v, t)).collect();
     let count = |s: &str| all.iter().filter(|a| **a == s).count();
-    match count("blocked") {
+    match count("blocked") + count("error") {
         0 => (count("done"), "done"),
         blocked => (blocked, "blocked"),
     }
@@ -145,7 +145,7 @@ impl Line {
 
 /// The most pressing of `talks`, for a project folded.
 fn pressing(talks: &[Talk]) -> Option<&'static str> {
-    ["blocked", "done", "working"].into_iter().find(|s| talks.iter().any(|t| t.status == *s))
+    ["blocked", "error", "done", "working"].into_iter().find(|s| talks.iter().any(|t| t.status == *s))
 }
 
 pub fn lines(all: &[Project], folded: impl Fn(&str) -> bool) -> Vec<Line> {

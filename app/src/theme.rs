@@ -107,7 +107,7 @@ pub const IDLE: AdaptiveColor = tone(mix(PAPER_BG, LIGHT_FG, 0.38), mix(GRAPHITE
 pub fn status(word: &str) -> AdaptiveColor {
     match word {
         "working" => WORKING,
-        "blocked" => BLOCKED,
+        "blocked" | "error" => BLOCKED,
         "done" => DONE,
         _ => IDLE,
     }

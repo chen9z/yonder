@@ -216,6 +216,7 @@ pub(crate) fn word(status: Option<&str>) -> &'static str {
         None => t!("Not running"),
         Some("working") => t!("Working"),
         Some("blocked") => t!("Needs you"),
+        Some("error") => t!("Stopped at an error"),
         Some("done") => t!("Done"),
         Some(_) => t!("Idle"),
     }
@@ -264,13 +265,13 @@ fn row(computer: String, r: ReadSignal<Row>, asking: Memo<std::collections::BTre
         computed(move || !found.with(|f| f.as_ref().is_some_and(|f| f.seen)) && crate::lasts::unread(&computer, &name()))
     };
     let how = computed(move || found.with(|f| f.as_ref().map(|f| f.status)));
-    let busy = computed(move || matches!(how.get(), Some("working" | "blocked")));
+    let busy = computed(move || matches!(how.get(), Some("working" | "blocked" | "error")));
     let second = move || match last.get() {
         Some(l) if !busy.get() => crate::lasts::preview(&l),
         _ => status(),
     };
     let ink = move || match how.get() {
-        Some(word @ ("working" | "blocked")) => theme::status(word),
+        Some(word @ ("working" | "blocked" | "error")) => theme::status(word),
         _ if unread.get() => theme::FOREGROUND,
         _ => theme::MUTED,
     };
@@ -453,7 +454,7 @@ fn beside(rows: &[Row], bot: &str, next: bool) -> Option<String> {
 /// of needing them and being done, if any is.
 fn calling(rows: &[Row], bot: &str) -> Option<&'static str> {
     let of = |s: &str| rows.iter().any(|r| r.name != bot && r.found.as_ref().is_some_and(|f| f.status == s));
-    if of("blocked") {
+    if of("blocked") || of("error") {
         Some("blocked")
     } else if of("done") {
         Some("done")

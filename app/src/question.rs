@@ -35,8 +35,9 @@ fn over(q: &Question, (at, of): (usize, usize)) -> Option<View> {
     (count.is_some() || !q.header.is_empty()).then(|| view().flex_row().items_center().children((!q.header.is_empty()).then(|| chip(q.header.clone()))).child(view().flex_1()).children(count))
 }
 
-/// The card: `asks`, asked by the agent at `address`.
-pub fn card(live: Live, address: String, viewer: Rc<Viewer>, asks: Vec<Question>) -> impl IntoElement {
+/// The card: `asks`, asked by the agent at `address`; what sends them goes
+/// `under` it, unless one press answers.
+pub fn card(live: Live, address: String, viewer: Rc<Viewer>, asks: Vec<Question>, under: Signal<Option<Under>>) -> AnyElement {
     let answers = signal(answers_to(&address, &asks));
     let sending = signal(false);
     // One of a few, and nothing else asked: chosen, it is answered.
@@ -153,54 +154,83 @@ pub fn card(live: Live, address: String, viewer: Rc<Viewer>, asks: Vec<Question>
                 })
             })))
     });
-    let ready = move || answers.with(|a| a.iter().all(Answer::given));
-    let (skip, submit) = (send.clone(), send);
-    view()
-        .test_id("options")
-        .opacity(move || if sending.get() { 0.6_f32 } else { 1.0 })
-        .children(blocks)
-        .child(
-            view()
-                .flex_row()
-                .items_center()
-                .px(px(14.0))
-                .pb(px(12.0))
-                .child(
-                    view()
-                        .h(px(34.0))
-                        .hit_slop(ui::reach(34.0))
-                        .justify_center()
-                        .map(ui::dims)
-                        .role(AccessibilityRole::Button)
-                        .test_id("questions-skip")
-                        .disabled(move || sending.get())
-                        .on_press(move || skip(true))
-                        .child(text(t!("Skip")).text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED)),
-                )
-                .child(view().flex_1())
-                // Pressed, one of a few is the answer: only one's own words
-                // are still to be sent.
-                .child(when(move || !sole || sending.get() || answers.with(|a| !a[0].own.trim().is_empty()), move || {
-                    let submit = submit.clone();
-                    view()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .h(px(34.0))
-                        .hit_slop(ui::reach(34.0))
-                        .px(px(16.0))
-                        .rounded(px(17.0))
-                        .bg(move || theme::now(if ready() { theme::SOLID } else { theme::RAISED }))
-                        .map(ui::dims)
-                        .role(AccessibilityRole::Button)
-                        .test_id("questions-send")
-                        .disabled(move || sending.get() || !ready())
-                        .on_press(move || submit(false))
-                        .child(when(move || sending.get(), || ui::glyph("spinner", 13.0, theme::SOLID_FOREGROUND).animate_spin()))
-                        .child(text(t!("Submit")).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(move || theme::now(if ready() { theme::SOLID_FOREGROUND } else { theme::DIM })))
-                })),
-        )
-        .children(keys)
+    // What sends several: in the field's place, always in sight.
+    let ends = ends(answers, sending, sole, send);
+    if !sole {
+        let whole = Under(Rc::new(move || ends().into_element()));
+        under.set(Some(whole.clone()));
+        cleanup(move || if under.with_untracked(|u| u.as_ref() == Some(&whole)) { under.set(None) });
+        return view().test_id("options").opacity(move || if sending.get() { 0.6_f32 } else { 1.0 }).children(blocks).children(keys).into_element();
+    }
+    view().test_id("options").opacity(move || if sending.get() { 0.6_f32 } else { 1.0 }).children(blocks).child(ends().px(px(14.0)).pb(px(12.0))).children(keys).into_element()
+}
+
+/// What a question has in the field's place, while it is answered on its
+/// card.
+#[derive(Clone)]
+pub struct Under(Rc<dyn Fn() -> AnyElement>);
+
+impl PartialEq for Under {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Under {
+    /// On the ground the field has.
+    pub fn bar(&self) -> View {
+        let desk = crate::desk::on();
+        let bar = view().child((self.0)());
+        crate::desk::column(if desk { bar.px(px(24.0 + 14.0)).pt(px(6.0)).pb(px(18.0)) } else { bar.px(px(16.0)).py(px(11.0)).bg(theme::CHROME).border_t(px(1.0)).border_color(theme::BORDER) })
+    }
+}
+
+/// The ways out of the card: none of it answered, or all sent; what is
+/// still to be answered, between them.
+fn ends(answers: Signal<Vec<Answer>>, sending: Signal<bool>, sole: bool, send: Rc<impl Fn(bool) + 'static>) -> impl Fn() -> View {
+    let left = move || answers.with(|a| a.iter().filter(|a| !a.given()).count());
+    let ready = move || left() == 0;
+    move || {
+        let (skip, submit) = (send.clone(), send.clone());
+        view()
+            .flex_row()
+            .items_center()
+            .child(
+                view()
+                    .h(px(34.0))
+                    .hit_slop(ui::reach(34.0))
+                    .justify_center()
+                    .map(ui::dims)
+                    .role(AccessibilityRole::Button)
+                    .test_id("questions-skip")
+                    .disabled(move || sending.get())
+                    .on_press(move || skip(true))
+                    .child(text(t!("Skip")).text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED)),
+            )
+            .child(view().flex_1())
+            .child(when(move || !sole && !ready(), move || text(move || t!("{} left", left())).pr(px(12.0)).text_size(theme::FOOTNOTE).text_color(theme::DIM)))
+            // Pressed, one of a few is the answer: only one's own words
+            // are still to be sent.
+            .child(when(move || !sole || sending.get() || answers.with(|a| !a[0].own.trim().is_empty()), move || {
+                let submit = submit.clone();
+                view()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .h(px(34.0))
+                    .hit_slop(ui::reach(34.0))
+                    .px(px(16.0))
+                    .rounded(px(17.0))
+                    .bg(move || theme::now(if ready() { theme::SOLID } else { theme::RAISED }))
+                    .map(ui::dims)
+                    .role(AccessibilityRole::Button)
+                    .test_id("questions-send")
+                    .disabled(move || sending.get() || !ready())
+                    .on_press(move || submit(false))
+                    .child(when(move || sending.get(), || ui::glyph("spinner", 13.0, theme::SOLID_FOREGROUND).animate_spin()))
+                    .child(text(t!("Submit")).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(move || theme::now(if ready() { theme::SOLID_FOREGROUND } else { theme::DIM })))
+            }))
+    }
 }
 
 /// An option to press: round where one is chosen, square where several may

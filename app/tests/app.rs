@@ -1009,6 +1009,7 @@ while IFS= read -r m; do
     plan) printf '\033[2J\033[H Planned\n\n\n plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; you plan; say working; while [ ! -e "$f.more" ]; do sleep 0.1; done; rm "$f.more"; printf '\033[2J\033[H Planned\n\n\n plan\n\n A second plan\n\n── ⠼ Working ──────\n\n%s\n~/fake\n' "$rule"; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "Planned again"; say idle;;
     steps) you steps; say working; i=0; while [ $i -lt 40 ]; do i=$((i+1)); reply "Step $i of it" toolUse; done; while [ ! -e "$f.done" ]; do sleep 0.1; done; rm "$f.done"; reply "All steps taken"; say idle;;
     much) you much; say working; i=0; while [ $i -lt 900 ]; do i=$((i+1)); printf '{"type":"custom","id":"x%s-%s","parentId":"%s"}\n' "$n" "$i" "$p"; p="x$n-$i"; done >> "$f"; reply "That was much"; say idle;;
+    fails) you fails; say working; add '{"role":"assistant","stopReason":"error","errorMessage":"You hit your usage limit","content":[]}'; say error;;
     slow) stty -icanon -echo min 1 time 0; you slow; say working; dd bs=1 count=1 >/dev/null 2>&1; stty icanon echo; reply "" aborted; say idle;;
     /tree) tree;;
     "/model fake/"*) on="(fake) ${m#/model fake/}"; printf '\033[2J\033[H Model: %s\n' "${m#/model fake/}";;
@@ -3044,6 +3045,69 @@ fn what_is_new_is_told_and_shown_till_it_was_seen() {
     app.wait_for_within("id:matter >> text:Has a result", SLOW).unwrap();
 }
 
+/// An error is no question: said as what it is, once, with why; what is
+/// written goes to it as ever.
+#[test]
+fn one_stopped_at_an_error_does_not_ask() {
+    let (mut app, out) = away_from_nova("Important");
+    let yonder = as_nova(&out);
+    yonder(&["bot", "new", "nova", "--harness", "pi"]);
+    yonder(&["daemon", "--once"]);
+    app.type_text("id:talk", "fails").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_until("at an error", SLOW, |_| out.status("error")).unwrap();
+    app.wait_for_within("text:/You hit your usage limit/", SLOW).unwrap();
+    app.wait(Duration::from_millis(500)).unwrap();
+    assert_eq!(app.screen().count("id:asked"), Ok(0));
+
+    yonder(&["daemon", "--once"]);
+    yonder(&["daemon", "--once", "--now", "2099-01-01T00:00:00Z"]);
+    app.back().unwrap();
+    app.wait_for_within("id:bot:nova >> text:Stopped at an error", SLOW).unwrap();
+    app.wait_for_within("id:inbox >> text:nova stopped at an error", SLOW).unwrap();
+    assert_eq!(app.screen().count("id:inbox >> text:Needs your word"), Ok(1), "one thing, not two");
+
+    app.press("id:bot:nova").unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.type_text("id:talk", "carry on").unwrap();
+    app.press("label:Send").unwrap();
+    app.wait_for_within("text:Done with carry on", SLOW).unwrap();
+}
+
+/// What could not be done is run again where it says so; a press on what
+/// is new is its conversation.
+#[test]
+fn what_failed_is_run_again_where_it_says_so() {
+    let (mut app, out) = away_from_nova("Important");
+    let yonder = as_nova(&out);
+    let matters = || serde_json::from_str::<serde_json::Value>(&yonder(&["matters", "--json"])).unwrap();
+    yonder(&["bot", "new", "nova", "--harness", "pi"]);
+    yonder(&["remind", "set", "read the news: pick three", "--every", "6h"]);
+    app.back().unwrap();
+    app.wait_for_within("id:bot:nova", SLOW).unwrap();
+    let fails = |app: &mut Headless, runs: usize| {
+        for _ in 0..40 {
+            yonder(&["daemon", "--once"]);
+            let m = matters();
+            if m["runs"].as_array().unwrap().len() == runs && m["runs"][0]["state"] == "open" {
+                break;
+            }
+            app.wait(Duration::from_millis(500)).unwrap();
+        }
+        yonder(&["remind", "done", "R-0001", "no credits left", "--failed"]);
+        app.wait_for_within("id:inbox >> text:/no credits left/", SLOW).unwrap();
+        app.press("id:inbox").unwrap();
+        app.wait_for_within("id:inbox-sheet >> text:/no credits left/", SLOW).unwrap();
+    };
+    yonder(&["remind", "now", "R-0001"]);
+    fails(&mut app, 1);
+    app.press("id:again:R-0001").unwrap();
+    app.wait_until("gone off again", SLOW, |s| s.count("id:inbox") == Ok(0) && matters()["runs"].as_array().unwrap().len() == 2).unwrap();
+    fails(&mut app, 2);
+    app.press("id:inbox-sheet >> text:/no credits left/").unwrap();
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+}
+
 /// What goes off by itself, and what a bot waits for, are in Settings.
 #[test]
 fn what_a_bot_waits_for_is_in_settings() {
@@ -3841,6 +3905,13 @@ fn what_an_agent_asks_at_once_is_answered_at_once() {
     app.press("label:Send").unwrap();
     app.wait_for_within("id:question:2 >> text:Which extras?", SLOW).unwrap();
     app.wait_for("id:question:1 >> text:Fruit").unwrap();
+    // What sends them is where the field was, in sight however tall they
+    // are; there is no other place to write.
+    app.set_viewport(size(px(390.0), px(420.0))).unwrap();
+    app.wait_until("no field", SLOW, |s| s.count("id:talk") == Ok(0) && s.count("text:2 left") == Ok(1)).unwrap();
+    let send = app.screen().layout("id:questions-send").unwrap().unwrap();
+    assert!(!send.clipped && send.bounds.origin.y.0 > 300.0 && send.bounds.origin.y.0 + send.bounds.size.height.0 <= 420.0, "{send:?}");
+    app.set_viewport(size(px(390.0), px(844.0))).unwrap();
     app.press("id:option:2").unwrap();
     app.press("id:option:2:1").unwrap();
     app.press("id:option:2:3").unwrap();
@@ -3855,6 +3926,7 @@ fn what_an_agent_asks_at_once_is_answered_at_once() {
     app.wait_for_within("id:answered >> text:Banana", SLOW).unwrap();
     app.wait_for("id:answered >> text:Nuts, Cream, salt").unwrap();
     assert_eq!(app.screen().count("id:options"), Ok(0));
+    app.wait_until("the field again", SLOW, |s| s.count("id:talk") == Ok(1)).unwrap();
 }
 
 /// The `pi` a login shell of the test computer finds: it lists its models,

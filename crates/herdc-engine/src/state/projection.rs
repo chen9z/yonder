@@ -25,6 +25,13 @@ impl State {
         self.model.all_addresses().into_iter().filter(|a| self.model.status(a).is_some()).collect()
     }
 
+    /// The status of the agent at `address`. Herdr's model takes an error for
+    /// a question; its terminal says which.
+    fn status(&self, address: &str) -> Option<&'static str> {
+        let status = self.model.status(address)?;
+        Some(if status == "blocked" && self.live.get(address).is_some_and(|r| r["status"] == "error") { "error" } else { status })
+    }
+
     pub(super) fn view(&self) -> View {
         let m = &self.model;
         let home = &self.home;
@@ -56,7 +63,7 @@ impl State {
                                 };
                                 let a = addr.as_deref().and_then(|a| m.agents.get(a));
                                 if let Some(addr) = &addr
-                                    && let Some(status) = m.status(addr)
+                                    && let Some(status) = self.status(addr)
                                 {
                                     agents.push(AgentView {
                                         address: addr.clone(),
@@ -83,7 +90,7 @@ impl State {
                                     title: addr.as_deref().map(|a| self.title(a)).or_else(|| mod_name.clone()).unwrap_or_default(),
                                     cwd: addr.as_deref().and_then(|a| self.cwds.get(a).cloned()),
                                     branch: addr.as_deref().and_then(|a| m.folder_info.get(a)).and_then(|f| f.branch.clone()),
-                                    status: addr.as_deref().and_then(|a| m.status(a)),
+                                    status: addr.as_deref().and_then(|a| self.status(a)),
                                     app: a.and_then(|a| a.app.clone()),
                                     program: addr.as_deref().map(|a| self.program(a)).unwrap_or(Value::Null),
                                     live: addr.as_deref().is_some_and(|a| self.live.contains_key(a)),
@@ -166,7 +173,7 @@ impl State {
             .iter()
             .cloned()
             .map(|mut r| {
-                if let Some(status) = r["address"].as_str().and_then(|a| m.status(a)) {
+                if let Some(status) = r["address"].as_str().and_then(|a| self.status(a)) {
                     r["status"] = status.into();
                 }
                 r

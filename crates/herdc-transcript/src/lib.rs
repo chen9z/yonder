@@ -450,7 +450,8 @@ pub enum Turn {
 /// `PLANNER_RESPONSE` done without tool calls (`CANCELED`: stopped) or its
 /// `ERROR_MESSAGE`, as seen in their files (pi 1.7.0, codex-cli 0.172.0,
 /// agy 1.5.22; agy writes nothing for a turn whose request failed).
-/// codex's `error` event fails it too (not seen in a file).
+/// codex's `task_complete` with an `error` fails it (codex-cli 0.177.3: no
+/// credits left), and its `error` event (not seen in a file).
 pub fn turn(h: Harness, line: &str) -> Option<Turn> {
     let v = serde_json::from_str::<Value>(line).ok()?;
     match kind(h, &v)? {
@@ -864,6 +865,7 @@ pub mod codex {
             ("event_msg", Some("token_count")) | ("turn_context", _) => Kind::Other,
             ("event_msg", Some("turn_aborted")) => Kind::Answer { parts: Vec::new(), end: End::Stopped },
             ("event_msg", Some("error")) => Kind::Answer { parts: Vec::new(), end: End::Failed(p["message"].as_str().unwrap_or_default().to_owned()) },
+            ("event_msg", Some("task_complete")) => Kind::Answer { parts: Vec::new(), end: End::Failed(p["error"]["message"].as_str()?.to_owned()) },
             ("response_item", Some("message")) => message(p),
             ("response_item", Some("reasoning")) => {
                 let words = p["summary"].as_array().into_iter().flatten().filter_map(|s| s["text"].as_str()).collect::<Vec<_>>().join("\n\n");
@@ -1352,6 +1354,7 @@ mod tests {
             json!({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}),
             json!({"type": "compacted", "payload": {"message": ""}}),
             json!({"type": "event_msg", "payload": {"type": "error", "message": "stream disconnected"}}),
+            json!({"type": "event_msg", "payload": {"type": "task_complete", "last_agent_message": null, "error": {"message": "You\u{2019}ve hit your usage limit.", "codex_error_info": "usage_limit_exceeded"}}}),
         ];
         let mut t = Transcript::new(Harness::Codex);
         t.take(&read(&lines, 1));
@@ -1371,6 +1374,7 @@ mod tests {
             Said::Stopped,
             Said::Compacted,
             Said::Failed("stream disconnected".into()),
+            Said::Failed("You\u{2019}ve hit your usage limit.".into()),
         ]);
     }
 
@@ -1474,6 +1478,8 @@ mod tests {
         let codex = |p: Value| line(json!({"type": "event_msg", "timestamp": "2026-12-04T14:02:02Z", "payload": p}));
         assert_eq!(turn(Harness::Codex, &codex(json!({"type": "error", "message": "stream disconnected"}))), Some(Turn::Failed("stream disconnected".into())));
         assert_eq!(turn(Harness::Codex, &codex(json!({"type": "task_complete"}))), None);
+        assert_eq!(turn(Harness::Codex, &codex(json!({"type": "task_complete", "error": null}))), None);
+        assert_eq!(turn(Harness::Codex, &codex(json!({"type": "task_complete", "error": {"message": "no credits"}}))), Some(Turn::Failed("no credits".into())));
         let said = |phase: &str| line(json!({"type": "response_item", "payload": {"type": "message", "role": "assistant", "phase": phase, "content": [{"type": "output_text", "text": "hm"}]}}));
         assert_eq!((turn(Harness::Codex, &said("commentary")), turn(Harness::Codex, &said("final_answer"))), (None, Some(Turn::Done("hm".into()))));
         let claude = line(json!({"type": "assistant", "uuid": "u1", "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}}));

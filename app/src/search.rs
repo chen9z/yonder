@@ -32,7 +32,7 @@ struct Found {
 /// How much a status asks of the person: who needs you first.
 fn rank(status: Option<&str>) -> u8 {
     match status {
-        Some("blocked") => 4,
+        Some("blocked" | "error") => 4,
         Some("done") => 3,
         Some("working") => 2,
         _ => 1,

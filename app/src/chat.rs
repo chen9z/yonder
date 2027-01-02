@@ -628,6 +628,8 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
 
     // Asked something in its terminal: the question's viewer, while shown.
     let answering = stored(None::<Rc<Viewer>>);
+    // What a question on its card has in the field's place.
+    let ends = signal(None::<crate::question::Under>);
     // Kept with what is written (the page is made again as tabs change),
     // and let go with it, for another agent ([`talk_or_terminal`]).
     let editing = global::<Option<Editing>>();
@@ -1014,7 +1016,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                 live.say(Note::info(t!("A moment"), t!("It is still going back to before your message.")));
                 return;
             }
-            if status.get_untracked() != "idle" && status.get_untracked() != "done" {
+            if matches!(status.get_untracked(), "working" | "blocked") {
                 live.say(Note::info(t!("Still working"), t!("Edit it once it's done, or stop it first.")));
                 return;
             }
@@ -1042,7 +1044,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let model = {
         let (live, send, whom) = (live.clone(), send.clone(), address.clone());
         Rc::new(move |from: ElementRef| {
-            if !matches!(status.get_untracked(), "idle" | "done") {
+            if matches!(status.get_untracked(), "working" | "blocked") {
                 live.say(Note::info(t!("Still working"), t!("Commands go in once it's done.")));
             } else if going_back() {
                 live.say(Note::info(t!("A moment"), t!("It is still going back to before your message.")));
@@ -1074,6 +1076,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         move || {
             let (meant, first) = meant(&live, &address, offered);
             let (model, to_newest, whom) = (model.clone(), to_newest.clone(), address.clone());
+            let (send, placeholder) = (send.clone(), placeholder.clone());
             let offers = crate::terminal::Offers {
                 stop: Some((working, stop.clone())),
                 files: desk.then(|| takes_files(address.clone(), attaches.0)),
@@ -1090,13 +1093,22 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                 phrases: true,
                 first: Some(first),
             };
-            let send = send.clone();
             view()
                 .child(when(move || editing.with(Option::is_some), move || edited(editing)))
                 .child(when(move || !desk && quoting.get(), move || quote::over_field(picked)))
-                .child(crate::desk::column(view().child(crate::matters::inbox(live.clone(), Some(address.clone())))))
+                // (Not between a card and what sends it.)
+                .child(when(move || ends.with(Option::is_none), {
+                    let (live, address) = (live.clone(), address.clone());
+                    move || crate::desk::column(view().child(crate::matters::inbox(live.clone(), Some(address.clone()))))
+                }))
                 .child(crate::desk::column(view().px(px(if desk { 24.0 } else { 12.0 })).child(meant)))
-                .child(crate::terminal::talk_bar(placeholder.clone(), move |words| send(words), offers))
+                .child(dynamic(move || match ends.get() {
+                    Some(ends) => ends.bar().into_element(),
+                    None => {
+                        let send = send.clone();
+                        crate::terminal::talk_bar(placeholder.clone(), move |words| send(words), offers.clone()).into_element()
+                    }
+                }))
         }
     };
     // Its tokens, for the page's title ([`tokens_held`]).
@@ -1269,7 +1281,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                                         )
                                     })
                                     .child(each(move || waits.get(), |m| m.n, move |m, _| for_later(m, world, status)))
-                                    .child(state(asked.0.clone(), asked.1.clone(), status, steps_on, began, (seen, writes), computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), answering, computed(move || !faced.get() || !on_top.get())))
+                                    .child(state(asked.0.clone(), asked.1.clone(), status, steps_on, began, (seen, writes), computed(move || lines.with(|l| crate::asked::asks(l))), asked.2.clone(), (answering, ends), computed(move || !faced.get() || !on_top.get())))
                                     .child({
                                         let (live, address) = (asked.0.clone(), asked.1.clone());
                                         dynamic(move || match panel.get().filter(|_| faced.get() && on_top.get()) {
@@ -2013,7 +2025,7 @@ async fn follow(live: Live, address: String, on_top: Memo<bool>, wake: Rc<tokio:
             && screen_seen.as_ref() != Some(&word)
         {
             // None said yet: codex asks about its hooks before it says any.
-            let rests = |s: &str| matches!(s, "" | "idle" | "done");
+            let rests = |s: &str| matches!(s, "" | "idle" | "done" | "error");
             if rests(&word) && rests(status) && panel.with_untracked(Option::is_none) && panel::open(harness, text, &[]).is_some() {
                 panel.set(Some(Panel { command: String::new(), before: Rc::default() }));
             }
@@ -2825,7 +2837,7 @@ fn written(writes: Signal<Writing>, link: Press) -> impl IntoElement {
 /// A page over it (`covered`), nothing: no clock ticking, no terminal attached for
 /// a question nobody sees.
 #[allow(clippy::too_many_arguments)]
-fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo<bool>, began: Memo<u64>, (seen, writes): (Signal<Option<Arc<Snapshot>>>, Signal<Writing>), asks: Memo<Vec<Question>>, name: String, answering: Stored<Option<Rc<Viewer>>>, covered: Memo<bool>) -> impl IntoElement {
+fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo<bool>, began: Memo<u64>, (seen, writes): (Signal<Option<Arc<Snapshot>>>, Signal<Writing>), asks: Memo<Vec<Question>>, name: String, (answering, ends): (Stored<Option<Rc<Viewer>>>, Signal<Option<crate::question::Under>>), covered: Memo<bool>) -> impl IntoElement {
     dynamic(move || {
         // A screen seen before says nothing of what it writes from now on.
         seen.set(None);
@@ -2910,7 +2922,7 @@ fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo
                         let (live, address) = (live.clone(), address.clone());
                         let viewer = viewer.clone();
                         dynamic(move || match shows.get() {
-                            Some(asks) => crate::question::card(live.clone(), address.clone(), viewer.clone(), asks).into_element(),
+                            Some(asks) => crate::question::card(live.clone(), address.clone(), viewer.clone(), asks, ends),
                             None => view()
                                 .gap(px(10.0))
                                 .p(px(12.0))

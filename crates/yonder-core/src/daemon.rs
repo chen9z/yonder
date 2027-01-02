@@ -288,8 +288,14 @@ impl<D: Deliver> Daemon<D> {
             // hc not answering: looked at again next round.
             let Ok(on) = self.find(&target) else { continue };
             let Some(broke) = self.store.watch_shift(id, stands(on.as_ref()), now)? else { continue };
-            let screen = on.and_then(|on| self.to.screen(&on.address).ok()).unwrap_or_default();
-            self.store.break_off_shift(id, &broke, &screen, now)?;
+            // Its session says why it failed; its screen may show its task,
+            // or a menu, last.
+            let failed = on.as_ref().and_then(|on| crate::news::results(&self.to.conversation(on).ok()?, 0).failed);
+            let last = match failed.map(|(why, _)| why.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|why| !why.is_empty()) {
+                Some(why) => format!(": {}", why.chars().take(300).collect::<String>()),
+                None => last_lines(&on.and_then(|on| self.to.screen(&on.address).ok()).unwrap_or_default()),
+            };
+            self.store.break_off_shift(id, &broke, &last, now)?;
             (self.log)(&format!("the worker at {at} broke off its reminder: {broke:?}"));
             if broke == Broke::OutOfTime {
                 self.end_spent(Some(id), now)?;
@@ -1094,6 +1100,7 @@ mod tests {
     #[test]
     fn a_reminder_s_worker_is_started_watched_and_ended() {
         use crate::matters::Came;
+        use herdc_transcript::{Line, Said};
         let (mut d, hc, dir) = daemon("a_reminder_s_worker_is_started_watched_and_ended");
         hc.at("t9");
         let new = NewReminder { content: "the releases".into(), next_fire_at: T0, every: Rule::parse("1h"), bot: "nova".into(), worker: Some("scout".into()), ..NewReminder::default() };
@@ -1177,8 +1184,24 @@ mod tests {
         d.tick(t + 7245).unwrap();
         assert!(hc.sent.borrow().last().unwrap().1.contains("scout says: 1 of them"));
 
-        // Started, and not up: that, with what it shows, at once.
+        // Stopped at an error: its session says why, not its screen, which
+        // may show its task, or a menu, last.
         let t = t + 10_815;
+        at(&hc, "t12", "error");
+        *hc.said.borrow_mut() = Some(vec![
+            Line { id: "a".into(), said: Said::You { text: "the releases".into(), images: 0 }, at: 1 },
+            Line { id: "b".into(), said: Said::Failed("You hit your usage limit".into()), at: 2 },
+        ]);
+        for s in [0, 15, 135] {
+            d.tick(t + s).unwrap();
+        }
+        d.tick(t + 150).unwrap();
+        let last = hc.sent.borrow().last().cloned().unwrap();
+        assert!(last.1.contains("scout could not do it: it stopped at an error: You hit your usage limit\n\nSee to it"), "{last:?}");
+        *hc.said.borrow_mut() = None;
+
+        // Started, and not up: that, with what it shows, at once.
+        let t = t + 3615;
         *hc.starts.borrow_mut() = Some(("t11".into(), false));
         *hc.screens.borrow_mut() = ["missing_file: MEMORY.md is not there".to_owned()].into();
         d.tick(t).unwrap();

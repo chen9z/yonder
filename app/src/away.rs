@@ -53,7 +53,7 @@ fn turn(t: &Value) -> u64 {
 /// not by seeing it work: a quick answer, or one that came while the line
 /// was down, is never seen working.
 fn has_answered(t: &Value, asked: u64) -> bool {
-    turn(t) > asked && !matches!(t["status"].as_str(), Some("working" | "blocked"))
+    turn(t) > asked && !matches!(t["status"].as_str(), Some("working" | "blocked" | "error"))
 }
 
 /// The person wrote to the agent at `address`: its answer is told. The
@@ -104,8 +104,13 @@ pub fn follow_answers(live: &Live) {
     });
 }
 
-/// Whether what the agent at `address` says last is told as news: a bot's
-/// is ([`crate::matters`]).
+/// Whether the agent at `address` is stopped at an error.
+fn at_error(live: &Live, address: &str) -> bool {
+    live.view.with_untracked(|v| crate::agents::status_at(v, address)) == "error"
+}
+
+/// Whether what the agent at `address` says last, or that it stopped at an
+/// error, is told as news: a bot's is ([`crate::matters`]).
 fn is_news(live: &Live, address: &str) -> bool {
     crate::matters::tells_news(live) && live.view.with_untracked(|v| v.terminal(address).and_then(crate::bots::bot_of).is_some())
 }
@@ -116,7 +121,7 @@ pub fn tell(live: &Live, note: &Note) {
     let id = id(&live.computer.id(), &address);
     // An answer: [`follow_answers`] tells it.
     let answer = alert == "done" && global::<Wrote>().with_untracked(|w| w.asked.contains_key(&id) || w.answered.get(&id).is_some_and(|at| at.elapsed() < SAME));
-    if !answer && notify().shows(note) && !(alert == "done" && is_news(live, &address)) {
+    if !answer && notify().shows(note) && !((alert == "done" || at_error(live, &address)) && is_news(live, &address)) {
         show(live, &address, alert);
     }
 }
@@ -143,7 +148,11 @@ fn show(live: &Live, address: &str, alert: &str) {
     }
     let name = live.view.with_untracked(|v| named(v, address)).unwrap_or_else(|| t!("An agent").to_owned());
     let place = live.computer.name.clone();
-    let title = if alert == "blocked" { t!("{} needs you", name) } else { t!("{} finished", name) };
+    let title = match alert {
+        "blocked" if at_error(live, address) => t!("{} stopped at an error", name),
+        "blocked" => t!("{} needs you", name),
+        _ => t!("{} finished", name),
+    };
     let shown = show_notification(Notification::new(id(&live.computer.id(), address), title, place));
     spawn(async move {
         if !shown.await {
@@ -247,5 +256,6 @@ mod tests {
         assert!(!has_answered(&json!({ "turn": 3, "status": "idle" }), 3), "not begun");
         assert!(!has_answered(&json!({ "turn": 4, "status": "working" }), 3));
         assert!(!has_answered(&json!({ "turn": 4, "status": "blocked" }), 3), "it asks: told as that");
+        assert!(!has_answered(&json!({ "turn": 4, "status": "error" }), 3), "so is an error");
     }
 }

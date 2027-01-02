@@ -246,14 +246,14 @@ impl Store {
         Ok(())
     }
 
-    /// Shift `id` is over, as `watch_shift` said; `screen` is what its
-    /// terminal shows.
-    pub fn break_off_shift(&mut self, id: i64, broke: &Broke, screen: &str, now: i64) -> Result<()> {
+    /// Shift `id` is over, as `watch_shift` said; `last` is what its session
+    /// or its terminal says of it.
+    pub fn break_off_shift(&mut self, id: i64, broke: &Broke, last: &str, now: i64) -> Result<()> {
         let (edge, mut why) = match broke {
             Broke::Off(why) => (BROKE_OFF, (*why).to_owned()),
             Broke::OutOfTime => (OUT_OF_TIME, format!("it was not done in {} hours, and was ended", LIMIT / 3600)),
         };
-        why += &last_lines(screen);
+        why += last;
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         end(&tx, id, edge, &redact(&why), None, now)?;
         tx.commit()?;
