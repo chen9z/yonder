@@ -70,7 +70,7 @@ pub fn wrote(live: &Live, address: &str) {
     }
 }
 
-/// The setting of which news the person wants (Settings, Notes): the
+/// The setting of which news the person wants (Settings, Notifications): the
 /// connection's tasks, which tell it, are outside the app's context.
 #[derive(Clone, Default, PartialEq)]
 struct Wanted(Option<Signal<Notify>>);

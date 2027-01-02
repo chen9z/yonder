@@ -931,17 +931,14 @@ pub mod codex {
     }
 
     /// A custom tool's call: `exec` runs a script that calls its tools
-    /// (`tools.exec_command({cmd:"ls"})`: the command is what shows);
+    /// (`tools.exec_command({cmd:"ls"})`: what it does is what shows);
     /// `apply_patch`, by itself or in such a script, a patch.
     fn custom(p: &Value) -> Kind {
         let id = p["call_id"].as_str().unwrap_or_default();
         let input = p["input"].as_str().unwrap_or_default();
         let c = match p["name"].as_str().unwrap_or_default() {
             "exec" if patch_in(input).is_some() => patched(id, &patch_in(input).unwrap_or_default()),
-            "exec" => match command_in(input) {
-                Some(cmd) => call(id, "bash", &json!({ "command": cmd })),
-                None => call(id, "exec", &json!({ "script": input })),
-            },
+            "exec" => script(id, input),
             "apply_patch" => patched(id, input),
             other => call(id, other, &json!({ "input": input })),
         };
@@ -966,12 +963,82 @@ pub mod codex {
         }
     }
 
-    /// The command a script runs (`cmd:"…"` or `"cmd":"…"`, a JSON
-    /// string either way); None when it isn't one call of a command.
-    fn command_in(script: &str) -> Option<String> {
-        let at = script.find("cmd:\"").map(|i| i + 4).or_else(|| script.find("\"cmd\":\"").map(|i| i + 6))?;
-        let mut de = serde_json::Deserializer::from_str(&script[at..]).into_iter::<String>();
-        de.next()?.ok()
+    /// What a script does: the commands it runs, else the tool it calls
+    /// and what that was given first; else only that it is one. Its own
+    /// code says nothing to whoever reads the conversation.
+    fn script(id: &str, script: &str) -> Call {
+        let commands = commands_in(script);
+        if !commands.is_empty() {
+            return call(id, "bash", &json!({ "command": commands.join("\n") }));
+        }
+        let (name, said) = match script.split_once("tools.") {
+            Some((_, rest)) => {
+                let (name, given) = rest.split_at(rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len()));
+                let name = match name {
+                    "web__run" => "web_search",
+                    name => name.rsplit("__").next().unwrap_or(name),
+                };
+                (name, literals(given).next().map(|(_, l)| l).unwrap_or_default())
+            }
+            None => ("exec", String::new()),
+        };
+        Call { id: id.to_owned(), name: name.to_owned(), said: cut(said.lines().next().unwrap_or_default(), 160), input: cut(script, INPUT), ..Call::default() }
+    }
+
+    /// The commands a script runs: given as `cmd`, or to a helper it kept
+    /// (`eval(load("u"))("ls")`), maybe after something else it kept
+    /// (`load("env")+"ls"`).
+    fn commands_in(script: &str) -> Vec<String> {
+        let runs = |before: &str| {
+            let mut before = before.trim_end();
+            while let Some((rest, kept)) = before.strip_suffix('+').and_then(|b| b.trim_end().rsplit_once("load(")) {
+                if !kept.ends_with(')') || kept.len() > 42 {
+                    break;
+                }
+                before = rest.trim_end();
+            }
+            let helper = || {
+                let kept = before.strip_suffix('(')?.trim_end().strip_suffix("))")?.rsplit_once("eval(load(")?.1;
+                Some(!kept.contains(['(', ')', ';']))
+            };
+            before.strip_suffix(':').is_some_and(|b| b.ends_with("cmd") || b.ends_with("'cmd'")) || helper().unwrap_or(false)
+        };
+        literals(script).filter(|(before, _)| runs(before)).map(|(_, l)| l).filter(|l| !l.trim().is_empty()).collect()
+    }
+
+    /// The strings written in a script, each with the script before it (the
+    /// short ones in it kept, as `'…'`).
+    fn literals(script: &str) -> impl Iterator<Item = (String, String)> + '_ {
+        let (mut chars, mut before) = (script.chars(), String::new());
+        std::iter::from_fn(move || {
+            let quote = loop {
+                match chars.next()? {
+                    q @ ('"' | '\'' | '`') => break q,
+                    c => before.push(c),
+                }
+            };
+            let mut text = String::new();
+            loop {
+                match chars.next()? {
+                    c if c == quote => break,
+                    '\\' => match chars.next()? {
+                        'n' => text.push('\n'),
+                        't' => text.push('\t'),
+                        'r' | '\n' => {}
+                        'u' | 'x' if chars.as_str().starts_with('{') => text.push('\u{fffd}'),
+                        c @ ('u' | 'x') => {
+                            let hex: String = chars.by_ref().take(if c == 'u' { 4 } else { 2 }).collect();
+                            text.push(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).unwrap_or('\u{fffd}'));
+                        }
+                        c => text.push(c),
+                    },
+                    c => text.push(c),
+                }
+            }
+            let so_far = before.clone();
+            before.push_str(&format!("'{}'", if text.len() <= 40 { text.replace(['(', ')', '\''], "") } else { String::new() }));
+            Some((so_far, text))
+        })
     }
 
     /// What a tool gave back, and whether it failed: the texts given;
@@ -1376,6 +1443,33 @@ mod tests {
             Said::Failed("stream disconnected".into()),
             Said::Failed("You\u{2019}ve hit your usage limit.".into()),
         ]);
+    }
+
+    /// What codex's scripts run is what shows, however it is written in
+    /// them; no command in one, its tool; neither, nothing of its code.
+    #[test]
+    fn a_codex_script_is_the_commands_it_runs() {
+        let of = |script: &str| {
+            let line = json!({"type": "response_item", "payload": {"type": "custom_tool_call", "call_id": "k", "name": "exec", "input": script}});
+            let mut t = Transcript::new(Harness::Codex);
+            t.take(&read(&[line], 1));
+            let Some(Said::Tools(calls)) = said(&t).pop() else { panic!("{script}") };
+            (calls[0].name.clone(), calls[0].said.clone(), calls[0].input.clone())
+        };
+        let ran = |command: &str| ("bash".to_owned(), command.lines().next().unwrap().to_owned(), command.to_owned());
+        assert_eq!(of(r#"text(await tools.exec_command({"cmd":"df -h"}))"#), ran("df -h"));
+        assert_eq!(of("text((await tools.exec_command({cmd:`sed -n '1,9p' a.rs; echo \\`x\\``,max_output_tokens:9})).output)"), ran("sed -n '1,9p' a.rs; echo `x`"));
+        // A helper it kept, and gives commands.
+        assert_eq!(of(r#"store("u","async cmd=>text((await tools.exec_command({cmd})).output)");await eval(load("u"))("cat a.md\nls")"#), ran("cat a.md\nls"));
+        assert_eq!(of("await eval(load('run'))(load('tmp')+`set -e; ls`)"), ran("set -e; ls"));
+        // Several: all of them.
+        assert_eq!(of("text(await tools.exec_command({cmd:'pwd'}));await eval(load(\"u\"))(`ls;`)"), ran("pwd\nls;"));
+        let tool = |script: &str| { let (name, said, input) = of(script); assert_eq!(input, script); (name, said) };
+        assert_eq!(tool("text((await tools.mcp__mem__memory_search({query:\"disk of gpu-box\",limit:2})).content)"), ("memory_search".into(), "disk of gpu-box".into()));
+        assert_eq!(tool("text(await tools.web__run({search_query:[{q:'rust 2027'}]}))"), ("web_search".into(), "rust 2027".into()));
+        assert_eq!(tool("text(await tools.write_stdin({session_id:3,chars:\"\"}))"), ("write_stdin".into(), String::new()));
+        assert_eq!(tool("await eval(load(\"read\"))(59,154)"), ("exec".into(), String::new()));
+        assert_eq!(tool("text('not closed"), ("exec".into(), String::new()));
     }
 
     /// Each harness's last answer says how many tokens its context holds

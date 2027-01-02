@@ -311,9 +311,9 @@ describe("mac", () => {
     await app.keyboard.press("mod+f");
     await app.waitFor("id:find-field");
     await app.type("id:find-field", "Banana");
-    await until("one found", () => app.texts("id:find-count").join("").includes("1/3"));
+    await until("one found", () => app.texts("id:find-count").join("").includes("3/3"));
     await app.press("id:find-next");
-    await until("the first, around", () => app.texts("id:find-count").join("").includes("3/3"));
+    await until("the first, around", () => app.texts("id:find-count").join("").includes("1/3"));
     await app.screenshot(`${OUT}/find.png`);
     await app.keyboard.press("escape");
     await app.waitFor("id:find-field", { state: "gone" });
@@ -323,11 +323,15 @@ describe("mac", () => {
     await app.screenshot(`${OUT}/new.png`);
     // No project there yet: not asked in which, and said at once that it starts.
     for (const key of ["p", "i", "enter"]) await app.keyboard.press(key);
-    // (Up within a moment, it is turned to instead.)
-    await until("starting, or there", () => app.shows("id:starting") || all().includes("没法显示成对话"));
+    await app.waitFor("id:starting");
     await app.screenshot(`${OUT}/starting.png`);
-    // This one ends at once: said, not waited for in silence.
-    await app.waitFor("id:starting", { state: "gone", timeout: 30000 });
+    // Turned to once it is up: never as what can't be shown.
+    let wrong = false;
+    await until("there", () => { wrong ||= all().includes("没法显示成对话"); return !app.shows("id:starting"); });
+    await at("Pi");
+    await send("hello");
+    await until("answered", () => { wrong ||= all().includes("没法显示成对话"); return all().includes("Done with hello"); });
+    expect(wrong).toBe(false);
     await app.screenshot(`${OUT}/started.png`);
     await go("talk:t1", "one");
     // From a project's name: with whom, and nothing else.
@@ -335,8 +339,13 @@ describe("mac", () => {
     await app.press("id:new-in:notes");
     await app.chooseMenuItem("Pi");
     await until("one more there", () => app.texts().filter((t) => t === "Pi").length > before);
-    await app.wait(1000);
+    await app.waitFor("id:starting");
     await app.screenshot(`${OUT}/in-project.png`);
+    // Another turned to meanwhile, it stays.
+    await go("bot:nova", "nova");
+    await app.waitFor("id:starting", { state: "gone" });
+    await app.wait(500);
+    await at("nova");
     await go("talk:t1", "one");
   }, 60000);
 

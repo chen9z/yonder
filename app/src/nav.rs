@@ -118,16 +118,34 @@ impl Route {
     }
 }
 
+/// What was beside each conversation as another was turned to.
+#[derive(Clone, Default, PartialEq)]
+struct Left(Vec<(Route, Vec<Route>)>);
+
 /// On the desktop, the first route is the conversation in the middle, and
-/// the others the pages beside it ([`crate::desk`]).
+/// the others the pages beside it ([`crate::desk`]): its own, there again
+/// when it is turned back to.
 fn talk_to(route: Route) {
+    let left = global::<Left>();
     routes().update(|r| {
         if r.0.first() == Some(&route) {
             // Under the settings: away with them.
             return if setting(r) { r.0.truncate(1) };
         }
-        let beside = r.0.iter().position(|b| !b.talk()).filter(|at| r.0[*at].stays()).map(|at| r.0[at..].to_vec());
-        r.0 = std::iter::once(route).chain(beside.into_iter().flatten()).collect();
+        let at = r.0.iter().position(|b| !b.talk()).unwrap_or(r.0.len());
+        let beside = r.0.split_off(at);
+        let stays = beside.first().is_some_and(Route::stays);
+        let mut all = left.get_untracked().0;
+        if let Some(from) = r.0.pop() {
+            all.retain(|(of, _)| *of != from);
+            if !stays && !beside.is_empty() && !beside.contains(&Route::Settings) {
+                all.push((from, beside.clone()));
+            }
+        }
+        let own = || all.iter().find(|(of, _)| *of == route).map(|(_, b)| b.clone()).unwrap_or_default();
+        let beside = if stays { beside } else { own() };
+        left.set(Left(all));
+        r.0 = std::iter::once(route).chain(beside).collect();
     });
 }
 

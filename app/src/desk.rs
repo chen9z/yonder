@@ -180,6 +180,14 @@ impl Desk {
         after(&all, self.now.get_untracked().as_ref())
     }
 
+    /// The one talked to as its terminal, or its conversation again.
+    fn turn(&self) {
+        let talks = nav::routes().with_untracked(|r| !nav::setting(r)) && !matches!(self.now.get_untracked(), Some(Route::Peek(_)));
+        if let Some(address) = self.address().filter(|_| talks) {
+            chat::turn(&address);
+        }
+    }
+
     /// The terminal of whom one talks to.
     fn address(&self) -> Option<String> {
         match self.now.get_untracked()? {
@@ -344,17 +352,15 @@ fn middle(desk: Desk, setting: Memo<bool>) -> impl IntoElement {
                 _ => page,
             }
         }))
-        // Over the one still shown, till the new one is there.
-        .child(crate::begin::starting().top(px(BAR + 8.0)))
         .child(when(move || setting.get(), move || set_up(over.clone())))
         .child(dynamic(move || match now.get().filter(|n| !talks(n)) {
             _ if setting.get() => view().into_element(),
             Some(Route::Peek(address)) => view().flex_1().child(bar(&desk, {
                 let (world, address) = (desk.live.view, address.clone());
                 move || world.with(|v| v.terminal(&address).map(|t| talks::named(v, t)).unwrap_or_default())
-            }, String::new, None, false)).child(crate::terminal::terminal(desk.live.engine.clone(), address, crate::terminal::Swipes::Nothing)).into_element(),
+            }, String::new, None, None)).child(crate::terminal::terminal(desk.live.engine.clone(), address, crate::terminal::Swipes::Nothing)).into_element(),
             _ if now.with(Option::is_some) => view().into_element(),
-            _ => view().flex_1().child(bar(&desk, String::new, String::new, None, false)).into_element(),
+            _ => view().flex_1().child(bar(&desk, String::new, String::new, None, None)).into_element(),
         }))
 }
 
@@ -398,7 +404,7 @@ fn menus(desk: &Desk) {
             MenuItem::separator(),
             item(t!("Files"), "mod+shift+e", act(|d| if let Some(p) = d.place() { toggle(Route::Files(p)) })),
             item(t!("Changes"), "mod+shift+g", act(|d| if let Some(p) = d.place() { toggle(Route::Changes(p)) })),
-            item(t!("Conversation or terminal"), "mod+j", talks_only(|| chat::talking().update(|t| t.0 = !t.0))),
+            item(t!("Conversation or terminal"), "mod+j", act(Desk::turn)),
             item(t!("Find in the conversation"), "mod+f", talks_only(|| global::<Find>().update(|f| f.0 += 1))),
             MenuItem::separator(),
             item(t!("Left column"), "mod+b", talks_only(turn_left)),
@@ -439,9 +445,10 @@ fn press(icon: &'static str, label: &'static str, keys: &'static str, on: impl F
         .child(ui::glyph(icon, 16.0, theme::MUTED))
 }
 
-/// The bar over the middle: whom one talks to, how it is, and what may be
-/// opened. The window is moved by it.
-fn bar(desk: &Desk, name: impl Fn() -> String + 'static, how: impl Fn() -> String + 'static, before: Option<AnyElement>, turns: bool) -> View {
+/// The bar over the middle: whom one talks to, how it is (or what is being
+/// started), and what may be opened: its terminal, if it `turns` to that at
+/// an address. The window is moved by it.
+fn bar(desk: &Desk, name: impl Fn() -> String + 'static, how: impl Fn() -> String + 'static, before: Option<AnyElement>, turns: Option<Memo<Option<String>>>) -> View {
     let gone = computed(away);
     let this = current_window();
     let routes = nav::routes();
@@ -459,10 +466,10 @@ fn bar(desk: &Desk, name: impl Fn() -> String + 'static, how: impl Fn() -> Strin
         .child(when(move || gone.get(), || press("columns-2", t!("Left column"), "⌘B", || false, turn_left)))
         .children(before)
         .child(text(name).flex_shrink(1.0).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
-        .child(text(how).flex_1().pl(px(4.0)).text_size(theme::FOOTNOTE).text_color(theme::DIM).number_of_lines(1))
+        .child(view().flex_1().pl(px(4.0)).child(crate::begin::starting(text(how).text_size(theme::FOOTNOTE).text_color(theme::DIM).number_of_lines(1))))
         .child(press("folder", t!("Files"), "⇧⌘E", move || has(|r| matches!(r, Route::Files(_))), move || if let Some(p) = files.place() { toggle(Route::Files(p)) }))
         .child(press("file-diff", t!("Changes"), "⇧⌘G", move || has(|r| matches!(r, Route::Changes(_))), move || if let Some(p) = changes.place() { toggle(Route::Changes(p)) }))
-        .children(turns.then(|| press("terminal", t!("Terminal"), "⌘J", || !chat::talking().get().0, || chat::talking().update(|t| t.0 = !t.0)).test_id("turn")))
+        .children(turns.map(|at| press("terminal", t!("Terminal"), "⌘J", move || at.with(|a| a.as_deref().is_some_and(|a| !chat::talking(a))), move || if let Some(a) = at.get_untracked() { chat::turn(&a) }).test_id("turn")))
 }
 
 fn with_bot(desk: Desk, bot: String, front: Memo<bool>) -> impl IntoElement {
@@ -472,10 +479,9 @@ fn with_bot(desk: Desk, bot: String, front: Memo<bool>) -> impl IntoElement {
         let bot = bot.clone();
         computed(move || world.with(|v| bots::find(v, &bot)))
     };
-    let talking = computed(|| chat::talking().get().0);
     let page = computed(move || found.with(|f| f.as_ref().map(|f| f.address.clone())));
     let turns = computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)));
-    let talks = computed(move || turns.get() && talking.get());
+    let talks = computed(move || turns.get() && page.with(|a| a.as_deref().is_none_or(chat::talking)));
     let how = move || bots::word(found.with(|f| f.as_ref().map(|f| f.status))).to_owned();
     let mine = {
         let (id, whose, look, of) = (computer.clone(), bot.clone(), computer.clone(), bot.clone());
@@ -489,7 +495,7 @@ fn with_bot(desk: Desk, bot: String, front: Memo<bool>) -> impl IntoElement {
     let name = bot.clone();
     view()
         .flex_1()
-        .child(bar(&desk, move || name.clone(), how, Some(mine), true))
+        .child(bar(&desk, move || name.clone(), how, Some(mine), Some(page)))
         .child(dynamic(move || match page.get() {
             Some(address) => view().flex_1().child(bots::team(live.clone(), address.clone())).child(chat::talk_or_terminal(live.clone(), address, bot.clone(), talks, front)).into_element(),
             None => bots::asleep(live.clone(), bot.clone()).into_element(),
@@ -504,10 +510,13 @@ fn with_agent(desk: Desk, address: String, front: Memo<bool>) -> impl IntoElemen
     };
     let how = move || named.with(|(name, program, folder)| [program.as_str(), folder.trim_end_matches('/').rsplit('/').next().unwrap_or_default()].into_iter().filter(|s| !s.is_empty() && s != name).collect::<Vec<_>>().join(" · "));
     let program = named.with_untracked(|n| n.1.clone());
-    let talking = computed(|| chat::talking().get().0);
+    let (talking, at) = {
+        let (address, at) = (address.clone(), Some(address.clone()));
+        (computed(move || chat::talking(&address)), computed(move || at.clone()))
+    };
     view()
         .flex_1()
-        .child(bar(&desk, move || named.with(|n| n.0.clone()), how, None, true))
+        .child(bar(&desk, move || named.with(|n| n.0.clone()), how, None, Some(at)))
         .child(bots::team(desk.live.clone(), address.clone()))
         .child(chat::talk_or_terminal(desk.live.clone(), address, program, talking, front))
 }
@@ -910,7 +919,7 @@ fn find_all(desk: Desk) -> impl IntoElement {
             ("do", "next") => if let Some(r) = desk.next_waiting() { nav::to(r) },
             ("do", "files") => if let Some(p) = desk.place() { nav::beside(Route::Files(p)) },
             ("do", "changes") => if let Some(p) = desk.place() { nav::beside(Route::Changes(p)) },
-            ("do", "turn") => chat::talking().update(|t| t.0 = !t.0),
+            ("do", "turn") => desk.turn(),
             ("do", "settings") => nav::beside(Route::Settings),
             _ => {}
         }

@@ -1165,7 +1165,7 @@ fn mark(state: impl Fn() -> String + 'static) -> impl IntoElement {
 /// Opens `bot`'s conversation: at its `newest` words, else where it was left.
 fn see(live: &Live, bot: &str, newest: bool) {
     if let Some(found) = live.view.with_untracked(|v| crate::bots::find(v, bot)).filter(|f| f.talks) {
-        crate::chat::talking().set(crate::chat::Talking(true));
+        crate::chat::talk(&found.address, true);
         if newest {
             global::<crate::spot::Newest>().set(crate::spot::Newest(Some(found.address)));
         }

@@ -96,36 +96,39 @@ async fn start(live: &Live, with: &Known, place: Place) {
         None => live.run("space.new", json!({ "tab": with.name(), "folder": folder, "machine": machine, "argv": with.run() })),
     }
     let (asked, starting) = (Instant::now(), global::<Starting>());
+    let looks_at = || nav::routes().with_untracked(|r| r.0.first().cloned());
+    let from = looks_at();
     starting.set(Starting(Some(with.name().to_string())));
     while asked.elapsed() < COMES {
         off(tokio::time::sleep(Duration::from_millis(150))).await;
-        let new = live.engine.started().into_iter().find(|a| !before.contains(a) && live.view.with_untracked(|v| v.terminal(a).is_some_and(chat::readable_record)));
+        let new = live.engine.started().into_iter().find(|a| !before.contains(a) && live.view.with_untracked(|v| v.terminal(a).is_some_and(chat::up)));
         if let Some(address) = new {
             starting.set(Starting(None));
-            return nav::to(Route::Talk(address));
+            // Gone to another meanwhile, they aren't taken from it.
+            if looks_at() == from {
+                nav::to(Route::Talk(address));
+            }
+            return;
         }
     }
     starting.set(Starting(None));
     live.say(herdc_engine::Note::info(t!("{} hasn't come up", with.name()), t!("Its terminal may say why: look for it with ⌘K.")));
 }
 
-/// What is being started, over the conversation still shown.
-pub fn starting() -> View {
-    let name = move || global::<Starting>().with(|s| s.0.clone());
-    view().absolute().left(px(0.0)).right(px(0.0)).items_center().pointer_events(PointerEvents::None).child(when(move || name().is_some(), move || {
-        view()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .h(px(34.0))
-            .px(px(14.0))
-            .rounded(px(17.0))
-            .bg(theme::POPOVER)
-            .border_1()
-            .border_color(theme::BORDER)
-            .shadow_md()
-            .test_id("starting")
-            .child(ui::glyph("spinner", 13.0, theme::MUTED).animate_spin())
-            .child(text(move || name().map(|n| t!("Starting {}…", n)).unwrap_or_default()).text_size(theme::FOOTNOTE).text_color(theme::FOREGROUND))
-    }))
+/// What is being started, in the bar over the conversation still shown;
+/// nothing, what is there `else`.
+pub fn starting(or_else: Text) -> View {
+    let name = computed(|| global::<Starting>().with(|s| s.0.clone()));
+    let idle = move || name.with(Option::is_none);
+    view()
+        .child(or_else.style_when(move || !idle(), |s| s.hidden()))
+        .child(when(move || !idle(), move || {
+            view()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .test_id("starting")
+                .child(ui::glyph("spinner", 13.0, theme::MUTED).animate_spin())
+                .child(text(move || name.get().map(|n| t!("Starting {}…", n)).unwrap_or_default()).flex_shrink(1.0).text_size(theme::FOOTNOTE).text_color(theme::FOREGROUND).number_of_lines(1))
+        }))
 }

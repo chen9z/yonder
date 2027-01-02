@@ -164,7 +164,7 @@ pub fn list(calls: Memo<Vec<Call>>, alone: bool) -> impl IntoElement {
 fn icon(name: &str) -> &'static str {
     match name {
         THINKING => "lightbulb",
-        "bash" | "!" => "terminal",
+        "bash" | "!" | "exec" => "terminal",
         "read" => "file",
         "write" | "edit" | "multiedit" | "patch" => "pencil",
         "grep" | "find" | "ls" | "ffgrep" | "fffind" | "web_search" | "source_check" => "search",
@@ -188,6 +188,8 @@ fn words_of(c: &Call) -> (String, String) {
             Some((folder, name)) if !name.is_empty() => (name.to_owned(), at_home(folder)),
             _ => (c.said.clone(), String::new()),
         },
+        // (One of codex's own, which says nothing of what it does.)
+        "terminal" if c.said.is_empty() => (t!("A script").to_owned(), String::new()),
         "terminal" => (does(&c.said).to_owned(), String::new()),
         "command" => (c.name.clone(), c.said.clone()),
         _ => (c.said.clone(), String::new()),

@@ -3740,8 +3740,10 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     app.type_text("id:talk", "check the disk").unwrap();
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
-    // Over the field: its model and the tokens its context holds.
-    app.wait_until("its model and tokens", SLOW, |s| s.count("text:model-z") == Ok(1) && s.count("text:131K") == Ok(1)).unwrap();
+    // Over the field its model; the tokens its context holds, by its name
+    // alone.
+    app.wait_until("its model and tokens", SLOW, |s| s.count("text:model-z") == Ok(1) && s.texts().iter().any(|t| t.ends_with("131,419 tokens"))).unwrap();
+    assert_eq!(app.screen().count("text:131K"), Ok(0));
     // Long since, it is told from near its end; what was before, asked for.
     let filler = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"model-z\"}}\n".repeat(1700);
     let made = std::process::Command::new("find").arg(session.path(".codex/sessions")).args(["-name", "*.jsonl"]).output().unwrap();
@@ -4140,6 +4142,68 @@ fn on_a_mac_a_notification_pressed_brings_the_window() {
     assert!(!asked(app.screen(), WindowRequest::Focus));
     press_told(&mut app, "x matter:news-1:nova");
     app.wait_until("its window", SLOW, |s| asked(s, WindowRequest::Show) && asked(s, WindowRequest::Focus)).unwrap();
+}
+
+/// What is beside a conversation, and whether its terminal shows, is its
+/// own: there again when it is turned back to, and not by another.
+#[test]
+fn on_a_mac_each_conversation_keeps_what_is_beside_it() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = std::sync::Arc::new(Session::new());
+    yonder_on(&session);
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let one = agent_in_a_space(&runtime, &session, FAKE_PI);
+    let two = agent_in_a_space(&runtime, &session, r"printf '\033]7501;state=idle:app=codex\033\\'; exec sleep 100000");
+    let mut app = on_a_mac(&served);
+    let (one, two) = (format!("id:talk:{one}"), format!("id:talk:{two}"));
+    app.wait_for_within(&one, Duration::from_secs(45)).unwrap();
+    app.wait_for_within(&two, SLOW).unwrap();
+    let turn = |app: &mut Headless, to: &str, name: &str, beside: usize| {
+        app.press(to).unwrap();
+        app.wait_until(&format!("{name} with {beside} beside"), SLOW, |s| s.count("id:beside") == Ok(beside)).unwrap();
+    };
+    turn(&mut app, &one, "one", 0);
+    app.wait_for_within("id:conversation", SLOW).unwrap();
+    app.press_key("mod+shift+e").unwrap();
+    app.wait_for_within("id:beside", SLOW).unwrap();
+    turn(&mut app, &two, "two", 0);
+    turn(&mut app, &one, "one", 1);
+    // Put away, it stays so; the settings aren't of a conversation.
+    app.press("id:beside-close").unwrap();
+    turn(&mut app, &two, "two", 0);
+    turn(&mut app, &one, "one", 0);
+    app.press_key("mod+shift+e").unwrap();
+    app.wait_for_within("id:beside", SLOW).unwrap();
+    app.press_key("mod+,").unwrap();
+    app.wait_for_within("id:set-up", SLOW).unwrap();
+    app.press_key("mod+2").unwrap();
+    app.wait_until("the settings gone", SLOW, |s| s.count("id:set-up") == Ok(0)).unwrap();
+    turn(&mut app, &one, "one", 0);
+
+    let terminal = |app: &mut Headless, to: &str, shows: usize| {
+        app.press(to).unwrap();
+        app.wait(Duration::from_millis(300)).unwrap();
+        app.wait_until(&format!("{to}: {shows} terminal"), SLOW, |s| s.count("id:terminal") == Ok(shows)).unwrap();
+    };
+    app.press_key("mod+j").unwrap();
+    terminal(&mut app, &one, 1);
+    terminal(&mut app, &two, 0);
+    terminal(&mut app, &one, 1);
+    app.press_key("mod+j").unwrap();
+    terminal(&mut app, &one, 0);
+
+    // Found, counted from the top, the newest first.
+    for words in ["first", "second"] {
+        app.type_text("id:talk", words).unwrap();
+        app.submit("id:talk").unwrap();
+        app.wait_for_within(&format!("text:Done with {words}"), SLOW).unwrap();
+    }
+    app.press_key("mod+f").unwrap();
+    app.wait_for_within("id:find-field", SLOW).unwrap();
+    app.type_text("id:find-field", "Done with").unwrap();
+    app.wait_until("2/2", SLOW, |s| s.texts().contains(&"2/2")).unwrap();
+    app.press("label:The one before").unwrap();
+    app.wait_until("1/2", SLOW, |s| s.texts().contains(&"1/2")).unwrap();
 }
 
 /// Kept by macOS from telling anything, the app says so where one chooses

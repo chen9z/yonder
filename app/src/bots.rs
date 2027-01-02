@@ -348,14 +348,16 @@ pub fn bot_page(live: Live, bot: String, on_top: Memo<bool>) -> nsh_core::elemen
         let bot = bot.clone();
         computed(move || world.with(|v| find(v, &bot)))
     };
-    let talking = computed(|| crate::chat::talking().get().0);
     // Made again only when it starts or stops.
     let page = computed(move || found.with(|f| f.as_ref().map(|f| f.address.clone())));
     // Turned only when its session can be read.
     let turns = computed(move || found.with(|f| f.as_ref().is_some_and(|f| f.talks)));
-    let talks = computed(move || turns.get() && talking.get());
+    let talks = computed(move || turns.get() && page.with(|a| a.as_deref().is_none_or(crate::chat::talking)));
     let name = bot.clone();
-    ui::page(bot.clone()).map(|p| if nav::first() { crate::home::with_menu(p) } else { p }).header_title(switcher(live.clone(), bot.clone())).header_right(when(move || turns.get(), crate::chat::turn_button)).child(view().flex_1().pb(ui::bottom_inset).child(dynamic(move || match page.get() {
+    ui::page(bot.clone()).map(|p| if nav::first() { crate::home::with_menu(p) } else { p }).header_title(switcher(live.clone(), bot.clone())).header_right(dynamic(move || match page.get().filter(|_| turns.get()) {
+        Some(address) => crate::chat::turn_button(address).into_element(),
+        None => view().into_element(),
+    })).child(view().flex_1().pb(ui::bottom_inset).child(dynamic(move || match page.get() {
         Some(address) => view().flex_1().child(team(live.clone(), address.clone())).child(crate::chat::talk_or_terminal(live.clone(), address, name.clone(), talks, on_top)).into_element(),
         None => asleep(live.clone(), name.clone()).into_element(),
     })))

@@ -113,7 +113,10 @@ fn name_of(world: Signal<std::sync::Arc<herdc_engine::View>>, address: String) -
 /// terminal (still written to under it) and back.
 pub fn talk_page(live: Live, address: String, on_top: Memo<bool>) -> nsh_core::element::NavPage {
     let name = name_of(live.view, address.clone());
-    let talking = computed(|| crate::chat::talking().get().0);
+    let talking = {
+        let address = address.clone();
+        computed(move || crate::chat::talking(&address))
+    };
     // Its field says what runs: its name is over it, and may be long.
     let program = live.view.with_untracked(|v| v.terminal(&address).and_then(|t| t["program"]["name"].as_str().map(str::to_owned))).unwrap_or_default();
     let how = {
@@ -127,7 +130,7 @@ pub fn talk_page(live: Live, address: String, on_top: Memo<bool>) -> nsh_core::e
     ui::page(name)
         .map(|p| if nav::first() { crate::home::with_menu(p) } else { p })
         .header_title(title)
-        .header_right(crate::chat::turn_button())
+        .header_right(crate::chat::turn_button(address.clone()))
         // Above the keyboard, as the workspace's terminal is.
         .child(view().flex_1().pb(ui::bottom_inset).child(crate::bots::team(live.clone(), address.clone())).child(
             crate::chat::talk_or_terminal(live, address, program, talking, on_top),

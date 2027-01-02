@@ -53,32 +53,39 @@ const SENT_KEPT: Duration = Duration::from_secs(120);
 /// read and told there).
 const FEED_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Whether an agent shows as a conversation (else its terminal).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Talking(pub bool);
+/// The agents whose terminals show instead of their conversations.
+#[derive(Clone, Default, PartialEq)]
+struct Terminals(HashSet<String>);
 
-impl Default for Talking {
-    fn default() -> Self {
-        Talking(true)
-    }
+/// Whether the agent at `address` shows as a conversation (else its
+/// terminal): each its own.
+pub fn talking(address: &str) -> bool {
+    global::<Terminals>().with(|t| !t.0.contains(address))
 }
 
-pub fn talking() -> Signal<Talking> {
-    global::<Talking>()
+/// The agent at `address` as its conversation, or its terminal.
+pub fn talk(address: &str, talks: bool) {
+    global::<Terminals>().update(|t| _ = if talks { t.0.remove(address) } else { t.0.insert(address.to_owned()) });
+}
+
+/// From the one to the other.
+pub fn turn(address: &str) {
+    talk(address, !untracked(|| talking(address)));
 }
 
 /// The press, over a conversation, that turns it to its terminal and back.
-pub fn turn_button() -> impl IntoElement {
-    let talking = computed(|| talking().get().0);
+pub fn turn_button(address: String) -> impl IntoElement {
+    let of = address.clone();
+    let talks = computed(move || talking(&of));
     view()
         .px(px(12.0))
         .h(px(40.0))
         .justify_center()
         .role(AccessibilityRole::Button)
-        .label(move || if talking.get() { t!("Show the terminal") } else { t!("Show the conversation") })
+        .label(move || if talks.get() { t!("Show the terminal") } else { t!("Show the conversation") })
         .test_id("turn")
-        .on_press(move || crate::chat::talking().update(|t| t.0 = !t.0))
-        .child(text(move || if talking.get() { t!("Terminal") } else { t!("Conversation") }).text_size(theme::BODY).text_color(theme::ACCENT))
+        .on_press(move || turn(&address))
+        .child(text(move || if talks.get() { t!("Terminal") } else { t!("Conversation") }).text_size(theme::BODY).text_color(theme::ACCENT))
 }
 
 /// The agent at `address` as a conversation (`talks`), else its terminal.
@@ -127,8 +134,18 @@ pub fn readable_record(t: &serde_json::Value) -> bool {
 /// Whose session a terminal's agent writes, from the core's record: its
 /// report's app, else its program.
 pub fn harness_of(t: &serde_json::Value) -> Option<Harness> {
-    let named = |p: &str| t.pointer(p).and_then(serde_json::Value::as_str).and_then(Harness::of);
-    named("/report/app").or_else(|| named("/program/key"))
+    named(t, "/report/app").or_else(|| named(t, "/program/key"))
+}
+
+/// Whether the agent started in a terminal is up, as the computer goes by
+/// to read its conversation: its program is known from the start, by what
+/// was to be run, while a login shell is still on its way to it.
+pub fn up(t: &serde_json::Value) -> bool {
+    named(t, "/report/app").or_else(|| named(t, "/foreground/name")).is_some()
+}
+
+fn named(t: &serde_json::Value, at: &str) -> Option<Harness> {
+    t.pointer(at).and_then(serde_json::Value::as_str).and_then(Harness::of)
 }
 
 /// Where the session stands.
@@ -1136,8 +1153,8 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         .child(when(move || desk && front.get(), find_bar))
         .child(dynamic(move || match page.get() {
             Found::Looking => view().flex_1().items_center().justify_center().child(ui::glyph("spinner", 18.0, theme::DIM).animate_spin()).into_element(),
-            Found::Not(why) => missing(t!("Can't show it as a conversation").into(), why).into_element(),
-            Found::Unwritten => missing(t!("Nothing said yet").into(), t!("Its conversation shows here once it's sent a message.").into()).into_element(),
+            Found::Not(why) => missing(&asked.1, t!("Can't show it as a conversation").into(), why).into_element(),
+            Found::Unwritten => missing(&asked.1, t!("Nothing said yet").into(), t!("Its conversation shows here once it's sent a message.").into()).into_element(),
             Found::Read => {
                 let asked = asked.clone();
                 // A row, its top told to `place`.
@@ -1416,7 +1433,7 @@ fn find_in(lines: Signal<Vec<Line>>, words: Signal<String>, open: Signal<bool>, 
                     .text_size(theme::CALLOUT)
                     .text_color(theme::FOREGROUND),
             )
-            .child(text(move || match rows.with(Vec::len) { 0 if words.with(String::is_empty) => String::new(), 0 => t!("None").into(), n => format!("{}/{n}", at.get().min(n - 1) + 1) }).test_id("find-count").text_size(theme::CAPTION).text_color(theme::DIM))
+            .child(text(move || match rows.with(Vec::len) { 0 if words.with(String::is_empty) => String::new(), 0 => t!("None").into(), n => format!("{}/{n}", n - at.get().min(n - 1)) }).test_id("find-count").text_size(theme::CAPTION).text_color(theme::DIM))
             .child(view().flex_row().child(arrow("arrow-up", t!("The one before"), "↩").on_press(move || up(1))).child(arrow("arrow-down", t!("The one after"), "⇧↩").test_id("find-next").on_press(move || next(-1))).child(arrow("x", t!("Close"), "esc").on_press(move || open.set(false)))),
     ))
 }
@@ -2306,7 +2323,8 @@ fn jump(unseen: Signal<bool>, fresh: Memo<usize>, yours: Rc<dyn Fn(bool)>, press
 }
 
 /// No session to read: what of it, why, and the terminal instead.
-fn missing(title: String, why: String) -> impl IntoElement {
+fn missing(address: &str, title: String, why: String) -> impl IntoElement {
+    let address = address.to_owned();
     view()
         .flex_1()
         .items_center()
@@ -2317,7 +2335,7 @@ fn missing(title: String, why: String) -> impl IntoElement {
         .child(text(title).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).text_center())
         .child(text(crate::i18n::tr_string(&why)).text_size(theme::CALLOUT).text_color(theme::MUTED).text_center().number_of_lines(4))
         .child(view().h(px(4.0)))
-        .child(ui::ghost_button(t!("Show the terminal"), || talking().set(Talking(false))))
+        .child(ui::ghost_button(t!("Show the terminal"), move || talk(&address, false)))
 }
 
 /// A row: the time, or what was said.
@@ -2479,7 +2497,8 @@ fn status_line(address: String, pi: Signal<Option<transcript::Footer>>, context:
                 .child(when(move || going.with(Option::is_some), || ui::glyph("spinner", 11.0, theme::DIM).animate_spin())),
         )
         .child(view().flex_1())
-        .child(when(move || tokens().is_some(), move || {
+        // (On a phone by its name: [`tokens_held`].)
+        .child(when(move || crate::desk::on() && tokens().is_some(), move || {
             text(move || in_short(tokens().unwrap_or(0)))
                 .role(AccessibilityRole::Text)
                 .tooltip(ui::tip(move || t!("{} tokens in its context", grouped(tokens().unwrap_or(0))), ""))
@@ -2882,6 +2901,7 @@ fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo
                 let shows = computed(move || asks.with(|a| screen.with(|s| crate::asked::now(s, a))).then(|| asks.get()));
                 answering.replace(Some(viewer.clone()));
                 let row = { let viewer = viewer.clone(); move || crate::terminal::key_row(viewer.clone()) };
+                let whose = address.clone();
                 view()
                     .rounded(px(16.0))
                     .bg(theme::POPOVER)
@@ -2911,9 +2931,9 @@ fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo
                                     .rounded(px(8.0))
                                     .map(ui::lit)
                                     .role(AccessibilityRole::Button)
-                                    .on_press(|| {
+                                    .on_press(move || {
                                         ui::smoothly();
-                                        talking().set(Talking(false));
+                                        talk(&whose, false);
                                     })
                                     .child(text(t!("Open the terminal")).text_size(theme::FOOTNOTE).text_color(theme::MUTED)),
                             ),

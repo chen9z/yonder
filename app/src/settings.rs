@@ -259,7 +259,7 @@ fn general(live: &Live) -> View {
             ),
             // Which agents' news comes over the page.
             leads(
-                setting("bell", || t!("Notes").into(), move || match prefs.notify.get() {
+                setting("bell", || t!("Notifications").into(), move || match prefs.notify.get() {
                     now if now != Notify::Off && refused.get() => t!("Turned off in the system's settings").into(),
                     Notify::Important => t!("Important only").into(),
                     Notify::All => t!("All").into(),
@@ -278,7 +278,7 @@ fn general(live: &Live) -> View {
                             Item::new("all", t!("All"), Icon::None).checked(now == Notify::All),
                             Item::new("off", t!("Off"), Icon::None).checked(now == Notify::Off),
                         ];
-                        match pick::held(t!("Notes"), items).await.as_deref() {
+                        match pick::held(t!("Notifications"), items).await.as_deref() {
                             Some("important") => prefs.notify.set(Notify::Important),
                             Some("all") => prefs.notify.set(Notify::All),
                             Some("off") => prefs.notify.set(Notify::Off),
