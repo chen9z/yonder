@@ -18,6 +18,7 @@ use crate::config::{self, Config, ConfigError};
 use crate::{agy, exec};
 use crate::hc::{HcBots, NotRestarted};
 use crate::redact::redact;
+use crate::runs::{self, Runs};
 use crate::store::{self, Store, StoreError};
 use crate::when::{self, Rule, format_utc};
 
@@ -71,6 +72,13 @@ struct ToReminder {
     when: String,
     /// Empty: no file says how.
     how: String,
+}
+
+/// Only what it runs in and on, chosen: written in its definition as that
+/// is now, whoever changed something else of it.
+#[derive(Deserialize)]
+struct ToRuns {
+    runs: Runs,
 }
 
 #[derive(Deserialize)]
@@ -161,7 +169,8 @@ pub fn read(store: &Store, id: &str) -> Result<Value> {
     }
     let (kind, [toml, soul]) = files(store, id)?;
     let (toml, soul) = (text_of(&toml)?, text_of(&soul)?);
-    Ok(json!({"id": id, "kind": kind.word(), "toml": toml, "soul": soul, "was": mark(&[&toml, &soul])}))
+    let runs = bot::read(kind, id, &toml).0.map(|d| runs::of(&d));
+    Ok(json!({"id": id, "kind": kind.word(), "toml": toml, "soul": soul, "runs": runs, "was": mark(&[&toml, &soul])}))
 }
 
 fn was_reminder(r: &Reminder, how: &str) -> String {
@@ -191,9 +200,16 @@ pub fn write(store: &mut Store, id: &str, given: &Value, user_home: Option<&Path
         let to: ToReminder = serde_json::from_value(given.clone()).map_err(|e| EditError::Input(e.to_string()))?;
         store.change_reminder(id, &to, now)?;
     } else {
-        let to: ToDefined = serde_json::from_value(given.clone()).map_err(|e| EditError::Input(e.to_string()))?;
         let (kind, [toml, soul]) = files(store, id)?;
         let (toml_was, soul_was) = (text_of(&toml)?, text_of(&soul)?);
+        let to = match ToRuns::deserialize(given) {
+            // (`read` gives them too, beside the texts.)
+            Ok(to) if given.get("toml").is_none() => {
+                let toml = runs::with(&toml_was, &to.runs).map_err(|e| EditError::Invalid(kind, e))?;
+                ToDefined { was: mark(&[&toml_was, &soul_was]), toml, soul: soul_was.clone() }
+            }
+            _ => serde_json::from_value(given.clone()).map_err(|e| EditError::Input(e.to_string()))?,
+        };
         if to.was != mark(&[&toml_was, &soul_was]) {
             return Err(EditError::Changed(id.into()));
         }
@@ -376,6 +392,25 @@ mod tests {
         assert!(workers(&dir)[0]["wrong"].is_string());
         let mended = with(&read(&s, "scout").unwrap(), json!({"toml": toml}));
         write(&mut s, "scout", &mended, Some(&dir), T0).unwrap();
+    }
+
+    #[test]
+    fn what_a_worker_runs_on_is_chosen_whatever_else_was_changed() {
+        let (mut s, dir) = home("edit-runs");
+        let at = dir.join("workers/scout");
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("worker.toml"), "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\"\n").unwrap();
+        std::fs::write(at.join("SOUL.md"), "Look.\n").unwrap();
+        assert_eq!(read(&s, "scout").unwrap()["runs"], json!({"harness": "pi", "model": "", "level": ""}));
+        std::fs::write(at.join("SOUL.md"), "Look twice.\n").unwrap();
+        let to = json!({"harness": "codex", "model": "gpt-x", "level": "high"});
+        let now = write(&mut s, "scout", &json!({"runs": to}), None, T0).unwrap();
+        assert_eq!((&now["runs"], &now["soul"]), (&to, &json!("Look twice.\n")));
+        assert!(now["toml"].as_str().unwrap().contains("model_reasoning_effort=\"high\""), "{now}");
+        // With its texts, it is those that are saved.
+        let texts = with(&now, json!({"toml": "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\"\n"}));
+        assert_eq!(write(&mut s, "scout", &texts, None, T0).unwrap()["runs"]["harness"], "pi");
+        assert_eq!(write(&mut s, "scout", &json!({"runs": {"harness": "nope", "model": "x", "level": ""}}), None, T0).unwrap_err().code(), "worker_invalid");
     }
 
     #[test]

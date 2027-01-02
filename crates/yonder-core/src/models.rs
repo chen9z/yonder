@@ -88,21 +88,27 @@ fn codex(cache: &Value) -> Vec<Model> {
     cache["models"].as_array().into_iter().flatten().filter(|m| m["visibility"] == "list").map(of).collect()
 }
 
+/// agy's `gemini-4-neon-high` as its model and its level, if it ends in one.
+pub(crate) fn agy_level(id: &str) -> Option<(&str, &str)> {
+    id.rsplit_once('-').filter(|(_, l)| AGY.contains(l))
+}
+
+/// How hard agy lets a model think.
+const AGY: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
 /// agy's lines (`gemini-4-neon-high  Gemini Neon (High)`), a model once,
 /// its levels together.
 fn agy(lines: &str) -> Vec<Model> {
-    const LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
     let mut out: Vec<Model> = Vec::new();
     for (id, name) in lines.lines().filter_map(|l| l.split_once('\t')) {
-        let level = LEVELS.into_iter().find(|l| id.strip_suffix(l).is_some_and(|b| b.ends_with('-')));
-        let id = level.map_or(id, |l| &id[..id.len() - l.len() - 1]);
+        let (id, level) = agy_level(id).map_or((id, None), |(id, l)| (id, Some(l)));
         let name = if level.is_some() { name.rsplit_once(" (").map_or(name, |(n, _)| n) } else { name };
         let at = out.iter().position(|m| m.id == id).unwrap_or_else(|| {
             out.push(Model { id: id.to_owned(), name: name.trim().to_owned(), ..Model::default() });
             out.len() - 1
         });
         out[at].levels.extend(level.map(str::to_owned));
-        out[at].levels.sort_by_key(|l| LEVELS.iter().position(|k| k == l));
+        out[at].levels.sort_by_key(|l| AGY.iter().position(|k| k == l));
     }
     out
 }

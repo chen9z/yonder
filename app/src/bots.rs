@@ -478,10 +478,12 @@ fn switch(prefs: Prefs, computer: String, rows: Vec<Row>, bot: String) {
                 Item { status, ..Item::new(format!("bot:{}", r.name), r.name.clone(), icon).checked(r.name == bot) }
             })
             .collect();
-        let own = vec![Item::glyph("face", t!("Change how it looks"), "pencil")];
+        let own = vec![Item::glyph("change", t!("Change what it is"), "settings"), Item::glyph("face", t!("Change how it looks"), "pencil")];
         let picked = pick::menu(t!("Bots"), vec![Section { title: None, items }, Section { title: None, items: own }]).await;
-        if picked.as_deref() == Some("face") {
-            return face::choose(&computer, &bot);
+        match picked.as_deref() {
+            Some("face") => return face::choose(&computer, &bot),
+            Some("change") => return nav::push(Route::Change { id: bot.clone(), title: bot }),
+            _ => {}
         }
         if let Some(other) = picked.as_deref().and_then(|p| p.strip_prefix("bot:")).filter(|p| *p != bot) {
             nav::replace(Route::Bot(other.to_owned()));

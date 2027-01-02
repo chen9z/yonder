@@ -5,6 +5,7 @@
 
 use crate::i18n::t;
 use crate::live::Live;
+use crate::models::Runs;
 use crate::matters::{self, quoted, small, yonder, yonder_within};
 use crate::{theme, ui};
 use nsh_base::input;
@@ -12,6 +13,7 @@ use nsh_core::element::NavPage;
 use nsh_core::prelude::*;
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 /// Typed no more for this long, a time is asked about.
@@ -35,6 +37,9 @@ struct Read {
     soul: String,
     /// `worker` or `bot`.
     kind: String,
+    /// What a worker or bot runs in and on; none: its definition is broken,
+    /// or Yonder there is older.
+    runs: Option<Runs>,
     notes: Vec<String>,
 }
 
@@ -87,6 +92,16 @@ impl Change {
             self.to.remove(&which);
         } else {
             self.to.insert(which, words.to_owned());
+        }
+    }
+
+    /// Saved by choosing what it runs on, `read` is how it is now: what was
+    /// written of the rest goes on, still against what that was written over.
+    fn chose(&mut self, read: Read) {
+        let was = (read.soul != self.read.soul && !self.to.is_empty()).then(|| self.read.was.clone());
+        self.read = read;
+        if let Some(was) = was {
+            self.read.was = was;
         }
     }
 
@@ -235,6 +250,29 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
             });
         }
     };
+    // What it runs in and on, chosen: saved at once, and nothing else of it.
+    let choose = {
+        let (live, id) = (live.clone(), id.clone());
+        Rc::new(move |runs: Runs| {
+            let (live, id) = (live.clone(), id.clone());
+            saving.set(true);
+            live.clone().outlive(async move {
+                let did = ask(&live, format!("edit {} {}", quoted(&id), quoted(&serde_json::json!({ "runs": runs }).to_string()))).await;
+                saving.set(false);
+                match did.and_then(|out| serde_json::from_str::<Read>(&out).map_err(|e| e.to_string())) {
+                    Ok(read) => {
+                        ui::felt(ui::Felt::Sent);
+                        said.set(Said::Saved(read.notes.join("\n")));
+                        at.update(|c| if let Some(c) = c { c.chose(read) });
+                    }
+                    Err(e) => {
+                        ui::felt(ui::Felt::Failed);
+                        said.set(Said::Wrong(plain(&e)));
+                    }
+                }
+            });
+        })
+    };
     // Read anew: theirs, or mine again over it.
     let anew = {
         let (live, id, save) = (live.clone(), id.clone(), save.clone());
@@ -348,6 +386,44 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
             .child(label(name))
             .child(field(which, tall))
     };
+    // Not while its definition is being written by hand: that says it too.
+    let runs = {
+        let live = live.clone();
+        let is = computed(move || at.with(|c| c.as_ref().and_then(|c| c.read.runs.clone())));
+        let off = computed(move || saving.get() || at.with(|c| c.as_ref().is_some_and(|c| c.to.contains_key(&Text::Toml))));
+        let row = element_ref();
+        move || {
+            let (live, choose, from) = (live.clone(), choose.clone(), row);
+            let said = move || is.with(|r| r.as_ref().map(Runs::said).unwrap_or_default());
+            let hidden = move || is.with(Option::is_none) || keyboard_height().0 >= KEYBOARD && typing.with(Option::is_some);
+            view().px(theme::INSET).pt(px(10.0)).gap(px(6.0)).style_with(move |s| if hidden() { s.hidden() } else { s }).child(label(t!("Runs on"))).child(
+                view()
+                    .element_ref(&row)
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(44.0))
+                    .px(px(12.0))
+                    .rounded(px(12.0))
+                    .border_1()
+                    .border_color(theme::INPUT)
+                    .map(ui::lit)
+                    .role(AccessibilityRole::Button)
+                    .label(move || format!("{} {}", t!("Runs on"), said()))
+                    .test_id("change-runs")
+                    .disabled(move || off.get())
+                    .opacity(move || if off.get() { 0.45_f32 } else { 1.0 })
+                    .on_press(move || {
+                        if let Some(is) = is.get_untracked() {
+                            let choose = choose.clone();
+                            crate::models::define(live.clone(), is, from, Rc::new(move |runs| choose(runs)));
+                        }
+                    })
+                    .child(text(said).flex_1().text_size(theme::BODY).text_color(theme::FOREGROUND).number_of_lines(1))
+                    .child(ui::glyph("chevron-down", 14.0, theme::DIM)),
+            )
+        }
+    };
     let blocks = move || {
         if reminder {
             view()
@@ -361,7 +437,7 @@ pub fn page(live: Live, id: String, title: String) -> NavPage {
                 .child(block(Text::How, t!("How to do it"), None))
         } else {
             let name = if bot.get_untracked() { "bot.toml" } else { "worker.toml" };
-            view().flex_1().child(block(Text::Toml, name, Some(190.0))).child(block(Text::Soul, "SOUL.md", None))
+            view().flex_1().child(runs()).child(block(Text::Toml, name, Some(190.0))).child(block(Text::Soul, "SOUL.md", None))
         }
     };
     let quiet = |name: &'static str, id: &'static str, press: Box<dyn Fn()>| {
@@ -475,6 +551,18 @@ mod tests {
         assert_eq!((c.to.len(), c.text(Text::Content), c.text(Text::How)), (1, "it's news", "look"));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&c.json(true)).unwrap(), serde_json::json!({"was": "a1", "content": "it's news", "when": "6h", "how": "look"}));
         assert_eq!(serde_json::from_str::<serde_json::Value>(&c.json(false)).unwrap(), serde_json::json!({"was": "a1", "toml": "", "soul": ""}));
+    }
+
+    #[test]
+    fn what_was_written_stays_as_another_model_is_chosen() {
+        let read = |was: &str, toml: &str, soul: &str| Read { was: was.into(), toml: toml.into(), soul: soul.into(), ..Default::default() };
+        let mut c = Change { read: read("a1", "one", "look"), to: BTreeMap::new() };
+        c.write(Text::Soul, "look twice");
+        c.chose(read("a2", "two", "look"));
+        assert_eq!((c.read.was.as_str(), c.text(Text::Toml), c.text(Text::Soul)), ("a2", "two", "look twice"));
+        // Changed by a bot meanwhile: still told of, as it is saved.
+        c.chose(read("a3", "three", "theirs"));
+        assert_eq!((c.read.was.as_str(), c.text(Text::Soul)), ("a2", "look twice"));
     }
 
     #[test]

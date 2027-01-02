@@ -739,8 +739,10 @@ fn bot_row(computer: String, b: ReadSignal<bots::Row>, now: Memo<Option<Route>>,
             let (computer, bot) = (of.clone(), bot.clone());
             spawn(async move {
                 use crate::pick::{self, Item};
-                if pick::held(&bot, vec![Item::glyph("face", t!("Change its face"), "pencil")]).await.is_some() {
-                    face::choose(&computer, &bot);
+                match pick::held(&bot, vec![Item::glyph("change", t!("Change what it is"), "settings"), Item::glyph("face", t!("Change how it looks"), "pencil")]).await.as_deref() {
+                    Some("change") => nav::beside(Route::Change { id: bot.clone(), title: bot }),
+                    Some(_) => face::choose(&computer, &bot),
+                    None => {}
                 }
             });
         }))

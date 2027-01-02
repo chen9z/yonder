@@ -39,6 +39,7 @@ pub mod models;
 pub mod news;
 pub mod redact;
 pub mod replies;
+pub mod runs;
 pub mod seat;
 pub mod service;
 pub mod shifts;

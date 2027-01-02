@@ -3328,6 +3328,80 @@ fn a_scheduled_task_and_a_worker_are_changed_by_hand() {
     assert!(out.session.path("again").exists());
 }
 
+/// What a worker or a bot runs in and on is chosen, not written: saved at
+/// once in its definition, the rest of which stays as it is, and what is
+/// being written of it. A bot's page leads there.
+#[test]
+fn what_a_worker_or_a_bot_runs_on_is_chosen() {
+    let (mut app, out) = away_from_nova("Important");
+    lists_models(&out.session);
+    std::fs::create_dir_all(out.session.path(".codex")).unwrap();
+    std::fs::write(out.session.path(".codex/models_cache.json"), r#"{"models":[{"slug":"gpt-x","display_name":"GPT-X","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"high"}]}]}"#).unwrap();
+    let bin = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/debug/yonder");
+    let yonder = |args: &[&str]| {
+        let ran = out.session.command(&bin).env("YONDER_HC", herdc_testkit::core_binary()).args(args).output().unwrap();
+        assert!(ran.status.success(), "{args:?}: {}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8_lossy(&ran.stdout).into_owned()
+    };
+    let read = |id: &str| serde_json::from_str::<serde_json::Value>(&yonder(&["edit", id])).unwrap();
+    yonder(&["bot", "new", "nova", "--harness", "pi"]);
+    yonder(&["worker", "new", "scout", "--harness", "pi"]);
+    let mut to = read("scout");
+    let toml = "name = \"scout\"\ndescription = \"looks\"\nharness = \"pi\" # the small one\nargs = [\"--no-skills\"]\n";
+    to["toml"] = toml.into();
+    yonder(&["edit", "scout", &to.to_string()]);
+    out.core("terminal.send", serde_json::json!({ "terminal": out.nova, "text": "going" }));
+    out.finish(&mut app);
+    app.back().unwrap();
+    app.press("label:Settings").unwrap();
+    app.wait_for_within("id:defined:scout", SLOW).unwrap();
+    app.press("id:defined:scout").unwrap();
+    app.wait_for_within("id:change-runs >> text:Pi", SLOW).unwrap();
+    app.clear("id:soul").unwrap();
+    app.type_text("id:soul", "Look twice.").unwrap();
+
+    // How hard it is to think isn't said there: asked, not made up.
+    app.press("id:change-runs").unwrap();
+    app.wait_for_within("id:model:fake/model-y", SLOW).unwrap();
+    app.press("id:model:fake/model-y").unwrap();
+    app.wait_for_within("id:level:low", SLOW).unwrap();
+    assert!(read("scout")["toml"] == toml);
+    app.press("id:level:low").unwrap();
+    app.wait_for_within("id:change-runs >> text:Pi · model-y · Low", SLOW).unwrap();
+    app.wait_for_within("id:change-says >> text:/^Saved/", SLOW).unwrap();
+    let now = read("scout");
+    assert_eq!(now["toml"], toml.replace("one\n", "one\nmodel = \"fake/model-y\"\n").replace("skills\"", "skills\", \"--thinking\", \"low\""));
+    // What is being written waits, to be saved by itself.
+    assert_ne!(now["soul"], "Look twice.");
+    assert_eq!(app.screen().input_text("id:soul"), Ok(Some("Look twice.")));
+    app.press("id:change-save").unwrap();
+    app.wait_until("its words too", SLOW, |_| read("scout")["soul"] == "Look twice.").unwrap();
+
+    // In another program, its models: nothing is so till one is pressed.
+    app.press("id:change-runs").unwrap();
+    app.wait_for_within("id:program:codex", SLOW).unwrap();
+    app.press("id:program:codex").unwrap();
+    app.wait_for_within("id:model:gpt-x", SLOW).unwrap();
+    assert_eq!(read("scout")["runs"]["harness"], "pi");
+    app.press("id:model:gpt-x").unwrap();
+    app.wait_for_within("id:level:high", SLOW).unwrap();
+    app.press("id:level:high").unwrap();
+    app.wait_for_within("id:change-runs >> text:Codex · gpt-x · High", SLOW).unwrap();
+    assert_eq!(read("scout")["runs"], serde_json::json!({"harness": "codex", "model": "gpt-x", "level": "high"}));
+    // Written by hand, it is that which says so.
+    app.type_text("id:toml", "# more").unwrap();
+    app.press("id:change-runs").unwrap_err();
+    app.back().unwrap();
+    app.wait_for_within("id:defined:scout >> text:looks · codex · gpt-x", SLOW).unwrap();
+
+    app.back().unwrap();
+    app.press("id:bot:nova").unwrap();
+    app.wait_for_within("id:bot-switch", SLOW).unwrap();
+    app.press("id:bot-switch").unwrap();
+    pick(&mut app, "change");
+    app.wait_for_within("id:change:nova >> id:change-runs", SLOW).unwrap();
+}
+
 /// Notes set to Off, nothing is told; to All, a turn nobody here asked for
 /// too, and an answer once.
 #[test]

@@ -199,6 +199,20 @@ describe("mac", () => {
     await app.press("id:defined:nova");
     await app.waitFor("id:soul", { timeout: 15000 });
     await app.screenshot(`${OUT}/bot.png`);
+    // What it runs on, chosen: another program's too; away with the menu alone.
+    await app.press("id:change-runs");
+    await app.waitFor("id:model:fake/model-y", { timeout: 15000 });
+    await app.wait(400);
+    await app.screenshot(`${OUT}/runs.png`);
+    await app.press("id:model:fake/model-y");
+    await app.waitFor("id:level:high");
+    await app.wait(300);
+    await app.screenshot(`${OUT}/runs-level.png`);
+    await app.press("id:level:high");
+    await app.waitFor("id:change-runs >> text:/model-y/");
+    await app.waitFor("id:change-says");
+    await app.wait(300);
+    await app.screenshot(`${OUT}/runs-chosen.png`);
     await app.keyboard.press("escape");
     await app.keyboard.press("escape");
     await app.waitFor("id:conversation");
@@ -214,6 +228,23 @@ describe("mac", () => {
     await app.press("id:beside-close");
     await app.waitFor("id:beside", { state: "gone" });
   }, 90000);
+
+  test("a bot changed from its row", async () => {
+    await go("talk:t1", "one");
+    await app.rightClick("id:bot:nova");
+    await app.chooseMenuItem("改它的设定");
+    await app.waitFor("id:beside >> id:change-runs", { timeout: 15000 });
+    await app.press("id:change-runs");
+    await app.waitFor("id:model:fake/model-y", { timeout: 15000 });
+    await app.wait(400);
+    await app.screenshot(`${OUT}/runs-beside.png`);
+    await app.press("id:program:codex");
+    await app.waitFor("id:model:fake/model-y", { state: "gone" });
+    await app.press("id:models-out");
+    await app.waitFor("id:models", { state: "gone" });
+    await app.press("id:beside-close");
+    await app.waitFor("id:beside", { state: "gone" });
+  }, 60000);
 
   test("find: typed, Return, and gone to it", async () => {
     for (let i = 0; i < 5; i++) {

@@ -1,7 +1,8 @@
 //! Another model for an agent, chosen by its name and how hard it is to
 //! think (`docs/adr/0082`): those its harness lists on its computer (`yonder
 //! models`), said to it as its own command, and seen on its screen to have
-//! been taken.
+//! been taken. A worker's or a bot's definition is given one from the same
+//! list, its harness chosen too (`docs/adr/0087`).
 
 use crate::i18n::t;
 use crate::live::{off, Live};
@@ -77,19 +78,48 @@ fn keep(key: &str, change: impl FnOnce(&mut Kept)) {
     global::<Lists>().update(|l| l.0.entry(key.to_owned()).or_default().kept = kept);
 }
 
-/// Whose model is being chosen, and who is told once it is another.
+/// What a definition runs in and on, as `yonder edit` gives and takes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Runs {
+    pub harness: String,
+    pub model: String,
+    pub level: String,
+}
+
+impl Runs {
+    /// As said to a person: what it runs in, its model, how hard it thinks.
+    pub fn said(&self) -> String {
+        let program = herdc_model::programs::name(&self.harness);
+        let model = self.model.rsplit('/').next().unwrap_or_default().to_owned();
+        let level = if self.level.is_empty() { String::new() } else { level_said(&self.level) };
+        [program, model, level].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+    }
+}
+
+/// Whose model is being chosen.
+#[derive(Clone)]
+enum Whose {
+    /// The agent's at `address`; told once it is another.
+    Agent { address: String, chosen: Rc<dyn Fn(String)> },
+    /// A definition's, which says `is` now.
+    Defined { is: Runs, chosen: Rc<dyn Fn(Runs)> },
+}
+
 struct Ask {
     live: Live,
-    address: String,
+    whose: Whose,
     harness: Harness,
     /// On the desktop, what was pressed: it opens over that.
     over: Option<Measurement>,
-    chosen: Rc<dyn Fn(String)>,
 }
 
 impl Ask {
     fn machine(&self) -> Option<String> {
-        crate::chat::machine_of(&self.live, &self.address)
+        match &self.whose {
+            Whose::Agent { address, .. } => crate::chat::machine_of(&self.live, address),
+            Whose::Defined { .. } => None,
+        }
     }
 
     fn there(&self) -> Result<There, String> {
@@ -164,10 +194,24 @@ pub fn choose(live: Live, address: String, harness: Harness, from: ElementRef, c
     dismiss_keyboard();
     spawn(async move {
         let over = if crate::desk::on() { from.measure().await } else { None };
-        let ask = Ask { live, address, harness, over, chosen };
-        ask.list();
-        global::<Shown>().set(Shown(Some(Rc::new(ask))));
+        open(Ask { live, whose: Whose::Agent { address, chosen }, harness, over });
     });
+}
+
+/// Opens it for a definition that runs as `is`; `chosen` is told as what it
+/// is to run.
+pub fn define(live: Live, is: Runs, from: ElementRef, chosen: Rc<dyn Fn(Runs)>) {
+    dismiss_keyboard();
+    spawn(async move {
+        let over = if crate::desk::on() { from.measure().await } else { None };
+        let harness = Harness::of(&is.harness).filter(|h| word(*h).is_some()).unwrap_or(Harness::Pi);
+        open(Ask { live, whose: Whose::Defined { is, chosen }, harness, over });
+    });
+}
+
+fn open(ask: Ask) {
+    ask.list();
+    global::<Shown>().set(Shown(Some(Rc::new(ask))));
 }
 
 /// A model and its level as one line, without its provider's path.
@@ -382,6 +426,17 @@ fn rows(all: &Kept, on: Option<&str>, query: &str) -> Vec<Row> {
     out
 }
 
+/// Which of `models`, those of `on`, a definition means by what it says;
+/// Pi takes a model without its provider too, if only one has it.
+fn defined<'a>(models: &'a [Model], on: Harness, is: &Runs) -> Option<&'a Model> {
+    if Harness::of(&is.harness) != Some(on) || is.model.is_empty() {
+        return None;
+    }
+    let end = format!("/{}", is.model);
+    let mut short = models.iter().filter(|m| m.id.ends_with(&end));
+    models.iter().find(|m| m.id == is.model).or_else(|| short.next().filter(|_| short.next().is_none()))
+}
+
 /// How hard `m` is to think at first: as hard as now, else in the middle.
 fn level_for(m: &Model, now: &str) -> String {
     let has = |l: &str| m.levels.iter().find(|k| *k == l).cloned();
@@ -400,11 +455,16 @@ pub fn host() -> impl IntoElement {
         return dynamic(move || match shown.get().0 {
             None => view().into_element(),
             Some(ask) => {
-                let at = ask.over.map(|m| m.page);
+                let at = ask.over.map(|m| (m.page, m.page.y.0 + m.frame.size.height.0));
+                // Over it where there is more room, else under.
+                let under = move || at.filter(|(p, _)| p.y.0 < window().height.0 / 2.0).map(|(_, end)| end + 6.0);
                 let menu = view()
                     .absolute()
-                    .left(move || px(at.map_or(0.0, |p| p.x.0 - 12.0).min(window().width.0 - WIDE - 12.0).max(12.0)))
-                    .bottom(move || px(at.map_or(60.0, |p| window().height.0 - p.y.0 + 6.0).max(12.0)))
+                    .left(move || px(at.map_or(0.0, |(p, _)| p.x.0 - 12.0).min(window().width.0 - WIDE - 12.0).max(12.0)))
+                    .map(|v| match untracked(under) {
+                        Some(top) => v.top(px(top)),
+                        None => v.bottom(move || px(at.map_or(60.0, |(p, _)| window().height.0 - p.y.0 + 6.0).max(12.0))),
+                    })
                     .w(px(WIDE))
                     .rounded(px(12.0))
                     .child(picker(ask, close));
@@ -449,15 +509,23 @@ impl Picker {
         let key: Rc<str> = ask.key().into();
         let (screen, query) = (signal(None::<String>), signal(String::new()));
         let of = key.clone();
-        let is = computed(move || screen.with(|s| listing(&of, |l| now(s.as_deref()?, &l.kept.models).map(|(i, level)| (l.kept.models[i].clone(), level)))));
+        let whose = ask.whose.clone();
+        let on = ask.harness;
+        let is = computed(move || listing(&of, |l| match &whose {
+            Whose::Agent { .. } => screen.with(|s| now(s.as_deref()?, &l.kept.models)).map(|(i, level)| (l.kept.models[i].clone(), level)),
+            Whose::Defined { is, .. } => Some((defined(&l.kept.models, on, is)?.clone(), is.level.clone())),
+        }));
         let of = key.clone();
         let list = computed(move || listing(&of, |l| is.with(|i| query.with(|q| rows(&l.kept, i.as_ref().map(|i| i.0.id.as_str()), q)))));
         let this = Picker { ask, key, close: Rc::new(close), screen, is, waits: signal(None), query, list, at: signal(None), rolls: element_ref() };
-        let reads = this.clone();
+        let Whose::Agent { address, .. } = &this.ask.whose else {
+            screen.set(Some(String::new()));
+            return this;
+        };
+        let (reads, to) = (this.clone(), address.clone());
         spawn(async move {
             let read = match reads.ask.there() {
                 Ok(there) => {
-                    let to = reads.ask.address.clone();
                     off(async move { transcript::screen(&there, &to).await }).await.and_then(Result::ok)
                 }
                 Err(_) => None,
@@ -474,9 +542,9 @@ impl Picker {
     /// asked, not made up.
     fn pick(&self, m: &Model) {
         match self.is.get_untracked() {
-            Some((_, level)) => self.take(m, &level_for(m, &level)),
-            None if m.levels.len() < 2 => self.take(m, &level_for(m, "")),
-            None => {
+            Some((_, level)) if !level.is_empty() => self.take(m, &level_for(m, &level)),
+            _ if m.levels.len() < 2 => self.take(m, &level_for(m, "")),
+            _ => {
                 self.at.set(Some(m.id.clone()));
                 self.waits.set(Some(m.clone()));
             }
@@ -492,16 +560,22 @@ impl Picker {
             return;
         }
         ui::felt(ui::Felt::Turned);
+        let (address, chosen) = match &self.ask.whose {
+            Whose::Agent { address, chosen } => (address.clone(), chosen.clone()),
+            Whose::Defined { chosen, .. } => {
+                return chosen(Runs { harness: word(self.ask.harness).unwrap_or_default().into(), model: m.id.clone(), level: level.into() });
+            }
+        };
         let (harness, commands) = (self.ask.harness, commands(self.ask.harness, m, level, was));
         let (ask, key, id, to) = (self.ask.clone(), self.key.clone(), m.id.clone(), called(m, level));
         self.ask.live.outlive(async move {
             let doing = global::<Switching>();
-            doing.update(|s| drop(s.0.insert(ask.address.clone(), to.clone())));
+            doing.update(|s| drop(s.0.insert(address.clone(), to.clone())));
             let took = match ask.there() {
-                Ok(there) => off(switch(there, ask.address.clone(), harness, commands)).await.unwrap_or(Err(Not::Seen)),
+                Ok(there) => off(switch(there, address.clone(), harness, commands)).await.unwrap_or(Err(Not::Seen)),
                 Err(e) => Err(Not::Said(crate::i18n::tr_string(&e))),
             };
-            doing.update(|s| drop(s.0.remove(&ask.address)));
+            doing.update(|s| drop(s.0.remove(&address)));
             match took {
                 Ok(()) => {
                     keep(&key, |k| {
@@ -509,7 +583,7 @@ impl Picker {
                         k.recent.insert(0, id);
                         k.recent.truncate(RECENT + 1);
                     });
-                    (ask.chosen)(to);
+                    chosen(to);
                 }
                 Err(e) => {
                     ui::felt(ui::Felt::Failed);
@@ -556,7 +630,8 @@ impl Picker {
 }
 
 fn picker(ask: Rc<Ask>, close: impl Fn() + 'static) -> View {
-    let (agy, desk) = (ask.harness == Harness::Agy, crate::desk::on());
+    let (agy, desk) = (ask.harness == Harness::Agy && matches!(ask.whose, Whose::Agent { .. }), crate::desk::on());
+    let programs = matches!(ask.whose, Whose::Defined { .. }).then(|| programs(&ask));
     let this = Picker::new(ask, close);
     if desk {
         this.by_keys();
@@ -572,6 +647,7 @@ fn picker(ask: Rc<Ask>, close: impl Fn() + 'static) -> View {
     let (query, at, is) = (this.query, this.at, this.is);
     view()
         .test_id("models")
+        .children(programs)
         .child(when(move || long.get(), move || field(query, at)))
         .child(
             scroll()
@@ -594,6 +670,39 @@ fn picker(ask: Rc<Ask>, close: impl Fn() + 'static) -> View {
         )
         .child(levels(this))
         .children(agy.then(|| text(t!("agy keeps it for new conversations too.")).px(px(14.0)).pb(px(10.0)).text_size(theme::SMALL).text_color(theme::DIM)))
+}
+
+/// Side by side, one of a few chosen: what several [`segment`]s are in.
+fn track() -> View {
+    view().flex_row().p(px(2.0)).rounded(px(8.0)).bg(theme::SELECTED)
+}
+
+fn segment(name: String, on: Memo<bool>, press: impl Fn() + 'static) -> View {
+    view()
+        .flex_1()
+        .h(px(if crate::desk::on() { 24.0 } else { 34.0 }))
+        .rounded(px(6.0))
+        .items_center()
+        .justify_center()
+        .bg(move || if on.get() { theme::now(theme::POPOVER) } else { Hsla::transparent_black() })
+        .style_when(move || on.get(), |s| s.shadow_sm())
+        .map(ui::dims)
+        .role(AccessibilityRole::Radio)
+        .accessibility_state(move || AccessibilityState { selected: on.get(), ..Default::default() })
+        .label(name.clone())
+        .on_press(press)
+        .child(text(name).text_size(theme::SMALL).font_weight(FontWeight::MEDIUM).text_color(move || theme::now(if on.get() { theme::FOREGROUND } else { theme::MUTED })).number_of_lines(1))
+}
+
+/// Whose models are listed; nothing is changed till one is pressed.
+fn programs(ask: &Rc<Ask>) -> View {
+    let all = [Harness::Pi, Harness::Codex, Harness::Agy].into_iter().filter_map(|h| Some((h, word(h)?)));
+    let track = all.fold(track(), |track, (h, word)| {
+        let (on, ask) = (h == ask.harness, ask.clone());
+        let turn = move || if !on { open(Ask { live: ask.live.clone(), whose: ask.whose.clone(), harness: h, over: ask.over }) };
+        track.child(segment(herdc_model::programs::name(word), computed(move || on), turn).test_id(&format!("program:{word}")))
+    });
+    view().px(px(if crate::desk::on() { 12.0 } else { 16.0 })).pt(px(10.0)).pb(px(8.0)).child(track)
 }
 
 /// What narrows a long list.
@@ -641,27 +750,11 @@ fn levels(of: Picker) -> View {
         let Some(m) = model.get() else { return view().into_element() };
         let asks = waits.with_untracked(Option::is_some);
         let title = if asks { t!("How hard is {} to think?", m.name.rsplit('/').next().unwrap_or(&m.name)) } else { t!("Thinking").to_owned() };
-        let track = m.levels.iter().fold(view().flex_row().p(px(2.0)).rounded(px(8.0)).bg(theme::SELECTED).test_id("levels"), |track, l| {
+        let track = m.levels.iter().fold(track().test_id("levels"), |track, l| {
             let (this, of, m, name) = (l.clone(), of.clone(), m.clone(), level_said(l));
             let on = computed(move || !asks && is.with(|i| i.as_ref().is_some_and(|i| i.1 == this)));
             let level = l.clone();
-            track.child(
-                view()
-                    .flex_1()
-                    .h(px(if desk { 24.0 } else { 34.0 }))
-                    .rounded(px(6.0))
-                    .items_center()
-                    .justify_center()
-                    .bg(move || if on.get() { theme::now(theme::POPOVER) } else { Hsla::transparent_black() })
-                    .style_when(move || on.get(), |s| s.shadow_sm())
-                    .map(ui::dims)
-                    .role(AccessibilityRole::Radio)
-                    .accessibility_state(move || AccessibilityState { selected: on.get(), ..Default::default() })
-                    .label(name.clone())
-                    .test_id(&format!("level:{l}"))
-                    .on_press(move || of.take(&m, &level))
-                    .child(text(name).text_size(theme::SMALL).font_weight(FontWeight::MEDIUM).text_color(move || theme::now(if on.get() { theme::FOREGROUND } else { theme::MUTED })).number_of_lines(1)),
-            )
+            track.child(segment(name, on, move || of.take(&m, &level)).test_id(&format!("level:{l}")))
         });
         view()
             .gap(px(7.0))
@@ -741,6 +834,16 @@ mod tests {
         assert_eq!(commands(Harness::Codex, &model("gpt-6", "GPT-6", "", "low"), "low", None), ["/model gpt-6 --reasoning=low"]);
         assert_eq!(commands(Harness::Agy, &model("gemini-helium", "Gemini Helium", "", "low"), "low", None), ["/model gemini-helium-low"]);
         assert_eq!(commands(Harness::Agy, &model("gemini-orchestrator", "O", "", ""), "", None), ["/model gemini-orchestrator"]);
+    }
+
+    #[test]
+    fn a_definition_means_one_of_the_list() {
+        let all = pis();
+        let of = |harness: &str, model: &str| defined(&all, Harness::Pi, &Runs { harness: harness.into(), model: model.into(), level: String::new() }).map(|m| m.id.as_str());
+        assert_eq!(of("pi", "local/auto/gpt-6"), Some("local/auto/gpt-6"));
+        assert_eq!(of("pi", "auto/gpt-6-luna"), Some("magpie/auto/gpt-6-luna"));
+        assert_eq!(of("pi", "auto/gpt-6"), None, "two have it");
+        assert_eq!((of("pi", ""), of("codex", "local/auto/gpt-6")), (None, None));
     }
 
     #[test]
