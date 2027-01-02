@@ -183,6 +183,8 @@ pub fn start(prefs: Prefs) {
         loop {
             let pressed = next_notification_press().await.id;
             let Some((computer, address)) = pressed.split_once('\0') else { continue };
+            // Its window may be closed, only out of sight.
+            crate::desk::front();
             let since = Instant::now();
             // The press may have started the app: once it knows what runs.
             while since.elapsed() < REACHED {

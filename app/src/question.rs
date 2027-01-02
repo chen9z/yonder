@@ -25,8 +25,8 @@ fn answers_to(address: &str, asks: &[Question]) -> Vec<Answer> {
 }
 
 /// A word or two on what a question is about.
-fn chip(words: String) -> View {
-    view().px(px(7.0)).py(px(3.0)).rounded(px(6.0)).bg(ui::faint(theme::ACCENT)).child(text(words).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT))
+fn chip(words: String) -> Text {
+    text(words).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::DIM)
 }
 
 /// A question's own line: what it is about, which of how many.
@@ -144,7 +144,7 @@ pub fn card(live: Live, address: String, viewer: Rc<Viewer>, asks: Vec<Question>
             .test_id(&format!("question:{}", at + 1))
             .children(over(q, (at, of)))
             .child(text(q.question.clone()).text_size(theme::BODY).line_height(px(22.0)).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
-            .child(view().gap(px(4.0)).children(options).child(own(at, answers, move |words| {
+            .child(view().mx(px(-8.0)).gap(px(1.0)).children(options).child(own(at, answers, move |words| {
                 write(at, &|a| {
                     a.own = words.to_owned();
                     if !multi && !words.trim().is_empty() {
@@ -178,7 +178,10 @@ pub fn card(live: Live, address: String, viewer: Rc<Viewer>, asks: Vec<Question>
                         .child(text(t!("Skip")).text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED)),
                 )
                 .child(view().flex_1())
-                .child(
+                // Pressed, one of a few is the answer: only one's own words
+                // are still to be sent.
+                .child(when(move || !sole || sending.get() || answers.with(|a| !a[0].own.trim().is_empty()), move || {
+                    let submit = submit.clone();
                     view()
                         .flex_row()
                         .items_center()
@@ -187,15 +190,15 @@ pub fn card(live: Live, address: String, viewer: Rc<Viewer>, asks: Vec<Question>
                         .hit_slop(ui::reach(34.0))
                         .px(px(16.0))
                         .rounded(px(17.0))
-                        .bg(move || theme::now(if ready() { theme::ACCENT } else { theme::RAISED }))
+                        .bg(move || theme::now(if ready() { theme::SOLID } else { theme::RAISED }))
                         .map(ui::dims)
                         .role(AccessibilityRole::Button)
                         .test_id("questions-send")
                         .disabled(move || sending.get() || !ready())
                         .on_press(move || submit(false))
-                        .child(when(move || sending.get(), || ui::glyph("spinner", 13.0, theme::ACCENT_FOREGROUND).animate_spin()))
-                        .child(text(t!("Submit")).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(move || theme::now(if ready() { theme::ACCENT_FOREGROUND } else { theme::DIM }))),
-                ),
+                        .child(when(move || sending.get(), || ui::glyph("spinner", 13.0, theme::SOLID_FOREGROUND).animate_spin()))
+                        .child(text(t!("Submit")).text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(move || theme::now(if ready() { theme::SOLID_FOREGROUND } else { theme::DIM })))
+                })),
         )
         .children(keys)
 }
@@ -207,12 +210,12 @@ fn option(o: &Choice, (at, n): (usize, usize), (multi, numbers): (bool, bool), o
     view()
         .flex_row()
         .gap(px(10.0))
-        .min_h(px(44.0))
-        .px(px(10.0))
-        .py(px(10.0))
+        .min_h(px(if crate::desk::on() { 36.0 } else { 44.0 }))
+        .px(px(8.0))
+        .py(px(if crate::desk::on() { 7.0 } else { 10.0 }))
         .rounded(px(10.0))
-        .bg(move || if on() { ui::faint(theme::ACCENT)() } else { theme::now(theme::RAISED) })
-        .map(ui::dims)
+        .bg(move || if on() { theme::now(theme::HOVER) } else { Hsla::transparent_black() })
+        .map(ui::lit)
         .role(if multi { AccessibilityRole::Checkbox } else { AccessibilityRole::Radio })
         .accessibility_state(move || AccessibilityState { selected: on(), ..Default::default() })
         .label(o.label.clone())
@@ -227,7 +230,7 @@ fn option(o: &Choice, (at, n): (usize, usize), (multi, numbers): (bool, bool), o
                 .items_center()
                 .justify_center()
                 .border_1()
-                .border_color(move || theme::now(if on() { theme::ACCENT } else { theme::DIM }))
+                .border_color(move || theme::now(if on() { theme::ACCENT } else { theme::IDLE }))
                 .bg(move || if on() { theme::now(theme::ACCENT) } else { Hsla::transparent_black() })
                 .child(when(on, || ui::glyph("check", 11.0, theme::ACCENT_FOREGROUND))),
         )
@@ -235,7 +238,7 @@ fn option(o: &Choice, (at, n): (usize, usize), (multi, numbers): (bool, bool), o
             view()
                 .flex_1()
                 .gap(px(2.0))
-                .child(text(o.label.clone()).text_size(theme::ROW).line_height(px(22.0)).style_when(on, |s| s.font_weight(FontWeight::SEMIBOLD)).text_color(theme::FOREGROUND))
+                .child(text(o.label.clone()).text_size(theme::ROW).line_height(px(22.0)).text_color(theme::FOREGROUND))
                 .children((!about.is_empty()).then(|| text(about).text_size(theme::FOOTNOTE).line_height(px(18.0)).text_color(theme::MUTED))),
         )
         .children(numbers.then(|| text((n + 1).to_string()).mt(px(3.0)).text_size(theme::CAPTION).font_family(theme::MONO).text_color(theme::DIM)))
@@ -248,10 +251,8 @@ fn own(at: usize, answers: Signal<Vec<Answer>>, write: impl Fn(&str) + 'static) 
         .flex_row()
         .items_center()
         .gap(px(10.0))
-        .px(px(10.0))
-        .min_h(px(44.0))
-        .rounded(px(10.0))
-        .bg(theme::RAISED)
+        .px(px(8.0))
+        .min_h(px(if crate::desk::on() { 36.0 } else { 44.0 }))
         .child(view().w(px(18.0)).items_center().child(ui::glyph("pencil", 14.0, theme::MUTED)))
         .child(
             input()
@@ -283,8 +284,8 @@ pub fn answered(c: &Call) -> View {
                 Some(said) => view()
                     .flex_row()
                     .gap(px(7.0))
-                    .child(view().mt(px(4.0)).child(ui::glyph("check", 13.0, theme::ACCENT)))
-                    .child(text(said).flex_1().text_size(theme::ROW).line_height(px(22.0)).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND)),
+                    .child(view().mt(px(4.0)).child(ui::glyph("check", 13.0, theme::DIM)))
+                    .child(text(said).flex_1().text_size(theme::ROW).line_height(px(22.0)).text_color(theme::FOREGROUND)),
                 None => view().child(text(t!("No answer")).text_size(theme::FOOTNOTE).text_color(theme::DIM)),
             })
     });

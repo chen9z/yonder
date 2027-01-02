@@ -39,7 +39,7 @@ printf -- "---\nname: scout\ndescription: looks\ncommand: exec '%s' worker exec 
 awk '/^const FAKE_PI: &str = r#"/ { on = 1; sub(/^const FAKE_PI: &str = r#"/, "") } on && /"#;$/ { sub(/"#;$/, ""); print; exit } on' tests/app.rs > $R/one.sh
 sed 's/_fake\.jsonl/_nova.jsonl/' $R/one.sh > $R/nova.sh
 (cd $R/home/work && git init -q . && echo x > src/main.rs && echo x > README.md)
-cp icon.png $OUT/icon.png
+sips -s format png icon/mac.svg --out $OUT/icon.png >/dev/null
 mkdir -p $R/home/vault/.obsidian $R/home/vault/wiki
 printf -- '---\nstatus: draft\ndate: 2026-09-15\ntags: [a, b]\n---\n\n# 选哪一个\n\n先看 [[other|另一篇]]。\n\n## 对比\n\n| | 甲 | 乙 | 丙 |\n|---|---|---|---|\n| 做法 | 每次都从头读一遍，慢，但不会漏 | 只读变了的那些，快，要记住上次读到哪 | 两个都要，先读变了的，每天再从头读一遍 |\n\n## 结论\n\n选丙。\n\n## 接下来\n\n先试一周。\n' > $R/home/vault/wiki/linked.md
 
@@ -49,6 +49,7 @@ agent one $R/home/work -- sh $R/one.sh
 agent two $R/home/work/notes -- sh -c "printf '\\033]7501;state=idle:app=codex\\033\\\\'; exec sleep 100000"
 yonder "$Y" bot new nova --harness pi
 agent nova $R/home/work --label yonder.bot=nova -- sh $R/nova.sh
+yonder YONDER_BOT=nova "$Y" remind set '看看 gpu-box 还空着没有' --every 6h
 yonder YONDER_BOT=nova "$Y" ask set '今晚停掉 gpu-box？' --why '空了 9 天' --option '停' --option '留着'
 
 export CARGO_HOME="${CARGO_HOME:-$REAL/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$REAL/.rustup}"

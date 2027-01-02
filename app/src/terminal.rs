@@ -736,7 +736,7 @@ fn add(attach: Option<(Signal<bool>, Act)>, phrases: bool, owner: Owner) -> View
                 if phrases {
                     items.push(Item::glyph("phrases", t!("Phrases"), "message-square-text"));
                 }
-                match (pick::one(t!("Add"), items).await.as_deref(), attach) {
+                match (pick::held(t!("Add"), items).await.as_deref(), attach) {
                     (Some("picture"), Some((_, attach))) => attach(),
                     (Some("phrases"), _) => crate::phrases::choose().await,
                     _ => {}
@@ -770,6 +770,10 @@ pub fn talk_bar(placeholder: impl Fn() -> String + 'static, send: impl Fn(String
             // Once the field has the words.
             set_timeout(std::time::Duration::from_millis(30), move || {
                 let end = words_now().encode_utf16().count() as u32;
+                // (On a phone the keyboard would come over what was read.)
+                if crate::desk::on() {
+                    field.focus();
+                }
                 field.set_selection(end, end);
             });
         }

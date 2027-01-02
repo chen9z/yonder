@@ -113,6 +113,25 @@ pub fn column(inside: View) -> View {
     if on() { inside.w_full().max_w(px(COLUMN + 48.0)).self_center() } else { inside }
 }
 
+/// The app's one window, once it is made.
+#[derive(Clone, Default)]
+struct Main(Option<desktop::WindowRef>);
+
+impl PartialEq for Main {
+    fn eq(&self, other: &Main) -> bool {
+        self.0.is_some() == other.0.is_some()
+    }
+}
+
+/// Brings the window back, before the others: the Dock pressed, or a
+/// notification.
+pub fn front() {
+    if let Some(window) = global::<Main>().get_untracked().0 {
+        window.show();
+        window.focus();
+    }
+}
+
 /// The app's one window. Closed, it is only out of sight: the app goes on,
 /// and tells what comes; the Dock brings it back.
 pub fn framed<E: IntoElement + 'static>(contents: fn() -> E) -> impl IntoElement {
@@ -122,12 +141,10 @@ pub fn framed<E: IntoElement + 'static>(contents: fn() -> E) -> impl IntoElement
     (look.title_bar, look.min_size, look.close_on_press) = (Some(bar), Some(Some(size(px(720.0), px(460.0)))), Some(false));
     desktop::window().id("main").title("Yonder").default_size(size(px(1240.0), px(820.0))).restore_bounds(true).attributes(look).content(move || {
         let this = current_window();
-        let (hides, shows) = (this.clone(), this.clone());
+        let hides = this.clone();
+        global::<Main>().set(Main(Some(this.clone())));
         this.on_close_press(move |_| hides.hide());
-        desktop::on_reopen(move || {
-            shows.show();
-            shows.focus();
-        });
+        desktop::on_reopen(front);
         contents()
     })
 }
@@ -391,7 +408,7 @@ fn menus(desk: &Desk) {
         t!("Go"),
         vec![
             item(t!("Find anything…"), "mod+k", Rc::new(|| global::<Finding>().update(|f| f.0 = !f.0))),
-            item(t!("New conversation…"), "mod+n", act(begin_talk)),
+            item(t!("New conversation…"), "mod+n", act(|d| begin_talk(d, None))),
             item(t!("Next one waiting"), "mod+alt+a", act(|d| if let Some(r) = d.next_waiting() { nav::to(r) })),
             MenuItem::separator(),
             item(t!("Files"), "mod+shift+e", act(|d| if let Some(p) = d.place() { toggle(Route::Files(p)) })),
@@ -626,12 +643,11 @@ fn left(desk: Desk) -> View {
         .child(
             view().flex_row().items_center().justify_end().h(px(BAR)).pr(px(10.0)).window_drag(true).child(press("columns-2", t!("Left column"), "⌘B", || false, turn_left)),
         )
-        .child(
-            view()
-                .px(px(8.0))
-                .pb(px(8.0))
-                .child(entry("pencil", t!("New conversation"), || false, String::new, move || begin_talk(&starts)).test_id("new-talk")),
-        )
+        // Started from its project's name; with none yet, here.
+        .child(when(move || lines.with(Vec::is_empty), move || {
+            let starts = starts.clone();
+            view().px(px(8.0)).pb(px(8.0)).child(entry("plus", t!("New conversation"), || false, String::new, move || begin_talk(&starts, None)).test_id("new-talk"))
+        }))
         .child(
             scroll().flex_1().child(
                 view()
@@ -639,9 +655,9 @@ fn left(desk: Desk) -> View {
                     .pb(px(12.0))
                     .child(each(move || bots.get(), |b| b.name.clone(), move |b, _| bot_row(computer.clone(), b, now, asking)))
                     .child(each(move || lines.get(), Line::key, {
-                        let live = live.clone();
+                        let (live, desk) = (live.clone(), desk.clone());
                         move |l, _| match l.get_untracked() {
-                            Line::Project(name, ..) => project_row(prefs, name, l).into_element(),
+                            Line::Project(name, ..) => project_row(desk.clone(), prefs, name, l).into_element(),
                             Line::Talk(_) => talk_row(live.clone(), l, now).into_element(),
                         }
                     })),
@@ -696,7 +712,13 @@ fn entry(icon: &'static str, label: &'static str, on: impl Fn() -> bool + Copy +
 /// What a row says at its end: at work, waiting for you, something new;
 /// else nothing.
 fn mark(status: impl Fn() -> &'static str + 'static) -> impl IntoElement {
-    ui::status_mark(move || Some(status()).filter(|s| *s != "idle"), || true)
+    let shown = computed(status);
+    when(move || shown.get() == "blocked", needs_word).otherwise(move || ui::status_mark(move || Some(shown.get()).filter(|s| *s != "idle"), || true))
+}
+
+/// It waits for the person: whoever it is, in the same words.
+fn needs_word() -> Text {
+    text(t!("Needs your word")).text_size(theme::CAPTION).text_color(theme::WORKING)
 }
 
 fn bot_row(computer: String, b: ReadSignal<bots::Row>, now: Memo<Option<Route>>, asking: Memo<std::collections::BTreeSet<String>>) -> impl IntoElement {
@@ -735,21 +757,27 @@ fn bot_row(computer: String, b: ReadSignal<bots::Row>, now: Memo<Option<Route>>,
             move || asking.with(|a| a.contains(&name))
         }, {
             let name = name.clone();
-            move || text(t!("Needs your word")).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::WORKING).test_id(&format!("asks:{name}"))
+            move || needs_word().test_id(&format!("asks:{name}"))
         }).otherwise(move || mark(move || told.get())))
         .tooltip(hint(move || lasts::last(&computer, &name).map(|l| lasts::preview(&l)).unwrap_or_default()))
 }
 
-fn project_row(prefs: Prefs, name: String, l: ReadSignal<Line>) -> impl IntoElement {
+/// A project: its name, pressed to fold it, and the press that starts an
+/// agent in it.
+fn project_row(desk: Desk, prefs: Prefs, name: String, l: ReadSignal<Line>) -> impl IntoElement {
     let open = move || l.with(|l| matches!(l, Line::Project(_, true, _)));
     let (key, label) = (fold_key(&name), t!("Fold or unfold {}", name));
+    let (project, starts) = (name.clone(), t!("New conversation in {}", name));
     view()
         .flex_row()
         .items_center()
         .gap(px(6.0))
         .h(px(28.0))
         .mt(px(12.0))
-        .px(px(10.0))
+        .pl(px(10.0))
+        .pr(px(4.0))
+        .rounded(px(8.0))
+        .map(ui::lit)
         .role(AccessibilityRole::Button)
         .label(label)
         .accessibility_state(move || AccessibilityState { expanded: Some(open()), ..Default::default() })
@@ -758,6 +786,21 @@ fn project_row(prefs: Prefs, name: String, l: ReadSignal<Line>) -> impl IntoElem
         .child(when(move || !open(), move || ui::chevron(open, 11.0)))
         .child(view().flex_1())
         .child(mark(move || l.with(|l| if let Line::Project(_, _, Some(s)) = l { *s } else { "idle" })))
+        .child(
+            view()
+                .w(px(24.0))
+                .h(px(24.0))
+                .rounded(px(6.0))
+                .items_center()
+                .justify_center()
+                .map(ui::lit)
+                .role(AccessibilityRole::Button)
+                .label(starts.clone())
+                .tooltip(hint(move || starts.clone()))
+                .test_id(&format!("new-in:{project}"))
+                .on_press(move || begin_talk(&desk, Some(project.clone())))
+                .child(ui::glyph("plus", 13.0, theme::DIM)),
+        )
 }
 
 fn talk_row(live: Live, l: ReadSignal<Line>, now: Memo<Option<Route>>) -> impl IntoElement {
@@ -878,7 +921,7 @@ fn find_all(desk: Desk) -> impl IntoElement {
                 nav::beside(Route::Settings);
                 nav::push(Route::Change { id, title });
             }
-            ("do", "new") => owner.run(|| begin_talk(&desk)),
+            ("do", "new") => owner.run(|| begin_talk(&desk, None)),
             ("do", "next") => if let Some(r) = desk.next_waiting() { nav::to(r) },
             ("do", "files") => if let Some(p) = desk.place() { nav::beside(Route::Files(p)) },
             ("do", "changes") => if let Some(p) = desk.place() { nav::beside(Route::Changes(p)) },
@@ -896,16 +939,32 @@ struct Starting(Option<String>);
 /// A new terminal is looked for this long after it was asked for.
 const COMES: Duration = Duration::from_secs(20);
 
-/// A new conversation: with what, then in which space (the one of whom one
-/// talks to first); shown once it is there.
-fn begin_talk(desk: &Desk) {
+/// A new conversation: with what, then, not begun in a `project`, in which
+/// space (the one of whom one talks to first); shown once it is there.
+fn begin_talk(desk: &Desk, project: Option<String>) {
     let live = desk.live.clone();
+    // Of the project, by one of its agents: its space, its folder, its
+    // machine.
+    let within = project.and_then(|p| desk.projects.with_untracked(|all| all.iter().find(|o| o.name == p).and_then(|o| o.talks.first()).and_then(|t| if let Route::Talk(a) = &t.route { Some(a.clone()) } else { None }))).and_then(|a| {
+        live.view.with_untracked(|v| {
+            let t = v.terminal(&a)?;
+            let space = crate::search::space_of(v, t, 0);
+            let folder = space.map(|s| s.folder.clone()).filter(|f| !f.is_empty()).or_else(|| t["folder"].as_str().map(str::to_owned));
+            Some((space.map(|s| s.id.clone()), folder, chat::machine_of(&live, &a)))
+        })
+    });
     let here = desk.address().and_then(|a| live.view.with_untracked(|v| v.terminal(&a).and_then(|t| crate::search::space_of(v, t, 0)).map(|s| s.id.clone())));
     let prefs = use_context::<Prefs>().expect("prefs");
     live.clone().outlive(async move {
-        let known = crate::new_menu::known_agents(&live, None).await;
-        let items = known.iter().filter(|k| k.installed).map(|k| Item::new(k.key(), k.name(), Icon::Program(k.program.clone()))).collect();
-        let Some(key) = crate::pick::one(t!("New conversation with…"), items).await else { return };
+        let known = crate::new_menu::known_agents(&live, within.as_ref().and_then(|w| w.2.clone())).await;
+        // Only those whose conversation can be shown: another would run
+        // unseen.
+        let items = known.iter().filter(|k| k.installed && herdc_engine::tools::transcript::Harness::of(k.key()).is_some()).map(|k| Item::new(k.key(), k.name(), Icon::Program(k.program.clone()))).collect();
+        let chosen = match within {
+            Some(_) => crate::pick::held(t!("New conversation with…"), items).await,
+            None => crate::pick::one(t!("New conversation with…"), items).await,
+        };
+        let Some(key) = chosen else { return };
         let Some(with) = known.iter().find(|k| k.key() == key) else { return };
         let id = live.computer.id();
         let mut spaces: Vec<_> = live.view.with_untracked(|v| v.spaces.iter().map(|s| (s.id.clone(), s.name.clone(), s.folder.clone())).collect());
@@ -914,6 +973,7 @@ fn begin_talk(desk: &Desk) {
         let items = spaces.iter().map(|(s, name, folder)| Item { more: folder.clone(), ..Item::new(s.clone(), name.clone(), Icon::Space(name.clone(), color(s))) }).collect();
         // Asked only where there is something to choose.
         let space = match &spaces[..] {
+            _ if within.is_some() => within.as_ref().and_then(|w| w.0.clone()),
             [] => None,
             [one] => Some(one.0.clone()),
             _ => match crate::pick::one(t!("In which project?"), items).await {
@@ -922,9 +982,10 @@ fn begin_talk(desk: &Desk) {
             },
         };
         let before = live.engine.started();
+        let (_, folder, machine) = within.unwrap_or_default();
         match space {
-            Some(space) => live.run("tab.new", json!({ "name": with.name(), "space": space, "argv": with.run() })),
-            None => live.run("space.new", json!({ "tab": with.name(), "argv": with.run() })),
+            Some(space) => live.run("tab.new", json!({ "name": with.name(), "space": space, "folder": folder, "argv": with.run() })),
+            None => live.run("space.new", json!({ "tab": with.name(), "folder": folder, "machine": machine, "argv": with.run() })),
         }
         let asked = Instant::now();
         let starting = global::<Starting>();

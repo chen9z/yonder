@@ -350,7 +350,7 @@ fn more(live: &Live, full: String, words: Option<SharedString>, cut: bool, readi
         let turn = reading.map(|r| if r.get_untracked() { Item::glyph("turn", t!("Show the source"), "type") } else { Item::glyph("turn", t!("Show as it reads"), "file") });
         let copy = words.is_some().then(|| Item::glyph("copy", if cut { t!("Copy what is shown") } else { t!("Copy all of it") }, "copy"));
         let items = turn.into_iter().chain(copy).chain([Item::glyph("path", t!("Copy its path"), "clipboard")]).collect();
-        let copied = match pick::one(t!("This file"), items).await.as_deref() {
+        let copied = match pick::held(t!("This file"), items).await.as_deref() {
             Some("turn") => return reading.into_iter().for_each(|r| r.update(|r| *r = !*r)),
             Some("copy") => words.unwrap_or_default().to_string(),
             Some("path") => full,

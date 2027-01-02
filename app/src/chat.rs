@@ -490,6 +490,10 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let picked = signal(None::<Part>);
     provide_context(Picked(picked));
     provide_context(steps::Pressed::new());
+    provide_context(Pointed {
+        at: signal(None),
+        last: computed(move || lines.with(|l| l.iter().rev().find(|l| matches!(l.said, Said::Reply(_))).map(|l| l.id.clone()))),
+    });
     let quoting = computed(move || picked.with(Option::is_some));
     // Where it is read ([`crate::spot`]): not at the end (`away`), more
     // under it may be unseen. Kept as the page goes, or the app.
@@ -1035,7 +1039,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
     let switched = signal(None::<(String, Option<String>)>);
     let model = {
         let (live, send, whom) = (live.clone(), send.clone(), address.clone());
-        Rc::new(move || {
+        Rc::new(move |from: ElementRef| {
             if !matches!(status.get_untracked(), "idle" | "done") {
                 live.say(Note::info(t!("Still working"), t!("Commands go in once it's done.")));
             } else if going_back() {
@@ -1043,7 +1047,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
             } else if live.there(None).is_err() {
                 live.say(Note::error(t!("Not sent"), t!("Not connected")));
             } else if live.view.with_untracked(|v| reminders::yonder_any(&v.templates).is_some()) {
-                crate::models::choose(live.clone(), whom.clone(), harness.get_untracked(), Rc::new(move |now| switched.set(Some((now, context.with_untracked(|c| c.as_ref().and_then(|c| c.model.clone())))))));
+                crate::models::choose(live.clone(), whom.clone(), harness.get_untracked(), from, Rc::new(move |now| switched.set(Some((now, context.with_untracked(|c| c.as_ref().and_then(|c| c.model.clone())))))));
             } else {
                 // Nothing there to list them: its own menu.
                 send("/model".to_owned());
@@ -1051,7 +1055,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         })
     };
     // (Not while a message is edited: what is sent then takes its place.)
-    let changes = computed(move || editing.with(Option::is_none) && offered_by(harness.get()).contains(&"model"));
+    let changes = computed(move || editing.with(Option::is_none) && offered_by(harness.get()).contains(&"model") && !found.with(|f| matches!(f, Found::Not(_))));
     let to_newest = {
         let spot = spot.clone();
         move || {
@@ -1067,12 +1071,12 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
         let (live, address, to_newest) = (live.clone(), address.clone(), to_newest.clone());
         move || {
             let (meant, first) = meant(&live, &address, offered);
-            let (model, to_newest) = (model.clone(), to_newest.clone());
+            let (model, to_newest, whom) = (model.clone(), to_newest.clone(), address.clone());
             let offers = crate::terminal::Offers {
                 stop: Some((working, stop.clone())),
                 files: desk.then(|| takes_files(address.clone(), attaches.0)),
                 foot: Some(Rc::new(move || {
-                    let line = status_line(shows, context, switched, changes, model.clone());
+                    let line = status_line(whom.clone(), shows, context, switched, changes, model.clone());
                     if !desk {
                         return line.into_element();
                     }
@@ -1087,7 +1091,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
             let send = send.clone();
             view()
                 .child(when(move || editing.with(Option::is_some), move || edited(editing)))
-                .child(when(move || quoting.get(), move || quote_part(picked)))
+                .child(when(move || !desk && quoting.get(), move || quote_part(picked)))
                 .child(crate::desk::column(view().child(crate::matters::inbox(live.clone(), Some(address.clone())))))
                 .child(crate::desk::column(view().px(px(if desk { 24.0 } else { 12.0 })).child(meant)))
                 .child(crate::terminal::talk_bar(placeholder.clone(), move |words| send(words), offers))
@@ -1128,7 +1132,7 @@ fn chat(live: Live, address: String, name: String, faced: Memo<bool>, on_top: Me
                     move |key: String| {
                         let (spot, settle, mine) = (spot.clone(), settle.clone(), key.clone());
                         let found = computed(move || sought.with(|s| s.as_ref() == Some(&mine)));
-                        view().style_when(move || found.get(), |s| s.rounded(px(10.0)).outline(px(2.0)).outline_offset(px(4.0)).outline_color(theme::ACCENT)).on_layout(move |b: &Bounds<Points>| {
+                        view().style_when(move || found.get(), |s| s.rounded(px(10.0)).outline(px(2.0)).outline_offset(px(4.0)).outline_color(ui::faint(theme::WORKING))).on_layout(move |b: &Bounds<Points>| {
                             let goes = {
                                 let mut p = spot.borrow_mut();
                                 p.row_at(&key, b.origin.y.0, b.size.height.0);
@@ -2297,7 +2301,7 @@ fn missing(title: String, why: String) -> impl IntoElement {
         .gap(px(12.0))
         .child(view().w(px(52.0)).h(px(52.0)).rounded(px(26.0)).bg(theme::RAISED).items_center().justify_center().child(ui::glyph("message-square-text", 22.0, theme::MUTED)))
         .child(text(title).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).text_center())
-        .child(text(why).text_size(theme::CALLOUT).text_color(theme::MUTED).text_center().number_of_lines(4))
+        .child(text(crate::i18n::tr_string(&why)).text_size(theme::CALLOUT).text_color(theme::MUTED).text_center().number_of_lines(4))
         .child(view().h(px(4.0)))
         .child(ui::ghost_button(t!("Show the terminal"), || talking().set(Talking(false))))
 }
@@ -2355,9 +2359,17 @@ fn worked(i: ReadSignal<Item>, key: String, opened: Signal<HashSet<String>>) -> 
 /// Under a turn done: what it changed in files, and once for all of it
 /// the presses that copy its last words and quote them (what is selected
 /// in one of its `replies`, instead), and when.
+///
+/// On the desktop its presses show by the pointer on the turn, as the
+/// newest's do always: under each of many replies they are only noise.
 fn foot(files: &[edits::Edit], calls: Vec<String>, said: Option<(u64, String)>, replies: Vec<String>) -> View {
+    let pointed = use_context::<Pointed>().expect("a conversation");
+    let whose = replies.clone();
+    let shows = computed(move || !crate::desk::on() || [pointed.at.get(), pointed.last.get()].into_iter().flatten().any(|r| whose.contains(&r)));
+    let mine = replies.last().cloned();
     let picked = use_context::<Picked>().expect("a conversation").0;
     let changed = (!files.is_empty()).then(|| changed::button(files, calls));
+    let when = said.as_ref().map(|s| s.0).filter(|at| *at > 0).map(|at| text(time_of(at)).text_size(theme::CAPTION).text_color(theme::DIM));
     let presses = said.map(|(at, words)| {
         let (quoted_words, replies) = (words.clone(), replies.clone());
         view()
@@ -2377,9 +2389,31 @@ fn foot(files: &[edits::Edit], calls: Vec<String>, said: Option<(u64, String)>, 
                     crate::terminal::quote(&quoted(&quoted_words, (at > 0).then(|| time_of(at))));
                 }
             }))
-            .children((at > 0).then(|| text(time_of(at)).text_size(theme::CAPTION).text_color(theme::DIM)))
     });
-    view().flex_row().items_center().gap(px(12.0)).mt(px(-6.0)).child(view().flex_1().flex_row().children(changed)).children(presses)
+    view().flex_row().items_center().gap(px(12.0)).mt(px(-6.0)).child(view().flex_1().flex_row().children(changed))
+        .children(presses.map(|p| p.opacity(move || if shows.get() { 1.0_f32 } else { 0.0 }).transition_opacity().duration(ui::QUICK)))
+        .children(when)
+        .map(|v| pointed.on(v, mine))
+}
+
+/// The reply the pointer is on, and the newest.
+#[derive(Clone, Copy)]
+struct Pointed {
+    at: Signal<Option<String>>,
+    last: Memo<Option<String>>,
+}
+
+impl Pointed {
+    /// `v` is of reply `row`.
+    fn on(self, v: View, row: Option<String>) -> View {
+        let Some(row) = row.filter(|_| crate::desk::on()) else { return v };
+        let left = row.clone();
+        v.on_mouse_enter(move |_: &MouseEvent| self.at.set(Some(row.clone()))).on_mouse_leave(move |_: &MouseEvent| {
+            if self.at.with_untracked(|a| a.as_ref() == Some(&left)) {
+                self.at.set(None);
+            }
+        })
+    }
 }
 
 /// Words another agent sent it through hc: a line, who from (its name and
@@ -2450,12 +2484,17 @@ fn told(from: String, link: Press, words: impl Fn() -> String + Clone + 'static)
 /// with how hard it thinks; else as its session does), pressed to choose
 /// another where it can be (`changes`), and the tokens its context holds,
 /// as its last answer said.
-fn status_line(pi: Signal<Option<transcript::Footer>>, context: Signal<Option<transcript::Context>>, switched: Signal<Option<(String, Option<String>)>>, changes: Memo<bool>, change: Rc<dyn Fn()>) -> impl IntoElement {
+fn status_line(address: String, pi: Signal<Option<transcript::Footer>>, context: Signal<Option<transcript::Context>>, switched: Signal<Option<(String, Option<String>)>>, changes: Memo<bool>, change: Rc<dyn Fn(ElementRef)>) -> impl IntoElement {
+    let from = element_ref();
+    let going = computed(move || crate::models::switching(&address));
     let model = move || {
+        if let Some(to) = going.get() {
+            return to;
+        }
         let on_screen = pi.with(|p| p.as_ref().map(|f| [Some(f.model.clone()), f.thinking.clone()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")));
         let said = context.with(|c| c.as_ref().and_then(|c| c.model.clone()));
         let since = switched.get().filter(|(_, was)| *was == said).map(|s| s.0);
-        on_screen.filter(|m| !m.is_empty()).or(since).or_else(|| context.with(|c| c.as_ref().and_then(|c| c.model.clone()))).unwrap_or_default()
+        on_screen.filter(|m| !m.is_empty()).or(since).or_else(|| context.with(|c| c.as_ref().and_then(|c| c.model.clone()))).map(|m| crate::models::said(&m)).unwrap_or_default()
     };
     let tokens = move || context.with(|c| c.as_ref().and_then(|c| c.tokens));
     view()
@@ -2465,31 +2504,45 @@ fn status_line(pi: Signal<Option<transcript::Footer>>, context: Signal<Option<tr
         .test_id("context")
         .child(
             view()
-                .flex_1()
+                .element_ref(&from)
+                .flex_shrink(1.0)
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .h(px(30.0))
+                .h(px(if crate::desk::on() { 26.0 } else { 30.0 }))
+                .px(px(if crate::desk::on() { 7.0 } else { 0.0 }))
+                .rounded(px(7.0))
                 .hit_slop(ui::reach(30.0))
-                .map(ui::dims)
+                .map(|v| if crate::desk::on() { ui::lit(v) } else { ui::dims(v) })
                 .role(AccessibilityRole::Button)
                 .label(move || if model().is_empty() { t!("Choose a model").to_owned() } else { t!("Model {}, change it", model()) })
                 .test_id("model")
-                .disabled(move || !changes.get())
-                .on_press(move || change())
+                .disabled(move || !changes.get() || going.with(Option::is_some))
+                .on_press(move || change(from))
                 // Codex and agy say which only with their first answer.
                 .child(text(move || Some(model()).filter(|m| !m.is_empty() || !changes.get()).unwrap_or_else(|| t!("Choose a model").into())).flex_shrink(1.0).text_size(theme::CAPTION).text_color(theme::MUTED).number_of_lines(1))
-                .child(when(move || changes.get(), || ui::glyph("chevron-down", 11.0, theme::DIM))),
+                .child(when(move || changes.get() && going.with(Option::is_none), || ui::glyph("chevron-down", 11.0, theme::DIM)))
+                .child(when(move || going.with(Option::is_some), || ui::glyph("spinner", 11.0, theme::DIM).animate_spin())),
         )
+        .child(view().flex_1())
         .child(when(move || tokens().is_some(), move || {
-            text(move || grouped(tokens().unwrap_or(0)))
+            text(move || in_short(tokens().unwrap_or(0)))
                 .role(AccessibilityRole::Text)
+                .tooltip(ui::tip(move || t!("{} tokens in its context", grouped(tokens().unwrap_or(0))), ""))
                 .label(move || t!("{} tokens in its context", grouped(tokens().unwrap_or(0))))
                 .test_id("tokens")
                 .text_size(theme::CAPTION)
-                .font_family(theme::MONO)
                 .text_color(theme::DIM)
         }))
+}
+
+/// A count as read at a glance: `217K`, `1.2M`.
+fn in_short(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..1_000_000 => format!("{}K", n / 1000),
+        _ => format!("{}.{}M", n / 1_000_000, n / 100_000 % 10),
+    }
 }
 
 /// A count with its thousands apart: `131,419`.
@@ -2616,8 +2669,13 @@ fn reply(l: Memo<Line>, way: Memo<bool>, link: Press) -> impl IntoElement {
                     .text_color(move || theme::now(if way.get() { theme::MUTED } else { theme::FOREGROUND })),
             )
     };
+    // Where what is selected in it is, once it is: the press that quotes it
+    // is over that, and goes with it as the page scrolls.
+    let chosen = signal(None::<Bounds<Points>>);
+    let ours = computed(move || picked.with(|p| p.as_ref().is_some_and(|p| !p.out && l.with(|l| l.id == p.row))));
     view()
         .style_when(move || way.get(), |s| s.pl(px(20.0)))
+        .map(|v| use_context::<Pointed>().expect("a conversation").on(v, Some(l.with_untracked(|l| l.id.clone()))))
         .child(when(move || way.get(), || steps::beside(GAP)))
         .child(
             view()
@@ -2626,8 +2684,10 @@ fn reply(l: Memo<Line>, way: Memo<bool>, link: Press) -> impl IntoElement {
                 .on_text_selection_change(move |e: &TextSelectionEvent| {
                     let (row, at) = l.with_untracked(|l| (l.id.clone(), l.at));
                     pick(picked, row, at, &e.text);
+                    chosen.set(e.bounds.filter(|_| !e.dragging && !e.text.trim().is_empty()));
                 })
-                .child(each(move || (0..pieces.with(Vec::len)).collect::<Vec<_>>(), |i| *i, move |i, _| piece(i.get_untracked()))),
+                .child(each(move || (0..pieces.with(Vec::len)).collect::<Vec<_>>(), |i| *i, move |i, _| piece(i.get_untracked())))
+                .child(when(move || crate::desk::on() && ours.get() && chosen.with(Option::is_some), move || ui::by_words(chosen, "quote-part", move || quote_picked(picked)))),
         )
 }
 
@@ -2700,24 +2760,38 @@ fn quote_picked(picked: Signal<Option<Part>>) {
     }
 }
 
-/// Over the field instead of the status line while words are selected:
-/// quotes them. Not by them, where the phone's handles take the touch,
-/// and a long reply's own press is off the screen.
+/// On a phone, over the field while words are selected: which, and the
+/// press that quotes them. Not by them, where the phone's handles take the
+/// touch.
 fn quote_part(picked: Signal<Option<Part>>) -> impl IntoElement {
+    let words = stored(String::new());
     view()
         .flex_row()
         .items_center()
-        .justify_center()
-        .gap(px(6.0))
-        .h(px(20.0))
-        .hit_slop(ui::reach(20.0))
+        .gap(px(8.0))
+        .h(px(36.0))
+        .px(px(20.0))
+        .hit_slop(ui::reach(36.0))
         .map(ui::dims)
         .role(AccessibilityRole::Button)
         .label(t!("Quote the selected words"))
         .test_id("quote-part")
         .on_press(move || quote_picked(picked))
-        .child(ui::glyph("text-quote", 14.0, theme::ACCENT))
-        .child(text(t!("Quote the selected words")).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT))
+        .child(ui::glyph("text-quote", 14.0, theme::MUTED))
+        // (As it goes, what it said.)
+        .child(
+            text(move || {
+                if let Some(w) = picked.with(|p| p.as_ref().map(|p| p.words.clone())) {
+                    words.replace(w);
+                }
+                words.get()
+            })
+            .flex_1()
+            .text_size(theme::FOOTNOTE)
+            .text_color(theme::MUTED)
+            .number_of_lines(1),
+        )
+        .child(text(t!("Quote")).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
 }
 
 /// What says which reply the person's words are about: when it was said
@@ -3059,7 +3133,7 @@ fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo
                     .rounded(px(16.0))
                     .bg(theme::POPOVER)
                     .border_1()
-                    .border_color(ui::rim(theme::ACCENT))
+                    .border_color(theme::INPUT)
                     .shadow_sm()
                     .overflow_hidden()
                     .test_id("asked")
@@ -3073,7 +3147,7 @@ fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo
                             .pr(px(6.0))
                             .border_b(px(1.0))
                             .border_color(theme::BORDER)
-                            .child(ui::dot(|| Some("blocked")))
+                            .child(view().w(px(8.0)).h(px(8.0)).rounded(px(4.0)).bg(theme::WORKING))
                             .child(text(t!("{} is asking", name.clone())).flex_1().text_size(theme::CALLOUT).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).number_of_lines(1))
                             .child(
                                 view()
@@ -3088,7 +3162,7 @@ fn state(live: Live, address: String, status: Memo<&'static str>, steps_on: Memo
                                         ui::smoothly();
                                         talking().set(Talking(false));
                                     })
-                                    .child(text(t!("Open the terminal")).text_size(theme::FOOTNOTE).text_color(theme::ACCENT)),
+                                    .child(text(t!("Open the terminal")).text_size(theme::FOOTNOTE).text_color(theme::MUTED)),
                             ),
                     )
                     .child({

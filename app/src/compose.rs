@@ -127,7 +127,7 @@ pub fn over(on: Option<String>, busy: impl Fn() -> bool + Copy + 'static) -> imp
                 .pr(px(6.0))
                 .pt(px(8.0))
                 .test_id("quoted")
-                .child(view().w(px(3.0)).h(px(20.0)).rounded(px(1.5)).bg(theme::ACCENT))
+                .child(view().w(px(2.0)).h(px(18.0)).rounded(px(1.0)).bg(theme::INPUT))
                 .child(text(quoted_words(&line)).flex_1().text_size(theme::FOOTNOTE).text_color(theme::MUTED).number_of_lines(1))
                 .child(
                     view()

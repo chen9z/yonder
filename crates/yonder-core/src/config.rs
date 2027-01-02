@@ -1,6 +1,6 @@
 //! `config.toml` in Yonder's home (`~/.yonder`): where hc is, how often
-//! the daemon goes round, its launchd label, whether it notifies on this
-//! computer, where the web page listens. A missing file, or a missing section or key, means the
+//! the daemon goes round, its launchd label, where the web
+//! page listens. A missing file, or a missing section or key, means the
 //! default; sections and keys it does not know (some left from before
 //! S1) are ignored.
 
@@ -11,7 +11,6 @@ use serde::Deserialize;
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    pub notify: Notify,
     pub hc: Hc,
     pub daemon: Daemon,
     pub service: Service,
@@ -27,19 +26,6 @@ pub struct Web {
     /// The bot at the top of every list of bots, and talked to first, on
     /// every device (ADR 0074); empty: none; None: never chosen here.
     pub lead: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(default)]
-pub struct Notify {
-    /// A notification on this computer too (macOS only).
-    pub local: bool,
-}
-
-impl Default for Notify {
-    fn default() -> Notify {
-        Notify { local: true }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -158,7 +144,6 @@ mod tests {
         let c = Config::load(&path).unwrap();
         assert_eq!(c.hc.bin, "/tmp/example/bin/hc");
         assert_eq!(c.daemon.tick_secs, 30);
-        assert!(!c.notify.local);
         assert_eq!(c.service.label, "dev.yonder.daemon");
         assert_eq!((c.web.listen.as_str(), c.web.lead.as_deref()), ("127.0.0.1:4200", Some("nova")));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
@@ -184,7 +169,6 @@ mod tests {
         assert_eq!(c, Config::default());
         assert!(c.hc.bin.is_empty());
         assert_eq!(c.daemon.tick_secs, 15);
-        assert!(c.notify.local);
         assert_eq!(c.service.label, "dev.yonder.daemon");
         // So does an empty file.
         let path = write_temp("missing_config_uses_defaults_empty", "");
@@ -195,7 +179,7 @@ mod tests {
                    [backup]\nlocal_keep_days = 14\n[privacy]\ndefault_redacted = true\n[daemon]\ntick_secs = 20\n";
         let path2 = write_temp("missing_config_uses_defaults_part", old);
         let c = Config::load(&path2).unwrap();
-        assert_eq!((c.notify.local, c.daemon.tick_secs), (false, 20));
+        assert_eq!(c.daemon.tick_secs, 20);
         for p in [&dir, &path, &path2] {
             let _ = std::fs::remove_dir_all(if p.is_dir() { p } else { p.parent().unwrap() });
         }

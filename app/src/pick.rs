@@ -102,8 +102,8 @@ pub async fn one(title: &str, items: Vec<Item>) -> Option<String> {
     menu(title, vec![Section { title: None, items }]).await
 }
 
-/// One of `items`, about what was held, or clicked with the other button:
-/// on the desktop, the system's menu at the pointer.
+/// One of `items`, a few, about what was pressed, held, or clicked with the
+/// other button: on the desktop, the system's menu at the pointer.
 pub async fn held(title: &str, items: Vec<Item>) -> Option<String> {
     if !crate::desk::on() {
         return one(title, items).await;
@@ -111,7 +111,7 @@ pub async fn held(title: &str, items: Vec<Item>) -> Option<String> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let items = items.into_iter().map(|i| {
         let tx = tx.clone();
-        MenuItem::new(i.label).on_select(move || drop(tx.send(i.id.clone())))
+        MenuItem::new(i.label).checked(i.checked).on_select(move || drop(tx.send(i.id.clone())))
     });
     let closed = popup_menu(items.collect());
     drop(tx);

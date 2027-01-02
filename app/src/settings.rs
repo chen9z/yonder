@@ -223,7 +223,7 @@ fn general(live: &Live) -> View {
                             Item::new("en", "English", Icon::None).checked(now == Language::English),
                             Item::new("zh", "中文", Icon::None).checked(now == Language::Chinese),
                         ];
-                        match pick::one(t!("Language"), items).await.as_deref() {
+                        match pick::held(t!("Language"), items).await.as_deref() {
                             Some("system") => prefs.language.set(Language::System),
                             Some("en") => prefs.language.set(Language::English),
                             Some("zh") => prefs.language.set(Language::Chinese),
@@ -248,7 +248,7 @@ fn general(live: &Live) -> View {
                             Item::new("light", t!("Light"), Icon::None).checked(now == Look::Light),
                             Item::new("dark", t!("Dark"), Icon::None).checked(now == Look::Dark),
                         ];
-                        match pick::one(t!("Appearance"), items).await.as_deref() {
+                        match pick::held(t!("Appearance"), items).await.as_deref() {
                             Some("system") => prefs.look.set(Look::System),
                             Some("light") => prefs.look.set(Look::Light),
                             Some("dark") => prefs.look.set(Look::Dark),
@@ -278,7 +278,7 @@ fn general(live: &Live) -> View {
                             Item::new("all", t!("All"), Icon::None).checked(now == Notify::All),
                             Item::new("off", t!("Off"), Icon::None).checked(now == Notify::Off),
                         ];
-                        match pick::one(t!("Notes"), items).await.as_deref() {
+                        match pick::held(t!("Notes"), items).await.as_deref() {
                             Some("important") => prefs.notify.set(Notify::Important),
                             Some("all") => prefs.notify.set(Notify::All),
                             Some("off") => prefs.notify.set(Notify::Off),

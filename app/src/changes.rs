@@ -100,7 +100,7 @@ pub fn changes_page(live: Live, place: Place) -> NavPage {
         }
     };
     ui::page_with(
-            t!("Changes"),
+            t!("Changes not committed"),
             text(move || found.with(|c| c.as_ref().filter(|c| c.added() + c.deleted() > 0).map(|c| format!("+{}  −{}", c.added(), c.deleted())).unwrap_or_default()))
                 .font_family(theme::MONO)
                 .text_size(theme::FOOTNOTE)
@@ -224,7 +224,7 @@ fn commit_bar(message: Signal<String>, busy: Signal<bool>, commit: impl Fn() + C
                 .px(px(14.0))
                 .rounded(px(10.0))
                 .justify_center()
-                .bg(move || if message.with(|m| m.trim().is_empty()) || busy.get() { theme::now(theme::RAISED) } else { theme::now(theme::ACCENT) })
+                .bg(move || if message.with(|m| m.trim().is_empty()) || busy.get() { theme::now(theme::RAISED) } else { theme::now(theme::SOLID) })
                 .hit_slop(ui::reach(42.0))
                 .role(AccessibilityRole::Button)
                 .disabled(move || message.with(|m| m.trim().is_empty()) || busy.get())
@@ -233,7 +233,7 @@ fn commit_bar(message: Signal<String>, busy: Signal<bool>, commit: impl Fn() + C
                     text(move || if busy.get() { t!("Committing…") } else { t!("Commit") })
                         .text_size(theme::ROW)
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(move || if message.with(|m| m.trim().is_empty()) { theme::now(theme::MUTED) } else { theme::now(theme::ACCENT_FOREGROUND) }),
+                        .text_color(move || if message.with(|m| m.trim().is_empty()) { theme::now(theme::MUTED) } else { theme::now(theme::SOLID_FOREGROUND) }),
                 ),
         )
 }

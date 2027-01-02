@@ -1075,7 +1075,7 @@ fn yonder_on(session: &Session) {
     std::fs::write(templates.join("scout.md"), format!("---\nname: scout\ndescription: looks\ncommand: exec '{}' worker exec scout\n---\n", bin.display())).unwrap();
     // Its daemon tells nothing on this Mac's own desktop.
     std::fs::create_dir_all(session.path(".yonder")).unwrap();
-    std::fs::write(session.path(".yonder/config.toml"), "[notify]\nlocal = false\n").unwrap();
+    std::fs::write(session.path(".yonder/config.toml"), "").unwrap();
 }
 
 /// An agent in a space of its own on the test core, started from
@@ -1168,7 +1168,7 @@ fn a_pi_agent_is_talked_to_as_a_conversation() {
     // Over the field: Pi's model and thinking, as its status line says,
     // and the tokens its context holds, as its last answer did (written as
     // its 3rd entry); not how full it is.
-    app.wait_for_within("text:model-x · high", SLOW).unwrap();
+    app.wait_for_within("text:model-x · High", SLOW).unwrap();
     app.wait_until("its tokens by its name", SLOW, |s| s.texts().iter().any(|t| t.ends_with(" · 50,003 tokens"))).unwrap();
     assert_eq!(app.screen().count("text:Context 13%"), Ok(0));
     // Its terminal, a press away, and back.
@@ -1287,7 +1287,7 @@ fn a_pi_agent_works_is_stopped_and_goes_back() {
 
     // A picture goes beside it and shows over the field, none of its path
     // among the words; taken out, or sent with them.
-    let shot = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png")).unwrap();
+    let shot = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/picture.png")).unwrap();
     let picked = shot.clone();
     app.on_pick(move |_| vec![nsh_core::picker::PickedFile::new("shot.png", "image/png", nsh_core::ImageData::new(picked.clone()))]);
     let words = |s: &nsh_testing::Screen| s.input_text("id:talk").ok().flatten().unwrap_or_default().to_owned();
@@ -1431,7 +1431,7 @@ fn what_a_pi_agent_names_opens() {
     app.back().unwrap();
     app.wait_for_within("id:talk", SLOW).unwrap();
     // A picture is shown, not its bytes.
-    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png"), session.path("named/drawn.png")).unwrap();
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/picture.png"), session.path("named/drawn.png")).unwrap();
     app.press("text:~/named/drawn.png").unwrap();
     app.wait_for_within("id:picture", SLOW).unwrap();
     app.back().unwrap();
@@ -1446,7 +1446,7 @@ fn its_steps_show_as_it_works_and_fold_to_a_line() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let session = std::sync::Arc::new(Session::new());
     yonder_on(&session);
-    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png"), session.path("icon.png")).unwrap();
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/picture.png"), session.path("icon.png")).unwrap();
     let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
     let address = agent_in_a_space(&runtime, &session, FAKE_PI);
     let mut app = connected(&served);
@@ -1592,7 +1592,7 @@ fn a_note_is_read_gone_through_and_quoted() {
     for f in ["vault/.obsidian", "vault/wiki", "vault/pics"] {
         std::fs::create_dir_all(session.path(f)).unwrap();
     }
-    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png"), session.path("vault/pics/drawn.png")).unwrap();
+    std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/picture.png"), session.path("vault/pics/drawn.png")).unwrap();
     let filler = "Some words of no note at all.\n\n".repeat(40);
     std::fs::write(session.path("vault/wiki/other.md"), format!("# The other one\n\n{filler}## Far down\n\nIts far words.\n\n{filler}")).unwrap();
     let wide = "a cell with a good many words in it, more than there is room for";
@@ -2225,7 +2225,8 @@ fn a_reply_is_quoted_and_phrases_go_into_what_is_written() {
     assert_eq!(written(app.screen()), "run the tests", "not sent");
 
     // A message of yours, held: saved too, after it.
-    app.long_press("text:hello").unwrap();
+    // (The words selected are over the field too.)
+    app.long_press("text:hello >> nth=0").unwrap();
     pick(&mut app, "phrase");
     app.wait_until("both kept", SLOW, |_| kept() == ["run the tests", "hello"]).unwrap();
 
@@ -3388,7 +3389,7 @@ fn what_is_written_to_each_bot_and_its_conversation_outlive_the_app() {
     assert_eq!(written(app.screen()), "half a thought for nova");
     // What it changed opens, though nothing came from the computer yet.
     app.press("id:edited").unwrap();
-    app.wait_until("its page", SLOW, |s| s.texts() == ["What it changed", "Not connected"]).unwrap();
+    app.wait_until("its page", SLOW, |s| s.texts() == ["What it changed this turn", "Not connected"]).unwrap();
     let _ = std::fs::remove_dir_all(&kept);
 }
 
@@ -3676,7 +3677,7 @@ fn a_codex_just_started_has_nothing_said_until_it_is_sent_a_message() {
     app.press("label:Send").unwrap();
     app.wait_for_within("text:Done with check the disk", SLOW).unwrap();
     // Over the field: its model and the tokens its context holds.
-    app.wait_until("its model and tokens", SLOW, |s| s.count("text:model-z") == Ok(1) && s.count("text:131,419") == Ok(1)).unwrap();
+    app.wait_until("its model and tokens", SLOW, |s| s.count("text:model-z") == Ok(1) && s.count("text:131K") == Ok(1)).unwrap();
     // Long since, it is told from near its end; what was before, asked for.
     let filler = "{\"type\":\"turn_context\",\"payload\":{\"model\":\"model-z\"}}\n".repeat(1700);
     let made = std::process::Command::new("find").arg(session.path(".codex/sessions")).args(["-name", "*.jsonl"]).output().unwrap();
@@ -3887,25 +3888,26 @@ fn another_model_is_chosen_with_how_hard_it_thinks() {
     app.wait_for_within("label:/Model model-x/", SLOW).unwrap();
     app.press("id:model").unwrap();
     app.wait_for_within("id:model:fake/model-y", SLOW).unwrap();
-    app.type_text("id:model-field", "Y").unwrap();
-    app.wait_until("the others gone", SLOW, |s| s.count("id:model:fake/small") == Ok(0) && s.count("id:model:fake/model-y") == Ok(1)).unwrap();
+    // A few: nothing to look for among them.
+    assert_eq!(app.screen().count("id:model-field"), Ok(0));
     app.press("id:model:fake/model-y").unwrap();
+    app.wait_until("put away at once", SLOW, |s| s.count("id:models") == Ok(0)).unwrap();
+    // (Shown by the field, while that is written in.)
+    app.wait(Duration::from_millis(600)).unwrap();
+    app.type_text("id:talk", "s").unwrap();
+    app.wait_for_within("label:/Model model-y · High/", SLOW).unwrap();
+    // As hard as it is to think, the same.
+    app.wait(Duration::from_millis(1500)).unwrap();
+    app.press("id:model").unwrap();
     app.wait_for_within("id:level:low", SLOW).unwrap();
     app.press("id:level:low").unwrap();
-    app.press("id:model-use").unwrap();
-    app.wait_until("put away", SLOW, |s| s.count("id:models") == Ok(0)).unwrap();
-    app.wait_until("the sheet gone", SLOW, |s| s.count("id:model-use") == Ok(0)).unwrap();
+    app.wait_until("the sheet gone", SLOW, |s| s.count("id:models") == Ok(0)).unwrap();
     app.wait(Duration::from_millis(600)).unwrap();
     app.type_text("id:talk", "so").unwrap();
-    app.wait_for_within("label:/Model model-y · low/", SLOW).unwrap();
+    app.wait_for_within("label:/Model model-y · Low/", SLOW).unwrap();
 
-    // Asked again, it is the one marked; one that doesn't think has nothing
-    // to choose of that.
     app.clear("id:talk").unwrap();
-    app.press("id:model").unwrap();
-    app.wait_for_within("id:model:now:fake/model-y", SLOW).unwrap();
-    app.press("id:model:fake/small").unwrap();
-    app.wait_until("no levels", SLOW, |s| s.count("id:levels") == Ok(0)).unwrap();
+    app.wait(Duration::from_millis(1500)).unwrap();
 
     // Something opened there meanwhile would take the command: it is
     // closed first.
@@ -3914,8 +3916,34 @@ fn another_model_is_chosen_with_how_hard_it_thinks() {
         core.call("terminal.send", serde_json::json!({ "terminal": address, "text": "/model" })).await.unwrap();
     });
     let _ = app.wait_until("open there", Duration::from_secs(2), |_| false);
-    app.press("id:model-use").unwrap();
-    app.wait_until("put away again", SLOW, |s| s.count("id:model-use") == Ok(0)).unwrap();
+    app.press("id:model").unwrap();
+    app.wait_for_within("id:model:fake/small", SLOW).unwrap();
+    app.press("id:model:fake/small").unwrap();
+    app.wait_until("put away again", SLOW, |s| s.count("id:models") == Ok(0)).unwrap();
+    app.wait(Duration::from_millis(600)).unwrap();
+    app.type_text("id:talk", "s").unwrap();
+    app.wait_for_within("label:/Model small/", SLOW).unwrap();
+    // One that doesn't think has nothing to choose of that.
+    app.wait(Duration::from_millis(1500)).unwrap();
+    app.press("id:model").unwrap();
+    app.wait_for_within("id:model:fake/small", SLOW).unwrap();
+    app.wait(Duration::from_millis(1500)).unwrap();
+    assert_eq!(app.screen().count("id:levels"), Ok(0));
+}
+
+/// A press on one of the app's notifications brings its window back, closed
+/// or behind others.
+#[test]
+fn on_a_mac_a_notification_pressed_brings_the_window() {
+    use nsh_core::{desktop::{DesktopCommand, WindowRequest}, Command};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let session = Session::new();
+    let served = runtime.block_on(computer::serve(&session, Options::default())).unwrap();
+    let mut app = on_a_mac(&served);
+    let asked = |s: &nsh_testing::Screen, what: WindowRequest| s.commands().iter().any(|(_, c)| matches!(c, Command::Desktop(d) if matches!(&**d, DesktopCommand::Request(r) if *r == what)));
+    assert!(!asked(app.screen(), WindowRequest::Focus));
+    press_told(&mut app, "x\0matter:news-1:nova");
+    app.wait_until("its window", SLOW, |s| asked(s, WindowRequest::Show) && asked(s, WindowRequest::Focus)).unwrap();
 }
 
 /// Kept by macOS from telling anything, the app says so where one chooses
@@ -3996,12 +4024,12 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     app.wait_until("answered", SLOW, |s| s.texts().concat().contains("Wrote ")).unwrap();
 
     // Return while a picture is on its way sends nothing: both go together.
-    let mut shot = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icon.png")).unwrap();
+    let mut shot = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/picture.png")).unwrap();
     shot.resize(6 << 20, 0);
     app.on_pick(move |_| vec![nsh_core::picker::PickedFile::new("shot.png", "image/png", nsh_core::ImageData::new(shot.clone()))]);
     app.type_text("id:talk", "see this").unwrap();
     app.press("id:add").unwrap();
-    pick(&mut app, "picture");
+    app.choose_menu_item("Send a picture").unwrap();
     app.submit("id:talk").unwrap();
     app.wait_for_within("id:attached", SLOW).unwrap();
     assert_eq!(written(app.screen()), "see this");
@@ -4052,7 +4080,7 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     // (Read as it is written, the third has not failed yet.)
     app.wait_until("the one that failed isn't counted", SLOW, |s| s.texts().concat().contains("edited 2 files")).unwrap();
     app.press("label:Changed 2 files").unwrap();
-    app.wait_for_within("id:beside >> text:What it changed", SLOW).unwrap();
+    app.wait_for_within("id:beside >> text:What it changed this turn", SLOW).unwrap();
     app.wait_for("id:conversation").unwrap();
     // No room for the left column too: it gives way, and comes back over
     // the conversation: what is beside, being read, stays.
@@ -4116,13 +4144,11 @@ fn on_a_mac_one_talks_in_the_middle_and_looks_beside() {
     // A file too long to show whole says that only what shows is copied.
     app.wait_for_within("text:the long one", SLOW).unwrap();
     app.press("id:file-more").unwrap();
-    app.wait_for_within("text:Copy all of it", SLOW).unwrap();
-    pick(&mut app, "path");
+    app.choose_menu_item("Copy all of it").unwrap();
     app.press("text:the long one").unwrap();
     app.wait_until("the long one", SLOW, |s| s.texts().concat().contains("some words of it")).unwrap();
     app.press("id:file-more").unwrap();
-    app.wait_for_within("text:Copy what is shown", SLOW).unwrap();
-    pick(&mut app, "path");
+    app.choose_menu_item("Copy what is shown").unwrap();
 
     // Closed, the window is only hidden.
     app.press_window_close("main").unwrap();

@@ -1,7 +1,7 @@
 //! `yonder daemon` (once a binary of its own, yonderd): fires reminders
 //! when they are due. Every `daemon.tick_secs` it sends what is due to
 //! each bot's own terminal (`hc send`; the terminal labelled
-//! `yonder.bot=<name>`) and shows a notification here. It listens to
+//! `yonder.bot=<name>`). It listens to
 //! the bots linked to WeChat (`yonder wechat link`), a thread each
 //! (`listen`), and delivers what their owners say there as soon as it
 //! is heard; once the bot's turn is over, what it said goes back to them
@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use yonder_core::config::Config;
-use yonder_core::daemon::{Daemon, InstanceLock, LocalNotifier, running_pid};
+use yonder_core::daemon::{Daemon, InstanceLock, running_pid};
 use yonder_core::hc::Hc;
 use yonder_core::history;
 use yonder_core::keychain::{Keychain, wechat_account};
@@ -75,9 +75,8 @@ fn rounds(cli: Cli) -> Result<(), Fail> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let hc = Hc { bin: Hc::bin(&config.hc.bin, &home), home: dir.clone(), stop: &STOP };
     let hc_bin = hc.bin.clone();
-    let notifier = LocalNotifier { enabled: config.notify.local, stop: &STOP };
     let to_log = log.clone();
-    let mut daemon = Daemon::new(store, hc, notifier, &STOP, Box::new(move |line| to_log.borrow_mut().line(line)))
+    let mut daemon = Daemon::new(store, hc, &STOP, Box::new(move |line| to_log.borrow_mut().line(line)))
         .map_err(|e| (e.code(), e.to_string(), "look at ledger.db in Yonder's home"))?;
 
     if cli.once {

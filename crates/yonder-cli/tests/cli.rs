@@ -1,5 +1,5 @@
 //! The `yonder` binary (and `yonder daemon`) against a ledger in a temporary
-//! Yonder home, with their own config (no notifications) and the fake
+//! Yonder home, with their own config and the fake
 //! hc in tests/fake-hc.sh, which logs what it is sent to `hc.log`. The
 //! bot nova (made at the first `remind` or `daemon`) is who reminders are
 //! for unless a test says otherwise (`YONDER_BOT=nova`); the fake hc says
@@ -22,7 +22,7 @@ impl Ledger {
         let dir = std::env::temp_dir().join(format!("yonder-cli-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("config.toml"), format!("[notify]\nlocal = false\n{config}")).unwrap();
+        std::fs::write(dir.join("config.toml"), config).unwrap();
         Ledger(dir)
     }
 

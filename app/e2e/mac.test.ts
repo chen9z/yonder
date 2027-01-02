@@ -93,16 +93,47 @@ describe("mac", () => {
     await app.screenshot(`${OUT}/answered.png`);
   }, 60000);
 
-  test("another model", async () => {
+  test("another model, over its button, by one press", async () => {
     await app.press("id:model");
     await app.waitFor("id:model:fake/model-y", { timeout: 20000 });
-    await app.press("id:model:fake/model-y");
+    await app.waitFor("id:level:high", { timeout: 20000 });
     await app.wait(400);
     await app.screenshot(`${OUT}/models.png`);
-    expect(all()).toContain("model-x · high");
-    await app.press("id:model-use");
-    await app.waitFor("id:models", { state: "gone", timeout: 20000 });
-    await until("on it", () => all().includes("model-y · high"));
+    // Beside it, it goes; nothing is changed.
+    await app.keyboard.press("escape");
+    await app.waitFor("id:models", { state: "gone" });
+    expect(all()).toContain("model-x · 高");
+    await app.press("id:model");
+    await app.waitFor("id:model:fake/model-y");
+    await app.wait(1500);
+    await app.press("id:model:fake/model-y");
+    await app.waitFor("id:models", { state: "gone", timeout: 5000 });
+    await until("on it", () => all().includes("model-y · 高"));
+  }, 60000);
+
+  test("words selected, quoted by a press over them", async () => {
+    const at = app.layout("text:Noted it all");
+    // From beyond its end, in the middle of its row, to near its start.
+    await app.drag("text:Noted it all", { x: 8 - at.width / 2, y: 0 });
+    await app.waitFor("id:quote-part", { timeout: 5000 });
+    await app.wait(300);
+    await app.screenshot(`${OUT}/selected.png`);
+    const press = app.layout("id:quote-part");
+    const words = app.layout("text:Noted it all");
+    // Over the words, not on them; the page stays where it was.
+    expect(words.y).toBe(at.y);
+    expect(press.y + press.height).toBeLessThanOrEqual(words.y + 1);
+    await app.press("id:quote-part");
+    await app.waitFor("id:quoted");
+    await app.waitFor("id:quote-part", { state: "gone" });
+    await app.screenshot(`${OUT}/quoted.png`);
+    // And one writes on at once.
+    await app.wait(300);
+    await app.keyboard.press("k");
+    await until("typed after it", () => field().endsWith("k"));
+    await app.keyboard.press("backspace");
+    await app.press("id:unquote");
+    await app.waitFor("id:quoted", { state: "gone" });
   }, 60000);
 
   test("changed files, one line, beside; Escape", async () => {
@@ -156,6 +187,14 @@ describe("mac", () => {
     await app.press("id:set:Scheduled");
     await app.wait(500);
     await app.screenshot(`${OUT}/scheduled.png`);
+    // One of them, in the middle; Escape puts away only it.
+    await app.press("id:task:R-0001");
+    await app.waitFor("id:matter >> text:/gpu-box/");
+    await app.wait(300);
+    await app.screenshot(`${OUT}/task.png`);
+    await app.keyboard.press("escape");
+    await app.waitFor("id:matter", { state: "gone" });
+    expect(app.shows("id:set-up")).toBe(true);
     await app.press("id:set:Bots");
     await app.press("id:defined:nova");
     await app.waitFor("id:soul", { timeout: 15000 });
@@ -237,6 +276,15 @@ describe("mac", () => {
     await app.waitFor("id:front", { timeout: 20000 });
     await app.wait(1500);
     await app.screenshot(`${OUT}/note.png`);
+    const at = app.layout("text:选丙。");
+    await app.drag("text:选丙。", { x: 4 - at.width / 2, y: 0 });
+    await app.waitFor("id:quote-file", { timeout: 5000 });
+    await app.wait(300);
+    await app.screenshot(`${OUT}/note-selected.png`);
+    await app.press("id:quote-file");
+    await app.waitFor("id:quoted");
+    await app.press("id:unquote");
+    await app.waitFor("id:quoted", { state: "gone" });
     await app.press("id:beside-close");
     await app.waitFor("id:beside", { state: "gone" });
   }, 90000);
@@ -275,11 +323,20 @@ describe("mac", () => {
     await app.screenshot(`${OUT}/new.png`);
     // No project there yet: not asked in which, and said at once that it starts.
     for (const key of ["p", "i", "enter"]) await app.keyboard.press(key);
-    await app.waitFor("id:starting");
+    // (Up within a moment, it is turned to instead.)
+    await until("starting, or there", () => app.shows("id:starting") || all().includes("没法显示成对话"));
     await app.screenshot(`${OUT}/starting.png`);
     // This one ends at once: said, not waited for in silence.
     await app.waitFor("id:starting", { state: "gone", timeout: 30000 });
     await app.screenshot(`${OUT}/started.png`);
+    await go("talk:t1", "one");
+    // From a project's name: with whom, and nothing else.
+    const before = app.texts().filter((t) => t === "Pi").length;
+    await app.press("id:new-in:notes");
+    await app.chooseMenuItem("Pi");
+    await until("one more there", () => app.texts().filter((t) => t === "Pi").length > before);
+    await app.wait(1000);
+    await app.screenshot(`${OUT}/in-project.png`);
     await go("talk:t1", "one");
   }, 60000);
 

@@ -4,7 +4,7 @@
 //! words chosen in it quoted in the conversation it was opened from.
 
 use crate::i18n::t;
-use crate::live::{live, off, Live};
+use crate::live::{off, Live};
 use crate::nav::{self, Route};
 use crate::pieces::{Piece, GAP};
 use crate::prefs::Prefs;
@@ -537,6 +537,18 @@ pub fn reads(live: Live, on: Option<String>, full: String, words: &str, go: Sign
             ),
         })
     });
+    let chosen = signal(None::<Bounds<Points>>);
+    let quote = move || {
+        let words = picked.get_untracked();
+        if words.is_empty() {
+            return;
+        }
+        terminal::quote(&format!("Re {full} \"{}\"", chat::cut(&words.replace('"', "'"), QUOTED)));
+        // Beside it, on the desktop; under it, on a phone.
+        if let Some(at) = untracked(talk).filter(|_| !desk::on()) {
+            nav::truncate(at + 1);
+        }
+    };
     view()
         .flex_1()
         .child(
@@ -546,11 +558,23 @@ pub fn reads(live: Live, on: Option<String>, full: String, words: &str, go: Sign
                     .pb(px(32.0))
                     .gap(px(14.0))
                     .children(said.map(about))
-                    .child(view().selectable(true).on_text_selection_change(move |e: &TextSelectionEvent| picked.set(e.text.split_whitespace().collect::<Vec<_>>().join(" "))).child(body)),
+                    .child(
+                        view()
+                            .selectable(true)
+                            .on_text_selection_change(move |e: &TextSelectionEvent| {
+                                picked.set(e.text.split_whitespace().collect::<Vec<_>>().join(" "));
+                                chosen.set(e.bounds.filter(|_| !e.dragging && !e.text.trim().is_empty()));
+                            })
+                            .child(body)
+                            .child(when(move || desk::on() && chosen.with(Option::is_some) && talk().is_some(), {
+                                let quote = quote.clone();
+                                move || ui::by_words(chosen, "quote-file", quote.clone())
+                            })),
+                    ),
             ),
         )
-        .child(when(move || picked.with(|p| !p.is_empty()) && talk().is_some(), move || {
-            let full = full.clone();
+        // (On a phone the handles are by the words.)
+        .child(when(move || !desk::on() && picked.with(|p| !p.is_empty()) && talk().is_some(), move || {
             view()
                 .flex_row()
                 .items_center()
@@ -564,21 +588,9 @@ pub fn reads(live: Live, on: Option<String>, full: String, words: &str, go: Sign
                 .role(AccessibilityRole::Button)
                 .label(t!("Quote in the conversation"))
                 .test_id("quote-file")
-                .on_press(move || {
-                    let words = picked.get_untracked();
-                    if words.is_empty() {
-                        return;
-                    }
-                    terminal::quote(&format!("Re {full} \"{}\"", chat::cut(&words.replace('"', "'"), QUOTED)));
-                    // Beside it, on the desktop; under it, on a phone.
-                    if let Some(at) = untracked(talk).filter(|_| !desk::on()) {
-                        nav::truncate(at + 1);
-                    } else if let Some(live) = self::live() {
-                        live.say(Note::info(t!("Quoted"), t!("It is over the field.")));
-                    }
-                })
-                .child(ui::glyph("text-quote", 15.0, theme::ACCENT))
-                .child(text(t!("Quote in the conversation")).text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT))
+                .on_press(quote.clone())
+                .child(ui::glyph("text-quote", 15.0, theme::MUTED))
+                .child(text(t!("Quote in the conversation")).text_size(theme::CALLOUT).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND))
         }))
 }
 

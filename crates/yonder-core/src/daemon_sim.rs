@@ -214,17 +214,11 @@ fn tell(_: &mut Store, _: &str, about: &str, _: &str) -> Result<(), String> {
     })
 }
 
-struct Quiet;
-
-impl Notifier for Quiet {
-    fn notify(&mut self, _: &str, _: &str) {}
-}
-
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 struct Sim {
     dir: PathBuf,
-    d: Daemon<Hc, Quiet>,
+    d: Daemon<Hc>,
     link: Link,
     now: i64,
     n: usize,
@@ -233,9 +227,9 @@ struct Sim {
 const T0: i64 = 1_795_668_322;
 
 /// yonderd started (again) on the ledger in `dir`.
-fn daemon(dir: &Path) -> Daemon<Hc, Quiet> {
+fn daemon(dir: &Path) -> Daemon<Hc> {
     world(|w| w.stopped = None);
-    let mut d = Daemon::new(Store::open(dir).unwrap(), Hc, Quiet, &RUNNING, Box::new(|_| {})).unwrap();
+    let mut d = Daemon::new(Store::open(dir).unwrap(), Hc, &RUNNING, Box::new(|_| {})).unwrap();
     d.store.set_busy_timeout(Duration::ZERO).unwrap();
     d.sessions = Sessions::under(dir);
     d.answer = tell;

@@ -822,7 +822,7 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
     });
     // Nothing left in it.
     effect(move || if open.get() && waits.with(Vec::is_empty) && fresh.with(Vec::is_empty) { open.set(false) });
-    let heading = |title: &'static str| text(title).px(px(20.0)).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED);
+    let heading = |title: &'static str| text(title).px(px(if crate::desk::on() { 16.0 } else { 20.0 })).text_size(theme::FOOTNOTE).font_weight(FontWeight::SEMIBOLD).text_color(theme::MUTED);
     let inside = move || {
         let (live, others) = (live.clone(), live.clone());
         scroll()
@@ -836,9 +836,10 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
             })
             .child(
                 view()
-                    .gap(px(10.0))
+                    .gap(px(if crate::desk::on() { 0.0 } else { 10.0 }))
                     .test_id("inbox-sheet")
-                    .child(when(move || !waits.with(Vec::is_empty), move || heading(t!("Needs your word"))))
+                    // (On the desktop each says so itself.)
+                    .child(when(move || !crate::desk::on() && !waits.with(Vec::is_empty), move || heading(t!("Needs your word"))))
                     .child(each(
                         move || waits.get(),
                         |w| match w {
@@ -854,7 +855,7 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
                             Waits::Stuck(s) => to_see(&live, &s.bot, t!("Messages held up"), s.says(), close).into_element(),
                         },
                     ))
-                    .child(when(move || !fresh.with(Vec::is_empty), move || heading(t!("News"))))
+                    .child(when(move || !fresh.with(Vec::is_empty), move || heading(t!("News")).map(|t| if crate::desk::on() { t.pt(px(12.0)) } else { t })))
                     .child(each(move || fresh.get(), |n| n.id, move |n, _| {
                         let n = n.get_untracked();
                         let id = n.id;
@@ -872,15 +873,15 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
             view()
                 .mx(px(24.0))
                 .mb(px(6.0))
-                .pb(px(12.0))
-                .rounded(px(14.0))
-                .bg(theme::CHROME)
+                // (The last one's line, under the edge.)
+                .rounded(px(16.0))
+                .bg(theme::POPOVER)
                 .border_1()
                 .border_color(theme::BORDER)
                 .shadow_md()
                 .overflow_hidden()
-                .child(view().pt(px(12.0)).child(inside()))
-                // In the first heading's line.
+                .child(inside())
+                // In the first one's line.
                 .child(view().absolute().top(px(7.0)).right(px(8.0)).w(px(26.0)).h(px(26.0)).rounded(px(7.0)).items_center().justify_center().map(ui::lit).role(AccessibilityRole::Button).label(t!("Close")).tooltip(ui::tip(t!("Close"), "esc")).test_id("inbox-close").on_press(close).child(ui::glyph("x", 14.0, theme::MUTED)))
         })
         .into_element();
@@ -895,7 +896,7 @@ fn whole(live: Live, waits: Memo<Vec<Waits>>, fresh: Memo<Vec<News>>, open: Sign
 /// the way to its conversation.
 fn news_card(live: &Live, n: News, first: impl Fn() + Copy + 'static) -> View {
     let doc = crate::pieces::parsed(&if n.failed { t!("Failed: {}", n.said) } else { n.words() }).0;
-    card(
+    piece(
         view()
             .px(px(16.0))
             .pt(px(14.0))
@@ -940,29 +941,33 @@ fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: imp
     view()
         .mx(px(if crate::desk::on() { 24.0 } else { 12.0 }))
         .mb(px(6.0))
-        .p(px(14.0))
-        .gap(px(6.0))
+        .px(px(14.0))
+        .py(px(if crate::desk::on() { 10.0 } else { 14.0 }))
+        .gap(px(if crate::desk::on() { 3.0 } else { 6.0 }))
         .rounded(px(14.0))
         .bg(theme::POPOVER)
         .border_1()
-        .border_color(ui::faint(theme::WORKING))
+        .border_color(theme::BORDER)
         .test_id("inbox")
         .child(calls(t!("Needs your word"), {
             let bot = a.bot.clone();
             move || if count() > 1 { format!("{bot} · {}", t!("{} in all", count())) } else { bot.clone() }
         }))
-        .child(text(a.question.clone()).text_size(theme::BODY).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
-        .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED)))
-        .child(
-            view()
+        .child({
+            let desk = crate::desk::on();
+            let words = view()
+                .gap(px(3.0))
+                .child(text(a.question.clone()).text_size(if desk { theme::CALLOUT } else { theme::BODY }).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND))
+                .children(a.why.clone().map(|w| text(w).text_size(theme::FOOTNOTE).text_color(theme::MUTED)));
+            let presses = view()
                 .flex_row()
                 .gap(px(8.0))
-                .pt(px(4.0))
                 .opacity(move || if off() { 0.5_f32 } else { 1.0 })
-                .map(|v| if crate::desk::on() { v.flex_wrap() } else { v })
                 .children(answers)
-                .child(choice("…".into(), false, false).w(px(48.0)).justify_center().label(t!("In your own words…")).test_id(&format!("quick-more:{}", a.id)).on_press(more)),
-        )
+                .child(choice("…".into(), false, false).w(px(if desk { 36.0 } else { 48.0 })).justify_center().label(t!("In your own words…")).test_id(&format!("quick-more:{}", a.id)).on_press(more));
+            // On the desktop beside the question, where there is room.
+            if desk { view().flex_row().flex_wrap().items_center().gap(px(10.0)).child(words.flex_grow(1.0)).child(presses) } else { view().gap(px(10.0)).child(words).child(presses) }
+        })
 }
 
 /// An answer to press; the one its bot would pick stands out, and (with
@@ -970,9 +975,7 @@ fn quick_card(live: Live, a: Ask, count: impl Fn() -> usize + 'static, more: imp
 fn choice(said: String, picked: bool, room: bool) -> View {
     let desk = crate::desk::on();
     let (ink, under) = match (picked, room) {
-        (true, false) => (theme::ACCENT_FOREGROUND, theme::ACCENT),
-        // As wide as the card, all of it in that color is too much.
-        (true, true) => (theme::ACCENT, theme::POPOVER),
+        (true, false) => (theme::SOLID_FOREGROUND, theme::SOLID),
         _ => (theme::FOREGROUND, theme::RAISED),
     };
     view()
@@ -983,12 +986,12 @@ fn choice(said: String, picked: bool, room: bool) -> View {
         .py(px(if desk { 4.0 } else { 9.0 }))
         .rounded(px(if desk { 8.0 } else { 10.0 }))
         .bg(under)
-        .map(|v| if picked && room { v.bg(ui::faint(theme::ACCENT)) } else { v })
+        .map(|v| if desk && room { v.self_start().gap(px(8.0)) } else { v })
         .map(ui::dims)
         .role(AccessibilityRole::Button)
         .label(said.clone())
-        .child(text(said).flex_shrink(1.0).map(|t| if room { t.flex_1() } else { t }).text_size(if desk { theme::CALLOUT } else { theme::ROW }).font_weight(FontWeight::MEDIUM).text_color(ink))
-        .children((picked && room).then(|| text(t!("Suggested")).text_size(theme::CAPTION).text_color(ink)))
+        .child(text(said).flex_shrink(1.0).map(|t| if room && !desk { t.flex_1() } else { t }).text_size(if desk { theme::CALLOUT } else { theme::ROW }).font_weight(FontWeight::MEDIUM).text_color(ink))
+        .children((picked && room).then(|| text(t!("Suggested")).text_size(theme::CAPTION).text_color(theme::DIM)))
 }
 
 /// What the person has to do with it, over a card: that, then `more`,
@@ -1119,6 +1122,12 @@ pub fn small(s: String) -> Text {
     text(s).text_size(theme::FOOTNOTE).text_color(theme::MUTED).selectable(true)
 }
 
+/// One thing told: a card on the sheet; on the desktop what it is on is
+/// one already.
+fn piece(what: impl IntoElement) -> View {
+    if crate::desk::on() { view().border_b(px(1.0)).border_color(theme::BORDER).child(what) } else { card(what) }
+}
+
 pub fn card(rows: impl IntoElement) -> View {
     ui::on_card().child(rows)
 }
@@ -1162,15 +1171,15 @@ fn see_button(live: &Live, bot: &str, newest: bool, first: impl Fn() + 'static) 
             first();
             see(&live, &whose, newest);
         })
-        .child(text(t!("Open chat")).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT))
-        .child(ui::glyph("chevron-right", 12.0, theme::ACCENT))
+        .child(text(t!("Open chat")).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::MUTED))
+        .child(ui::glyph("chevron-right", 12.0, theme::DIM))
 }
 
 /// What its conversation shows more of: a press on its card goes there.
 fn to_see(live: &Live, bot: &str, what: &'static str, said: String, first: impl Fn() + Copy + 'static) -> View {
     let who = bot.to_owned();
     let words = view().px(px(16.0)).pt(px(12.0)).pb(px(4.0)).gap(px(4.0));
-    card(words.child(calls(what, move || who.clone())).child(text(said).text_size(theme::ROW).text_color(theme::FOREGROUND).number_of_lines(6)).child(view().flex_row().justify_end().child(see_button(live, bot, true, first)))).test_id(&format!("to-see:{bot}"))
+    piece(words.child(calls(what, move || who.clone())).child(text(said).text_size(theme::ROW).text_color(theme::FOREGROUND).number_of_lines(6)).child(view().flex_row().justify_end().child(see_button(live, bot, true, first)))).test_id(&format!("to-see:{bot}"))
 }
 
 /// An ask, open: what it is, its answers to press, the person's own
@@ -1195,7 +1204,7 @@ fn ask_card(live: Live, a: Ask, first: impl Fn() + Copy + 'static) -> impl IntoE
             }
         });
     };
-    card(
+    piece(
         view()
             .p(px(16.0))
             .gap(px(10.0))
@@ -1211,12 +1220,12 @@ fn ask_card(live: Live, a: Ask, first: impl Fn() + Copy + 'static) -> impl IntoE
                 view()
                     .gap(px(8.0))
                     .opacity(move || if off() { 0.5_f32 } else { 1.0 })
-                    .children(options)
+                    .child(view().gap(px(8.0)).map(|v| if crate::desk::on() { v.flex_row().flex_wrap() } else { v }).children(options))
                     .child(
                         view()
                             .flex_row()
                             .items_center()
-                            .justify_between()
+                            .map(|v| if crate::desk::on() { v.gap(px(18.0)) } else { v.justify_between() })
                             .child(quiet(t!("In your own words…"), write).disabled(off).test_id(&format!("own-words:{}", a.id)))
                             .child(quiet(t!("Never mind"), move || act(&away, &away_id, format!("ask dismiss {}", quoted(&away_id)))).disabled(off).test_id(&format!("put-away:{}", a.id)))
                             .child(see_button(&live, &a.bot, true, first)),
@@ -1322,7 +1331,7 @@ pub fn file_button(file: String, label: Option<&'static str>, first: impl Fn() +
         .h(px(32.0))
         .px(px(12.0))
         .rounded(px(16.0))
-        .bg(ui::faint(theme::ACCENT))
+        .bg(theme::RAISED)
         .hit_slop(ui::reach(32.0))
         .role(AccessibilityRole::Button)
         .label(format!("{}: {name}", t!("Open the file")))
@@ -1331,8 +1340,8 @@ pub fn file_button(file: String, label: Option<&'static str>, first: impl Fn() +
             first();
             nav::push(crate::files::route(Place { on: None, folder: "/".into() }, file.clone(), None));
         })
-        .child(ui::glyph("file", 14.0, theme::ACCENT))
-        .child(text(shown).flex_shrink(1.0).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::ACCENT).number_of_lines(1))
+        .child(ui::glyph("file", 14.0, theme::MUTED))
+        .child(text(shown).flex_shrink(1.0).text_size(theme::FOOTNOTE).font_weight(FontWeight::MEDIUM).text_color(theme::FOREGROUND).number_of_lines(1))
 }
 
 /// A time a reminder went off, on the line of them all (down to the
@@ -1373,8 +1382,8 @@ pub fn sheet(live: Live) -> impl IntoElement {
     // Whose, with the way to its conversation.
     let of = move |bot: &str, said: String| view().flex_row().items_center().child(small(said).flex_1()).children((!bot.is_empty()).then(|| see_button(&live, bot, false, close)));
     let title = move |s: String| text(s).text_size(theme::HEADLINE).font_weight(FontWeight::SEMIBOLD).text_color(theme::FOREGROUND).selectable(true);
-    ui::bottom_sheet().open(move || Some(open.with(Option::is_some))).on_close(close).on_cancel(close).child(view().w_full().child(
-        ui::sheet_panel().pb(move || px(safe_area().bottom.0 + 16.0)).child(ui::grabber().mb(px(12.0))).child(
+    ui::over(move || open.with(Option::is_some), close, move || {
+        let (own, of) = (own.clone(), of.clone());
             scroll().max_h(move || px(window().height.0 * 0.7)).child(dynamic(move || {
                 let all = view().px(px(20.0)).gap(px(10.0)).test_id("matter");
                 match open.get() {
@@ -1414,6 +1423,9 @@ pub fn sheet(live: Live) -> impl IntoElement {
                         let runs: Vec<View> = t.runs.into_iter().enumerate().map(|(n, r)| went_off(r, n == last, close)).collect();
                         // Older Yonders have nothing changed, nor go off when told.
                         let can = t.next.is_some() && known.with(|m| m.workers.is_some());
+                        // Half of a phone's sheet each; as wide as their words on the
+                        // desktop.
+                        let wide = |v: View| if crate::desk::on() { v.h(px(30.0)).px(px(12.0)).rounded(px(8.0)) } else { v.flex_1() };
                         let does = can.then(|| {
                             let (live, id, change, name) = (own.clone(), t.id.clone(), t.id.clone(), t.name.clone());
                             view()
@@ -1423,22 +1435,24 @@ pub fn sheet(live: Live) -> impl IntoElement {
                                 .child(ui::ghost_button(t!("Change it"), move || {
                                     close();
                                     nav::push(Route::Change { id: change.clone(), title: name.clone() });
-                                }).flex_1().test_id("task-change"))
+                                }).map(wide).test_id("task-change"))
                                 .child(ui::ghost_button(t!("Run it now"), move || {
                                     close();
                                     act(&live, &id, format!("remind now {}", quoted(&id)));
-                                }).flex_1().test_id("task-now"))
+                                }).map(wide).test_id("task-now"))
                         });
                         all.child(view().gap(px(4.0)).child(title(t.name.clone())).child(of(&t.bot, about)))
-                            .children((t.content.trim() != t.name).then(|| small(t.content)))
                             .children(does)
-                            .child(view().pt(px(8.0)).children(runs))
+                            .children((!runs.is_empty()).then(|| view().pt(px(8.0)).children(runs)))
+                            // What came of it is why it is opened: what its
+                            // bot is told to do, after that.
+                            .children((t.content.trim() != t.name).then(|| view().gap(px(4.0)).pt(px(8.0)).child(text(t!("What it is told to do")).text_size(theme::CAPTION).font_weight(FontWeight::MEDIUM).text_color(theme::DIM)).child(small(t.content))))
                             .into_element()
                     }
                 }
-            })),
-        ),
-    ))
+            }))
+            .into_element()
+    })
 }
 
 #[cfg(test)]

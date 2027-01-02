@@ -70,7 +70,7 @@ pub fn page(live: Live, argv: Arc<Vec<String>>) -> NavPage {
             Ok(edits::files(&calls))
         })));
     });
-    ui::page(t!("What it changed")).child(scroll().flex_1().bg(if crate::desk::on() { theme::CANVAS } else { theme::BACKGROUND }).child(
+    ui::page(t!("What it changed this turn")).child(scroll().flex_1().bg(if crate::desk::on() { theme::CANVAS } else { theme::BACKGROUND }).child(
         view().p(px(16.0)).pb(move || ui::bottom_inset() + px(16.0)).child(dynamic(move || match shown.get() {
             None => ui::glyph("spinner", 16.0, theme::DIM).animate_spin().into_element(),
             Some(Err(why)) => text(why).text_size(theme::CALLOUT).text_color(theme::MUTED).into_element(),

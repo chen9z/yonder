@@ -6,7 +6,10 @@
   "appearance": "system",
   "rust": ".",
   "root": "App",
-  "icon": "icon.png",
+  "icon": {
+    "macos": "icon/mac.svg",
+    "android": { "foreground": "icon/mark.svg", "background": "#faf8f3", "monochrome": "icon/one-ink.svg" }
+  },
   "android": { "minSdk": 28, "targetSdk": 35 },
   "macos": { "infoPlist": { "CFBundleLocalizations": ["en", "zh-Hans"] } }
 }

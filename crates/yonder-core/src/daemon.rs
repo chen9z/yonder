@@ -21,9 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use herdc_transcript::Harness;
 
-use crate::check_exec;
 use crate::commands::{self, Command, Plan};
-use crate::firing::{Await, BATCH_BYTES, COMMAND, Delivery, Fired, Outcome, SEPARATOR};
+use crate::firing::{Await, BATCH_BYTES, COMMAND, Delivery, Outcome, SEPARATOR};
 use crate::flight::{ANSWER, Edge, Kind};
 use crate::hc::{Deliver, NotGiven, Running, SendError, terminal_of};
 use crate::shifts::{Broke, Stands, last_lines};
@@ -69,36 +68,9 @@ const NOT_ANSWERED: Edge = ANSWER.edge("answering", "failed", Kind::Unsure);
 /// the owner's message it is about (`<platform>/<its id>`: there), text.
 pub type Answer = fn(&mut Store, &str, &str, &str) -> Result<(), String>;
 
-/// Somewhere to tell the owner on this computer.
-pub trait Notifier {
-    fn notify(&mut self, title: &str, text: &str);
-}
-
-/// macOS notifications through osascript; nothing elsewhere or when off.
-pub struct LocalNotifier {
-    pub enabled: bool,
-    pub stop: &'static AtomicBool,
-}
-
-impl Notifier for LocalNotifier {
-    fn notify(&mut self, title: &str, text: &str) {
-        if !self.enabled || !cfg!(target_os = "macos") {
-            return;
-        }
-        // Text as arguments, never inside the script.
-        let mut command = std::process::Command::new("/usr/bin/osascript");
-        command
-            .args(["-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)", "-e", "end run"])
-            .args([title, text])
-            .stderr(std::process::Stdio::null());
-        let _ = check_exec::capture(command, std::time::Duration::from_secs(5), 4096, self.stop, false);
-    }
-}
-
-pub struct Daemon<D: Deliver, N: Notifier> {
+pub struct Daemon<D: Deliver> {
     pub store: Store,
     to: D,
-    notifier: N,
     log: Box<dyn FnMut(&str)>,
     stop: &'static AtomicBool,
     /// Why the last delivery to each bot could not go, logged once until
@@ -158,8 +130,8 @@ fn keep_wait(tries: u32) -> i64 {
     (60i64 << tries.saturating_sub(1).min(5)).min(1800)
 }
 
-impl<D: Deliver, N: Notifier> Daemon<D, N> {
-    pub fn new(mut store: Store, to: D, notifier: N, stop: &'static AtomicBool, mut log: Box<dyn FnMut(&str)>) -> Result<Self, StoreError> {
+impl<D: Deliver> Daemon<D> {
+    pub fn new(mut store: Store, to: D, stop: &'static AtomicBool, mut log: Box<dyn FnMut(&str)>) -> Result<Self, StoreError> {
         store.set_busy_timeout(LEDGER_WAIT)?;
         let lost = store.lose_sending()?;
         if lost > 0 {
@@ -173,7 +145,7 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
         let answer = crate::listen::answer;
         let sessions = Sessions::under(Path::new(&std::env::var_os("HOME").unwrap_or_default()));
         let (unanswered, awaiting) = (HashMap::new(), true);
-        Ok(Daemon { store, to, notifier, log, stop, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, tails: HashMap::new(), unheard: HashMap::new(), awaiting, kept: Vec::new(), keeping: HashMap::new(), held: HashMap::new(), looked: HashMap::new() })
+        Ok(Daemon { store, to, log, stop, trouble: HashMap::new(), batch_bytes, answer, sessions, unanswered, tails: HashMap::new(), unheard: HashMap::new(), awaiting, kept: Vec::new(), keeping: HashMap::new(), held: HashMap::new(), looked: HashMap::new() })
     }
 
     /// Whether an owner's message waits for its answer (as of the last
@@ -404,18 +376,10 @@ impl<D: Deliver, N: Notifier> Daemon<D, N> {
                 break;
             }
             if let Some(fired) = self.store.fire(&r.id, now)? {
-                self.tell_locally(&fired);
+                (self.log)(&format!("{} fired", fired.reminder_id));
             }
         }
         Ok(())
-    }
-
-    fn tell_locally(&mut self, f: &Fired) {
-        (self.log)(&format!("{} fired", f.reminder_id));
-        if f.worker.is_some() {
-            return;
-        }
-        self.notifier.notify(&format!("Yonder {}", f.reminder_id), &f.content);
     }
 
     /// What is pending, each bot's in one `hc send` of at most
@@ -999,31 +963,22 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Default)]
-    struct FakeNotifier(Rc<RefCell<Vec<String>>>);
-
-    impl Notifier for FakeNotifier {
-        fn notify(&mut self, title: &str, text: &str) {
-            self.0.borrow_mut().push(format!("{title}: {text}"));
-        }
-    }
-
-    fn daemon(name: &str) -> (Daemon<FakeHc, FakeNotifier>, FakeHc, FakeNotifier, PathBuf) {
+    fn daemon(name: &str) -> (Daemon<FakeHc>, FakeHc, PathBuf) {
         let dir = crate::test_dir(name);
-        let (hc, notes) = (FakeHc::default(), FakeNotifier::default());
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), notes.clone(), &NEVER, Box::new(|_| {})).unwrap();
+        let hc = FakeHc::default();
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), &NEVER, Box::new(|_| {})).unwrap();
         d.sessions = Sessions::under(&dir);
-        (d, hc, notes, dir)
+        (d, hc, dir)
     }
 
-    fn remind(d: &mut Daemon<FakeHc, FakeNotifier>, content: &str, every: Option<&str>) {
+    fn remind(d: &mut Daemon<FakeHc>, content: &str, every: Option<&str>) {
         let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: every.and_then(Rule::parse), bot: "nova".into(), ..NewReminder::default() };
         d.store.add_reminder(&new, T0).unwrap();
     }
 
     #[test]
     fn sends_what_is_due_in_one_message() {
-        let (mut d, hc, notes, dir) = daemon("sends_what_is_due_in_one_message");
+        let (mut d, hc, dir) = daemon("sends_what_is_due_in_one_message");
         hc.at("t9");
         remind(&mut d, "drink water", None);
         remind(&mut d, "stand-up", Some("5m"));
@@ -1037,7 +992,6 @@ mod tests {
         assert_eq!(segments.len(), 2);
         assert!(segments[0].starts_with("[yonder kind=remind id=R-0001 trigger=time due=2026-11-26T04:46:22Z]\ndrink water"));
         assert!(segments[1].starts_with("kind=remind id=R-0002 trigger=time"));
-        assert_eq!(*notes.0.borrow(), ["Yonder R-0001: drink water", "Yonder R-0002: stand-up"]);
         d.tick(T0 + 120).unwrap();
         assert_eq!(hc.sent.borrow().len(), 1);
         assert_eq!(d.store.meta("last_tick_at").unwrap().as_deref(), Some("2026-11-26T04:47:22Z"));
@@ -1049,12 +1003,12 @@ mod tests {
     #[test]
     fn what_a_bot_said_last_is_news() {
         use herdc_transcript::{Line, Said};
-        let (mut d, hc, _, dir) = daemon("what_a_bot_said_last_is_news");
+        let (mut d, hc, dir) = daemon("what_a_bot_said_last_is_news");
         hc.at("t9");
         let line = |id: &str, said: Said, at: i64| Line { id: id.into(), said, at: at as u64 * 1000 };
         let you = |id: &str, at| line(id, Said::You { text: "go on".into(), images: 0 }, at);
         let says = |id: &str, text: &str, at| line(id, Said::Reply(text.into()), at);
-        let news = |d: &Daemon<FakeHc, FakeNotifier>| d.store.news().unwrap().into_iter().map(|n| n.said).collect::<Vec<_>>();
+        let news = |d: &Daemon<FakeHc>| d.store.news().unwrap().into_iter().map(|n| n.said).collect::<Vec<_>>();
         let is = |status: &str| {
             hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), status.into()));
         };
@@ -1119,7 +1073,7 @@ mod tests {
     #[test]
     fn what_a_new_bot_says_first_is_news() {
         use herdc_transcript::{Line, Said};
-        let (mut d, hc, _, dir) = daemon("what_a_new_bot_says_first_is_news");
+        let (mut d, hc, dir) = daemon("what_a_new_bot_says_first_is_news");
         hc.at("t9");
         hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "working".into()));
         *hc.said.borrow_mut() = Some(Vec::new());
@@ -1140,7 +1094,7 @@ mod tests {
     #[test]
     fn a_reminder_s_worker_is_started_watched_and_ended() {
         use crate::matters::Came;
-        let (mut d, hc, notes, dir) = daemon("a_reminder_s_worker_is_started_watched_and_ended");
+        let (mut d, hc, dir) = daemon("a_reminder_s_worker_is_started_watched_and_ended");
         hc.at("t9");
         let new = NewReminder { content: "the releases".into(), next_fire_at: T0, every: Rule::parse("1h"), bot: "nova".into(), worker: Some("scout".into()), ..NewReminder::default() };
         d.store.add_reminder(&new, T0).unwrap();
@@ -1149,7 +1103,7 @@ mod tests {
             hc.to.borrow_mut().insert(format!("@{t}"), t.into());
             hc.agent.borrow_mut().insert(format!("@{t}"), ("pi".into(), status.into()));
         };
-        let runs = |d: &Daemon<FakeHc, FakeNotifier>, now| d.store.runs(0, now).unwrap().into_iter().map(|r| r.state).collect::<Vec<_>>();
+        let runs = |d: &Daemon<FakeHc>, now| d.store.runs(0, now).unwrap().into_iter().map(|r| r.state).collect::<Vec<_>>();
 
         // Nothing new: nobody is woken, and its terminal is ended soon.
         at(&hc, "t5", "working");
@@ -1160,7 +1114,7 @@ mod tests {
         assert!(hc.keys.borrow().is_empty(), "it may still be ending its turn");
         d.tick(T0 + 150).unwrap();
         assert_eq!(*hc.keys.borrow(), ["end t5"]);
-        assert_eq!((hc.sent.borrow().len(), notes.0.borrow().len(), runs(&d, T0 + 150)), (0, 0, vec!["nothing".to_owned()]));
+        assert_eq!((hc.sent.borrow().len(), runs(&d, T0 + 150)), (0, vec!["nothing".to_owned()]));
 
         // Its terminal gone midway; hc not answering says nothing of it.
         let t = T0 + 3600;
@@ -1255,11 +1209,9 @@ mod tests {
 
     #[test]
     fn waits_for_its_bot_and_sends_once() {
-        let (mut d, hc, notes, dir) = daemon("waits_for_its_bot_and_sends_once");
+        let (mut d, hc, dir) = daemon("waits_for_its_bot_and_sends_once");
         remind(&mut d, "drink water", None);
         d.tick(T0 + 60).unwrap();
-        // Told here even with no terminal to deliver to.
-        assert_eq!(notes.0.borrow().len(), 1);
         assert_eq!(d.store.pending().unwrap(), 1);
         hc.at("t9");
         *hc.how.borrow_mut() = Send::Refused;
@@ -1270,13 +1222,12 @@ mod tests {
         d.tick(T0 + 105).unwrap();
         assert_eq!(hc.sent.borrow().len(), 1);
         assert_eq!(d.store.pending().unwrap(), 0);
-        assert_eq!(notes.0.borrow().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn what_may_have_arrived_is_not_sent_again() {
-        let (mut d, hc, _, dir) = daemon("what_may_have_arrived_is_not_sent_again");
+        let (mut d, hc, dir) = daemon("what_may_have_arrived_is_not_sent_again");
         hc.at("t9");
         *hc.how.borrow_mut() = Send::PastedThenTimedOut;
         remind(&mut d, "drink water", None);
@@ -1293,7 +1244,7 @@ mod tests {
 
     #[test]
     fn a_backlog_goes_in_rounds_each_once() {
-        let (mut d, hc, _, dir) = daemon("a_backlog_goes_in_rounds_each_once");
+        let (mut d, hc, dir) = daemon("a_backlog_goes_in_rounds_each_once");
         d.batch_bytes = 1100;
         for i in 1..=7 {
             // R-0003 is too big for any message.
@@ -1330,8 +1281,8 @@ mod tests {
         let dir = crate::test_dir("each_bot_gets_its_own");
         let hc = FakeHc::default();
         let log = logged.clone();
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| log.borrow_mut().push(l.into()))).unwrap();
-        let add = |d: &mut Daemon<FakeHc, FakeNotifier>, content: &str, bot: &str| {
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), &NEVER, Box::new(move |l| log.borrow_mut().push(l.into()))).unwrap();
+        let add = |d: &mut Daemon<FakeHc>, content: &str, bot: &str| {
             let new = NewReminder { content: content.into(), next_fire_at: T0 + 60, every: None, bot: bot.into(), ..NewReminder::default() };
             d.store.add_reminder(&new, T0).unwrap();
         };
@@ -1393,7 +1344,7 @@ mod tests {
         let dir = crate::test_dir("a_kept_bot_is_started_again");
         let (hc, logs) = (FakeHc::default(), Rc::new(RefCell::new(Vec::<String>::new())));
         let to_log = logs.clone();
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| to_log.borrow_mut().push(l.into()))).unwrap();
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), &NEVER, Box::new(move |l| to_log.borrow_mut().push(l.into()))).unwrap();
         d.sessions = Sessions::under(&dir);
         d.answer = answered;
         hc.kept.borrow_mut().push("nova".into());
@@ -1454,7 +1405,7 @@ mod tests {
         let dir = crate::test_dir("a_kept_bot_named_as_a_worker_is_held");
         let (hc, logs) = (FakeHc::default(), Rc::new(RefCell::new(Vec::<String>::new())));
         let to_log = logs.clone();
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &NEVER, Box::new(move |l| to_log.borrow_mut().push(l.into()))).unwrap();
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), &NEVER, Box::new(move |l| to_log.borrow_mut().push(l.into()))).unwrap();
         d.sessions = Sessions::under(&dir);
         d.answer = answered;
         hc.held.borrow_mut().push(("nova".into(), "it is a worker too".into()));
@@ -1486,11 +1437,11 @@ mod tests {
     #[test]
     fn commands_are_done_in_their_place_and_answered() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("commands_are_done_in_their_place_and_answered");
+        let (mut d, hc, dir) = daemon("commands_are_done_in_their_place_and_answered");
         d.answer = answered;
         let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
         let mut n = 0;
-        let mut say = |d: &mut Daemon<FakeHc, FakeNotifier>, texts: &[&str]| {
+        let mut say = |d: &mut Daemon<FakeHc>, texts: &[&str]| {
             let got: Vec<Inbound> = texts.iter().map(|t| {
                 n += 1;
                 Inbound { id: n.to_string(), from: "o1".into(), text: (*t).into(), media: vec![], context: None, at_ms: None }
@@ -1544,14 +1495,14 @@ mod tests {
     #[test]
     fn the_owner_s_message_is_answered_when_its_turn_is_over() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("the_owner_s_message_is_answered_when_its_turn_is_over");
+        let (mut d, hc, dir) = daemon("the_owner_s_message_is_answered_when_its_turn_is_over");
         d.answer = answered;
         let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
-        let say = |d: &mut Daemon<FakeHc, FakeNotifier>, id: &str, text: &str| {
+        let say = |d: &mut Daemon<FakeHc>, id: &str, text: &str| {
             let got = [Inbound { id: id.into(), from: "o1".into(), text: text.into(), media: vec![], context: None, at_ms: None }];
             d.store.heard(&link, "", &got, T0).unwrap();
         };
-        let reply = |d: &Daemon<FakeHc, FakeNotifier>, id: &str| -> Option<String> {
+        let reply = |d: &Daemon<FakeHc>, id: &str| -> Option<String> {
             d.store.conn.query_row("SELECT reply FROM deliveries WHERE message_id = ?1", [format!("wechat/{id}")], |r| r.get(0)).unwrap()
         };
         let folder = dir.join(".pi/agent/sessions/--tmp-example--");
@@ -1615,7 +1566,7 @@ mod tests {
     #[test]
     fn an_answer_goes_where_its_messages_came() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("an_answer_goes_where_its_messages_came");
+        let (mut d, hc, dir) = daemon("an_answer_goes_where_its_messages_came");
         d.answer = answered;
         let wechat = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
         let said = |id: &str, text: &str| Inbound { id: id.into(), from: "o1".into(), text: text.into(), media: vec![], context: None, at_ms: None };
@@ -1652,14 +1603,14 @@ mod tests {
     #[test]
     fn agy_s_answer_goes_when_agy_is_done() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("agy_s_answer_goes_when_agy_is_done");
+        let (mut d, hc, dir) = daemon("agy_s_answer_goes_when_agy_is_done");
         d.answer = answered;
         let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
-        let say = |d: &mut Daemon<FakeHc, FakeNotifier>, id: &str| {
+        let say = |d: &mut Daemon<FakeHc>, id: &str| {
             let got = [Inbound { id: id.into(), from: "o1".into(), text: "run it".into(), media: vec![], context: None, at_ms: None }];
             d.store.heard(&link, "", &got, T0).unwrap();
         };
-        let reply = |d: &Daemon<FakeHc, FakeNotifier>, id: &str| -> Option<String> {
+        let reply = |d: &Daemon<FakeHc>, id: &str| -> Option<String> {
             d.store.conn.query_row("SELECT reply FROM deliveries WHERE message_id = ?1", [format!("wechat/{id}")], |r| r.get(0)).unwrap()
         };
         let home = dir.join(".gemini/antigravity-cli");
@@ -1750,7 +1701,7 @@ mod tests {
 
     /// An agy bot the owner said `ids` to, one after another, while hc
     /// says it works: what was typed for each.
-    fn agy_asked(d: &mut Daemon<FakeHc, FakeNotifier>, hc: &FakeHc, ids: &[&str]) -> Vec<String> {
+    fn agy_asked(d: &mut Daemon<FakeHc>, hc: &FakeHc, ids: &[&str]) -> Vec<String> {
         use crate::wechat::Inbound;
         d.answer = answered;
         let link = d.store.link("nova", "wechat", "b1", "o1", "https://ilinkai.weixin.qq.com/", T0).unwrap();
@@ -1774,7 +1725,7 @@ mod tests {
     fn an_agy_answer_goes_once_agy_goes_on_to_the_next_message() {
         for readable in [true, false] {
             let name = format!("an_agy_answer_goes_once_agy_goes_on_{readable}");
-            let (mut d, hc, _, dir) = daemon(&name);
+            let (mut d, hc, dir) = daemon(&name);
             let agy = Agy::under(&dir, readable);
             let typed = agy_asked(&mut d, &hc, &["112", "113"]);
             let mut lines = vec![agy_in(&typed[0], 1), agy_working(20), agy_said("the report", 116), agy_in(&typed[1], 141)];
@@ -1808,7 +1759,7 @@ mod tests {
     /// goes once.
     #[test]
     fn an_agy_answer_closed_goes_and_the_one_at_the_end_waits_in_the_same_look() {
-        let (mut d, hc, _, dir) = daemon("an_agy_answer_closed_goes_and_the_one_at_the_end_waits");
+        let (mut d, hc, dir) = daemon("an_agy_answer_closed_goes_and_the_one_at_the_end_waits");
         let agy = Agy::under(&dir, true);
         let typed = agy_asked(&mut d, &hc, &["112", "113"]);
         agy.write("c1", &[agy_in(&typed[0], 1), agy_said("the report", 60), agy_in(&typed[1], 90), agy_said("and again", 120)]);
@@ -1831,7 +1782,7 @@ mod tests {
     /// before the worker is answered for at once.
     #[test]
     fn an_agy_answer_is_the_bot_s_though_a_worker_is_done_first() {
-        let (mut d, hc, _, dir) = daemon("an_agy_answer_is_the_bot_s_though_a_worker_is_done_first");
+        let (mut d, hc, dir) = daemon("an_agy_answer_is_the_bot_s_though_a_worker_is_done_first");
         let agy = Agy::under(&dir, true);
         let typed = agy_asked(&mut d, &hc, &["112"]);
         let mut bot = vec![agy_in(&typed[0], 1), agy_working(5)];
@@ -1851,7 +1802,7 @@ mod tests {
         assert_eq!((answers(), replies(&d)), (vec!["nova: the bot's".to_string()], vec!["answered".to_string()]));
         std::fs::remove_dir_all(dir).unwrap();
         // The bot done, the worker not.
-        let (mut d, hc, _, dir) = daemon("an_agy_answer_is_the_bot_s_the_worker_not_done");
+        let (mut d, hc, dir) = daemon("an_agy_answer_is_the_bot_s_the_worker_not_done");
         let agy = Agy::under(&dir, true);
         let typed = agy_asked(&mut d, &hc, &["112"]);
         agy.write("c1", &[agy_in(&typed[0], 1), agy_said("the bot's", 60)]);
@@ -1863,7 +1814,7 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    fn replies(d: &Daemon<FakeHc, FakeNotifier>) -> Vec<String> {
+    fn replies(d: &Daemon<FakeHc>) -> Vec<String> {
         let mut stmt = d.store.conn.prepare("SELECT reply FROM deliveries WHERE message_id IS NOT NULL ORDER BY id").unwrap();
         stmt.query_map([], |r| r.get(0)).unwrap().map(|r| r.unwrap()).collect()
     }
@@ -1882,7 +1833,7 @@ mod tests {
     #[test]
     fn each_bot_is_looked_for_once_a_round_and_again_to_send() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("each_bot_is_looked_for_once_a_round_and_again_to_send");
+        let (mut d, hc, dir) = daemon("each_bot_is_looked_for_once_a_round_and_again_to_send");
         d.answer = answered;
         *hc.turn.borrow_mut() = 3;
         let bots = ["nova", "ops", "trainer"];
@@ -1917,7 +1868,7 @@ mod tests {
     #[test]
     fn a_bot_is_looked_at_again_before_what_waits_for_it_goes() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("a_bot_is_looked_at_again_before_what_waits_for_it_goes");
+        let (mut d, hc, dir) = daemon("a_bot_is_looked_at_again_before_what_waits_for_it_goes");
         d.answer = answered;
         for (bot, at) in [("nova", "t1"), ("ops", "t2")] {
             hc.to.borrow_mut().insert(bot.into(), at.into());
@@ -1943,7 +1894,7 @@ mod tests {
     #[test]
     fn a_bot_typed_into_is_looked_at_again() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("a_bot_typed_into_is_looked_at_again");
+        let (mut d, hc, dir) = daemon("a_bot_typed_into_is_looked_at_again");
         d.answer = answered;
         hc.at("t9");
         hc.agent.borrow_mut().insert("nova".into(), ("pi".into(), "done".into()));
@@ -1964,7 +1915,7 @@ mod tests {
     #[test]
     fn hc_failing_to_list_loses_nothing() {
         use crate::wechat::Inbound;
-        let (mut d, hc, _, dir) = daemon("hc_failing_to_list_loses_nothing");
+        let (mut d, hc, dir) = daemon("hc_failing_to_list_loses_nothing");
         d.answer = answered;
         hc.at("t9");
         hc.kept.borrow_mut().push("nova".into());
@@ -1994,7 +1945,7 @@ mod tests {
         let dir = crate::test_dir("a_stopped_daemon_starts_nothing");
         let hc = FakeHc::default();
         hc.at("t9");
-        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), FakeNotifier::default(), &STOPPED, Box::new(|_| {})).unwrap();
+        let mut d = Daemon::new(Store::open(&dir).unwrap(), hc.clone(), &STOPPED, Box::new(|_| {})).unwrap();
         remind(&mut d, "drink water", None);
         remind(&mut d, "stand-up", Some("1m"));
         d.tick(T0 + 60).unwrap();
@@ -2005,7 +1956,7 @@ mod tests {
 
     #[test]
     fn waits_at_most_a_second_for_the_ledger() {
-        let (mut d, _, _, dir) = daemon("waits_at_most_a_second_for_the_ledger");
+        let (mut d, _, dir) = daemon("waits_at_most_a_second_for_the_ledger");
         remind(&mut d, "drink water", None);
         let other = rusqlite::Connection::open(dir.join("ledger.db")).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
